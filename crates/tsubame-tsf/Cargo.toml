@@ -34,6 +34,8 @@ tsubame-look = { path = "../tsubame-look" }
 # functions, structures and constants but no COM interfaces; those are
 # declared by hand in src/com.rs (see the note there on why).
 windows-sys = { version = "0.101", features = [
+    # For the test probe only: it changes the display's scale.
+    "Win32_Devices_Display",
     "Win32_Foundation",
     # The candidate window's rounded corners and frame (Windows 11).
     "Win32_Graphics_Dwm",

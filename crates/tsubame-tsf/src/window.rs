@@ -54,17 +54,37 @@
 //! # Position and scaling
 //!
 //! The window is created on the application's thread and therefore has the
-//! thread's DPI awareness. That is what makes mixed-DPI setups work without
+//! thread's DPI awareness; it declares none of its own, as Microsoft asks
+//! of input methods. That is what makes mixed-DPI setups work without
 //! arithmetic of our own: the rectangle the application reports for the
 //! text (`ITfContextView::GetTextExt`) and the coordinates this window is
 //! placed with are in the same coordinate space, whatever that space is.
-//! Sizes are computed from the DPI Windows reports for the window once it
-//! sits on the monitor the text is on, so a per-monitor-aware application
-//! gets a sharp window of the right size on each monitor, and an unaware
-//! application gets one that Windows scales together with the rest of it.
+//! An application can change its thread's awareness as it goes; a window
+//! made in another one is replaced before it is shown
+//! ([`CandidateWindow::suits`]). Sizes are computed from the DPI Windows
+//! reports for the window once it sits on the monitor the text is on, so
+//! a per-monitor-aware application gets a sharp window of the right size
+//! on each monitor, and an unaware application gets one that Windows
+//! scales together with the rest of it. When the DPI changes under an
+//! open window (`WM_DPICHANGED`: its monitor's scale was changed, or it
+//! was moved to another), it is measured and placed again.
 //!
 //! The window is kept inside the work area of the monitor the text is on:
-//! below the text if it fits, above it otherwise.
+//! below the text if it fits, above it otherwise ([`layout::place`]).
+//!
+//! # Owner and events
+//!
+//! As Microsoft's requirements for input methods ask, the window is owned
+//! by the application's window (`ITfContextView::GetWnd`, else the window
+//! with the keyboard) while it is on screen, "so it can display over the
+//! currently running app", in Microsoft's words; it is let go when hidden, so that it does not go down with a window that
+//! closes. A window of another thread is never taken as the owner (that
+//! would join the two threads' input). Showing, hiding, moving and
+//! resizing it are announced with `EVENT_OBJECT_IME_SHOW`, `_HIDE` and
+//! `_CHANGE`, which is how pop-ups that close when something else appears
+//! ("light dismiss") know an input method's window is not a reason to
+//! close. Windows destroys an owned window with its owner; the window
+//! notes that, and the text service makes a new one.
 //!
 //! # The list of suggestions
 //!
@@ -76,7 +96,7 @@
 //! so that most keys only repaint it.
 
 use core::ffi::c_void;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Once;
 use std::time::Instant;
@@ -96,9 +116,18 @@ use windows_sys::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, PAINTSTRUCT, ReleaseDC, SRCCOPY,
     SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT, TextOutW,
 };
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
+use windows_sys::Win32::UI::HiDpi::{
+    AreDpiAwarenessContextsEqual, GetDpiForWindow, GetThreadDpiAwarenessContext,
+    GetWindowDpiAwarenessContext,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CHILDID_SELF, EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GA_ROOT,
+    GW_OWNER, GWLP_HWNDPARENT, GetAncestor, GetWindow, GetWindowThreadProcessId, OBJID_CLIENT,
+    WM_DPICHANGED,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect,
@@ -110,7 +139,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::com::{HWND, LPARAM, RECT, WPARAM, wide};
+use crate::com::{HWND, LPARAM, RECT, WPARAM, current_thread, wide};
 use crate::guids::CANDIDATE_WINDOW_CLASS;
 use crate::layout::{self, Hit, Layout, Measured};
 use crate::theme::{self, Kind, Theme};
@@ -236,12 +265,19 @@ struct Paint {
     tracking: bool,
     /// How far the wheel has turned towards the next notch.
     wheel: i32,
+    /// Set when the window is destroyed ([`CandidateWindow::gone`]).
+    gone: Rc<Cell<bool>>,
 }
 
 /// The candidate window of one text service instance.
 #[derive(Debug)]
 pub struct CandidateWindow {
     window: HWND,
+    /// Set when the window was destroyed. Only `Drop` destroys it, except
+    /// Windows, with an owner that closed while the window was on screen:
+    /// after that the handle means nothing (it may even be another
+    /// window's by then), and nothing is done with it.
+    gone: Rc<Cell<bool>>,
 }
 
 fn register_class() {
@@ -299,6 +335,7 @@ impl CandidateWindow {
         if window.is_null() {
             return None;
         }
+        let gone = Rc::new(Cell::new(false));
         let theme = theme::current();
         let corners = DWMWCP_ROUND;
         // SAFETY: the attribute takes a 32-bit value whose size is given;
@@ -328,35 +365,64 @@ impl CandidateWindow {
             pressed: None,
             tracking: false,
             wheel: 0,
+            gone: gone.clone(),
         }));
         // SAFETY: the window was just created on this thread. The box is
         // owned by the window from here on and freed in WM_NCDESTROY.
         unsafe {
             SetWindowLongPtrW(window, GWLP_USERDATA, Box::into_raw(paint) as _);
         }
-        Some(CandidateWindow { window })
+        Some(CandidateWindow { window, gone })
     }
 
     fn paint(&self) -> Option<&RefCell<Paint>> {
+        if self.gone.get() {
+            return None;
+        }
         // SAFETY: the pointer was stored by `create` and stays valid until
-        // the window is destroyed, which only `Drop` does.
+        // the window is destroyed, which `gone` says.
         unsafe {
             let raw = GetWindowLongPtrW(self.window, GWLP_USERDATA) as *const RefCell<Paint>;
             raw.as_ref()
         }
     }
 
-    /// Whether the window is on screen.
-    pub fn is_visible(&self) -> bool {
-        // SAFETY: the handle is ours.
-        unsafe { IsWindowVisible(self.window) != 0 }
+    /// Whether the window can be shown for the application's text now:
+    /// it exists, and was made in the DPI awareness the thread has now
+    /// (the one the application's coordinates are in). Otherwise the text
+    /// service makes another.
+    pub fn suits(&self) -> bool {
+        // SAFETY: plain queries on our own, live window.
+        !self.gone.get()
+            && unsafe {
+                AreDpiAwarenessContextsEqual(
+                    GetWindowDpiAwarenessContext(self.window),
+                    GetThreadDpiAwarenessContext(),
+                ) != 0
+            }
     }
 
-    /// Hides the window.
+    /// Whether the window is on screen.
+    pub fn is_visible(&self) -> bool {
+        // SAFETY: the handle is ours and live.
+        !self.gone.get() && unsafe { IsWindowVisible(self.window) != 0 }
+    }
+
+    /// Hides the window, and lets go of its owner.
     pub fn hide(&self) {
-        // SAFETY: the handle is ours.
+        if self.gone.get() {
+            return;
+        }
+        // SAFETY: the handle is ours and live.
         unsafe {
+            let visible = IsWindowVisible(self.window) != 0;
             ShowWindow(self.window, SW_HIDE);
+            if visible {
+                announce(self.window, EVENT_OBJECT_IME_HIDE);
+            }
+            if !GetWindow(self.window, GW_OWNER).is_null() {
+                SetWindowLongPtrW(self.window, GWLP_HWNDPARENT, 0);
+            }
         }
         if let Some(Ok(mut paint)) = self.paint().map(RefCell::try_borrow_mut) {
             // Nothing is under the pointer of a window that is not there.
@@ -427,196 +493,281 @@ impl CandidateWindow {
     }
 
     /// Shows `page` next to `anchor`, the rectangle of the text the
-    /// candidates are for, in screen coordinates.
-    pub fn show(&self, page: &CandidatePage, anchor: RECT) {
-        self.show_listing(Listing::of_page(page), anchor);
+    /// candidates are for, in screen coordinates, over `owner`, the
+    /// application's window (null if it has none).
+    pub fn show(&self, page: &CandidatePage, anchor: RECT, owner: HWND) {
+        self.show_listing(Listing::of_page(page), anchor, owner);
         trace::count(Counter::WindowShown);
     }
 
     /// Shows the suggestions `list` under `anchor`, the rectangle of the
-    /// composition they are for, in screen coordinates.
-    pub fn show_suggestions(&self, list: &SuggestionList, anchor: RECT) {
-        if self.show_listing(Listing::of_suggestions(list), anchor) {
+    /// composition they are for, in screen coordinates, over `owner`.
+    pub fn show_suggestions(&self, list: &SuggestionList, anchor: RECT, owner: HWND) {
+        if self.show_listing(Listing::of_suggestions(list), anchor, owner) {
             trace::count(Counter::SuggestionsShown);
         }
     }
 
     /// Returns whether the window was drawn: false if it already showed
     /// this, there.
-    fn show_listing(&self, page: Listing, anchor: RECT) -> bool {
+    fn show_listing(&self, page: Listing, anchor: RECT, owner: HWND) -> bool {
         let Some(cell) = self.paint() else {
             return false;
         };
-        let Ok(mut paint) = cell.try_borrow_mut() else {
-            return false;
+        adopt(self.window, owner);
+        // SAFETY: the window is ours and live, `cell` its data.
+        unsafe { place_listing(self.window, cell, page, anchor) }
+    }
+}
+
+/// Makes the top-level window of `owner` the window's owner, if it is a
+/// window of this thread; else the window has none.
+fn adopt(window: HWND, owner: HWND) {
+    // SAFETY: plain window queries and a change of our own window's owner.
+    unsafe {
+        let owner = if owner.is_null() {
+            owner
+        } else {
+            GetAncestor(owner, GA_ROOT)
         };
-        // While suggestions are listed the window is placed after most
-        // keys, and again when the application has laid the text out.
-        // Showing what is already on screen, where it already is, costs a
-        // measurement and a move for nothing.
-        let corners = [anchor.left, anchor.top, anchor.right, anchor.bottom];
-        // SAFETY: the handle is ours.
-        let visible = unsafe { IsWindowVisible(self.window) } != 0;
+        let owner = if !owner.is_null()
+            && owner != window
+            && GetWindowThreadProcessId(owner, core::ptr::null_mut()) == current_thread()
+        {
+            owner
+        } else {
+            core::ptr::null_mut()
+        };
+        if GetWindow(window, GW_OWNER) != owner {
+            SetWindowLongPtrW(window, GWLP_HWNDPARENT, owner as _);
+        }
+    }
+}
+
+/// Tells whoever listens (pop-ups that close when another window comes
+/// up, screen readers) that the input method's window came, went or
+/// moved.
+///
+/// # Safety
+/// `window` must be a live window.
+unsafe fn announce(window: HWND, event: u32) {
+    // SAFETY: as the caller promises.
+    unsafe {
+        NotifyWinEvent(event, window, OBJID_CLIENT, CHILDID_SELF as i32);
+    }
+}
+
+/// Measures `page` and puts the window next to `anchor` with it. Returns
+/// whether the window was drawn: false if it already showed this, there.
+///
+/// # Safety
+/// `window` must be a live candidate window and `cell` its data.
+unsafe fn place_listing(window: HWND, cell: &RefCell<Paint>, page: Listing, anchor: RECT) -> bool {
+    let Ok(mut paint) = cell.try_borrow_mut() else {
+        return false;
+    };
+    // While suggestions are listed the window is placed after most keys,
+    // and again when the application has laid the text out. Showing what
+    // is already on screen, where it already is, costs a measurement and a
+    // move for nothing.
+    let corners = [anchor.left, anchor.top, anchor.right, anchor.bottom];
+    // SAFETY: plain calls on our own window with valid pointers; the
+    // device context is released before returning.
+    unsafe {
+        let visible = IsWindowVisible(window) != 0;
         if visible && paint.anchor == Some(corners) && paint.listing.as_ref() == Some(&page) {
             return false;
         }
         if !visible {
-            // Coming on screen: in the colours the user has now. (A
-            // hidden window is not always told of a change.)
+            // Coming on screen: in the colours the user has now. (A hidden
+            // window is not always told of a change.)
             let now = theme::current();
             if now != paint.theme {
-                frame_color(self.window, &now);
+                frame_color(window, &now);
                 paint.theme = now;
             }
         }
-        // SAFETY: plain calls on our own window with valid pointers; the
-        // device context is released before returning.
-        unsafe {
-            let monitor = MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            let work = if GetMonitorInfoW(monitor, &mut info) != 0 {
-                info.rcWork
-            } else {
-                RECT {
-                    left: anchor.left,
-                    top: anchor.top,
-                    right: anchor.left + 1,
-                    bottom: anchor.bottom + 1,
-                }
-            };
-
-            if paint.monitor != monitor || paint.dpi == 0 {
-                // Put the window, tiny, onto the monitor the text is on, so
-                // that the DPI Windows reports for it is that monitor's.
-                let x = anchor
-                    .left
-                    .clamp(work.left, (work.right - 1).max(work.left));
-                let y = anchor
-                    .bottom
-                    .clamp(work.top, (work.bottom - 1).max(work.top));
-                SetWindowPos(
-                    self.window,
-                    core::ptr::null_mut(),
-                    x,
-                    y,
-                    1,
-                    1,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                );
-                paint.placed = None;
-                let dpi = match GetDpiForWindow(self.window) {
-                    0 => 96,
-                    dpi => dpi,
-                };
-                if dpi != paint.dpi {
-                    set_font(self.window, &mut paint, dpi);
-                }
-                paint.monitor = monitor;
+        let monitor = MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let work = if GetMonitorInfoW(monitor, &mut info) != 0 {
+            info.rcWork
+        } else {
+            RECT {
+                left: anchor.left,
+                top: anchor.top,
+                right: anchor.left + 1,
+                bottom: anchor.bottom + 1,
             }
+        };
+        let work = [work.left, work.top, work.right, work.bottom];
 
-            let measuring = Instant::now();
-            let sizes = layout::metrics(paint.dpi);
-            let dc = GetDC(self.window);
-            let previous = SelectObject(dc, paint.font);
-            let number = if page.numbered {
-                text_width(dc, "9")
-            } else {
-                0
-            };
-            let widest = page
-                .items
-                .iter()
-                .map(|item| text_width(dc, item))
-                .max()
-                .unwrap_or(0);
-            let footer = page.footer.as_deref().map(|footer| text_width(dc, footer));
-            SelectObject(dc, previous);
-            ReleaseDC(self.window, dc);
-
-            let laid_out = Layout::new(
-                sizes,
-                Measured {
-                    rows: page.items.len(),
-                    number,
-                    widest,
-                    footer,
-                    pages: page.pages.is_some(),
-                    line: paint.line,
-                },
-            );
-            let width = laid_out.width;
-            // A list of suggestions under a composition that grows from the
-            // same place keeps the width it has: entries come and go at
-            // every key, and a window that narrows and widens again has to
-            // be moved each time instead of only repainted.
-            let growing = visible
-                && page.suggestions
-                && paint
-                    .listing
-                    .as_ref()
-                    .is_some_and(|shown| shown.suggestions)
-                && paint
-                    .anchor
-                    .is_some_and(|[left, top, ..]| left == anchor.left && top == anchor.top);
-            let width = match paint.placed {
-                Some([_, _, shown, _]) if growing => width.max(shown),
-                _ => width,
-            };
-            let height = laid_out.height;
-
-            // Below the text if it fits there, above otherwise, and inside
-            // the work area either way.
-            let mut y = anchor.bottom + sizes.gap;
-            if y + height > work.bottom && anchor.top - sizes.gap - height >= work.top {
-                y = anchor.top - sizes.gap - height;
-            }
-            let y = y.clamp(work.top, (work.bottom - height).max(work.top));
-            let x = anchor
-                .left
-                .clamp(work.left, (work.right - width).max(work.left));
-
-            // Already there, at that size: only the contents change. (The
-            // candidate window of a conversion is placed every time, as it
-            // always was.)
-            let place = [x, y, width, height];
-            let repaint = visible && page.suggestions && paint.placed == Some(place);
-            paint.listing = Some(page);
-            paint.anchor = Some(corners);
-            paint.placed = Some(place);
-            // Drawn at the width the window has, which may be wider than
-            // the list needs.
-            paint.layout = Some(Layout { width, ..laid_out });
-            drop(paint);
-            trace::time(Timer::WindowMeasure, measuring.elapsed());
-            if repaint {
-                InvalidateRect(self.window, core::ptr::null(), 1);
-                trace::count(Counter::ListsRepainted);
-                return true;
-            }
-            let placing = Instant::now();
+        if paint.monitor != monitor || paint.dpi == 0 {
+            // Put the window, tiny, onto the monitor the text is on, so
+            // that the DPI Windows reports for it is that monitor's.
+            let (x, y) = layout::place(corners, work, 1, 1, 0);
             SetWindowPos(
-                self.window,
-                HWND_TOPMOST,
+                window,
+                core::ptr::null_mut(),
                 x,
                 y,
-                width,
-                height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                1,
+                1,
+                SWP_NOACTIVATE | SWP_NOZORDER,
             );
-            InvalidateRect(self.window, core::ptr::null(), 1);
-            trace::time(Timer::WindowPlace, placing.elapsed());
+            paint.placed = None;
+            paint.monitor = monitor;
         }
-        true
+        // Every time: the monitor's scale may have changed since.
+        let dpi = match GetDpiForWindow(window) {
+            0 => 96,
+            dpi => dpi,
+        };
+        if dpi != paint.dpi {
+            set_font(window, &mut paint, dpi);
+            paint.placed = None;
+        }
+
+        let measuring = Instant::now();
+        let sizes = layout::metrics(paint.dpi);
+        let dc = GetDC(window);
+        let previous = SelectObject(dc, paint.font);
+        let number = if page.numbered {
+            text_width(dc, "9")
+        } else {
+            0
+        };
+        let widest = page
+            .items
+            .iter()
+            .map(|item| text_width(dc, item))
+            .max()
+            .unwrap_or(0);
+        let footer = page.footer.as_deref().map(|footer| text_width(dc, footer));
+        SelectObject(dc, previous);
+        ReleaseDC(window, dc);
+
+        let laid_out = Layout::new(
+            sizes,
+            Measured {
+                rows: page.items.len(),
+                number,
+                widest,
+                footer,
+                pages: page.pages.is_some(),
+                line: paint.line,
+            },
+        );
+        let width = laid_out.width;
+        // A list of suggestions under a composition that grows from the
+        // same place keeps the width it has: entries come and go at every
+        // key, and a window that narrows and widens again has to be moved
+        // each time instead of only repainted.
+        let growing = visible
+            && page.suggestions
+            && paint
+                .listing
+                .as_ref()
+                .is_some_and(|shown| shown.suggestions)
+            && paint
+                .anchor
+                .is_some_and(|[left, top, ..]| left == anchor.left && top == anchor.top);
+        let width = match paint.placed {
+            Some([_, _, shown, _]) if growing => width.max(shown),
+            _ => width,
+        };
+        let height = laid_out.height;
+        let (x, y) = layout::place(corners, work, width, height, sizes.gap);
+
+        // Already there, at that size: only the contents change. (The
+        // candidate window of a conversion is placed every time, as it
+        // always was.)
+        let place = [x, y, width, height];
+        let moved = paint.placed != Some(place);
+        let repaint = visible && page.suggestions && !moved;
+        paint.listing = Some(page);
+        paint.anchor = Some(corners);
+        paint.placed = Some(place);
+        // Drawn at the width the window has, which may be wider than the
+        // list needs.
+        paint.layout = Some(Layout { width, ..laid_out });
+        drop(paint);
+        trace::time(Timer::WindowMeasure, measuring.elapsed());
+        if repaint {
+            InvalidateRect(window, core::ptr::null(), 1);
+            trace::count(Counter::ListsRepainted);
+            return true;
+        }
+        let placing = Instant::now();
+        SetWindowPos(
+            window,
+            HWND_TOPMOST,
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        InvalidateRect(window, core::ptr::null(), 1);
+        if !visible {
+            announce(window, EVENT_OBJECT_IME_SHOW);
+        } else if moved {
+            announce(window, EVENT_OBJECT_IME_CHANGE);
+        }
+        trace::time(Timer::WindowPlace, placing.elapsed());
+    }
+    true
+}
+
+/// `WM_DPICHANGED`: the scale of the window's monitor changed while it is
+/// on screen (or it was moved to another monitor by Windows): the list is
+/// measured and placed again at the new DPI, where it was asked for.
+///
+/// # Safety
+/// `window` must be a live candidate window and `cell` its data.
+unsafe fn dpi_changed(window: HWND, cell: &RefCell<Paint>) {
+    // Borrowed: the window is being placed now, and that reads the DPI
+    // again after the move that caused this.
+    let Ok(mut paint) = cell.try_borrow_mut() else {
+        return;
+    };
+    // SAFETY: as the caller promises.
+    if unsafe { IsWindowVisible(window) } == 0 {
+        // Read again when it is next shown.
+        return;
+    }
+    let (Some(listing), Some([left, top, right, bottom])) = (paint.listing.clone(), paint.anchor)
+    else {
+        return;
+    };
+    // Not "already there".
+    paint.anchor = None;
+    drop(paint);
+    // SAFETY: as the caller promises.
+    unsafe {
+        place_listing(
+            window,
+            cell,
+            listing,
+            RECT {
+                left,
+                top,
+                right,
+                bottom,
+            },
+        );
     }
 }
 
 impl Drop for CandidateWindow {
     fn drop(&mut self) {
-        // SAFETY: the handle is ours and this is the thread that created
-        // the window (the service is bound to its thread).
+        if self.gone.get() {
+            return;
+        }
+        // SAFETY: the handle is ours and live, and this is the thread that
+        // created the window (the service is bound to its thread).
         unsafe {
             DestroyWindow(self.window);
         }
@@ -1132,13 +1283,18 @@ unsafe extern "system" fn window_procedure(
                     }
                     None
                 }
+                WM_DPICHANGED => {
+                    dpi_changed(window, data.as_ref()?);
+                    Some(0)
+                }
                 WM_NCDESTROY => {
                     if !data.is_null() {
                         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
                         let paint = Box::from_raw(data);
-                        let font = paint.borrow().font;
-                        if !font.is_null() {
-                            DeleteObject(font);
+                        let paint = paint.borrow();
+                        paint.gone.set(true);
+                        if !paint.font.is_null() {
+                            DeleteObject(paint.font);
                         }
                     }
                     None

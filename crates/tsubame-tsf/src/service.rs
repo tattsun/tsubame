@@ -70,7 +70,7 @@ use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F7, VK_KANJI};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_F7, VK_KANJI};
 use windows_sys::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE,
@@ -2809,12 +2809,29 @@ impl Core {
                     }
                 }
                 let started = Instant::now();
+                // A window made in another DPI awareness than the thread
+                // has now, or destroyed by Windows with its owner, is
+                // replaced.
+                let window = match window {
+                    Some(window) if !window.suits() => {
+                        trace::count(Counter::WindowsReplaced);
+                        drop(window);
+                        None
+                    }
+                    window => window,
+                };
                 let window = window.or_else(|| CandidateWindow::create(on_pick));
+                // Owned by the document's window, else by the window with
+                // the keyboard, as Microsoft's requirements say.
+                let owner = edit::window_of(context).unwrap_or_else(|| {
+                    // SAFETY: no preconditions.
+                    unsafe { GetFocus() }
+                });
                 if let (Some(window), Some(anchor)) = (&window, anchor) {
                     match &page {
-                        Listed::Candidates(page) => window.show(page, anchor),
+                        Listed::Candidates(page) => window.show(page, anchor, owner),
                         Listed::Suggestions(list) => {
-                            window.show_suggestions(list, anchor);
+                            window.show_suggestions(list, anchor, owner);
                             listed_for = Some(doc.composition.clone());
                             if let Some(since) = since {
                                 trace::time(Timer::ListWait, since.elapsed());

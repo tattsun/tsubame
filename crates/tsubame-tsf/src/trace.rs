@@ -150,9 +150,13 @@ pub enum Counter {
     /// A click in the candidate window (or a turn of the wheel over it)
     /// chose a candidate or a suggestion, or turned the page.
     WindowPicks,
+    /// The candidate window was made again before it was shown: the
+    /// application's thread had changed its DPI awareness since it was
+    /// made, or Windows had destroyed it with the window that owned it.
+    WindowsReplaced,
 }
 
-const COUNTERS: usize = Counter::WindowPicks as usize + 1;
+const COUNTERS: usize = Counter::WindowsReplaced as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -204,6 +208,7 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "lists_late",
     "candidate_pages",
     "window_picks",
+    "windows_replaced",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];

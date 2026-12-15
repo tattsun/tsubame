@@ -12,7 +12,8 @@
 //! size is given at 96 DPI and scaled to the window's DPI.
 //!
 //! [`Layout::hit`] says what a point of the window is: an entry, one of
-//! the buttons, or nothing.
+//! the buttons, or nothing. [`place`] says where on screen the window
+//! goes, next to the text it is for and inside the monitor's work area.
 
 /// A rectangle in the window's client coordinates: left, top, right,
 /// bottom. Pixel `x` covers `x..x + 1`.
@@ -236,9 +237,100 @@ fn button(m: Metrics) -> i32 {
     m.slot - 2 * m.fill_inset
 }
 
+/// Where a window of `width` by `height` goes for text at `anchor`, in
+/// screen coordinates (left, top): under the text, `gap` below it, if it
+/// fits above the bottom of `work` (the work area of the monitor the text
+/// is on), else above the text if it fits there, else as low as it fits.
+/// It starts at the text's left edge and moves left as far as it must to
+/// stay inside `work`, and never past its left edge. Monitors left of or
+/// above the primary one have negative coordinates; nothing here assumes
+/// otherwise.
+pub fn place(anchor: Rect, work: Rect, width: i32, height: i32, gap: i32) -> (i32, i32) {
+    let [left, top, _, bottom] = anchor;
+    let [work_left, work_top, work_right, work_bottom] = work;
+    let below = bottom + gap;
+    let above = top - gap - height;
+    let y = if below + height <= work_bottom || above < work_top {
+        below
+    } else {
+        above
+    };
+    let y = y.clamp(work_top, (work_bottom - height).max(work_top));
+    let x = left.clamp(work_left, (work_right - width).max(work_left));
+    (x, y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A monitor of 1920 by 1080 with the taskbar (48) at the bottom.
+    const WORK: Rect = [0, 0, 1920, 1032];
+
+    #[test]
+    fn the_window_goes_under_the_text_where_it_fits() {
+        let anchor = [100, 200, 160, 220];
+        assert_eq!(place(anchor, WORK, 150, 300, 2), (100, 222));
+    }
+
+    #[test]
+    fn at_the_bottom_of_the_screen_it_goes_above_the_text() {
+        let anchor = [100, 900, 160, 920];
+        let (x, y) = place(anchor, WORK, 150, 300, 2);
+        assert_eq!((x, y), (100, 900 - 2 - 300));
+        assert!(y + 300 <= anchor[1], "it covers the text");
+    }
+
+    #[test]
+    fn at_the_right_edge_it_moves_left_to_stay_on_screen() {
+        let anchor = [1850, 200, 1900, 220];
+        let (x, _) = place(anchor, WORK, 150, 300, 2);
+        assert_eq!(x, 1920 - 150);
+    }
+
+    #[test]
+    fn text_partly_off_screen_still_gets_the_window_on_screen() {
+        // Left of the work area, and below its bottom (a window dragged
+        // half off the monitor).
+        let (x, y) = place([-40, 1040, 20, 1060], WORK, 150, 300, 2);
+        assert_eq!(x, 0);
+        assert!(y >= 0 && y + 300 <= 1032, "y {y}");
+    }
+
+    #[test]
+    fn monitors_left_of_and_above_the_primary_have_negative_coordinates() {
+        // A monitor of 2560 by 1440 left of the primary one, its top 360
+        // above the primary's.
+        let work = [-2560, -360, 0, 1080];
+        assert_eq!(
+            place([-300, 100, -250, 120], work, 150, 300, 2),
+            (-300, 122)
+        );
+        // At its right edge, the window stays on it, not on the primary.
+        assert_eq!(place([-60, 100, -10, 120], work, 150, 300, 2).0, -150);
+        // At its bottom, above the text.
+        assert_eq!(
+            place([-300, 1000, -250, 1020], work, 150, 300, 2).1,
+            1000 - 302
+        );
+    }
+
+    #[test]
+    fn a_window_taller_than_the_screen_starts_at_its_top() {
+        // Nowhere does it fit: it goes as high as the work area, which
+        // keeps its top (the selected entry is near it) on screen.
+        let (_, y) = place([100, 500, 160, 520], [0, 0, 800, 600], 150, 700, 2);
+        assert_eq!(y, 0);
+    }
+
+    #[test]
+    fn neither_below_nor_above_it_goes_as_low_as_it_fits() {
+        // Text in the middle of a short screen: under it there is no room,
+        // and above neither; the window covers the text rather than leave
+        // the screen.
+        let (_, y) = place([100, 250, 160, 270], [0, 0, 800, 600], 150, 400, 2);
+        assert_eq!(y, 600 - 400);
+    }
 
     fn nine() -> Measured {
         Measured {
