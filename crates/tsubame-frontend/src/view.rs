@@ -80,6 +80,29 @@ impl Preedit {
     }
 }
 
+/// The whole list of candidates of the focused segment, for an
+/// application that draws the list itself (Windows' UI-less mode).
+#[derive(Clone, PartialEq, Eq)]
+pub struct WholeList {
+    /// Every candidate the machine has, in order.
+    pub items: Vec<String>,
+    /// Which of `items` is selected.
+    pub selected: usize,
+    /// The list goes on after those (protocol 8): turning the last page
+    /// asks the engine for more.
+    pub more: bool,
+}
+
+impl fmt::Debug for WholeList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WholeList")
+            .field("items", &self.items.len())
+            .field("selected", &self.selected)
+            .field("more", &self.more)
+            .finish()
+    }
+}
+
 /// One page of candidates for the focused segment.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CandidatePage {

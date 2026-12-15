@@ -122,8 +122,7 @@ been verified and by whom. For installing and trying a build, see
   after installation; a private mode for the whole engine. See
   [The settings program](#the-settings-program).
 
-Not in this milestone: drawing the candidates inside applications that
-ask for that (UI-less mode), and the
+Not in this milestone: the
 things listed under [Required for the product, not in this
 milestone](#required-for-the-product-not-in-this-milestone).
 
@@ -441,6 +440,45 @@ the application's window while it is on screen.
   events on the desktop and reads the list from another thread. How
   Narrator reads it is a person's check
   ([windows-testing.md](windows-testing.md#narrator)).
+* **Games: UI-less mode** (TSU-22, part 5; Microsoft's "UILess Mode
+  Overview"). A full-screen game draws the input method's lists itself,
+  in its own style, and wants no window of the input method's over it.
+  The framework's way to do it is the UI element: before a list comes up
+  (the candidate window, or the list of suggestions) the text service
+  announces it to the thread's `ITfUIElementMgr` (`BeginUIElement`), and
+  the application's `ITfUIElementSink` answers whether the text service
+  shows its window. An application that draws the list answers no: the
+  window stays hidden, and the list reaches the application through the
+  element, an `ITfCandidateListUIElement` (`elements.rs`): every
+  candidate on all pages (not only the nine on screen), the one
+  selected, where the pages start and which is current, and a name (変換候補
+  or サジェスト, as for screen readers). Each change is announced
+  (`UpdateUIElement`) with flags saying what changed, the first time all
+  of them, as Microsoft's rule asks, and the end of the list too
+  (`EndUIElement`). Through `ITfCandidateListUIElementBehavior` the game
+  selects an entry, chooses the selected one or leaves the list, which
+  do what the arrow keys, its digit and Escape do (the state machine's
+  `select_listed`, `choose` and `leave_list`, tested against those keys).
+  A game may change its mind while a list is up (`ITfUIElement::Show`):
+  the window then comes or goes at once. The pages are runs of nine
+  that do not move when the selection does (Microsoft asks for paging,
+  not scrolling, so that the game's pages stay put); a game cannot set
+  pages of its own (`SetPageIndex` is not supported). The text service
+  is registered as *UI element enabled*, which is what a thread that
+  takes only such text services (`TF_TMAE_UIELEMENTENABLEDONLY`) looks
+  for; in such a thread the window is not even prepared in advance. An
+  application without a sink, nearly every one, is answered yes by the
+  framework: nothing changes there, apart from the announcement. The
+  element gives only what the window would show, and the document
+  manager the composition is in, which the application gave the
+  framework: nothing more of the document. The element manager is in the
+  application's own process, so sandboxed and elevated applications are
+  no different. `elements_begun`, `elements_drawn_by_app`,
+  `element_updates` and `element_acts` in the diagnostics count what was
+  announced and done. The probe plays the game (`src/bin/probe/uiless.rs`:
+  a sink on its thread manager that answers no and reads the element at
+  each update); a real game is a person's check
+  ([windows-testing.md](windows-testing.md#game)).
 * **The touch keyboard** is not avoided: Microsoft asks that the
   candidate window not be drawn under it, through `IFrameworkInputPane`
   (its position, or its Showing and Hiding events). That interface is a
@@ -1633,12 +1671,13 @@ Categories claimed: *keyboard text service*, *display attribute provider*,
 *COM-less* (the DLL does not rely on COM being initialized in the
 application), *input mode compartment* (the mode is kept in the standard
 compartments), *systray support* (the mode icon is made for the taskbar's
-indicator) and *immersive support* (AppContainer applications; see
-[Sandboxed applications](#sandboxed-applications)). Categories **not**
+indicator), *immersive support* (AppContainer applications; see
+[Sandboxed applications](#sandboxed-applications)) and *UI element
+enabled* (applications that draw the lists themselves; see
+[Games: UI-less mode](#candidate-window)). The one category **not**
 claimed, with the consequence that Windows does not load tsubame there:
 
-* *secure mode*: the sign-in screen and other secure desktops. Deliberate;
-* *UI-less mode*: applications that draw candidates themselves.
+* *secure mode*: the sign-in screen and other secure desktops. Deliberate.
 
 ## The C runtime, and what the package may depend on
 
@@ -1912,8 +1951,9 @@ gets) is in [ipc-security.md](ipc-security.md#sandboxed-processes).*
   documented route is the framework's UI-element interfaces, which let the
   application or the system draw the list. The search box in particular
   draws candidates itself for input methods that support UI-less mode and
-  its search interfaces, which tsubame does not. Whether tsubame's window
-  shows, where, and above what, is the first thing to look at.
+  its search interfaces; tsubame supports the first since TSU-22, not the
+  second. Whether the search box then draws tsubame's list, or tsubame's
+  window shows (where, and above what), is the first thing to look at.
 * Whether the Start menu's search host, Settings or particular Store
   applications refuse DLLs that are not signed by Microsoft (a process
   mitigation; signing tsubame would not help there).
@@ -2625,9 +2665,7 @@ Stated plainly, for whoever reviews this:
 * **A hung host** costs one bounded stall (100 ms), then nothing is tried
   for a second, doubling up to a minute; conversion comes back that much
   later after the host recovers. The host has no watchdog.
-* **The candidate window** is invisible to applications that want to
-  draw candidates themselves (full-screen games), and can be covered by
-  the touch keyboard (above).
+* **The candidate window** can be covered by the touch keyboard (above).
 * **Uninstalling leaves the DLL loaded** in running programs until they
   exit, because it pins itself.
 * **Hand-written COM** shifts a maintenance burden onto this repository: a

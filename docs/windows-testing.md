@@ -630,8 +630,21 @@ number (CONTRIBUTING.md, "Shared files"). -->
     Automation client of its own that the window says what Microsoft asks
     of an input method's list; how Narrator puts it into words is only
     heard here.
-1. **A game or a full-screen program**: can you still type? (The candidate
-    window may not show; that is a known gap.)
+1. <a id="game"></a>**A game that draws the candidates itself.** Many full-screen games with a
+    text chat (and programs built on some game libraries) draw the input
+    method's candidates in their own style; tsubame offers them its lists
+    for that (UI-less mode). In such a game, type `neko` and press Space
+    twice: the game should show the candidates, and tsubame's own window
+    should not appear over it. Press Space, the arrow keys and PageDown:
+    the selection in the game's list should move as it would in
+    tsubame's window, and the game's pages should hold nine candidates.
+    Press a digit, or click a candidate if the game lets you: the phrase
+    should take it. Type `arigatou`: does the game show the suggestions?
+    Press Alt+Tab and come back in the middle of a conversion: is
+    anything left on screen? Say which game, whether it was full screen
+    or in a window, and what you saw. In a game that does not draw them,
+    tsubame's window should appear as anywhere else; say whether it did.
+    CI checks with a sink of its own that does what such a game does.
 1. <a id="sandboxed-applications"></a>**Sandboxed applications.** These run in a sandbox, and tsubame reaches
     its host from there through a way in of its own, where it may only type
     ([why and how](ipc-security.md#sandboxed-processes)). CI has typed in a
@@ -648,9 +661,10 @@ number (CONTRIBUTING.md, "Shared files"). -->
     look for `immersive support: declared`, `readable by sandboxed
     applications: yes` and `pipe: present (for sandboxed programs)`.
     * **The Start menu's search box** (press the Windows key and type). Windows
-      draws its own candidate list there for input methods that support
-      that; tsubame does not, so its own window should appear, or nothing.
-      Say which.
+      draws its own candidate list there for input methods that offer
+      their lists for that, which tsubame does since TSU-22: either that
+      list or tsubame's own window should appear. Say which, and whether
+      the candidates in it are tsubame's (the ones Notepad shows).
     * **Settings** (Win+I): its search field.
     * **A Store application**: Calculator's or Photos' search, the Microsoft
       Store's search box, or Sticky Notes.

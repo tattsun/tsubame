@@ -167,9 +167,21 @@ pub enum Counter {
     /// A UI Automation client invoked an entry of the candidate window,
     /// which chose it.
     Invoked,
+    /// A list on screen was announced to the application as a UI element
+    /// (`ITfUIElementMgr::BeginUIElement`).
+    ElementsBegun,
+    /// The application said it draws such a list itself: the candidate
+    /// window stayed hidden (UI-less mode).
+    ElementsDrawnByApp,
+    /// The application was told that a list it draws changed
+    /// (`UpdateUIElement`).
+    ElementUpdates,
+    /// The application selected, chose or left an entry of a list it
+    /// draws (`ITfCandidateListUIElementBehavior`).
+    ElementActs,
 }
 
-const COUNTERS: usize = Counter::Invoked as usize + 1;
+const COUNTERS: usize = Counter::ElementActs as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -226,6 +238,10 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "access_answers",
     "access_events",
     "entries_invoked",
+    "elements_begun",
+    "elements_drawn_by_app",
+    "element_updates",
+    "element_acts",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
