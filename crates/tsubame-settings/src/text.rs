@@ -696,11 +696,8 @@ pub fn updates_state(lang: Lang, updates: Option<&Updates>, installed: &str) -> 
         lines.push("最後の確認: まだありません".to_string());
         return lines.join("\n");
     };
-    lines.push(format!(
-        "最後の確認: {} — {}",
-        checked_at(last),
-        check_found(last)
-    ));
+    lines.push(format!("最後の確認: {}", checked_at(last)));
+    lines.push(check_found(last));
     lines.join("\n")
 }
 
@@ -1777,6 +1774,31 @@ mod tests {
         let mut settings = Settings::new();
         settings.refresh(&host);
         said.push(learned_sizes(Lang::Ja, &settings));
+        // The 更新 page's state, with each outcome the updater writes.
+        for outcome in [
+            "up-to-date",
+            "updated",
+            "available",
+            "no-release",
+            "not-signed",
+            "check-failed",
+            "refused",
+            "not-installed",
+            "install-failed",
+            "waiting",
+            "broken",
+        ] {
+            let updates = Updates {
+                answer: None,
+                policy: Some(true),
+                installed: true,
+                last: LastCheck::parse(&format!(
+                    "checked 2026-12-12T10:00:00Z\noutcome {outcome}\nversion 0.1.1\n"
+                )),
+            };
+            said.push(updates_state(Lang::Ja, Some(&updates), "0.1.0"));
+        }
+        said.push(updates_state(Lang::Ja, Some(&Updates::default()), "0.1.0"));
         said.push(forget_confirm(Lang::Ja, 3));
         said.push(forgotten(Lang::Ja, 3));
         for text in &said {

@@ -527,10 +527,11 @@ impl Window {
                     self.settings.updates(),
                     env!("CARGO_PKG_VERSION"),
                 );
-                // Three lines at least, four when nobody answered yet.
+                // Five lines at least: the version, who decides, when the
+                // last check was, and what it found, which can take two.
                 let h = m
                     .height(TextKind::Body, &state, text_width)
-                    .max(4 * m.line(TextKind::Body));
+                    .max(5 * m.line(TextKind::Body));
                 let at = t.add(
                     STATIC,
                     &state,
