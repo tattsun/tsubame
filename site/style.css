@@ -24,14 +24,6 @@
   --tint-night: #1e2a5a;
   --on-night: #ffffff;
 
-  /* The swallow. */
-  --bird: #1e2a5a;
-  --bird-wing: #2d3f80;
-  --bird-belly: #ffffff;
-  --bird-throat: #f2554a;
-  --bird-beak: #ffb020;
-  --bird-cheek: #ff9db5;
-
   --round: "Hiragino Maru Gothic ProN", "BIZ UDPGothic", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", YuGothic, Meiryo, "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif;
   --gothic: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "BIZ UDPGothic", "Yu Gothic UI", "Yu Gothic", YuGothic, Meiryo, "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif;
   /* Full-width kana, one character to an em: the typing illustration. */
@@ -56,9 +48,6 @@
     --tint-pink: #45283f;
     --tint-night: #f1f4ff;
     --on-night: #121a3a;
-
-    --bird: #5468c4;
-    --bird-wing: #7385dc;
   }
 }
 
@@ -181,35 +170,26 @@ kbd {
   top: 1rem;
 }
 
-/* The swallow, drawn inline so that it follows light and dark. */
+/* The swallows are pictures (docs/site.md): the mark in the header, the
+   mascot in the first view and at the end. The mark draws its own badge in
+   dark mode. The mascot's navy outlines would vanish on the night sky, so
+   there it gets a thin light edge, like a sticker. */
 
-.bird .bd {
-  fill: var(--bird);
+.logo {
+  display: block;
+  width: 2.75rem;
+  height: auto;
 }
 
-.bird .bw {
-  fill: var(--bird-wing);
+.mascot {
+  display: block;
+  height: auto;
 }
 
-.bird .bb,
-.bird .be {
-  fill: var(--bird-belly);
-}
-
-.bird .bp {
-  fill: #1e2a5a;
-}
-
-.bird .bt {
-  fill: var(--bird-throat);
-}
-
-.bird .bk {
-  fill: var(--bird-beak);
-}
-
-.bird .bc {
-  fill: var(--bird-cheek);
+@media (prefers-color-scheme: dark) {
+  .mascot {
+    filter: drop-shadow(0 0 1px #f1f4ff) drop-shadow(0 0 1px #f1f4ff) drop-shadow(0 0 1px #f1f4ff);
+  }
 }
 
 /* Header */
@@ -236,11 +216,6 @@ kbd {
   text-decoration: none;
 }
 
-.bird-small {
-  width: 3rem;
-  height: auto;
-}
-
 .pill {
   padding: 0.4em 1.1em;
   border: 2px solid var(--line);
@@ -264,8 +239,8 @@ kbd {
     font-size: 1.1875rem;
   }
 
-  .bird-small {
-    width: 2.4rem;
+  .logo {
+    width: 2.25rem;
   }
 
   .pill {
@@ -357,17 +332,19 @@ kbd {
   line-height: 1.75;
 }
 
+/* The mascot flies above the window and overlaps only its title bar
+   (its picture is about as tall as it is wide). */
 .hero-art {
+  --mascot: clamp(9.5rem, 44vw, 14rem);
   position: relative;
-  padding-top: 3.5rem;
+  padding-top: calc(var(--mascot) - 2.5rem);
 }
 
-.bird-hero {
+.mascot-hero {
   position: absolute;
   top: 0;
-  right: 0.25rem;
-  width: clamp(7rem, 34vw, 11rem);
-  height: auto;
+  right: -0.25rem;
+  width: var(--mascot);
   z-index: 1;
 }
 
@@ -515,7 +492,11 @@ kbd {
   }
 
   .hero-art {
-    padding-top: 5rem;
+    --mascot: 14rem;
+  }
+
+  .mascot-hero {
+    right: -2.5rem;
   }
 }
 
@@ -984,10 +965,9 @@ kbd {
   text-align: center;
 }
 
-.bird-cta {
-  width: 7.5rem;
-  height: auto;
-  margin-bottom: 0.75rem;
+.mascot-cta {
+  width: clamp(10rem, 40vw, 13rem);
+  margin-bottom: 0.5rem;
 }
 
 /* Footer */
