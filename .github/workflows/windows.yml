@@ -699,7 +699,9 @@ jobs:
       # On request (repeat-delete): the settings check's Delete key in the
       # list of spellings, again and again, each time in a program started
       # for it; first with tsubame selected for the program's thread, then
-      # with the US keyboard, so that the text service is not in the way.
+      # with Japanese taken out of the user's languages (and put back after),
+      # so that the text service is not even loaded. Asking the window for
+      # the US keyboard alone did not switch it (run 49614376002).
       # A program that does not ask within 10 s gets its input method and
       # focus, every thread's stack and wait chain and (the first two) a
       # full dump written under evidence/repeat-*/ (TSU-81: the program
@@ -713,7 +715,17 @@ jobs:
           $env:PATH = $env:BARE_PATH
           [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
           $failed = $false
+          $languages = Get-WinUserLanguageList
+          Write-Host "the user's languages: $(($languages | ForEach-Object { "$($_.LanguageTag) [$(@($_.InputMethodTips) -join ' ')]" }) -join ', ')"
           foreach ($input in 'tsubame', 'us') {
+            if ($input -eq 'us') {
+              $list = Get-WinUserLanguageList
+              foreach ($language in @($list | Where-Object { $_.LanguageTag -eq 'ja' -or $_.LanguageTag -like 'ja-*' })) { [void]$list.Remove($language) }
+              if ($list.Count -eq 0) { $list = New-WinUserLanguageList en-US }
+              Set-WinUserLanguageList -LanguageList $list -Force
+              Write-Host "for the US keyboard: $(@(Get-WinUserLanguageList | ForEach-Object { $_.LanguageTag }) -join ', ')"
+              Start-Sleep -Seconds 2
+            }
             $out = "$PWD\evidence\repeat-$input"
             New-Item -ItemType Directory -Force -Path $out | Out-Null
             $log = New-Object IO.StreamWriter -ArgumentList "$out\check.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
@@ -727,6 +739,8 @@ jobs:
             $text = "### Delete, again and again ($input)`n`n``````n" + ($summary -join "`n") + "`n``````n"
             [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $text, (New-Object System.Text.UTF8Encoding($false)))
           }
+          Set-WinUserLanguageList -LanguageList $languages -Force
+          Write-Host "put back: $(@(Get-WinUserLanguageList | ForEach-Object { "$($_.LanguageTag) [$(@($_.InputMethodTips) -join ' ')]" }) -join ', ')"
           if ($failed) { exit 1 }
       - name: Start-up of the installed host
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

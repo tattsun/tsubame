@@ -492,8 +492,10 @@ and with Windows' own functions only:
 `-f repeat-delete=N` (`windows.yml`, by hand only) runs, after the usual
 checks, what the check of that list does around the Delete key N times. Each
 attempt uses a program started for it. The first N attempts run with tsubame
-selected for the program's thread, the next N with the US keyboard, so that
-a hang with the text service and one without it can be told apart. The job
+selected for the program's thread. For the next N, Japanese is taken out of
+the user's languages and put back afterwards, so the text service is not
+loaded at all. That way a hang with the text service and one without it can
+be told apart. Asking the window for the US keyboard did not switch it. The job
 may then take up to 150 minutes. Every attempt's line says how long the
 question took and which keyboard layout the thread had. The files of an
 attempt without a question are in `evidence/repeat-tsubame/` or
