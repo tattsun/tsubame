@@ -448,11 +448,11 @@ it.
 
 The code is kept, unmerged, on the branch
 `experiment-writing-habits-not-adopted`. Its commit messages have the
-details. Two of its parts could be taken on their own: the dictionary
-section with each class's part of speech, and a learning benchmark that
-splits the failures into spelling only and the rest, by how many sentences
-the author had committed before, with an interval from resampling the
-authors.
+details. Its learning benchmark, with the failures split into spelling
+only and the rest, the table by how many sentences the author had
+committed before and the intervals from resampling the authors, is on
+`main` (see [How it is measured](#how-it-is-measured)). The dictionary section with each
+class's part of speech could still be taken on its own.
 
 **What would change the answer.**
 
@@ -485,7 +485,9 @@ authors.
   the user corrected gains too little to measure here, and the change to
   the inference process's messages that would carry it was not made. It
   would take users whose style is more consistent than these authors', as
-  above.
+  above. `ひらがな多め` gave +12 sentences (p = 0.15). That is not
+  significant, but it is worth trying again once there is a simulation
+  with longer histories.
 
 ## How it is measured
 
@@ -506,6 +508,15 @@ Every sentence is scored before it is committed, so nothing is ever tested
 on itself, and the run without learning scores exactly the same items: the
 two are compared item by item (which sentences were fixed, which broken,
 and an exact sign test on those). Each author starts with nothing learned.
+The sign test treats the sentences as independent, and one author's
+sentences are not, so each comparison also has a 95% interval from
+resampling whole authors, as in the accuracy benchmark
+([evaluation.md](evaluation.md)). The benchmark prints it for all
+sentences and by how many sentences the author had committed before, and
+splits the failures into those that differ from the reference only in
+spelling (kana or kanji for the same word) and the rest. On the dev set,
+of the 107 sentences that learning and the class fixed, 62 had failed only
+in spelling; of the 39 they broke, 28 now fail only in spelling.
 
 `tsubame bench learning --data data/eval/knbc-dev.json` runs it. Only the
 dev half of the set is used, here and in CI; the held-out half was not run
