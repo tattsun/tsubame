@@ -2443,13 +2443,14 @@ mod check {
                 }
             }
             times.sort_unstable();
-            let median = times.get(times.len() / 2).copied();
-            let slowest = times.last().copied();
+            let ms = |time: Option<&u128>| time.map_or("-".to_owned(), |time| format!("{time} ms"));
+            let median = ms(times.get(times.len() / 2));
+            let slowest = ms(times.last());
             self.note(
                 &format!("repeat-{}", input.name()),
                 format!(
                     "{attempts} attempt(s), {} question(s), {hangs} without one; the question \
-                     came after {median:?} ms (median), {slowest:?} ms at most; keyboard layouts \
+                     came after {median} (median), {slowest} at most; keyboard layouts \
                      at Delete: {}",
                     times.len(),
                     layouts
