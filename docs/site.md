@@ -18,8 +18,13 @@ step, no generator and no dependency.
 Its facts come from the [README](../README.md), and the same rule holds:
 every claim must be true of the code. When a fact in the README changes
 (supported systems, privacy, the installation steps, licences), change the
-site in the same pull request. It says once that tsubame is a beta and does
-not list what is not done. Three facts are on the site but not in the
+site in the same pull request. It makes it plain that tsubame is a beta
+(the owner, 2026-12-15): a 「ベータ版」 badge beside the name in the header
+(under it on phones, where there is no room beside it), 「（ベータ版）」 on
+both download buttons, and the first question, 「ベータ版とは？」: still
+being tested, there may be bugs, reports are welcome on GitHub, keep the
+IME used now. The badge is in the page's own navy and white, not a warning
+colour. It does not list what is not done. Three facts are on the site but not in the
 README, each read from the code (2026-12-15):
 
 | On the site | Where it holds |
@@ -56,8 +61,9 @@ privacy line. The page, top to bottom:
 3. **「かんたん 3 ステップ」**: download and open; the SmartScreen warning,
    drawn, with 「詳細情報」 and 「実行」 marked 1 and 2; choosing tsubame with
    Windows key + Space. Then the Smart App Control note in plain words.
-4. **「よくある質問」**: free? safe? the warning? going back to the previous
-   IME? removing it? what it runs on? not in the keyboard list? where to ask?
+4. **「よくある質問」**: what a beta is? free? safe? the warning? going back
+   to the previous IME? removing it? what it runs on? not in the keyboard
+   list? where to ask?
 5. **The download button again**, and the footer.
 
 ## What the site promises
@@ -221,6 +227,10 @@ gh release view --repo tattsun/tsubame --json tagName,publishedAt,assets \
 
 (v0.1.0's installer is 94,101,504 bytes, written as 約 90 MB, as in the
 README; change the README's figure too if it moves).
+
+The release that is no longer a beta also removes the badge beside the
+name (`.beta`), 「（ベータ版）」 from both buttons and the question
+「ベータ版とは？」, with the README's 「ベータ版です」.
 
 ## Publishing
 
