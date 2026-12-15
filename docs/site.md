@@ -38,7 +38,9 @@ would write it. No metaphors in quotation marks (such as 「仕切り」), no
 dramatic contrasts (「〜ではなく〜」), no strings of short punchy sentences,
 no em dashes, no exaggeration. Concrete words over images:
 「ネットにつながらない状態で動かしています」 says what happens. Headings
-are plain phrases, without a comma added for rhythm.
+are plain phrases, without a comma added for rhythm. The page's headline,
+「打ったそばから、かしこく漢字に。」, is the owner's choice and stays as it
+is.
 
 It says what tsubame does for the person typing, in everyday words: no
 model or benchmark names, no figures from measurements, no Rust, TSF,
