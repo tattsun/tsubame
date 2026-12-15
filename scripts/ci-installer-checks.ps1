@@ -31,7 +31,16 @@
 #                                   sandboxed applications may read the
 #                                   text service; the shortcuts, the
 #                                   sign-in entry, the entry in Settings >
-#                                   Apps; diagnose.ps1
+#                                   Apps; tsubame's icon (the swallow) for
+#                                   the input profile, the programs, the
+#                                   shortcuts and that entry; diagnose.ps1
+#   -Step pictures                  pictures of the screen where Windows
+#                                   shows tsubame's icon, for a person to
+#                                   look at: the settings program's window
+#                                   and the taskbar, the list of input
+#                                   methods (Win+Space), tsubame's entry in
+#                                   Settings > Apps. A picture that cannot
+#                                   be taken is reported, not failed.
 #   -Step updater                   the updater and its scheduled task: a
 #                                   standard user may start the task and
 #                                   not delete it; with no answer it touches
@@ -99,8 +108,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('script-uninstall', 'rollback', 'install', 'upgrade', 'repair', 'installed', 'updater', 'type', 'uninstall',
-        'pages', 'self-update')]
+    [ValidateSet('script-uninstall', 'rollback', 'install', 'upgrade', 'repair', 'installed', 'pictures', 'updater', 'type',
+        'uninstall', 'pages', 'self-update')]
     [string]$Step,
     [string]$Msi = '',
     [string]$Earlier = '',
@@ -1013,6 +1022,158 @@ function Test-PageSays($Page, [string]$Language, [string[]]$Names, [string]$What
     }
 }
 
+# tsubame's icon (packaging\windows\icon\tsubame.ico, drawn from the site's
+# mark by scripts/make-icon.py), as Windows takes it out of the installed
+# files: ExtractIconEx at the large and small icon sizes, which is how
+# Explorer, the Start menu and the input indicator get an icon from a file,
+# compared pixel for pixel with the committed icon file as Windows reads it
+# at the same size (LoadImage). Both come from the same images, so they are
+# equal exactly when the file holds tsubame's icon.
+$IconFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'packaging\windows\icon\tsubame.ico'
+function Use-Icons {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TsubameIcons {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern uint ExtractIconExW(string file, int index, IntPtr[] large, IntPtr[] small, uint count);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr LoadImageW(IntPtr instance, string name, uint type, int cx, int cy, uint flags);
+    [DllImport("user32.dll")]
+    static extern bool DestroyIcon(IntPtr icon);
+    [DllImport("user32.dll")]
+    static extern bool GetIconInfo(IntPtr icon, out IconInfo info);
+    [DllImport("user32.dll")]
+    static extern IntPtr GetDC(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern int ReleaseDC(IntPtr window, IntPtr dc);
+    [DllImport("gdi32.dll")]
+    static extern bool DeleteObject(IntPtr gdiObject);
+    [DllImport("gdi32.dll")]
+    static extern int GetObjectW(IntPtr gdiObject, int size, out Bitmap bitmap);
+    [DllImport("gdi32.dll")]
+    static extern int GetDIBits(IntPtr dc, IntPtr bitmap, uint start, uint lines, int[] bits, ref BitmapHeader header, uint usage);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SHGetFileInfoW(string path, uint attributes, ref FileInfo info, uint size, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct IconInfo { public bool IsIcon; public int X; public int Y; public IntPtr Mask; public IntPtr Color; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Bitmap { public int Type; public int Width; public int Height; public int WidthBytes; public ushort Planes; public ushort BitsPixel; public IntPtr Bits; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct BitmapHeader { public uint Size; public int Width; public int Height; public ushort Planes; public ushort BitCount; public uint Compression; public uint SizeImage; public int XPelsPerMeter; public int YPelsPerMeter; public uint ClrUsed; public uint ClrImportant; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct FileInfo { public IntPtr Icon; public int IconIndex; public uint Attributes; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string DisplayName; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string TypeName; }
+
+    // An icon's colours, 32 bits a pixel, top row first; destroys the icon.
+    static int[] Pixels(IntPtr icon, out int size) {
+        size = 0;
+        if (icon == IntPtr.Zero) return null;
+        IconInfo info;
+        if (!GetIconInfo(icon, out info)) { DestroyIcon(icon); return null; }
+        try {
+            if (info.Color == IntPtr.Zero) return null;
+            Bitmap bitmap;
+            if (GetObjectW(info.Color, Marshal.SizeOf(typeof(Bitmap)), out bitmap) == 0) return null;
+            size = bitmap.Width;
+            BitmapHeader header = new BitmapHeader();
+            header.Size = (uint)Marshal.SizeOf(typeof(BitmapHeader));
+            header.Width = bitmap.Width;
+            header.Height = -bitmap.Height;
+            header.Planes = 1;
+            header.BitCount = 32;
+            int[] bits = new int[bitmap.Width * bitmap.Height];
+            IntPtr dc = GetDC(IntPtr.Zero);
+            int lines = GetDIBits(dc, info.Color, 0, (uint)bitmap.Height, bits, ref header, 0);
+            ReleaseDC(IntPtr.Zero, dc);
+            return lines == bitmap.Height ? bits : null;
+        } finally {
+            if (info.Color != IntPtr.Zero) DeleteObject(info.Color);
+            if (info.Mask != IntPtr.Zero) DeleteObject(info.Mask);
+            DestroyIcon(icon);
+        }
+    }
+
+    // Whether the large and the small icon Windows takes out of the file
+    // (index: a position, or minus a resource number) are tsubame's.
+    public static bool Same(string file, int index, string reference, out string detail) {
+        IntPtr[] large = new IntPtr[1];
+        IntPtr[] small = new IntPtr[1];
+        ExtractIconExW(file, index, large, small, 1);
+        bool same = true;
+        detail = "";
+        foreach (IntPtr handle in new IntPtr[] { large[0], small[0] }) {
+            int size;
+            int[] shown = Pixels(handle, out size);
+            if (detail != "") detail += ", ";
+            if (shown == null) { detail += "no icon"; same = false; continue; }
+            int expectedSize;
+            // IMAGE_ICON, LR_LOADFROMFILE
+            int[] expected = Pixels(LoadImageW(IntPtr.Zero, reference, 1, size, size, 0x10), out expectedSize);
+            if (expected == null || expectedSize != size) { detail += size + " px: the icon file cannot be read"; same = false; continue; }
+            int differ = 0;
+            for (int i = 0; i < shown.Length; i++) if (shown[i] != expected[i]) differ++;
+            if (differ == 0) {
+                detail += size + " px the same";
+            } else {
+                detail += size + " px: " + differ + " pixels differ";
+                same = false;
+            }
+        }
+        return same;
+    }
+
+    // Where the shell takes a file's icon from (for a shortcut, its icon
+    // location, or its target's when it has none): the file, and the index.
+    public static string IconLocation(string path, out int index) {
+        FileInfo info = new FileInfo();
+        // SHGFI_ICONLOCATION
+        SHGetFileInfoW(path, 0, ref info, (uint)Marshal.SizeOf(typeof(FileInfo)), 0x1000);
+        index = info.IconIndex;
+        return info.DisplayName;
+    }
+}
+'@
+}
+
+function Test-Icon([string]$What, [string]$File, [int]$Index) {
+    $detail = $null
+    $same = [TsubameIcons]::Same($File, $Index, $IconFile, [ref]$detail)
+    Check $same "$What has tsubame's icon ($detail)"
+}
+
+# The input profile's icon, which the list of input methods and the input
+# indicator show (crates/tsubame-tsf/src/register.rs): the DLL's own icon
+# group, given as resource number 1 (index -1).
+function Test-ProfileIcon([string]$When) {
+    $profileId = $Tip.Substring($Tip.LastIndexOf('{'))
+    foreach ($pair in @(@('Registry64', 'x64'), @('Registry32', 'x86'))) {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $pair[0])
+        $file = $null
+        $index = $null
+        try {
+            $languages = $base.OpenSubKey("SOFTWARE\Microsoft\CTF\TIP\$Clsid\LanguageProfile")
+            if ($languages) {
+                foreach ($language in $languages.GetSubKeyNames()) {
+                    $key = $languages.OpenSubKey("$language\$profileId")
+                    if (-not $key) { continue }
+                    $values = @($key.GetValueNames() | ForEach-Object { "$_ = $($key.GetValue($_))" })
+                    Write-Host "  the $($pair[1]) profile (language $language): $($values -join '; ')"
+                    $file = $key.GetValue('IconFile')
+                    $index = $key.GetValue('IconIndex')
+                    $key.Close()
+                }
+                $languages.Close()
+            }
+        } finally {
+            $base.Close()
+        }
+        $expected = Join-Path $Dir "$($pair[1])\tsubame_tsf.dll"
+        Check ("$file" -eq $expected -and $index -eq -1) "$When, the $($pair[1]) profile's icon is the DLL's icon group ($file, $index)"
+        if ($file) { Test-Icon "$When, the $($pair[1]) profile" "$file" ([int]$index) }
+    }
+}
+
 switch ($Step) {
     'script-uninstall' {
         # The development script runs elevated, as the MSI package's
@@ -1267,6 +1428,28 @@ switch ($Step) {
             if ($link.Path -ne $settings) { "wrong target: $($link.Path)" } else { $link.Arguments }
         } | Sort-Object)
         Check (($arguments -join ',') -eq ',dictionary,word') "they open the settings, the dictionary tool and word registration ($($arguments -join ','))"
+
+        # tsubame's icon wherever Windows shows one for tsubame: the input
+        # profile, every program and DLL, the shortcuts (the package's copy
+        # of the icon file, which Windows Installer keeps with the package)
+        # and, below, the entry in Settings > Apps.
+        Use-Icons
+        Test-ProfileIcon 'installed'
+        foreach ($file in 'x64\tsubame_tsf.dll', 'x86\tsubame_tsf.dll', 'tsubame-settings.exe', 'tsubame-host.exe',
+                'tsubame-infer.exe', 'tsubame-update.exe', 'tools\tsubame.exe') {
+            Test-Icon $file (Join-Path $Dir $file) 0
+        }
+        $number = 0
+        foreach ($link in $links) {
+            $number++
+            $index = 0
+            $location = [TsubameIcons]::IconLocation($link.FullName, [ref]$index)
+            Write-Host "  shortcut $number of $($links.Count): its icon is $location, $index"
+            $copy = $location -and (Split-Path -Leaf $location) -eq 'tsubame.ico' -and (Test-Path -LiteralPath $location) -and
+                (Get-Sha256 $location) -eq (Get-Sha256 $IconFile)
+            Check $copy "shortcut $number of $($links.Count) takes its icon from the package's copy of tsubame.ico"
+            if ($location) { Test-Icon "shortcut $number of $($links.Count)" $location $index }
+        }
         $command = '"' + (Join-Path $Dir 'tsubame-host.exe') + '" serve --dict "' + (Join-Path $Dir 'tsubame.dic') + '" --quiet'
         Check ((Get-RunEntry) -eq $command) 'the sign-in entry starts the installed host as install.ps1 has it'
 
@@ -1275,6 +1458,16 @@ switch ($Step) {
             $entry = Get-ItemProperty -LiteralPath (Join-Path $UninstallKey $products[0])
             Write-Host "Settings > Apps: $($entry.DisplayName) $($entry.DisplayVersion), publisher $($entry.Publisher)"
             Check ("$($entry.UninstallString)" -like 'MsiExec.exe /X*') 'uninstalled through Windows Installer'
+            # ARPPRODUCTICON: Windows Installer writes where it keeps the icon.
+            # (No such value is no icon; StrictMode would stop at the
+            # missing property.)
+            $display = ''
+            $property = $entry.PSObject.Properties['DisplayIcon']
+            if ($property) { $display = "$($property.Value)" -replace ',-?\d+$', '' }
+            Write-Host "  its icon: $display"
+            Check ($display -and (Test-Path -LiteralPath $display) -and (Get-Sha256 $display) -eq (Get-Sha256 $IconFile)) `
+                'the entry in Settings > Apps shows the package''s copy of tsubame.ico'
+            if ($display -and (Test-Path -LiteralPath $display)) { Test-Icon 'the entry in Settings > Apps' $display 0 }
         } else {
             Check $false "one entry in Settings > Apps ($($products.Count))"
         }
@@ -1289,6 +1482,149 @@ switch ($Step) {
                 '64-bit usable in sandboxed applications (immersive support): declared',
                 '32-bit usable in sandboxed applications (immersive support): declared') {
             Check (@($text | Where-Object { $_.Contains($expected) }).Count -gt 0) "diagnose.ps1 says: $expected"
+        }
+    }
+
+    'pictures' {
+        # For a person to look at; the icons themselves are checked in the
+        # step 'installed'. Each picture is reported and kept if it could be
+        # taken; none fails the step.
+        Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
+        Add-Type -Namespace TsubamePictures -Name Native -MemberDefinition @'
+[DllImport("user32.dll")]
+public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+[DllImport("user32.dll")]
+public static extern bool SetForegroundWindow(IntPtr hwnd);
+[DllImport("user32.dll")]
+public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetClassNameW")]
+public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int count);
+'@
+        $Automation = [System.Windows.Automation.AutomationElement]
+        # The screen, or a part of it, as the user sees it.
+        function Save-Screen([string]$Name, $Area = $null) {
+            try {
+                if (-not $Area) { $Area = [System.Windows.Forms.SystemInformation]::VirtualScreen }
+                $bitmap = New-Object System.Drawing.Bitmap ([int]$Area.Width), ([int]$Area.Height)
+                $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+                $graphics.CopyFromScreen([int]$Area.X, [int]$Area.Y, 0, 0, $bitmap.Size)
+                $graphics.Dispose()
+                $bitmap.Save((Join-Path $Evidence "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+                $bitmap.Dispose()
+                Write-Host "picture: installer\$Name.png ($([int]$Area.Width) x $([int]$Area.Height))"
+            } catch {
+                Write-Host "no picture $Name ($($_.Exception.Message))"
+            }
+        }
+        function Get-Foreground {
+            $window = [TsubamePictures.Native]::GetForegroundWindow()
+            $class = New-Object System.Text.StringBuilder 256
+            [void][TsubamePictures.Native]::GetClassName($window, $class, 256)
+            return $class.ToString()
+        }
+        # Win+Space, Win held down: the list stays while it is.
+        function Send-WinSpace([bool]$Hold) {
+            [TsubamePictures.Native]::keybd_event(0x5B, 0, 1, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 150
+            [TsubamePictures.Native]::keybd_event(0x20, 0, 0, [UIntPtr]::Zero)
+            [TsubamePictures.Native]::keybd_event(0x20, 0, 2, [UIntPtr]::Zero)
+            if (-not $Hold) { Release-Win }
+        }
+        function Release-Win {
+            Start-Sleep -Milliseconds 150
+            [TsubamePictures.Native]::keybd_event(0x5B, 0, 3, [UIntPtr]::Zero)
+        }
+
+        # The settings program's window: its title bar and its button in
+        # the taskbar.
+        $settings = Start-Process -FilePath (Join-Path $Dir 'tsubame-settings.exe') -PassThru
+        $window = [IntPtr]::Zero
+        for ($i = 0; $i -lt 40 -and $window -eq [IntPtr]::Zero; $i++) {
+            Start-Sleep -Milliseconds 500
+            $settings.Refresh()
+            $window = $settings.MainWindowHandle
+        }
+        if ($window -ne [IntPtr]::Zero) {
+            [void][TsubamePictures.Native]::SetForegroundWindow($window)
+            Start-Sleep -Seconds 2
+            Save-Screen 'icon-settings'
+        } else {
+            Write-Host 'no picture icon-settings (the settings program showed no window)'
+        }
+
+        # The list of input methods, Win+Space, over the settings window;
+        # then Win+Space again, back to the input method it was.
+        Send-WinSpace $true
+        Start-Sleep -Milliseconds 1500
+        Write-Host "in front while Win is held: $(Get-Foreground)"
+        Save-Screen 'icon-win-space'
+        Release-Win
+        Start-Sleep -Seconds 1
+        Send-WinSpace $false
+        Start-Sleep -Seconds 1
+        if (-not $settings.HasExited) {
+            [void]$settings.CloseMainWindow()
+            if (-not $settings.WaitForExit(5000)) { Stop-Process -Id $settings.Id -Force -ErrorAction SilentlyContinue }
+        }
+
+        # Settings > Apps > Installed apps, the list searched for tsubame;
+        # the picture is of tsubame's entry and what is around it (not the
+        # whole window, whose side shows the account).
+        Start-Process 'ms-settings:appsfeatures'
+        $frame = $null
+        $condition = New-Object System.Windows.Automation.PropertyCondition($Automation::ClassNameProperty, 'ApplicationFrameWindow')
+        for ($i = 0; $i -lt 40 -and -not $frame; $i++) {
+            Start-Sleep -Milliseconds 500
+            $frame = @($Automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $condition) |
+                Where-Object { $_.Current.Name -like '*Settings*' }) | Select-Object -First 1
+        }
+        if (-not $frame) {
+            Write-Host 'no picture icon-apps (Settings did not open)'
+            Save-Screen 'icon-apps-screen'
+        } else {
+            [void][TsubamePictures.Native]::SetForegroundWindow([IntPtr]$frame.Current.NativeWindowHandle)
+            Start-Sleep -Seconds 3
+            $edit = New-Object System.Windows.Automation.PropertyCondition($Automation::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Edit)
+            $boxes = @($frame.FindAll([System.Windows.Automation.TreeScope]::Descendants, $edit))
+            foreach ($box in $boxes) { Write-Host "  a text box: '$($box.Current.Name)' ($($box.Current.AutomationId))" }
+            $search = @($boxes | Where-Object { $_.Current.Name -match 'app|list' -and $_.Current.Name -notmatch 'setting' }) |
+                Select-Object -First 1
+            if (-not $search -and $boxes.Count -gt 1) { $search = $boxes[$boxes.Count - 1] }
+            $pattern = $null
+            if ($search -and $search.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+                $pattern.SetValue('tsubame')
+                Write-Host "searched the list for tsubame in '$($search.Current.Name)'"
+            } else {
+                Write-Host 'found no search box for the list of apps'
+            }
+            Start-Sleep -Seconds 4
+            $named = New-Object System.Windows.Automation.PropertyCondition($Automation::NameProperty, 'tsubame')
+            $item = $null
+            for ($i = 0; $i -lt 20 -and -not $item; $i++) {
+                $item = $frame.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $named)
+                if (-not $item) { Start-Sleep -Milliseconds 500 }
+            }
+            if ($item) {
+                # The entry's row: up to the first ancestor as wide as the list.
+                $row = $item
+                $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+                $parent = $walker.GetParent($row)
+                while ($parent -and $parent.Current.ControlType -ne [System.Windows.Automation.ControlType]::Window -and
+                        $row.Current.BoundingRectangle.Width -lt 400) {
+                    $row = $parent
+                    $parent = $walker.GetParent($row)
+                }
+                $box = $row.Current.BoundingRectangle
+                Write-Host "tsubame's entry: $($row.Current.ControlType.ProgrammaticName) '$($row.Current.Name)'"
+                $area = New-Object System.Drawing.Rectangle ([int]$box.X - 24), ([int]$box.Y - 24), ([int]$box.Width + 48), ([int]$box.Height + 48)
+                Save-Screen 'icon-apps' $area
+            } else {
+                Write-Host 'no picture icon-apps (no entry named tsubame in the list)'
+                $bounds = $frame.Current.BoundingRectangle
+                Save-Screen 'icon-apps-window' (New-Object System.Drawing.Rectangle ([int]$bounds.X), ([int]$bounds.Y), ([int]$bounds.Width), ([int]$bounds.Height))
+            }
+            Get-Process -Name 'SystemSettings' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         }
     }
 

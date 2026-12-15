@@ -1091,6 +1091,17 @@ jobs:
           $env:PATH = $env:BARE_PATH
           & .\scripts\ci-installer-checks.ps1 -Step installed -Package "$PWD\dist\tsubame-windows"
           exit $LASTEXITCODE
+      # tsubame's icon where a person sees it (the icons themselves are
+      # checked in the step above): the settings program's window and the
+      # taskbar, the list of input methods (Win+Space), tsubame's entry in
+      # Settings > Apps; pictures in evidence/installer/icon-*.png.
+      - name: "Installer: pictures of tsubame's icon where Windows shows it"
+        if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step pictures
+          exit $LASTEXITCODE
       # The one step that goes on the network: a check by the updater asks
       # GitHub's latest release (it downloads and installs nothing here).
       - name: "Installer: the updater and its scheduled task"

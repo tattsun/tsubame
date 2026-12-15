@@ -833,14 +833,14 @@ bar when the service is activated. Its icon is the mode's glyph (あ, カ, ｶ,
 maker's support page, [parity.md](parity.md) source m-fujitsu-faq), and its tooltip
 names the mode (`tsubame: 全角カタカナ`). The icon is drawn at run time
 with GDI in the size Windows asks for, white with a thin dark outline as
-Microsoft's guidance for these icons says, so the DLL carries no icon
-resource and needs no resource compiler. A click on the icon switches
+Microsoft's guidance for these icons says. A click on the icon switches
 between direct input and the mode Japanese input was last in; a right
 click opens a menu of the settings program's windows (see
 [The settings program](#the-settings-program)). Not there yet: mode items
-in that menu, and tsubame's own icon next to the mode (the *brand icon* in
-the list of input methods, which is an icon resource named at
-registration; the list shows a generic one).
+in that menu. tsubame's own icon, the swallow, is a different one: the
+*brand icon* in the list of input methods, an icon resource of the DLL
+named at registration ([The icon](#the-icon)). The mode icon stays the
+mode's glyph, since a swallow would not say which mode is on.
 
 **Keys.** 半角/全角 and Alt+\` are registered with the framework as
 *preserved keys* (so they also work in applications that do not route every
@@ -1543,6 +1543,16 @@ The profile is registered **not enabled by default**: a user gets tsubame by
 adding it to their keyboards. A test build that misbehaves then only reaches
 accounts that chose it.
 
+The profile's icon is the DLL's own icon group ([The icon](#the-icon)):
+`RegisterProfile` gets the DLL's path and the index -1, which Windows'
+functions for icons read as resource number 1 (a positive index would be a
+position). Microsoft's sample input method registers its icon the same way.
+Windows keeps both under the profile's key
+(`HKLM\SOFTWARE\Microsoft\CTF\TIP\{class}\LanguageProfile\0x00000411\{profile}`,
+values `IconFile` and `IconIndex`), and takes the icon from there where it
+lists input methods with their icons, such as the list the input indicator
+opens (Win+Space).
+
 Categories claimed: *keyboard text service*, *display attribute provider*,
 *COM-less* (the DLL does not rely on COM being initialized in the
 application), *input mode compartment* (the mode is kept in the standard
@@ -1553,6 +1563,75 @@ claimed, with the consequence that Windows does not load tsubame there:
 
 * *secure mode*: the sign-in screen and other secure desktops. Deliberate;
 * *UI-less mode*: applications that draw candidates themselves.
+
+## The icon
+
+tsubame's icon is the swallow of the official site, `site/mark.svg`, the
+mark the owner chose (2026-12-15; where it comes from:
+[site.md](site.md#the-mark-and-the-mascot)). Windows shows it for the input
+profile (above), for every program and DLL of the package (in Explorer,
+Task Manager), on the Start menu's shortcuts, in the settings program's title
+bar and taskbar button, and for the installer's entry in Settings > Apps
+([installer.md](installer.md#installing)). Not for the mode indicator in the
+taskbar, which shows the mode ([Input modes](#input-modes)).
+
+**The picture.** `packaging/windows/icon/tsubame.ico`, eight sizes: 16, 20,
+24, 32, 40 and 48 pixels, which Microsoft's requirements for input methods
+list, and 64 and 256 for Explorer's larger views. It is the mark as the site
+shows it in dark mode: the bird at 80 % on its pale rounded badge. An icon
+file has one picture for every background, and the navy bird alone is
+nearly invisible on a dark taskbar or Start menu; on a light one the badge
+is barely there. At 16, 20 and 24 pixels the whole drawing does not read
+(the white patch on the front wing turns that wing into a pale smear, and
+the eye, the cheek and the gradient are under a pixel), so those sizes
+leave those details out and draw the bird at 90 %: a navy swallow with its
+wings in a V and a red throat. Microsoft's page also says input method
+icons should be black and white glyphs, the style of Windows 8's tray
+icons; tsubame's is the swallow in colour, as the owner asked.
+
+**How it is made.** `scripts/make-icon.py` draws it from `mark.svg` with
+Python's standard library only, without the network: a small rasterizer that
+knows exactly what the file uses (filled paths of `M`, `L`, `C`, `Z`, a
+translation, one linear gradient, the badge) and stops at anything else.
+Each pixel's coverage is the exact area of the outline inside it, and only
+the four basic operations and square roots are used, so every platform
+draws the same pixels. `--preview <dir>` writes each size and a sheet of
+all of them on light and dark backgrounds, to look at before committing.
+The file holds the images and nothing else: the smaller sizes are 32-bit
+bitmaps with alpha, 256 a PNG with only its header, data and end chunks.
+CI's Linux job runs `make-icon.py --check`, which fails if the committed
+file is not what the script draws from the mark, pixel for pixel, or holds
+anything more. When it was written, the script's drawing was compared by an
+AI model with Chromium's rendering of the same SVG at 32 to 256 pixels:
+the mean difference was 0.3 to 1.6 of 255 per colour, and at 256 pixels the
+larger ones lay only along edges, where the two smooth differently; the
+script's coverage matched the exact areas of random polygons. To change the icon, change the mark (or
+the script), run the script, look at the preview at 16 pixels, and commit
+both.
+
+**How it gets into the programs.** No resource compiler and no crate.
+`packaging/windows/icon/resource.rs` writes a compiled resource file
+(`.res`, the format `rc.exe` writes and Microsoft's linker and LLVM's read)
+with the icon's images and one icon group, number 1, and the build scripts
+of the text service, the settings program, the engine host, the inference
+program, the updater and the command-line tool include it with `#[path]`
+and give the file to the linker for their one program or DLL. It is only
+done for Windows targets with Microsoft's linker; the test probe and the
+settings checker get none, nor the installer's custom actions, which no one
+sees. A resource adds no import, so the DLL loads wherever it did and the
+import check sees no difference. A test
+(`crates/tsubame-settings/tests/icon.rs`, on every platform) reads the
+resource file back. The settings program loads the icon for each window
+at the sizes of the window's DPI, again when the window moves to a display
+of another scale; before, it drew a 「あ」 on blue at run time.
+
+**What CI checks.** The installer's step "What it installed"
+([installer.md](installer.md#what-ci-checks)) asks Windows for each icon
+the way Explorer and the input indicator get one (`ExtractIconEx`) and
+compares its pixels with the committed file's at the same size: the
+profile's in both registry views, each program's and DLL's, the three
+shortcuts' and the Apps entry's. A step after it takes pictures of the
+screen for a person to look at.
 
 ## The C runtime, and what the package may depend on
 
@@ -1897,8 +1976,6 @@ in a way that assumes they will not come:
   the network from inside the product. Today: two PowerShell scripts.
 * **Code signing.** Without it Smart App Control and some applications will
   not load the DLL at all. When and how is the owner's decision.
-* **tsubame's own icon** in the list of input methods (needs an icon
-  resource in the DLL, so a resource compiler in the build).
 
 ## What has been verified
 
@@ -2500,8 +2577,8 @@ Stated plainly, for whoever reviews this:
   conversion off types differently there than everywhere else. (Live
   conversion's default, on, is not used there: a user who switched it off
   must not get it where their choice cannot be read.)
-* **The mode indicator's menu has no modes and no private mode, and tsubame
-  has no icon of its own**; that the indicator and its menu show up on a
+* **The mode indicator's menu has no modes and no private mode**; that the
+  indicator and its menu show up on a
   real taskbar, in all the places Windows has one, is unverified (the probe
   calls the item's click method itself). Its icon is drawn at run time, which on
   a system that has drawn no Japanese yet is slow the first time (up to a

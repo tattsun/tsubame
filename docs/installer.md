@@ -128,7 +128,8 @@ What it does, in order:
    them.
 4. The engine host's sign-in entry (`HKLM\...\Run`, as `install.ps1`),
    three shortcuts in the Start menu for all users: the settings, the
-   dictionary tool, word registration; tsubame's programs excluded
+   dictionary tool, word registration, each with tsubame's icon, the
+   swallow; tsubame's programs excluded
    from Windows Error Reporting for all users
    ([below](#no-crash-reports-of-tsubames-programs)); and the key that
    holds the machine's answer about automatic updates,
@@ -170,6 +171,14 @@ What it does, in order:
    failure can still put everything back): deletes the files set aside, or
    has Windows delete them when it next starts if a program still holds
    them.
+
+Settings > Apps shows tsubame with its icon, the swallow (`ARPPRODUCTICON`;
+[windows-frontend.md](windows-frontend.md#the-icon) says where the icon
+comes from). The package carries `packaging/windows/icon/tsubame.ico` once,
+in its `Icon` table; Windows Installer keeps it with its copy of the
+package, in `%WINDIR%\Installer\{product code}`, and both the Apps entry
+and the three shortcuts take it from there. The programs carry the same
+icon themselves.
 
 The files inherit their access list from `C:\Program Files`, which lets
 AppContainers (sandboxed applications) read and execute them. `install.ps1`
@@ -381,7 +390,8 @@ runtime, a search path of Windows' own directories) after the
 | Install | for a user without Japanese among their languages: silent; in Program Files although the command line names another directory; registered in both views at the installed files; in the installing user's keyboards (what that adds to the user's languages is kept as evidence); sign-in entry; the four exclusions from Windows Error Reporting, each as `WerAddExcludedApplication` writes it; no installed file is to be deleted when Windows next starts; the installing user's profile left behind is removed; the canary is intact; the update key with its access list and no answer (nobody answered); the updater's scheduled task, running the installed updater as the local system account, which users may run and not change |
 | Upgrade | as above, the profile of a running host stays, and an answer given since (no) is kept; the scheduled task |
 | Repair | a missing file and a deleted exclusion from Windows Error Reporting are back; no left-over action ran; the installing user's profile left behind stays; registration, keyboard, sign-in entry; the answer about updates; the deleted scheduled task is back; the canary is intact |
-| What it installed | every installed file is the staged package's, byte for byte (and `update-task.xml`, in UTF-16), and every file of the package is installed but the test probes and the scripts and readme of `install.ps1` (so the import check and everything tested through `install.ps1` holds for it); AppContainers may read the DLLs and no more; three shortcuts with intact Japanese names opening the right windows; the sign-in entry; Settings > Apps; `diagnose.ps1` |
+| What it installed | every installed file is the staged package's, byte for byte (and `update-task.xml`, in UTF-16), and every file of the package is installed but the test probes and the scripts and readme of `install.ps1` (so the import check and everything tested through `install.ps1` holds for it); AppContainers may read the DLLs and no more; three shortcuts with intact Japanese names opening the right windows; the sign-in entry; Settings > Apps; tsubame's icon as Windows takes it out of each file (`ExtractIconEx`), pixel for pixel the committed `tsubame.ico` at the same size: the input profile's in both registry views (the installed DLL, index -1), every program's and DLL's, the three shortcuts' (from the package's copy of the icon, byte for byte the committed file) and the Apps entry's (`DisplayIcon`, the same copy); `diagnose.ps1` |
+| Pictures | for a person to look at, nothing failed by them: the screen with the settings program's window (its title bar and taskbar button), the list of input methods opened with Win+Space, and tsubame's entry in Settings > Apps, searched for (`icon-*.png`) |
 | Updater | with no answer, a check fetches nothing, and a standard user may start the task (which ends at once, making nothing) and may not delete it; yes and *Check now*, with a firewall rule blocking the updater (so that it can never install a release in CI): the task as the local system account fails its check, keeps the time, the result and a log, takes the request, and makes the download directory with only the system's and administrators' rights, inherited by the state, the log and the lock; `status.txt` alone has users' reading, and a standard user opening each by its full path, as the settings program does, can read it and not `state.txt`; on the network, an administrator's check asks GitHub and says what the latest release offers (it never downloads or installs); an organisation's policy of no stops it. What it said is kept as evidence (`updater.txt`) |
 | An update (not on pull requests) | the earlier build installed, then the newer one installed by the installed updater, run by its own task as the local system account (`install-file`, what an update does once its download has checked out): the installer copied into the download directory and impossible to open for writing while `msiexec` has it, the running updater set aside (what is left of it deleted when Windows next starts), the task registered again with its own definition while it ran, no installer left; then removed. What the updater and `msiexec` said is kept as evidence (`self-update.txt`) |
 | Type through it | no probe was installed; the CI package's probes, copied into a folder of their own in Program Files for the run (where AppContainers may run them) and removed after it, in an ordinary program (the full run), an AppContainer, at low integrity, and a 32-bit program at low integrity |

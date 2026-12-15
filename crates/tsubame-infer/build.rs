@@ -18,6 +18,9 @@
 //!   `x86-64-v3` (AVX2, portable between recent x86 machines) or `baseline`
 //!   (SSE4.2 only).
 //! * `CMAKE`: the cmake executable (default `cmake`).
+//!
+//! With or without the feature, on Windows the program gets tsubame's icon
+//! (`packaging/windows/icon/resource.rs`), which Task Manager shows.
 
 use std::collections::HashMap;
 use std::env;
@@ -25,8 +28,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../../packaging/windows/icon/resource.rs"]
+mod resource;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    resource::embed("rustc-link-arg-bin=tsubame-infer");
     if env::var_os("CARGO_FEATURE_LLAMA").is_none() {
         return;
     }

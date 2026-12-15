@@ -20,7 +20,8 @@ About ten minutes, bounded by the Windows end-to-end job.
 * `CI`: formatting, clippy, tests and docs on Linux, and the oldest supported
   Rust; the links between the Markdown files and their `#anchors`, and
   the official site's (`scripts/check-links.py`, which you can run before
-  pushing); build and tests on Windows, with the IPC round trip; the neural
+  pushing); the Windows icon against the mark it is drawn from
+  (`scripts/make-icon.py --check`); build and tests on Windows, with the IPC round trip; the neural
   crates' tests, clippy with the runtime, and two short sentences typed
   through the engine host, on Linux and Windows; the dictionary-only
   benchmarks (AJIMEE-Bench and KNB dev accuracy, latency, display policies,

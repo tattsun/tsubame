@@ -7,7 +7,9 @@
 //! * the COM class, so that the framework can find this file from the class
 //!   identifier;
 //! * the language profile, which is what appears in the input method
-//!   switcher under Japanese;
+//!   switcher under Japanese, with tsubame's icon, the swallow (the
+//!   *branding icon* of Microsoft's requirements for input methods: an icon
+//!   resource of this DLL, put there by `build.rs`);
 //! * the categories, which say what the service is and can do.
 //!
 //! # Categories
@@ -61,6 +63,13 @@ use crate::guids::{
     CLSID_TSUBAME, CLSID_TSUBAME_TEXT, DISPLAY_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
 };
 use crate::host::module_path;
+
+/// The profile's icon: the icon group `build.rs` puts into this DLL
+/// (`packaging/windows/icon/resource.rs`, `ICON_ID`). Negative, because
+/// Windows' functions for icons in a file read a negative index as a
+/// resource identifier and a positive one as a position; Microsoft's sample
+/// input method registers its icon the same way.
+const ICON_INDEX: i32 = -1;
 
 /// What the text service is registered as.
 const CATEGORIES: [GUID; 6] = [
@@ -140,7 +149,7 @@ pub fn register() -> HRESULT {
             // that chose it.
             let enabled_by_default = 0;
             // SAFETY: the pointers are valid for the call and the lengths
-            // are those of the buffers; no icon file is given.
+            // are those of the buffers. The icon is in this DLL itself.
             check(unsafe {
                 profiles.RegisterProfile(
                     &CLSID_TSUBAME,
@@ -148,9 +157,9 @@ pub fn register() -> HRESULT {
                     &PROFILE_TSUBAME,
                     name.as_ptr(),
                     name.len() as u32,
-                    core::ptr::null(),
-                    0,
-                    0,
+                    path.as_ptr(),
+                    path.len() as u32,
+                    ICON_INDEX as u32,
                     core::ptr::null_mut(),
                     0,
                     enabled_by_default,

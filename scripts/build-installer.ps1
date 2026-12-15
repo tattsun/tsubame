@@ -100,6 +100,10 @@ if (-not $Work) { $Work = Join-Path (Split-Path -Parent $Output) 'installer-work
 $Work = [IO.Path]::GetFullPath($Work)
 $definition = Join-Path $root 'packaging\windows\installer\tsubame.wxs'
 $pages = Join-Path $root 'packaging\windows\installer\pages.wxs'
+# tsubame's icon, for Settings > Apps and the shortcuts (scripts/make-icon.py
+# draws it; the programs in the package carry the same).
+$icon = Join-Path $root 'packaging\windows\icon\tsubame.ico'
+if (-not (Test-Path -LiteralPath $icon)) { Fail 'packaging\windows\icon\tsubame.ico is missing' }
 
 if (-not $Version) {
     $inWorkspace = $false
@@ -326,6 +330,7 @@ Write-Host "building tsubame $Version with WiX Toolset $WixVersion"
 $code = Invoke-Wix @('build', '-nologo', '-arch', 'x64', '-dcl', $Compression,
     '-d', "Version=$Version", '-d', "SetupDll=$SetupDll", '-d', "Manufacturer=$Manufacturer",
     '-d', "LicenceJa=$($licenceRtf['ja'])", '-d', "LicenceEn=$($licenceRtf['en'])", '-d', "UpdateTask=$updateTask",
+    '-d', "Icon=$icon",
     '-intermediatefolder', (Join-Path $Work 'obj'), '-pdb', (Join-Path $Work 'tsubame.wixpdb'),
     '-o', $built, $definition, $pages, $payload)
 if ($code) { Fail "wix build failed (exit code $code)" }

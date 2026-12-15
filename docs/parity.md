@@ -227,8 +227,10 @@ menu bar that shows あ or A, with a menu**: Win: the mode's glyph (あ カ ｶ 
 for direct input) for the taskbar's input indicator, clickable; a
 right-click menu with word registration, the dictionary tool and the
 settings (greyed in elevated and sandboxed programs), opened as Mozc opens
-its own; no modes or private mode in the menu, no icon of tsubame's own; the
-probe calls the item, nobody has seen it on a real taskbar
+its own; no modes or private mode in the menu. tsubame's own icon, the
+swallow, is its brand icon in the list of input methods (an icon resource
+of the DLL, named at registration); the probe calls the item, nobody has
+seen it on a real taskbar
 
 <a id="row-starting-mode"></a>**Which mode a program starts in, and
 remembering it**: Win: a thread starts in direct input unless Windows' own
@@ -689,7 +691,7 @@ guide; the sample code and notes about packaging date from 2005 to 2008.
 | Categories to register: keyboard; display attribute provider (if it supplies attributes); *immersive support* (Store applications); *systray support* (otherwise the taskbar shows the language abbreviation instead of the input method's icon); *UI element enabled* (UI-less mode); *secure mode* (secure desktop); *COM-less*; *input mode compartment*. | each declares a capability | registers keyboard, display attribute provider and COM-less. Mozc registers all but secure mode; Microsoft's sample registers all eight | P-ime-requirements, P-third-party-imes (2025-03-13), P-category-values (2025-07-02), P-sampleime; Z `win32/base/tsf_registrar.cc`; R-source `tsubame-tsf/src/register.rs` |
 | Without *immersive support*, Windows 8 did not run the input method in Store applications. Whether Windows 11 still behaves so, and what the user gets instead, is ❓. | stated for Windows 8 | claimed since TSU-15 | P-third-party-imes |
 | Inside an AppContainer the input method has the application's restrictions. Dictionaries belong under Program Files or Windows, which containers can read. For sharing data between applications the page offers only "use a web service". | required | files are under Program Files ✅ (the installer checks the DLLs' access list). The engine host is reached from a container through a pipe that admits application packages, Mozc's shipped practice; Microsoft's page neither describes nor forbids that | P-ime-requirements; Z `base/win32/win_sandbox.cc`; R-ipc-security |
-| Show the mode through the input indicator: a mode icon passed with `GUID_LBI_INPUTMODE`, a branding icon; icons black and white, six sizes. | required to have an icon | ❌ no icon | P-ime-requirements, P-langbariteminfo (2024-02-22) |
+| Show the mode through the input indicator: a mode icon passed with `GUID_LBI_INPUTMODE`, a branding icon; icons black and white, six sizes. | required to have an icon | ◐ both: the mode icon (the mode's glyph, white with a dark outline, drawn at the size asked for) and the branding icon, a resource of the DLL in the six sizes and 64 and 256 pixels; the branding icon is the swallow in colour, not black and white (the owner's choice) | P-ime-requirements, P-langbariteminfo (2024-02-22); R-windows-frontend |
 | The candidate window must be an *owned* window (owner from `ITfContextView::GetWnd`), must announce itself with `EVENT_OBJECT_IME_SHOW`/`HIDE`/`CHANGE`, must not sit under the touch keyboard, and must not declare a DPI awareness of its own. | required | ❌ a topmost window without an owner; no events; touch keyboard not considered. DPI: follows the rule by design | P-ime-requirements; R-windows-frontend, R-source `tsubame-tsf/src/window.rs` |
 | Candidate lists "must" expose a UI Automation convention (fixed automation ids for conversion and prediction lists, menu-opened and selection events, candidate text as the name). | required | ❌ | P-ime-requirements |
 | UI-less mode (games, full-screen programs): implement `ITfTextInputProcessorEx` and show UI through `ITfUIElementMgr`. | required to work there | ◐ the first is implemented, the second is not | P-uiless (2025-03-11); R-source `tsubame-tsf/src/service.rs` |
