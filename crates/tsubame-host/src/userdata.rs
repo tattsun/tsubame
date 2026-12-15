@@ -38,8 +38,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use tsubame_core::user::listing::LessonKind as Kind;
 use tsubame_core::user::{dictionary, history, learning};
 use tsubame_core::{Dictionary, UserData};
+use tsubame_ipc::proto::codec::{PAGE_OVERHEAD, history_entry_len, listed_lesson_len};
+use tsubame_ipc::proto::{
+    HistoryEntry, HistoryPage, LessonKind, LessonPage, ListedLesson, MAX_FRAME_LEN,
+    MAX_LISTED_BYTES,
+};
 use tsubame_ipc::store::{PrivateDir, StoreError};
 
 use crate::event::Event;
@@ -412,4 +418,96 @@ pub(crate) fn run(shared: &Shared, interval: Duration) {
         }
         *hurry = false;
     }
+}
+
+// ----- the lists of what was learned (protocol 9) ---------------------------
+
+/// A page of what was learned (`LIST_LESSONS`): as many of the pairs asked
+/// for as fit in a frame.
+///
+/// The generation is read before the list, so that a change made while the
+/// page is made shows on the next page as a new generation, and the client
+/// fetches the list again.
+pub(crate) fn lesson_page(
+    store: &Store,
+    kind: LessonKind,
+    search: &str,
+    start: u32,
+    count: u16,
+) -> LessonPage {
+    let generation = store.user.learning_revision() as u32;
+    let kind = match kind {
+        LessonKind::Spellings => Kind::Spellings,
+        LessonKind::Words => Kind::Words,
+    };
+    let page = store
+        .user
+        .lessons(kind, search, start as usize, usize::from(count));
+    let mut used = PAGE_OVERHEAD;
+    let lessons = page
+        .items
+        .into_iter()
+        .map(|lesson| ListedLesson {
+            reading: lesson.reading,
+            surface: lesson.surface,
+            weight: lesson.weight,
+        })
+        .take_while(|lesson| {
+            used += listed_lesson_len(lesson);
+            used <= MAX_FRAME_LEN && fits(&lesson.reading) && fits(&lesson.surface)
+        })
+        .collect();
+    LessonPage {
+        generation,
+        total: u32::try_from(page.total).unwrap_or(u32::MAX),
+        start,
+        lessons,
+    }
+}
+
+/// A page of the input history (`LIST_HISTORY`), as [`lesson_page`] is of
+/// what was learned.
+pub(crate) fn history_page(store: &Store, search: &str, start: u32, count: u16) -> HistoryPage {
+    let generation = store.user.history_revision() as u32;
+    let page = store
+        .user
+        .history_entries(search, start as usize, usize::from(count));
+    let mut used = PAGE_OVERHEAD;
+    let entries = page
+        .items
+        .into_iter()
+        .map(|entry| HistoryEntry {
+            reading: entry.reading,
+            text: entry.text,
+        })
+        .take_while(|entry| {
+            used += history_entry_len(entry);
+            used <= MAX_FRAME_LEN && fits(&entry.reading) && fits(&entry.text)
+        })
+        .collect();
+    HistoryPage {
+        generation,
+        total: u32::try_from(page.total).unwrap_or(u32::MAX),
+        start,
+        entries,
+    }
+}
+
+/// Whether a reading or text of a listed pair can be sent. Always, for
+/// what the core keeps (192 bytes at most, no control characters); a pair
+/// that could not would end the page early rather than make it fail.
+fn fits(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MAX_LISTED_BYTES && !text.chars().any(char::is_control)
+}
+
+/// Forgets one pair of what was learned (`FORGET_LESSON`), and has it
+/// forgotten on disk now rather than at the next turn of the saving
+/// thread. The copy of a damaged learning file, if there is one, is not
+/// touched: forgetting one pair is not clearing (docs/user-data.md).
+pub(crate) fn forget_lesson(store: &Store, reading: &str, surface: &str) -> bool {
+    let forgotten = store.user.forget_lesson(reading, surface);
+    if forgotten {
+        store.save_soon();
+    }
+    forgotten
 }

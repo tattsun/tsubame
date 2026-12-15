@@ -139,6 +139,21 @@ context (a password field) nothing is learned and the commit leaves no
 trace, and so it is everywhere while the user has private mode on; see
 [user-data.md](user-data.md).
 
+**Forgetting one lesson.** The lessons can be listed, the last used first
+(by the commit clock: no date is kept), and forgotten one (reading,
+spelling) pair at a time (`UserData::lessons` and
+`UserData::forget_lesson`; `LIST_LESSONS` and `FORGET_LESSON` in protocol
+version 9; the settings program's page 覚えたこと,
+[user-data.md](user-data.md#seeing-what-was-learned)). Lessons whose
+weight has decayed below what counts are not listed. A learned word is a
+lesson with its word class, and is forgotten the same way. Forgetting a
+pair leaves the other lessons of its reading: a correction from `橋` to
+`箸` leaves two, `箸` preferred and `橋` passed over, and forgetting the
+first still keeps `橋` back. With every lesson of a reading forgotten it
+converts as the dictionaries have it. The change applies from the next
+conversion of every connection, the neural lane's included, and is saved
+as any lesson is.
+
 **Sandboxed applications teach nothing.** On Windows, a commit from a
 sandboxed application (a Store application, the Start menu's search box,
 Settings, a low-integrity process; they reach the host through an endpoint

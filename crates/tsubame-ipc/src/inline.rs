@@ -68,8 +68,9 @@ use crate::transport::{Connection, Endpoint, TransportError};
 /// suggestions; version 7: live conversion; version 8: lists paged
 /// through) are answered with [`ErrorCode::Unsupported`] and the
 /// connection stays usable; [`InlineClient::protocol_version`] says which
-/// it is. Version 3 added nothing a frontend sends.
-const MAX_VERSION: u16 = 8;
+/// it is. Versions 3 and 9 added nothing a frontend sends (9: the lists of
+/// what was learned, for the settings program).
+const MAX_VERSION: u16 = 9;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread
@@ -654,14 +655,17 @@ impl InlineClient {
                 | Reply::Error(_)
                 | Reply::UserData(_) => {}
                 Reply::Setting(_) => {}
-                // The user dictionary, the state of the neural lane and the
-                // user's suggestion settings are not a frontend's business:
-                // this client asks for none of them, and the call that
-                // receives one refuses it as unexpected.
+                // The user dictionary, the state of the neural lane, the
+                // user's suggestion settings and the lists of what was
+                // learned are not a frontend's business: this client asks
+                // for none of them, and the call that receives one refuses
+                // it as unexpected.
                 Reply::Count { .. }
                 | Reply::Entries(_)
                 | Reply::NeuralStatus(_)
-                | Reply::Suggestions(_) => {}
+                | Reply::Suggestions(_)
+                | Reply::Lessons(_)
+                | Reply::History(_) => {}
             }
             return Ok(Some(reply));
         }

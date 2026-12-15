@@ -338,6 +338,13 @@ machine's noise of about 3%; an AI ran this, on an old processor that is
 not representative). It is recorded here as an open question, not as a
 result.
 
+**The settings program's lists.** `bench latency` also fills the learning
+store to its limit of 20,000 lessons and times what the page 覚えたこと
+asks of it ([user-data.md](user-data.md#seeing-what-was-learned)): a page
+of 1,024 lessons in the order of the last used first, the last page, a
+page of a search, the whole list in pages, and forgetting one lesson. It
+is reported on every pull request and has no limit.
+
 ## Latency of a candidate list with special conversions
 
 The stage that adds number forms, dates, symbols and the rest
