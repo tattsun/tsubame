@@ -47,7 +47,11 @@ principal, and pretending otherwise would be decoration. The one place
 where two processes of the same user *are* different principals is
 privilege level, which is what integrity classes on Windows are about.
 
-There is no network code anywhere in tsubame. The transports are local by
+There is no network code in the engine, the host, the text service or the
+settings program; the one program of tsubame that connects is the updater,
+which speaks to GitHub and not this protocol
+([updater.md](updater.md#one-program-the-only-one-on-the-network)). The
+transports are local by
 construction: a Unix domain socket has no address another machine can
 reach, and the Windows pipe is created with `PIPE_REJECT_REMOTE_CLIENTS`.
 (llama.cpp, which the inference process is built from, is compiled without

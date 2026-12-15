@@ -92,7 +92,7 @@ must continue with a kana that key can still become. For example, after
    was typed and is longer than it.
 
 Mozc uses the same order. Each text is offered once. Nothing comes from a
-network: tsubame has no network code, so there is no online source.
+network: the engine has no network code, so there is no online source.
 
 **How many.** Five by default, settable from 1 to 9.
 
