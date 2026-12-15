@@ -313,6 +313,27 @@ pub struct Outcome {
     /// the composition, showing [`Machine::preedit`] in their place (which
     /// reads the same until the user changes something).
     pub reconverted: Option<Range<usize>>,
+    /// After [`Machine::reconvert`] that took nothing: why, for
+    /// diagnostics.
+    pub missed: Option<Missed>,
+}
+
+/// Why [`Machine::reconvert`] took nothing ([`Outcome::missed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missed {
+    /// Nothing may be composed here, or something is being composed.
+    NotIdle,
+    /// The text given has nothing to convert on the line of the selection.
+    NoText,
+    /// The host could not be asked: no connection, bringing it up to date
+    /// failed, or the request failed for want of an engine.
+    HostAway,
+    /// The host does not reconvert (an older protocol) or refused the text.
+    HostRefused,
+    /// The host found nothing to convert there.
+    NotFound,
+    /// The host's phrases do not spell the text: it is left alone.
+    Mismatch,
 }
 
 /// What a reconversion may take from the document ([`Outcome::reconvert`]).
@@ -449,6 +470,7 @@ impl fmt::Debug for Outcome {
             .field("retract", &self.retract.as_deref().map(Size))
             .field("reconvert", &self.reconvert)
             .field("reconverted", &self.reconverted)
+            .field("missed", &self.missed)
             .finish()
     }
 }
@@ -2569,20 +2591,24 @@ impl Machine {
     pub fn reconvert(&mut self, surrounding: &Surrounding, engine: &mut dyn Engine) -> Outcome {
         let mut out = Outcome::default();
         if self.policy == Policy::Disabled || self.state != State::Idle {
+            out.missed = Some(Missed::NotIdle);
             return out;
         }
         if !self.open {
             self.switch_mode(true, engine, &mut out);
         }
         let Some((text, start, end, from)) = surrounding.line() else {
+            out.missed = Some(Missed::NoText);
             return out;
         };
         let Some(connection) = engine.connection() else {
             self.engine_ok = false;
+            out.missed = Some(Missed::HostAway);
             return out;
         };
         if self.prepare(connection, engine).is_err() {
             self.engine_ok = false;
+            out.missed = Some(Missed::HostAway);
             return out;
         }
         let reply = match engine.reconvert(&text, start, end) {
@@ -2590,14 +2616,19 @@ impl Machine {
             Err(EngineError::Unavailable) => {
                 self.engine_ok = false;
                 self.synced = None;
+                out.missed = Some(Missed::HostAway);
                 return out;
             }
             // A host older than reconversion; or text it refuses.
-            Err(EngineError::Unsupported | EngineError::Refused) => return out,
+            Err(EngineError::Unsupported | EngineError::Refused) => {
+                out.missed = Some(Missed::HostRefused);
+                return out;
+            }
         };
         // Whatever the host had, it has this now (or nothing).
         self.synced = Some(connection);
         if !reply.found {
+            out.missed = Some(Missed::NotFound);
             return out;
         }
         let (taken_start, taken_end) = (usize::from(reply.start), usize::from(reply.end));
@@ -2611,6 +2642,7 @@ impl Machine {
         });
         let Some(segments) = segments else {
             self.abandon(engine);
+            out.missed = Some(Missed::Mismatch);
             return out;
         };
         let typing = Typing {

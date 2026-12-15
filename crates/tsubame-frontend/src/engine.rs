@@ -37,6 +37,47 @@ pub enum EngineError {
     Unsupported,
 }
 
+/// Why a request to the engine host failed, for diagnostics: a little
+/// finer than the [`EngineError`] the state machine is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// There was no connection to send it on: none yet, or the pause after
+    /// a host that did not answer.
+    NotConnected,
+    /// The host did not answer in time. The link waits before it connects
+    /// again.
+    TimedOut,
+    /// The connection was gone or broke during the request, or the host
+    /// sent something the protocol does not allow.
+    Disconnected,
+    /// The host answered that its engine cannot convert now (still
+    /// loading, or its dictionary failed).
+    NotReady,
+    /// The host does not serve the request: an older protocol, or not to
+    /// this connection.
+    Unsupported,
+    /// The host refused it, or the request broke a protocol limit and was
+    /// not sent.
+    Refused,
+}
+
+impl Failure {
+    fn of(error: &ClientError) -> Failure {
+        match error {
+            ClientError::TimedOut => Failure::TimedOut,
+            ClientError::Host(ErrorCode::NotReady | ErrorCode::EngineUnavailable) => {
+                Failure::NotReady
+            }
+            ClientError::Host(ErrorCode::Unsupported | ErrorCode::NotPermitted) => {
+                Failure::Unsupported
+            }
+            ClientError::InvalidRequest(_) => Failure::Refused,
+            error if error.is_fatal() => Failure::Disconnected,
+            _ => Failure::Refused,
+        }
+    }
+}
+
 /// The requests the state machine makes. They mirror the IPC protocol
 /// (`docs/ipc-protocol.md`), where their meaning is specified.
 pub trait Engine {
@@ -177,6 +218,8 @@ pub struct HostEngine {
     link: Link,
     /// When the host was last asked whether it is ready.
     asked: Option<Instant>,
+    /// Told of every request that failed.
+    on_failure: Option<fn(Failure)>,
 }
 
 /// Shortest time between two questions to a host that is not ready. The
@@ -190,6 +233,19 @@ impl HostEngine {
         HostEngine {
             link: Link::new(options),
             asked: None,
+            on_failure: None,
+        }
+    }
+
+    /// Has `hook` called with every request to the host that fails, for
+    /// diagnostics, from inside the call that failed.
+    pub fn on_failure(&mut self, hook: fn(Failure)) {
+        self.on_failure = Some(hook);
+    }
+
+    fn failed(&self, failure: Failure) {
+        if let Some(hook) = self.on_failure {
+            hook(failure);
         }
     }
 
@@ -230,21 +286,24 @@ impl HostEngine {
         // connection first (`Engine::connection`) and brings a new one up
         // to date before it sends anything that builds on earlier requests.
         if self.link.state() != LinkState::Connected {
+            self.failed(Failure::NotConnected);
             return Err(EngineError::Unavailable);
         }
-        self.link
-            .with(Instant::now(), call)
-            .map_err(|error| match error {
-                ClientError::Host(ErrorCode::NotReady | ErrorCode::EngineUnavailable) => {
-                    EngineError::Unavailable
-                }
-                ClientError::Host(ErrorCode::Unsupported | ErrorCode::NotPermitted) => {
-                    EngineError::Unsupported
-                }
-                ClientError::InvalidRequest(_) => EngineError::Refused,
-                error if error.is_fatal() => EngineError::Unavailable,
-                _ => EngineError::Refused,
-            })
+        let result = self.link.with(Instant::now(), call);
+        if let Err(error) = &result {
+            self.failed(Failure::of(error));
+        }
+        result.map_err(|error| match error {
+            ClientError::Host(ErrorCode::NotReady | ErrorCode::EngineUnavailable) => {
+                EngineError::Unavailable
+            }
+            ClientError::Host(ErrorCode::Unsupported | ErrorCode::NotPermitted) => {
+                EngineError::Unsupported
+            }
+            ClientError::InvalidRequest(_) => EngineError::Refused,
+            error if error.is_fatal() => EngineError::Unavailable,
+            _ => EngineError::Refused,
+        })
     }
 }
 
@@ -274,10 +333,13 @@ impl Engine for HostEngine {
                     return false;
                 }
                 self.asked = Some(now);
-                matches!(
-                    self.link.with(now, |client| client.status()),
-                    Ok(status) if status.state == EngineState::Ready
-                )
+                match self.link.with(now, |client| client.status()) {
+                    Ok(status) => status.state == EngineState::Ready,
+                    Err(error) => {
+                        self.failed(Failure::of(&error));
+                        false
+                    }
+                }
             }
         }
     }

@@ -1170,7 +1170,12 @@ contain any: they are states, counts and timings.
   "C:\Program Files\tsubame\tsubame-host.exe"` repeats the test that CI
   runs, on your machine: it opens a small window, types into it by itself
   for a few minutes (do not touch the keyboard or the mouse meanwhile), and
-  prints what worked. Its output is safe to post: the only text in it is the
+  prints what worked. The line of a check that failed ends with the text
+  service's counters that changed since the line before (`[counted since
+  the line before: …]`); among them, `reconversions_empty_*` say why a
+  reconversion took nothing, `host_failures_*` why a request to the host
+  failed, and `edits_queued` and `edits_queued_ran` how many edit sessions
+  the application granted only for later, and how many of those ran. Its output is safe to post: the only text in it is the
   probe's own test words, as code points. It restarts the host several times.
   So that its typing teaches your tsubame nothing, it switches learning off
   while it runs and puts it back at the end, and it removes the two made-up
