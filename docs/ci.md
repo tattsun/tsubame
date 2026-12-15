@@ -10,7 +10,7 @@ from, and what they cannot see.
 | Workflow | Pull request | Push to `main` | Every night (UTC) | By hand |
 | --- | --- | --- | --- | --- |
 | `CI` (`ci.yml`) | checks every change needs (below) | everything, with the held-out half of the evaluation set | 17:41, everything except the held-out half | `-f measure=in-process`, `through-host` or `both`; `-f measure=contention`, optionally with `-f compare=<ref>`: only typing beside busy threads ([below](#the-lane-beside-busy-threads)) |
-| `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)); `-f compare-live=true`: the same through this one with live conversion off and on |
+| `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)); `-f compare-live=true`: the same through this one with live conversion off and on; `-f repeat-delete=N`: everything, then the Delete key in the settings' list of spellings N times with tsubame and N times with the US keyboard ([below](#a-program-that-stops-answering)) |
 | `Live conversion study` (`live-study.yml`) | | when the display policy, the verifier or the simulation changes | 17:53 | yes |
 | `Fuzz` (`fuzz.yml`) | 60 s per target, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
 | `macOS` (`macos.yml`) | | | 17:17 | yes |
@@ -475,6 +475,45 @@ which in Windows PowerShell 5.1 writes UTF-16. In the summary:
   replacement mark;
 - the per-key section had been empty since the job was added: its `grep`
   found nothing in UTF-16.
+
+### A program that stops answering
+
+Twice in about 50 runs (2026-12-15, TSU-81), the settings program stopped
+answering after the checker pressed Delete in the list of spellings: no
+question came, and for the next 40 s the program read no message. The
+checker now writes down what such a program was doing, in the run itself
+and with Windows' own functions only:
+- the keyboard layout and focus of the window's thread, and whether
+  tsubame's text service was loaded in the program;
+- every thread's stack and what Windows says it waits for (its wait chain),
+  in `<name>-hang-stacks.txt`;
+- a dump of the program's threads, `<name>-hang.dmp`, to open in a
+  debugger. It holds each thread's registers and stack, the modules
+  loaded, the handles and the threads' times, and nothing else of the
+  program's memory: not its heap, and not its environment block. It stays
+  in the run's evidence (`windows-probe-evidence`), kept for 30 days like
+  the rest, which anyone can download.
+
+The settings program the checker drives gets only a few named variables of
+the checker's environment, which on CI is the workflow step's
+(`crates/tsubame-settings/src/bin/check/environment.rs`). These are where
+Windows is, `LOCALAPPDATA`, where temporary files go, and where to write a
+note of a crash. Nothing of the runner's (`GITHUB_*`, `RUNNER_*`) and no
+token can be in its memory. `setup/environment` starts the checker itself
+the same way and fails if it gets any other variable. A note names the
+variables that were left out, without their values.
+
+`-f repeat-delete=N` (`windows.yml`, by hand only) runs, after the usual
+checks, what the check of that list does around the Delete key N times. Each
+attempt uses a program started for it. The first N attempts run with tsubame
+selected for the program's thread. For the next N, Japanese is taken out of
+the user's languages and put back afterwards, so the text service is not
+loaded at all. That way a hang with the text service and one without it can
+be told apart. Asking the window for the US keyboard did not switch it. The job
+may then take up to 150 minutes. Every attempt's line says how long the
+question took and which keyboard layout the thread had. The files of an
+attempt without a question are in `evidence/repeat-tsubame/` or
+`evidence/repeat-us/`, with a dump for the first two of each.
 
 ### Without limits
 
