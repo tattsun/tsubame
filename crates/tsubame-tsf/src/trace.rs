@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
-use tsubame_frontend::{InputMode, Phase, Policy};
+use tsubame_frontend::{Failure, InputMode, Phase, Policy};
 use tsubame_ipc::client::LinkState;
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows_sys::Win32::System::Registry::{
@@ -157,9 +157,69 @@ pub enum Counter {
     /// Windows told the candidate window that its DPI changed while it
     /// was open (`WM_DPICHANGED`).
     DpiChanges,
+    // Why a reconversion took nothing: each one counted in
+    // `ReconversionsEmpty` is also counted in exactly one of these, when
+    // the state machine said why (it always should).
+    /// A reconversion took nothing: it was asked for in a document that
+    /// does not have the focus.
+    ReconversionsEmptyNotFocus,
+    /// A reconversion took nothing: the document still has a composition
+    /// of ours.
+    ReconversionsEmptyComposition,
+    /// A reconversion took nothing: something is being composed, or
+    /// nothing may be composed there.
+    ReconversionsEmptyNotIdle,
+    /// A reconversion took nothing: a program behind the compatibility
+    /// layer, whose document holds what is composed, not its text.
+    ReconversionsEmptyTransitory,
+    /// A reconversion took nothing: the selection or the text around it
+    /// could not be read, or what was read cannot be taken.
+    ReconversionsEmptyUnread,
+    /// A reconversion took nothing: only a selection may be taken, and
+    /// nothing is selected.
+    ReconversionsEmptyUnselected,
+    /// A reconversion took nothing: there is nothing to convert on the
+    /// line of the selection.
+    ReconversionsEmptyNoText,
+    /// A reconversion took nothing: the host could not be asked, or the
+    /// request failed for want of an engine.
+    ReconversionsEmptyHostAway,
+    /// A reconversion took nothing: the host does not reconvert, or it
+    /// refused the text.
+    ReconversionsEmptyHostRefused,
+    /// A reconversion took nothing: the host found nothing to convert
+    /// there.
+    ReconversionsEmptyNotFound,
+    /// A reconversion took nothing: the host's phrases do not spell the
+    /// text.
+    ReconversionsEmptyMismatch,
+    // A request to the engine host failed, on any thread of this process:
+    // why.
+    /// A request to the engine host failed: there was no connection to
+    /// send it on.
+    HostFailuresNotConnected,
+    /// A request to the engine host failed: the host did not answer in
+    /// time.
+    HostFailuresTimedOut,
+    /// A request to the engine host failed: the connection was gone or
+    /// broke, or the host broke the protocol.
+    HostFailuresDisconnected,
+    /// A request to the engine host failed: its engine cannot convert now.
+    HostFailuresNotReady,
+    /// A request to the engine host failed: the host does not serve it.
+    HostFailuresUnsupported,
+    /// A request to the engine host failed: the host refused it, or it was
+    /// not sent for breaking a limit.
+    HostFailuresRefused,
+    /// An edit session was granted for later (`TF_S_ASYNC`): the
+    /// application's document was locked when it was asked for.
+    EditsQueued,
+    /// An edit session granted for later ran. Fewer than
+    /// [`Counter::EditsQueued`] means some are still waiting, or never ran.
+    EditsQueuedRan,
 }
 
-const COUNTERS: usize = Counter::DpiChanges as usize + 1;
+const COUNTERS: usize = Counter::EditsQueuedRan as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -213,6 +273,25 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "window_picks",
     "windows_replaced",
     "dpi_changes",
+    "reconversions_empty_not_focus",
+    "reconversions_empty_composition",
+    "reconversions_empty_not_idle",
+    "reconversions_empty_transitory",
+    "reconversions_empty_unread",
+    "reconversions_empty_unselected",
+    "reconversions_empty_no_text",
+    "reconversions_empty_host_away",
+    "reconversions_empty_host_refused",
+    "reconversions_empty_not_found",
+    "reconversions_empty_mismatch",
+    "host_failures_not_connected",
+    "host_failures_timed_out",
+    "host_failures_disconnected",
+    "host_failures_not_ready",
+    "host_failures_unsupported",
+    "host_failures_refused",
+    "edits_queued",
+    "edits_queued_ran",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
@@ -220,6 +299,19 @@ static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
 /// Adds one to a counter.
 pub fn count(counter: Counter) {
     COUNTS[counter as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Counts a request to the engine host that failed, by why
+/// ([`tsubame_frontend::HostEngine::on_failure`]).
+pub fn host_failure(failure: Failure) {
+    count(match failure {
+        Failure::NotConnected => Counter::HostFailuresNotConnected,
+        Failure::TimedOut => Counter::HostFailuresTimedOut,
+        Failure::Disconnected => Counter::HostFailuresDisconnected,
+        Failure::NotReady => Counter::HostFailuresNotReady,
+        Failure::Unsupported => Counter::HostFailuresUnsupported,
+        Failure::Refused => Counter::HostFailuresRefused,
+    });
 }
 
 /// Things that are timed.

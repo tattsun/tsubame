@@ -33,9 +33,9 @@ pub mod mode;
 pub mod user_keys;
 pub mod view;
 
-pub use engine::{Engine, EngineError, HostEngine};
+pub use engine::{Engine, EngineError, Failure, HostEngine};
 pub use key::{Key, KeyEvent, RawKey, translate};
 pub use keymap::{Action, Keymap, Preset, Stage};
-pub use machine::{Machine, Outcome, Phase, Policy, Reach, Stats, Surrounding};
+pub use machine::{Machine, Missed, Outcome, Phase, Policy, Reach, Stats, Surrounding};
 pub use mode::InputMode;
 pub use view::{CandidatePage, Preedit, Span, SpanStyle, SuggestionList};
