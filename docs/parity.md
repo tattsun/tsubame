@@ -311,7 +311,10 @@ the user chose by hand is kept. A phrase the model nearly wrote another
 way gets a dashed underline once the user pauses (`live.unsure`, on by
 default since TSU-77; 8.4 marks per 100 sentences of KNB dev, 44% of them
 on a wrong phrase), and Ctrl+. opens the candidates of the next one with what
-the model would have written first ([live-conversion.md](live-conversion.md#unsure-phrases)).
+the model would have written first ([live-conversion.md](live-conversion.md#unsure-phrases));
+the CI probe's pictures show the dashed line in Edge, Notepad and a plain
+edit control, and none in a rich edit control, which draws it like the
+dotted one.
 Measured by simulated typing (with typos,
 Backspace, caret moves and candidate choices) and by typing through the
 host; **typed with by nobody**. Win: the frontend shows it while typing when

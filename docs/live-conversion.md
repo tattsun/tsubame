@@ -1307,8 +1307,10 @@ the marks at each pause, and a later pause can take one back: 0.03 per
 
 **What is not known.** Whether the marks help anybody: nobody has typed
 with them. The probe photographs how the mark looks in a few programs
-([windows-frontend.md](windows-frontend.md#what-has-been-verified)); some
-programs draw no line styles at all. The figures are for one corpus of
+([windows-frontend.md](windows-frontend.md#what-has-been-verified)): Edge,
+Notepad and a plain edit control show the dashed line; a rich edit
+control draws it like the dotted one, so the mark is lost there. The
+figures are for one corpus of
 blog text; on the AJIMEE-Bench sentences the model hesitates less. CI
 fails if the marks on KNB dev go over 12 per 100 sentences or the marked
 phrases that are wrong fall under 35% ([ci.md](ci.md)).

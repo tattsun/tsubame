@@ -2412,16 +2412,17 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   (`unsure_drawn`) and that Ctrl+. opened the candidates (`unsure_jumps`,
   the list on screen); then it types the same sentence into Microsoft
   Edge (a `textarea`) and Notepad and photographs each, before and after
-  Ctrl+. (`marks-*.bmp` in the evidence). In the first run (an AI model
-  looked at the pictures; no person has): Edge draws the dashed line
-  under きれい between the dotted kana and the solid line under 字, and so
-  does the plain edit control (its composition is drawn by the
-  compatibility layer); the rich edit control draws it too small to tell
-  from the dotted line at its default font. After Ctrl+. the list opens on
-  きれいな with 綺麗な second, in the probe's controls and in Edge.
-  Notepad's picture showed the probe's own window over Notepad's text (it
-  stays on top); the probe now moves Notepad below it, as it starts Edge.
-  Nobody has looked at the mark in Word or in a Store application.
+  Ctrl+. (`marks-*.bmp` in the evidence). What the pictures show (an AI
+  model read them, pixel by pixel where the lines are small; no person
+  has looked): Edge, Notepad and the plain edit control (whose
+  composition the compatibility layer draws) draw the mark as a dashed
+  line under きれい, plainly longer than the dots under the kana around it
+  and different from the solid line under 字. The rich edit control
+  draws the dotted and the dashed line alike (dashes of 3 pixels and gaps
+  of 2 at 100%), so the mark cannot be seen there; its counter says it
+  was asked for. After Ctrl+. the list opens on きれいな with 綺麗な
+  second, in all four. Nobody has looked at the mark in Word or in a
+  Store application.
 
 **Sandboxed processes**, in two more runs of the installed probe. As an
 ordinary program it adds a made-up word to the user dictionary, teaches

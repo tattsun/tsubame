@@ -1080,8 +1080,9 @@ Please try, in Notepad and in a browser at least:
     easy to ignore? Did a sentence have more marks than you would want?
     Press Ctrl+.: the candidates of the marked phrase open with what is
     shown selected; is the model's choice, right after it, the one you
-    wanted? In which programs do you see a dashed line, and in which a
-    solid one like the rest (some programs draw every underline the same)?
+    wanted? In which programs do you see a dashed line, and in which one
+    like the rest (some programs draw every underline the same: a rich
+    edit control draws the dashed line like the dotted one)?
     The setting `live.unsure` (the settings window's 入力 page) switches
     the marks off. There are none without the model, in password fields,
     in private mode or in sandboxed applications.
