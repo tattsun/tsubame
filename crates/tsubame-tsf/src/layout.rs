@@ -7,8 +7,12 @@
 //! inside it, one slot per entry, and under them a line for the position
 //! (`3/12`) or a hint. The selected entry has a rounded fill and, except
 //! in high contrast, a short mark in the accent colour at its left, as
-//! Windows 11's lists have. Every size is given at 96 DPI and scaled to
-//! the window's DPI.
+//! Windows 11's lists have. A list of more than one page has two buttons
+//! at the left of that line, for the previous and the next page. Every
+//! size is given at 96 DPI and scaled to the window's DPI.
+//!
+//! [`Layout::hit`] says what a point of the window is: an entry, one of
+//! the buttons, or nothing.
 
 /// A rectangle in the window's client coordinates: left, top, right,
 /// bottom. Pixel `x` covers `x..x + 1`.
@@ -75,6 +79,9 @@ pub struct Measured {
     pub widest: i32,
     /// The width of the line under the entries, if there is one.
     pub footer: Option<i32>,
+    /// Whether that line has the buttons for the previous and the next
+    /// page (it is there whenever they are).
+    pub pages: bool,
     /// The height of a line of text in the font.
     pub line: i32,
 }
@@ -102,10 +109,15 @@ impl Layout {
         } else {
             0
         };
+        let buttons = if measured.pages {
+            2 * button(m) + m.gap * 4
+        } else {
+            0
+        };
         let width = (2 * edge + 2 * m.padding + number + measured.widest)
-            .max(2 * edge + 2 * m.padding + measured.footer.unwrap_or(0))
+            .max(2 * edge + 2 * m.padding + buttons + measured.footer.unwrap_or(0))
             .max(m.slot * 4);
-        let slots = measured.rows as i32 + i32::from(measured.footer.is_some());
+        let slots = measured.rows as i32 + i32::from(measured.footer.is_some() || measured.pages);
         let height = 2 * edge + m.slot * slots;
         Layout {
             width,
@@ -168,11 +180,60 @@ impl Layout {
 
     /// The line under the entries, if there is one.
     pub fn footer(&self) -> Option<Rect> {
-        self.measured
-            .footer
-            .is_some()
+        (self.measured.footer.is_some() || self.measured.pages)
             .then(|| self.slot(self.measured.rows))
     }
+
+    /// The button for the previous page, if the list has pages.
+    pub fn previous(&self) -> Option<Rect> {
+        if !self.measured.pages {
+            return None;
+        }
+        let m = self.metrics;
+        let [left, top, _, bottom] = self.slot(self.measured.rows);
+        let size = button(m);
+        let top = top + (bottom - top - size) / 2;
+        Some([left, top, left + size, top + size])
+    }
+
+    /// The button for the next page, if the list has pages.
+    pub fn next(&self) -> Option<Rect> {
+        let [_, top, right, bottom] = self.previous()?;
+        let left = right + self.metrics.gap * 2;
+        Some([left, top, left + (right - self.previous()?[0]), bottom])
+    }
+
+    /// What is at `(x, y)`, in the window's client coordinates.
+    pub fn hit(&self, x: i32, y: i32) -> Option<Hit> {
+        let inside =
+            |[left, top, right, bottom]: Rect| x >= left && x < right && y >= top && y < bottom;
+        if let Some(index) = (0..self.measured.rows).find(|&index| inside(self.slot(index))) {
+            return Some(Hit::Entry(index));
+        }
+        if self.previous().is_some_and(inside) {
+            return Some(Hit::Previous);
+        }
+        if self.next().is_some_and(inside) {
+            return Some(Hit::Next);
+        }
+        None
+    }
+}
+
+/// What a point of the window is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// Entry `n` of the list, from 0.
+    Entry(usize),
+    /// The button for the previous page.
+    Previous,
+    /// The button for the next page.
+    Next,
+}
+
+/// The size of a page button: square, as high as a selected entry's fill.
+fn button(m: Metrics) -> i32 {
+    m.slot - 2 * m.fill_inset
 }
 
 #[cfg(test)]
@@ -185,6 +246,7 @@ mod tests {
             number: 8,
             widest: 60,
             footer: Some(30),
+            pages: false,
             line: 20,
         }
     }
@@ -241,6 +303,7 @@ mod tests {
                 number: 0,
                 widest: 10,
                 footer: Some(200),
+                pages: false,
                 line: 20,
             },
         );
@@ -280,6 +343,74 @@ mod tests {
                 assert!((above - below).abs() <= 1, "{dpi}: {above} {below}");
             }
         }
+    }
+
+    #[test]
+    fn a_list_of_pages_has_two_buttons_under_it_that_points_find() {
+        for dpi in [96, 144, 192] {
+            let layout = Layout::new(
+                metrics(dpi),
+                Measured {
+                    pages: true,
+                    ..nine()
+                },
+            );
+            let footer = layout.footer().unwrap();
+            let previous = layout.previous().unwrap();
+            let next = layout.next().unwrap();
+            // Side by side at the left of the line under the entries,
+            // square, inside it, apart.
+            assert_eq!(previous[0], footer[0]);
+            assert!(previous[1] >= footer[1] && previous[3] <= footer[3]);
+            assert_eq!(previous[2] - previous[0], previous[3] - previous[1]);
+            assert_eq!(next[2] - next[0], previous[2] - previous[0]);
+            assert!(next[0] > previous[2]);
+            assert_eq!(next[1], previous[1]);
+            // The position, right-aligned, does not reach them.
+            assert!(layout.footer_right() - 30 > next[2], "{dpi}");
+            // Points.
+            let centre = |[l, t, r, b]: Rect| ((l + r) / 2, (t + b) / 2);
+            let (x, y) = centre(previous);
+            assert_eq!(layout.hit(x, y), Some(Hit::Previous));
+            let (x, y) = centre(next);
+            assert_eq!(layout.hit(x, y), Some(Hit::Next));
+            for index in 0..9 {
+                let (x, y) = centre(layout.slot(index));
+                assert_eq!(layout.hit(x, y), Some(Hit::Entry(index)));
+                // Every row of pixels of a slot is that entry.
+                let [left, top, _, bottom] = layout.slot(index);
+                assert_eq!(layout.hit(left, top), Some(Hit::Entry(index)));
+                assert_eq!(layout.hit(left, bottom - 1), Some(Hit::Entry(index)));
+            }
+            // The frame, the room inside it, the position: nothing.
+            assert_eq!(layout.hit(0, 0), None);
+            assert_eq!(layout.hit(layout.width - 1, layout.height / 2), None);
+            assert_eq!(
+                layout.hit(layout.footer_right() - 2, (footer[1] + footer[3]) / 2),
+                None
+            );
+            assert_eq!(layout.hit(layout.width / 2, layout.height - 1), None);
+        }
+        // Without pages, no buttons, and the line under the entries is
+        // there only for what it says.
+        let single = Layout::new(metrics(96), nine());
+        assert_eq!((single.previous(), single.next()), (None, None));
+        let (x, y) = (single.slot(0)[0] + 2, single.text_y(9) + 2);
+        assert_eq!(single.hit(x, y), None);
+        // A list whose footer is only the buttons is wide enough for them.
+        let bare = Layout::new(
+            metrics(96),
+            Measured {
+                pages: true,
+                footer: None,
+                ..nine()
+            },
+        );
+        assert_eq!(
+            bare.footer().unwrap()[3],
+            bare.height - bare.metrics.frame - bare.metrics.inset
+        );
+        assert!(bare.next().unwrap()[2] <= bare.width - bare.metrics.frame - bare.metrics.inset);
     }
 
     #[test]

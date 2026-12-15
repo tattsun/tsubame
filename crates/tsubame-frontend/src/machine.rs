@@ -1899,6 +1899,57 @@ impl Machine {
         })
     }
 
+    /// Chooses entry `index` of the list on screen, as a click on it
+    /// does: in the candidate window of a conversion, candidate `index` of
+    /// the page shown, as its digit does (the phrase takes it and the next
+    /// phrase gets the focus); in the list of suggestions, that suggestion
+    /// is committed, as its digit does once the list is entered. With
+    /// nothing listed, or nothing at `index`, nothing happens.
+    pub fn choose(&mut self, index: usize, engine: &mut dyn Engine) -> Outcome {
+        let mut out = Outcome::default();
+        self.state = match std::mem::replace(&mut self.state, State::Idle) {
+            State::Converting(mut conversion) if conversion.listing.is_some() => {
+                pick_on_page(&mut conversion, index, &mut out);
+                State::Converting(conversion)
+            }
+            State::Composing(mut typing)
+                if self.listing(&typing) && index < typing.suggestions.len() =>
+            {
+                self.undo = None;
+                self.last = None;
+                typing.chosen = Some(index);
+                self.commit_chosen(typing, engine, &mut out)
+            }
+            State::Live(mut live)
+                if self.listing_live(&live) && index < live.display.suggestions.len() =>
+            {
+                self.undo = None;
+                self.last = None;
+                live.chosen = Some(index);
+                self.commit_chosen_live(live, engine, &mut out)
+            }
+            other => other,
+        };
+        out
+    }
+
+    /// Turns the page of the candidate window by `by` (1 is the next), as
+    /// Page Down and Page Up do: the selection moves to the first
+    /// candidate of that page, if there is one, and the next part of a
+    /// long list is asked for when needed. With no candidate window,
+    /// nothing happens.
+    pub fn turn_candidate_page(&mut self, by: isize, engine: &mut dyn Engine) -> Outcome {
+        let mut out = Outcome::default();
+        self.state = match std::mem::replace(&mut self.state, State::Idle) {
+            State::Converting(mut conversion) if conversion.listing.is_some() => {
+                self.turn_page(&mut conversion, by, engine, &mut out);
+                State::Converting(conversion)
+            }
+            other => other,
+        };
+        out
+    }
+
     /// Whether [`Machine::key_down`] would consume this key. Changes
     /// nothing.
     pub fn would_eat(&self, event: &KeyEvent) -> bool {
@@ -3619,23 +3670,13 @@ impl Machine {
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) -> State {
-        let last = conversion.segments.len().saturating_sub(1);
         if conversion.listing.is_some()
             && let Some(digit) = c.to_digit(10)
             && digit >= 1
         {
             // Picks from the page on screen; a digit with nothing behind
             // it does nothing.
-            if let Some(segment) = conversion.focused() {
-                let index = segment.selected / PAGE_SIZE * PAGE_SIZE + digit as usize - 1;
-                if index < segment.candidates.len() {
-                    segment.selected = index;
-                    conversion.listing = None;
-                    conversion.focus = (conversion.focus + 1).min(last);
-                    conversion.touched = true;
-                    out.changed = true;
-                }
-            }
+            pick_on_page(&mut conversion, digit as usize - 1, out);
             return State::Converting(conversion);
         }
         // Typing on accepts the conversion and starts the next
@@ -4147,6 +4188,25 @@ fn teaches(typing: &Typing, synced: Option<u64>) -> bool {
         .source
         .as_ref()
         .is_none_or(|source| source.on_host && synced == Some(source.connection))
+}
+
+/// Candidate `index` of the page on screen becomes the focused
+/// phrase's, the window closes and the next phrase gets the focus. An
+/// index with nothing behind it does nothing.
+fn pick_on_page(conversion: &mut Conversion, index: usize, out: &mut Outcome) {
+    let last = conversion.segments.len().saturating_sub(1);
+    if index < PAGE_SIZE
+        && let Some(segment) = conversion.focused()
+    {
+        let index = segment.selected / PAGE_SIZE * PAGE_SIZE + index;
+        if index < segment.candidates.len() {
+            segment.selected = index;
+            conversion.listing = None;
+            conversion.focus = (conversion.focus + 1).min(last);
+            conversion.touched = true;
+            out.changed = true;
+        }
+    }
 }
 
 /// The first page of the list of the last phrase of `fixed`, and whether
