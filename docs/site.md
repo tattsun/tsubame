@@ -1,0 +1,174 @@
+# The official site
+
+`site/` is tsubame's official site, <https://tattsun.github.io/tsubame/>:
+one page, in Japanese only (tsubame is an input method for Japanese; the
+owner's decision, 2026-12-15), for people who might use tsubame. Plain
+HTML and CSS, written by hand: there is no build step, no generator and no
+dependency.
+
+| File | What it is |
+| --- | --- |
+| `site/index.html` | The page |
+| `site/style.css` | Its style sheet, light and dark |
+| `site/mark.svg` | The swallow (tsubame means swallow), drawn for tsubame; the page's icon. The page draws the same path inline. |
+
+Its text comes from the [README](../README.md), and the same rule holds:
+every claim must be true of the code. When a fact in the README changes
+(supported systems, privacy, the installation steps, licences), change the
+site in the same pull request. It says once that tsubame is a beta and does
+not list what is not done.
+
+## What the site promises
+
+Privacy is the product's promise, so the site keeps it too:
+
+- **Nothing is loaded from anywhere else**: no CDN, no web fonts, no
+  analytics, no trackers, no embeds, no cookies. Fonts are the visitor's
+  own: on Windows BIZ UDPGothic and BIZ UDPMincho (part of Windows since
+  Windows 10 version 1809), Hiragino on macOS and iOS, Noto CJK elsewhere.
+- **No JavaScript.** Nothing on the page needs it.
+- Every page carries a Content-Security-Policy in a `<meta>`:
+  `default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none';
+  form-action 'none'`. A browser then refuses anything else, so a mistake
+  shows at once instead of quietly loading a font from a CDN. It also sets
+  `referrer` to `no-referrer`.
+- The footer says so in one line, and says that GitHub Pages records
+  visitors' IP addresses: GitHub's
+  [About GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/about-github-pages)
+  says a visitor's IP address "is logged and stored for security purposes".
+
+[`scripts/check-links.py`](../scripts/check-links.py) holds the site to
+this in CI (the Linux job of `ci.yml`, on every pull request): every
+relative link in a page, SVG or style sheet names a file in `site/` (and a
+`#fragment` an `id` of that page); nothing starts with `/`, because the site
+is served under `/tsubame/`, not at the server's root; only a link one
+follows (`<a href>`) may point elsewhere, never a style sheet, icon, image,
+script or font; every page has the policy above; no file is a symbolic
+link (the upload follows them). Run it before pushing:
+`python3 -I -B scripts/check-links.py`.
+
+## The look
+
+- **Colours**, from the swallow: a navy back (`#15213b`), a red throat
+  (`#a3362a`), a pale sky (`#e2e8f0`) on a cool white page (`#f3f5f8`); in
+  dark mode a night-sky page (`#0f1729`) with light text and a lighter
+  throat red (`#ef9686`). Text contrast is at least 5.4:1 in both (WCAG AA;
+  most pairs above 7:1).
+- **Type**: Mincho for the headings, Gothic for the text, proportional
+  (`palt`) in headings, lines broken between phrases where the browser can
+  (`word-break: auto-phrase`), about 40 characters to a line.
+- **The headline is set as text being converted**: each phrase of
+  「変換は、あなたのパソコンの中で。」 underlined on its own in the throat
+  red, with a caret after it that blinks four times and stops (not at all
+  with reduced motion), as an input method shows a composition. The
+  section headings carry a short underline of the same kind.
+- **The download button** ends in a swallow's forked tail; keys are drawn
+  as keys (`<kbd>`); the installation steps are numbered because they are
+  a sequence.
+- **Accessibility**: a skip link, landmarks, headings in order, a
+  visible focus ring on everything that takes focus, the code block
+  scrollable by keyboard, `forced-colors` handled, readable from 320 pixels
+  wide.
+
+### Screenshots, later
+
+There are none yet. When there are: put them in `site/images/`, give each
+`img` its `width`, `height` and an `alt` that says what it shows, inside
+`<figure class="shot">` with a `<figcaption>`. In the first view, a
+screenshot takes the place of the large mark in `.hero-figure` (remove
+`aria-hidden` from that element then); after a feature, it follows the
+feature's paragraph.
+
+### Looking at it locally
+
+```
+python3 -m http.server --directory site 8000
+```
+
+then <http://localhost:8000/>. Opening `site/index.html` as a file works too,
+except for the links to `./`.
+
+## On each release
+
+The download button links to `releases/latest`, so it never points at an
+old release, but the version, date, file name and size under it are text.
+After publishing a release ([release.md](release.md#publishing-a-release)),
+update them in `site/index.html` from the release itself:
+
+```
+gh release view --repo tattsun/tsubame --json tagName,publishedAt,assets \
+  --jq '.tagName, .publishedAt, (.assets[] | select(.name | endswith(".msi")) | .name, .size)'
+```
+
+(v0.1.0's installer is 94,101,504 bytes, written as 約 90 MB, as in the
+README; change the README's figure too if it moves).
+
+## Publishing
+
+[`pages.yml`](../.github/workflows/pages.yml) publishes `site/` on a push
+to `main` that changes `site/` or the workflow, and by hand
+(`gh workflow run pages.yml --ref main`). One job:
+
+1. checks the commit out, keeping no credentials;
+2. `actions/configure-pages` reads the site's settings;
+3. `actions/upload-pages-artifact` packs `site/` as it is (a tar file,
+   without dot files) and uploads it;
+4. `actions/deploy-pages` deploys it to the `github-pages` environment.
+
+Nothing from the repository is run: no script, no build. The token may do
+nothing at the top level; the job alone gets `contents: read` (the
+checkout), `pages: write` and `id-token: write` (the OIDC token
+`deploy-pages` presents to GitHub Pages). It publishes only from `main`:
+the job is skipped when started from another branch, and the environment
+takes deployments from `main` only. Deployments do not overlap (a
+concurrency group, not cancelled half-way).
+
+The actions, each pinned by the commit its tag pointed to when checked
+(2026-12-15, `gh api repos/<action>/git/ref/tags/<tag>`):
+
+| Action | Tag | Commit |
+| --- | --- | --- |
+| `actions/checkout` | v7.0.1 | `3d3c42e5aac5ba805825da76410c181273ba90b1` (as in the other workflows) |
+| `actions/configure-pages` | v6.0.0 | `45bfe0192ca1faeb007ade9deae92b16b8254a0d` |
+| `actions/upload-pages-artifact` | v5.0.0 | `fc324d3547104276b827a68afc52ff2a11cc49c9` (it calls `actions/upload-artifact` v7.0.0, itself pinned by commit) |
+| `actions/deploy-pages` | v5.0.1 | `368f82528645a54fb793d4d04e342629a3f51346` |
+
+The workflow keeps the rules of
+[`scripts/check-workflows.py`](../scripts/check-workflows.py) as they are
+(pinned actions, no kept credentials, a top-level `permissions:`), which
+did not need to learn anything for it: it has no `run:` step at all.
+
+It does not run on pull requests, no other workflow waits for it, and no
+check of a pull request depends on it. If it fails (GitHub Pages switched
+off, an outage), the commit on `main` shows a failed `Pages` run and the
+site stays as it was; nothing else is blocked. Run it again by hand once
+the cause is gone.
+
+## Switching GitHub Pages on
+
+Done by the owner before the site's first deployment (2026-12-15). The
+steps, for the record and for a repository where it is not done yet; they
+need someone who administers the repository (a workflow's token cannot):
+
+1. The repository → **Settings** → in the sidebar, under "Code and
+   automation", **Pages**.
+2. "Build and deployment" → **Source**: **GitHub Actions**.
+3. "Custom domain": leave it empty. "Enforce HTTPS" is on for
+   `github.io` addresses.
+4. **Settings** → **Environments** → `github-pages` → "Deployment branches
+   and tags": only `main` (seen so on 2026-12-15).
+5. Publish once: **Actions** → **Pages** → **Run workflow** on `main`, or
+   `gh workflow run pages.yml --ref main`.
+
+To check it from a clone:
+
+```
+gh api 'repos/{owner}/{repo}/pages' --jq '.build_type, .html_url'
+gh api 'repos/{owner}/{repo}/environments/github-pages/deployment-branch-policies' --jq '.branch_policies[].name'
+```
+
+The first prints `workflow` and the site's address, the second `main`.
+
+If a custom domain is set later, nothing in `site/` changes (its links are
+relative); the address in the README and in [docs/README.md](README.md)
+does.
