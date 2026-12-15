@@ -272,6 +272,10 @@ impl Lattice for LaneLattice<'_> {
         Lattice::taught(self.session, reading, surface)
     }
 
+    fn habit(&mut self, reading: &str, from: &str, to: &str) -> i32 {
+        Lattice::habit(self.session, reading, from, to)
+    }
+
     fn is_stale(&mut self) -> bool {
         self.conn.is_outdated(self.generation)
     }

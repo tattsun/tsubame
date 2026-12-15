@@ -78,6 +78,13 @@ serve: listen for frontends of the current user and convert for them
                                 [default: 250]
         --neural-ignore-taught  Experiments only: let the model overrule what
                                 the user taught
+        --neural-habit-margin <M>
+                                Experiments only: how sure the model must be
+                                to write a word against the user's writing
+                                habit [default: never]
+        --no-habits             Experiments only: learn no writing habits
+        --no-habit-costs        Experiments only: writing habits change no
+                                costs; only the neural lane asks them
         --allow-unconfined-inference
                                 Development only: run the inference process
                                 even where this system cannot take files,
@@ -135,6 +142,9 @@ struct Args {
     neural_budget_ms: Option<u64>,
     neural_shown_after_ms: Option<u64>,
     neural_ignore_taught: bool,
+    neural_habit_margin: Option<f32>,
+    no_habits: bool,
+    no_habit_costs: bool,
     allow_unconfined_inference: bool,
     user_data_dir: Option<String>,
     no_user_data: bool,
@@ -190,6 +200,17 @@ fn parse(raw: &[String]) -> Result<Args, String> {
                 args.neural_shown_after_ms = Some(number(name, value(name)?)?);
             }
             "--neural-ignore-taught" => args.neural_ignore_taught = true,
+            "--neural-habit-margin" => {
+                let text = value(name)?;
+                let margin = text
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|margin| !margin.is_nan() && *margin >= 0.0)
+                    .ok_or_else(|| format!("{name} expects a margin, got `{text}`"))?;
+                args.neural_habit_margin = Some(margin);
+            }
+            "--no-habits" => args.no_habits = true,
+            "--no-habit-costs" => args.no_habit_costs = true,
             "--allow-unconfined-inference" => args.allow_unconfined_inference = true,
             "--user-data-dir" => args.user_data_dir = Some(value(name)?),
             "--no-user-data" => args.no_user_data = true,
@@ -303,6 +324,12 @@ fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
     }
     options.neural = neural_options(args);
     options.user_data.dir = user_data_dir(args);
+    if args.no_habits {
+        options.user_data.learning.habits = false;
+    }
+    if args.no_habit_costs {
+        options.user_data.learning.habit_costs = false;
+    }
     // Sandboxed applications exist on Windows; elsewhere the endpoint is
     // for tests. An elevated host does not open it (it says so in its log).
     options.sandboxed_endpoint = args.sandboxed_endpoint.unwrap_or(cfg!(windows));
@@ -377,6 +404,9 @@ fn neural_options(args: &Args) -> Option<NeuralOptions> {
     if args.neural_ignore_taught {
         options.verify.taught_margin = options.verify.min_margin;
         options.verify.refuse_corrected = false;
+    }
+    if let Some(margin) = args.neural_habit_margin {
+        options.verify.habit_margin = margin;
     }
     if args.allow_unconfined_inference {
         // Said even with --quiet: it is not something to have on unawares.

@@ -606,9 +606,9 @@ impl Session {
         {
             let dict = &*self.dict;
             let guard = self.user.as_ref().map(|user| user.read());
-            let overlay = guard.as_ref().map(|inner| &inner.overlay);
+            let user = guard.as_deref();
             for ch in reading.chars().skip(keep) {
-                self.lattice.push(dict, overlay, ch);
+                self.lattice.push(dict, user, ch);
                 self.tableau.extend(dict, &self.lattice, &mut self.scratch);
             }
         }

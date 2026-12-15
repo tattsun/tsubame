@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use tsubame_core::{Dictionary, RawEntry, SourceData, compile};
+use tsubame_core::{ClassParts, Dictionary, RawEntry, SourceData, compile};
 
 const BOS: u16 = 0;
 const NOUN: u16 = 1;
@@ -88,6 +88,7 @@ pub fn dictionary() -> Arc<Dictionary> {
         description: "source=test\n".to_string(),
         // Nothing here depends on what kind of word a class is.
         class_flags: Vec::new(),
+        class_parts: ClassParts::default(),
     };
     let (bytes, _) = compile(source).expect("the test dictionary compiles");
     Arc::new(Dictionary::from_bytes(bytes).expect("the test dictionary loads"))

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::builder::{BuildError, compile, compile_with};
 use super::source::{
-    RawEntry, SourceData, parse_mozc_connection, parse_mozc_id_def, parse_mozc_lexicon,
+    ClassParts, RawEntry, SourceData, parse_mozc_connection, parse_mozc_id_def, parse_mozc_lexicon,
 };
 use super::special::{Extras, PostalEntry, SpecialEntry};
 use super::{DictError, Dictionary, HEADER_LEN, TRIE_ROOT, VerifyPart};
@@ -191,6 +191,82 @@ fn builder_rejects_bad_sources() {
     let mut bad_unknown = mini_source();
     bad_unknown.unknown_id = 200;
     assert!(matches!(compile(bad_unknown), Err(BuildError::Parse(_))));
+}
+
+/// [`mini_source`] with a part of speech for each of its classes.
+fn source_with_parts() -> SourceData {
+    SourceData {
+        class_parts: ClassParts {
+            ids: vec![0, 1, 1, 2, 0, 3, 1, 2],
+            names: vec![
+                "名詞,一般".to_string(),
+                "助詞,格助詞".to_string(),
+                "動詞,自立".to_string(),
+            ],
+        },
+        ..mini_source()
+    }
+}
+
+#[test]
+fn the_parts_of_speech_of_the_classes_round_trip() {
+    let (bytes, _) = compile(source_with_parts()).unwrap();
+    let dict = Dictionary::from_bytes(bytes).unwrap();
+    dict.verify().unwrap();
+    assert_eq!(
+        dict.part_names().collect::<Vec<_>>(),
+        ["名詞,一般", "助詞,格助詞", "動詞,自立"]
+    );
+    let parts: Vec<u8> = (0..testutil::NUM_CLASSES as u16)
+        .map(|id| dict.class_part(id))
+        .collect();
+    assert_eq!(parts, [0, 1, 1, 2, 0, 3, 1, 2]);
+    assert_eq!(dict.class_part(500), 0, "a class it does not have");
+
+    // A dictionary that does not record them says nothing about any class.
+    let dict = mini_dict();
+    assert_eq!(dict.part_names().count(), 0);
+    assert_eq!(dict.class_part(1), 0);
+}
+
+#[test]
+fn builder_rejects_bad_parts_of_speech() {
+    let bad = |change: fn(&mut ClassParts)| {
+        let mut source = source_with_parts();
+        change(&mut source.class_parts);
+        matches!(compile(source), Err(BuildError::Parse(_)))
+    };
+    assert!(bad(|parts| {
+        parts.ids.pop();
+    }));
+    assert!(bad(|parts| parts.ids[1] = 4));
+    assert!(bad(|parts| parts.names[0].clear()));
+    assert!(bad(|parts| parts.names[0].push('\n')));
+    assert!(bad(|parts| {
+        parts.names = (0..256).map(|n| n.to_string()).collect();
+    }));
+}
+
+#[test]
+fn open_rejects_damaged_parts_of_speech() {
+    let (good, _) = compile(source_with_parts()).unwrap();
+    let names = "名詞,一般\n助詞,格助詞\n動詞,自立\n".as_bytes();
+    let at = good
+        .windows(names.len())
+        .position(|window| window == names)
+        .expect("the names are in the file");
+    let message = |bytes: Vec<u8>| Dictionary::from_bytes(bytes).unwrap_err().to_string();
+
+    let mut unterminated = good.clone();
+    unterminated[at + names.len() - 1] = b'x';
+    assert!(message(unterminated).contains("CLSP"));
+    let mut empty_name = good.clone();
+    empty_name[at] = b'\n';
+    // (the rest of the first name is no longer UTF-8, or names nothing)
+    assert!(message(empty_name).contains("CLSP"));
+    let mut unnamed = good.clone();
+    unnamed[at - 1] = 4;
+    assert!(message(unnamed).contains("CLSP"));
 }
 
 #[test]
@@ -420,7 +496,25 @@ fn records_the_kind_of_each_class_and_the_parts_of_speech() {
 11 名詞,サ変接続,*,*,*,*,*
 12 名詞,一般,*,*,*,*,二つ目
 ";
-    let (flags, lines) = parse_mozc_class_info(id_def, Path::new("id.def"), 14).unwrap();
+    let (flags, lines, parts) = parse_mozc_class_info(id_def, Path::new("id.def"), 14).unwrap();
+    // The first two fields of each name, numbered as they first appear;
+    // nothing for the special class or for one that is not listed.
+    assert_eq!(
+        parts.names,
+        [
+            "名詞,一般",
+            "助詞,格助詞",
+            "助動詞,*",
+            "動詞,自立",
+            "動詞,非自立",
+            "名詞,数",
+            "接頭詞,名詞接続",
+            "名詞,接尾",
+            "記号,句点",
+            "名詞,サ変接続",
+        ]
+    );
+    assert_eq!(parts.ids, [0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 1, 0]);
     assert_eq!(
         flags,
         [

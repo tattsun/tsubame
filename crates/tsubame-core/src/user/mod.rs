@@ -10,6 +10,8 @@
 //! * [`dictionary`]: the user dictionary and its text format (the one Google
 //!   Japanese Input and Mozc export).
 //! * [`learning`]: the learning model and its file.
+//! * [`habits`]: whether the user writes a kind of word in kana or in kanji,
+//!   derived from the lessons (nothing of it is stored).
 //! * [`history`]: what the user committed, for suggestions while typing.
 //! * [`import`]: reading a file another input method exported (Microsoft
 //!   IME's, Google Japanese Input's), in the encodings they write.
@@ -27,6 +29,7 @@
 
 pub mod cp932;
 pub mod dictionary;
+pub mod habits;
 pub mod history;
 pub mod import;
 pub(crate) mod index;
@@ -43,6 +46,7 @@ use dictionary::{
     EntryError, ImportReport, Line, MAX_ENTRIES, MAX_ENTRIES_PER_READING, MAX_READING_CHARS,
     PosKind, UserEntry,
 };
+use habits::{Habit, Habits};
 use history::{Found, History, HistoryFileError, Recorded};
 use index::Overlay;
 use learning::{
@@ -96,6 +100,8 @@ pub(crate) struct Inner {
     lessons: usize,
     /// Where the next commit continues looking after the index.
     sweep: usize,
+    /// The writing habits the lessons make (see [`habits`]).
+    pub habits: Habits,
 }
 
 /// The user's dictionary and learning data for one system dictionary.
@@ -155,6 +161,7 @@ impl UserData {
                     .then_some((kind.name, endings))
             })
             .collect();
+        let habits = Habits::new(&dict, &params);
         Arc::new(UserData {
             dict,
             params,
@@ -162,6 +169,7 @@ impl UserData {
             conjugations,
             inner: RwLock::new(Inner {
                 reading_budget: MAX_READING_CHARS,
+                habits,
                 ..Inner::default()
             }),
             history: Mutex::new(History::default()),
@@ -393,15 +401,31 @@ impl UserData {
         adjusts.sort_unstable_by_key(|&(id, change)| (id, std::cmp::Reverse(change)));
         adjusts.dedup_by_key(|&mut (id, _)| id);
 
+        // What the lessons of this reading say about the user's habits.
+        let vote = if learning && !node.lessons.is_empty() {
+            inner
+                .habits
+                .vote_of(dict, &node.reading, system.clone(), weight_of)
+        } else {
+            None
+        };
+        let reading = node.reading.clone();
+        // A change of habit changes conversions only where the habits
+        // change costs; otherwise the lattices stay as they are (the neural
+        // lane asks about habits when it needs to).
+        let habits_changed = inner.habits.set_vote(&reading, vote) && inner.habits.apply_to_costs();
+
         let node = inner.overlay.node(id);
         if node.words == words && *node.adjusts == adjusts[..] {
-            return false;
+            return habits_changed;
         }
         inner.overlay.set_derived(id, words, adjusts);
         true
     }
 
     fn refresh_all(&self, inner: &mut Inner) {
+        // The habits are counted again from every reading's lessons.
+        inner.habits.clear();
         for id in 1..inner.overlay.nodes.len() as u32 {
             if !inner.overlay.node(id).reading.is_empty() {
                 self.refresh(inner, id);
@@ -693,6 +717,7 @@ impl UserData {
         for id in touched {
             self.refresh(&mut inner, id);
         }
+        inner.habits.clear();
         self.compact(&mut inner);
         self.changed(true);
         self.learning_revision.fetch_add(1, Ordering::AcqRel);
@@ -733,6 +758,73 @@ impl UserData {
             .map_or(0, |lesson| {
                 lesson.effective(inner.clock, self.params.half_life)
             })
+    }
+
+    /// The cost change the user's writing habits ([`habits`]) make to
+    /// writing `reading` as `surface`: negative if a habit favours that
+    /// spelling, positive if one goes against it, zero if no habit has a say.
+    /// A reading the user has taught something about, or has registered a
+    /// word for, has no habit: what they said about it is in
+    /// [`UserData::taught`] and [`UserData::has_entry`]. Zero while learning
+    /// is off.
+    ///
+    /// Like [`UserData::taught`] the answer is one number about one pair.
+    pub fn habit_change(&self, reading: &str, surface: &str) -> i32 {
+        if !self.learning_enabled() {
+            return 0;
+        }
+        let inner = self.read();
+        if !inner.habits.is_active() || has_said(&inner, reading) {
+            return 0;
+        }
+        inner
+            .habits
+            .change(&self.dict, self.dict.lookup(reading), surface)
+            .unwrap_or(0)
+    }
+
+    /// The group of [`habits::GROUPS`] whose habit would decide how
+    /// `reading` is written, if any: a fact about the system dictionary, not
+    /// about the user.
+    pub fn habit_group(&self, reading: &str) -> Option<&'static habits::Group> {
+        let inner = self.read();
+        let alternation = inner
+            .habits
+            .alternation(&self.dict, self.dict.lookup(reading))?;
+        habits::GROUPS.get(usize::from(alternation.group))
+    }
+
+    /// How much the user's writing habits prefer writing `reading` as
+    /// `from` over writing it as `to`, in cost units: positive if changing
+    /// `from` into `to` goes against a habit, negative if it follows one,
+    /// zero if no habit has a say (see [`UserData::habit_change`]).
+    ///
+    /// This is for the neural lane, which asks before it changes the
+    /// spelling of a word (`時` for `とき`).
+    pub fn habit(&self, reading: &str, from: &str, to: &str) -> i32 {
+        if from == to || !self.learning_enabled() {
+            return 0;
+        }
+        let inner = self.read();
+        if !inner.habits.is_active() || has_said(&inner, reading) {
+            return 0;
+        }
+        let entries = self.dict.lookup(reading);
+        let change = |surface| inner.habits.change(&self.dict, entries.clone(), surface);
+        // Both must be spellings the habit knows.
+        match (change(from), change(to)) {
+            (Some(from), Some(to)) => to - from,
+            _ => 0,
+        }
+    }
+
+    /// The writing habits the lessons make, strongest first; none while
+    /// learning is off.
+    pub fn habits(&self) -> Vec<Habit> {
+        if !self.learning_enabled() {
+            return Vec::new();
+        }
+        self.read().habits.list()
     }
 
     /// Whether the user dictionary has `word` for `reading`.
@@ -1322,6 +1414,15 @@ impl UserData {
         }
         self.changed(changed);
     }
+}
+
+/// Whether the user has taught something about `reading` or registered a
+/// word for it: then no habit applies to it.
+fn has_said(inner: &Inner, reading: &str) -> bool {
+    inner
+        .overlay
+        .find(reading)
+        .is_some_and(|id| inner.overlay.node(id).is_live())
 }
 
 /// Whether the user dictionary offers this entry as a word.

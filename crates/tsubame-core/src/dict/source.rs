@@ -47,6 +47,21 @@ pub struct SourceData {
     /// What kind of word each class is (bits of [`crate::dict::class`]), one
     /// byte per class, or empty if the source does not say.
     pub class_flags: Vec<u8>,
+    /// The part of speech of each class, coarsely; empty if the source does
+    /// not say.
+    pub class_parts: ClassParts,
+}
+
+/// The part of speech of each class, coarsely: for Mozc, the first two
+/// fields of the class's name in `id.def` (`名詞,非自立`, `副詞,一般`). The
+/// learner groups words by it ([`crate::user::habits`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClassParts {
+    /// One number per class: 0 for a class the source does not name, `n`
+    /// for `names[n - 1]`. Empty if the source says nothing.
+    pub ids: Vec<u8>,
+    /// The names, at most 255, none empty and none with a line break.
+    pub names: Vec<String>,
 }
 
 /// A dictionary format that can be compiled.
@@ -447,8 +462,12 @@ pub fn parse_mozc_class_info(
     text: &str,
     path: &Path,
     num_classes: usize,
-) -> Result<(Vec<u8>, String), BuildError> {
+) -> Result<(Vec<u8>, String, ClassParts), BuildError> {
     let mut flags = vec![0u8; num_classes];
+    let mut parts = ClassParts {
+        ids: vec![0u8; num_classes],
+        names: Vec::new(),
+    };
     let mut found: Vec<Option<u16>> = vec![None; MOZC_POS_CLASSES.len()];
     for (n, line) in text.lines().enumerate() {
         if line.is_empty() {
@@ -464,6 +483,7 @@ pub fn parse_mozc_class_info(
             return parse_error(path, n, "id is not below the class count");
         };
         *slot = mozc_class_flags(name);
+        parts.ids[usize::from(id)] = mozc_class_part(name, &mut parts.names);
         for (slot, (_, prefix)) in found.iter_mut().zip(MOZC_POS_CLASSES) {
             if slot.is_none() && name.starts_with(prefix) {
                 *slot = Some(id);
@@ -476,7 +496,29 @@ pub fn parse_mozc_class_info(
             lines.push_str(&format!("pos.{key}={id}\n"));
         }
     }
-    Ok((flags, lines))
+    Ok((flags, lines, parts))
+}
+
+/// The number of the part of speech of a class of Mozc's `id.def`: the first
+/// two fields of its name, numbered in the order they first appear (see
+/// [`ClassParts`]). 0 for the special classes, and once 255 are named.
+fn mozc_class_part(name: &str, names: &mut Vec<String>) -> u8 {
+    let mut fields = name.split(',');
+    let (Some(major), Some(minor)) = (fields.next(), fields.next()) else {
+        return 0;
+    };
+    if major.is_empty() || minor.is_empty() || major == "BOS/EOS" {
+        return 0;
+    }
+    let part = format!("{major},{minor}");
+    if let Some(at) = names.iter().position(|known| *known == part) {
+        return (at + 1) as u8;
+    }
+    if names.len() == usize::from(u8::MAX) {
+        return 0;
+    }
+    names.push(part);
+    names.len() as u8
 }
 
 impl DictionarySource for MozcSource {
@@ -513,7 +555,8 @@ impl DictionarySource for MozcSource {
         let id_path = self.dir.join("id.def");
         let id_text = read_text(&id_path)?;
         let (bos_id, unknown_id) = parse_mozc_id_def(&id_text, &id_path)?;
-        let (class_flags, pos_lines) = parse_mozc_class_info(&id_text, &id_path, num_classes)?;
+        let (class_flags, pos_lines, class_parts) =
+            parse_mozc_class_info(&id_text, &id_path, num_classes)?;
         // Optional: without it, user-dictionary verbs and adjectives are
         // converted in the form they are written in only.
         let cforms_path = self.dir.join(MOZC_CONJUGATION_FILE);
@@ -537,6 +580,7 @@ impl DictionarySource for MozcSource {
             unknown_id,
             description,
             class_flags,
+            class_parts,
         })
     }
 }

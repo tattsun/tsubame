@@ -7,9 +7,13 @@
 
 use std::sync::Arc;
 
+use std::collections::HashMap;
+
 use crate::dict::{Dictionary, TRIE_ROOT};
 use crate::kana::char_to_katakana;
-use crate::user::index::{OVERLAY_ROOT, Overlay};
+use crate::user::Inner;
+use crate::user::habits::Alternation;
+use crate::user::index::OVERLAY_ROOT;
 
 /// Word ids below this value are dictionary entry ids.
 pub(crate) const EXTRA_BASE: u32 = 0x4000_0000;
@@ -118,7 +122,15 @@ pub(crate) struct Lattice {
     adjusts: Vec<Arc<[(u32, i32)]>>,
     /// `marks[p]`: lengths of `user_words` and `adjusts` after `p` characters.
     marks: Vec<(u32, u32)>,
+    /// What the user's writing habits make of the readings met so far, by
+    /// trie node (see [`crate::user::habits`]). It depends on the dictionary
+    /// alone, so it is kept for as long as the lattice is.
+    alternations: HashMap<u32, Option<Alternation>>,
 }
+
+/// Most readings whose alternation a lattice keeps before it forgets them
+/// all.
+const MAX_ALTERNATIONS: usize = 8192;
 
 impl Lattice {
     pub fn new() -> Self {
@@ -131,6 +143,7 @@ impl Lattice {
             user_words: Vec::new(),
             adjusts: Vec::new(),
             marks: vec![(0, 0)],
+            alternations: HashMap::new(),
         }
     }
 
@@ -155,13 +168,17 @@ impl Lattice {
     }
 
     /// Appends one character and records every word that ends at it:
-    /// dictionary words, and the user's own from `overlay` if there is one.
-    pub fn push(&mut self, dict: &Dictionary, overlay: Option<&Overlay>, ch: char) {
+    /// dictionary words, and the user's own from `user` if there is one,
+    /// with what they taught and the writing habits that makes.
+    pub fn push(&mut self, dict: &Dictionary, user: Option<&Inner>, ch: char) {
+        let overlay = user.map(|user| &user.overlay);
         let old_len = self.chars.len();
         self.chars.push(ch);
         self.cursors.push(Vec::new());
         self.overlay_cursors.push(Vec::new());
         let mut spans = Vec::new();
+        // The trie node of each dictionary span.
+        let mut nodes: Vec<u32> = Vec::new();
 
         // Only starts within the longest reading's length can still be alive.
         let window_start = old_len.saturating_sub(dict.max_key_units());
@@ -184,11 +201,12 @@ impl Lattice {
                     count: entries.end - entries.start,
                     adjust: 0,
                 });
+                nodes.push(next);
             }
         }
+        let dictionary_spans = spans.len();
 
         if let Some(overlay) = overlay.filter(|overlay| !overlay.is_empty()) {
-            let dictionary_spans = spans.len();
             let window_start = old_len.saturating_sub(overlay.max_key_chars());
             for (start, path) in self
                 .overlay_cursors
@@ -222,6 +240,40 @@ impl Lattice {
                     });
                     self.user_words.extend(found.words.iter().cloned());
                 }
+            }
+        }
+
+        // The user's writing habits, for the readings they said nothing
+        // about: no lesson (those spans have their changes already), no
+        // word of their own.
+        if let Some(user) = user.filter(|user| user.habits.changes_costs()) {
+            if self.alternations.len() > MAX_ALTERNATIONS {
+                self.alternations.clear();
+            }
+            for (span, &node) in spans[..dictionary_spans].iter_mut().zip(&nodes) {
+                if span.adjust != 0 {
+                    continue;
+                }
+                let alternation = self.alternations.entry(node).or_insert_with(|| {
+                    user.habits
+                        .alternation(dict, span.first..span.first + span.count)
+                });
+                let Some(adjusts) = alternation
+                    .as_ref()
+                    .and_then(|alternation| user.habits.adjusts(alternation))
+                else {
+                    continue;
+                };
+                let reading: String = self.chars[span.start as usize..].iter().collect();
+                if user
+                    .overlay
+                    .find(&reading)
+                    .is_some_and(|id| user.overlay.node(id).is_live())
+                {
+                    continue;
+                }
+                self.adjusts.push(adjusts.into());
+                span.adjust = self.adjusts.len() as u32;
             }
         }
 

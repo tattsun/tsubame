@@ -6,12 +6,13 @@ use std::fmt;
 use std::io::Write;
 use std::path::Path;
 
-use super::source::SourceData;
+use super::source::{ClassParts, SourceData};
 use super::special::{Extras, encode_postal, encode_special};
 use super::{
     ENTRY_RECORD_LEN, FORMAT_VERSION, HEADER_LEN, MAGIC, SECTION_ENTRY_LEN, TAG_CHILDREN,
-    TAG_CLASS_FLAGS, TAG_CONNECTION, TAG_ENTRY_RECORDS, TAG_ENTRY_SURFACES, TAG_LABELS, TAG_META,
-    TAG_NODE_ENTRIES, TAG_POSTAL, TAG_REVERSE, TAG_SPECIAL, TAG_SURFACES, fnv1a64,
+    TAG_CLASS_FLAGS, TAG_CLASS_PARTS, TAG_CONNECTION, TAG_ENTRY_RECORDS, TAG_ENTRY_SURFACES,
+    TAG_LABELS, TAG_META, TAG_NODE_ENTRIES, TAG_POSTAL, TAG_REVERSE, TAG_SPECIAL, TAG_SURFACES,
+    fnv1a64,
 };
 
 /// Errors from reading dictionary sources or compiling them.
@@ -63,6 +64,49 @@ pub struct BuildStats {
     pub postal_bytes: usize,
 }
 
+/// The `CLSP` section: one part number per class, then the names of the
+/// parts, each followed by a line break. Empty if the source names none.
+fn class_parts_section(parts: &ClassParts, num_classes: usize) -> Result<Vec<u8>, BuildError> {
+    if parts.ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let invalid = |what: String| Err(BuildError::Parse(what));
+    if parts.ids.len() != num_classes {
+        return invalid(format!(
+            "{} class parts for {num_classes} classes",
+            parts.ids.len()
+        ));
+    }
+    if parts.names.len() > usize::from(u8::MAX) {
+        return invalid(format!(
+            "{} parts of speech (at most 255)",
+            parts.names.len()
+        ));
+    }
+    if let Some(name) = parts
+        .names
+        .iter()
+        .find(|name| name.is_empty() || name.contains(['\n', '\r']))
+    {
+        return invalid(format!(
+            "part of speech {name:?} is empty or has a line break"
+        ));
+    }
+    if let Some(&id) = parts
+        .ids
+        .iter()
+        .find(|&&id| usize::from(id) > parts.names.len())
+    {
+        return invalid(format!("class part {id} is not one of the names"));
+    }
+    let mut bytes = parts.ids.clone();
+    for name in &parts.names {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(b'\n');
+    }
+    Ok(bytes)
+}
+
 struct Compiled {
     key: Vec<u16>,
     left_id: u16,
@@ -91,6 +135,7 @@ pub fn compile_with(
         unknown_id,
         description,
         class_flags,
+        class_parts,
     } = source;
 
     if num_classes == 0 || num_classes > usize::from(u16::MAX) + 1 {
@@ -111,6 +156,7 @@ pub fn compile_with(
             class_flags.len()
         )));
     }
+    let parts_bytes = class_parts_section(&class_parts, num_classes)?;
     for (name, id) in [("BOS", bos_id), ("EOS", eos_id), ("unknown", unknown_id)] {
         if usize::from(id) >= num_classes {
             return Err(BuildError::Parse(format!(
@@ -346,6 +392,9 @@ pub fn compile_with(
     // out, and readers treat every class as an ordinary word.
     if !class_flags.is_empty() {
         sections.push((TAG_CLASS_FLAGS, &class_flags));
+    }
+    if !parts_bytes.is_empty() {
+        sections.push((TAG_CLASS_PARTS, &parts_bytes));
     }
     if !special_bytes.is_empty() {
         sections.push((TAG_SPECIAL, &special_bytes));

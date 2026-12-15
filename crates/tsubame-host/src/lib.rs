@@ -504,7 +504,7 @@ impl Host {
                 if let Some(gate) = gate {
                     gate();
                 }
-                warm_up(&shared, &dictionary, user_data.dir);
+                warm_up(&shared, &dictionary, user_data.dir, user_data.learning);
             })
         };
         let late = {
@@ -640,7 +640,12 @@ impl Drop for Host {
 /// Opens and verifies the dictionary, then runs one conversion so that the
 /// first real one finds the code and data it needs already in memory, and
 /// loads the user data. Conversions wait for all of it.
-fn warm_up(shared: &Shared, path: &std::path::Path, user_data: Option<PathBuf>) {
+fn warm_up(
+    shared: &Shared,
+    path: &std::path::Path,
+    user_data: Option<PathBuf>,
+    learning: tsubame_core::LearningParams,
+) {
     let result = catch_unwind(AssertUnwindSafe(|| {
         let started = Instant::now();
         let dictionary = Dictionary::open(path)?;
@@ -663,13 +668,15 @@ fn warm_up(shared: &Shared, path: &std::path::Path, user_data: Option<PathBuf>) 
         Ok(Ok((dictionary, open, verify, verified, warm))) => {
             let started = Instant::now();
             let store = user_data.and_then(|dir| {
-                catch_unwind(AssertUnwindSafe(|| Store::open(shared, &dictionary, dir)))
-                    .unwrap_or_else(|_| {
-                        shared.emit(&Event::UserDataUnavailable {
-                            reason: "the user data could not be loaded",
-                        });
-                        None
-                    })
+                catch_unwind(AssertUnwindSafe(|| {
+                    Store::open(shared, &dictionary, dir, learning)
+                }))
+                .unwrap_or_else(|_| {
+                    shared.emit(&Event::UserDataUnavailable {
+                        reason: "the user data could not be loaded",
+                    });
+                    None
+                })
             });
             let user_data = store.is_some().then(|| started.elapsed());
             let event = Event::DictionaryReady {

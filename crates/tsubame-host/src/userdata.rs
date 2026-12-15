@@ -39,7 +39,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use tsubame_core::user::{dictionary, history, learning};
-use tsubame_core::{Dictionary, UserData};
+use tsubame_core::{Dictionary, LearningParams, UserData};
 use tsubame_ipc::store::{PrivateDir, StoreError};
 
 use crate::event::Event;
@@ -71,6 +71,9 @@ pub struct UserDataOptions {
     pub dir: Option<PathBuf>,
     /// How often changed data is written to disk.
     pub save_interval: Duration,
+    /// The numbers of the learning model (for experiments; the defaults
+    /// otherwise).
+    pub learning: LearningParams,
 }
 
 impl Default for UserDataOptions {
@@ -81,6 +84,7 @@ impl Default for UserDataOptions {
         UserDataOptions {
             dir: None,
             save_interval: Duration::from_secs(2),
+            learning: LearningParams::default(),
         }
     }
 }
@@ -133,6 +137,7 @@ impl Store {
         shared: &Shared,
         dictionary: &Arc<Dictionary>,
         path: PathBuf,
+        learning: LearningParams,
     ) -> Option<Arc<Store>> {
         let dir = match PrivateDir::open(path) {
             Ok(dir) => dir,
@@ -141,7 +146,7 @@ impl Store {
                 return None;
             }
         };
-        let user = UserData::new(Arc::clone(dictionary));
+        let user = UserData::with_params(Arc::clone(dictionary), learning);
 
         match dir.read(DICTIONARY_FILE, dictionary::MAX_FILE_BYTES) {
             Ok(None) => {}

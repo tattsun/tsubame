@@ -20,7 +20,8 @@ use std::time::Instant;
 use tsubame_core::{Dictionary, LearningParams, Session, UserData};
 
 use super::Item;
-use super::stats::sign_test;
+use super::accuracy::spelling_only;
+use super::stats::{cluster_bootstrap, sign_test};
 
 /// How one simulated user's session behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +31,9 @@ pub struct Arm {
     /// The class of the last committed word is the left context of the next
     /// conversion, where the item's context says it follows that commit.
     pub class: bool,
+    /// Writing habits are derived from what was taught and applied (if the
+    /// learning parameters allow them).
+    pub habits: bool,
 }
 
 /// What happened to one item in one arm.
@@ -51,6 +55,13 @@ pub struct Run {
     pub lessons: usize,
     /// Time spent in `commit`, in seconds.
     pub commit_seconds: f64,
+    /// Words of the expected texts in a spelling that a writing habit made
+    /// cheaper, and in one that a habit made dearer (before each sentence
+    /// was converted; words the user had taught about have no habit).
+    pub habit_agrees: usize,
+    pub habit_disagrees: usize,
+    /// The same by group: (agrees, disagrees).
+    pub habit_by_group: BTreeMap<&'static str, (usize, usize)>,
 }
 
 impl Run {
@@ -111,9 +122,16 @@ pub fn simulate(
         taught: 0,
         lessons: 0,
         commit_seconds: 0.0,
+        habit_agrees: 0,
+        habit_disagrees: 0,
+        habit_by_group: BTreeMap::new(),
     };
     for user in users {
         // Each user starts with nothing learned.
+        let params = LearningParams {
+            habits: params.habits && arm.habits,
+            ..params
+        };
         let data = arm
             .learn
             .then(|| UserData::with_params(Arc::clone(dict), params));
@@ -121,12 +139,45 @@ pub fn simulate(
             Some(data) => Session::with_user_data(Arc::clone(data)),
             None => Session::new(Arc::clone(dict)),
         };
+        // A session of its own for looking at the habits: searching for the
+        // expected text can leave words in a lattice, which would change
+        // the measured session's next conversion.
+        let mut probe = data
+            .as_ref()
+            .map(|data| Session::with_user_data(Arc::clone(data)));
         for &index in user {
             let item = &items[index];
             // The class is kept only if the item's context ends with what
             // was just committed.
             session.set_left_context(if arm.class { &item.context } else { "" });
             session.set_reading(&item.reading);
+            // Did the habits point towards what the user meant?
+            if let (Some(data), Some(probe)) = (data.as_ref(), probe.as_mut())
+                && !data.habits().is_empty()
+            {
+                let expected = &item.expected[item.expected.len() - 1];
+                probe.set_left_context(if arm.class { &item.context } else { "" });
+                probe.set_reading(&item.reading);
+                let path = probe
+                    .candidates_with_prefix(expected, 1)
+                    .into_iter()
+                    .find(|candidate| candidate.text == *expected);
+                for segment in path.iter().flat_map(|path| &path.segments) {
+                    let change = data.habit_change(&segment.reading, &segment.surface);
+                    if change == 0 {
+                        continue;
+                    }
+                    let group = data.habit_group(&segment.reading).map_or("?", |g| g.name);
+                    let tally = run.habit_by_group.entry(group).or_default();
+                    if change < 0 {
+                        run.habit_agrees += 1;
+                        tally.0 += 1;
+                    } else {
+                        run.habit_disagrees += 1;
+                        tally.1 += 1;
+                    }
+                }
+            }
             let output = session.best().map(|c| c.text).unwrap_or_default();
             let correct = item.expected.contains(&output);
             // A user accepts a right conversion as it is, and otherwise
@@ -186,6 +237,193 @@ fn percent(part: usize, whole: usize) -> f64 {
     }
 }
 
+/// The arm that is the product without the writing habits.
+const WITHOUT_HABITS: &str = "learning + class, no habits";
+
+/// Two runs over the same items compared item by item, among the items some
+/// filter keeps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Comparison {
+    pub items: usize,
+    pub fixed: usize,
+    pub broken: usize,
+    /// 95% interval of the net change in points, from resampling the users
+    /// (`None` with fewer than two).
+    pub interval: Option<(f64, f64)>,
+}
+
+impl Comparison {
+    /// Compares `after` with `before` on the items `keep` selects.
+    pub fn new(
+        users: &[Vec<usize>],
+        before: &Run,
+        after: &Run,
+        keep: impl Fn(usize) -> bool,
+    ) -> Comparison {
+        let mut clusters = Vec::new();
+        let (mut items, mut fixed, mut broken) = (0, 0, 0);
+        for user in users {
+            let (mut n, mut f, mut b) = (0usize, 0usize, 0usize);
+            for &index in user.iter().filter(|&&index| keep(index)) {
+                n += 1;
+                match (
+                    before.outcomes[index].correct,
+                    after.outcomes[index].correct,
+                ) {
+                    (false, true) => f += 1,
+                    (true, false) => b += 1,
+                    _ => {}
+                }
+            }
+            if n > 0 {
+                clusters.push((f as f64 - b as f64, n as f64));
+            }
+            (items, fixed, broken) = (items + n, fixed + f, broken + b);
+        }
+        Comparison {
+            items,
+            fixed,
+            broken,
+            interval: cluster_bootstrap(&clusters).map(|(lo, hi)| (100.0 * lo, 100.0 * hi)),
+        }
+    }
+
+    /// The net change, in points of top-1 accuracy.
+    pub fn points(&self) -> f64 {
+        100.0 * (self.fixed as f64 - self.broken as f64) / self.items.max(1) as f64
+    }
+
+    /// `fixed broken points  p = …  [lo, hi]`, aligned for the tables here.
+    pub fn columns(&self) -> String {
+        let interval = match self.interval {
+            Some((lo, hi)) => format!("{lo:+.2} to {hi:+.2}"),
+            None => "-".to_string(),
+        };
+        format!(
+            "{:>6} {:>6} {:>+8.2}  p = {:.4}  {interval:>16}",
+            self.fixed,
+            self.broken,
+            self.points(),
+            sign_test(self.fixed, self.broken)
+        )
+    }
+}
+
+/// The header of [`Comparison::columns`].
+pub fn comparison_header() -> String {
+    format!(
+        "{:>6} {:>6} {:>8}  {:<10}  {:>16}",
+        "fixed", "broken", "points", "sign test", "95% (by user)"
+    )
+}
+
+/// How an item failed: `None` if it did not, `Some(true)` if only by
+/// spelling (kana or kanji for the same word; see
+/// [`super::accuracy::spelling_only`]), `Some(false)` otherwise.
+pub fn failure(item: &Item, outcome: &Outcome) -> Option<bool> {
+    if outcome.correct {
+        return None;
+    }
+    // The text in the width of the reading, which is what a conversion
+    // can produce.
+    let expected = &item.expected[item.expected.len() - 1];
+    Some(spelling_only(&outcome.output, expected))
+}
+
+/// The failures of some runs split into spelling only and the rest, and
+/// for some pairs of runs which items each kind fixed and broke.
+pub fn render_split(
+    out: &mut String,
+    items: &[Item],
+    runs: &[(&str, &Run)],
+    pairs: &[(&str, &Run, &Run)],
+) {
+    let _ = writeln!(
+        out,
+        "\nfailures by kind (spelling only: kana or kanji for the same word; mechanical)"
+    );
+    let _ = writeln!(out, "  {:<40}{:>10} {:>10}", "", "spelling", "other");
+    for (name, run) in runs {
+        let (mut spelling, mut other) = (0, 0);
+        for (item, outcome) in items.iter().zip(&run.outcomes) {
+            match failure(item, outcome) {
+                Some(true) => spelling += 1,
+                Some(false) => other += 1,
+                None => {}
+            }
+        }
+        let _ = writeln!(out, "  {name:<40}{spelling:>10} {other:>10}");
+    }
+    for (name, before, after) in pairs {
+        let _ = writeln!(out, "  {name}:");
+        for (kind, spelling) in [("spelling only", true), ("other", false)] {
+            let (mut fixed, mut broken) = (0, 0);
+            for (index, item) in items.iter().enumerate() {
+                let (b, a) = (&before.outcomes[index], &after.outcomes[index]);
+                if failure(item, b) == Some(spelling) && a.correct {
+                    fixed += 1;
+                }
+                if b.correct && failure(item, a) == Some(spelling) {
+                    broken += 1;
+                }
+            }
+            let _ = writeln!(
+                out,
+                "    {kind:<14} {fixed:>5} fixed {broken:>5} broken  p = {:.4}",
+                sign_test(fixed, broken)
+            );
+        }
+    }
+}
+
+/// A comparison of two runs by the number of sentences the user had
+/// committed before.
+pub fn render_buckets(
+    out: &mut String,
+    users: &[Vec<usize>],
+    prior: &[usize],
+    (before_name, before): (&str, &Run),
+    (after_name, after): (&str, &Run),
+) {
+    let n = prior.len();
+    let _ = writeln!(
+        out,
+        "\nby the number of sentences the user had committed before ({after_name} against \
+         {before_name}):"
+    );
+    let _ = writeln!(
+        out,
+        "  {:<8}{:>6} {:>6} {:>8} {:>8}  {}",
+        "before",
+        "items",
+        "users",
+        "before",
+        "after",
+        comparison_header()
+    );
+    for (lo, hi, label) in BUCKETS {
+        let inside = |index: usize| (lo..=hi).contains(&prior[index]);
+        let count = (0..n).filter(|&index| inside(index)).count();
+        if count == 0 {
+            continue;
+        }
+        let active = users.iter().filter(|user| user.len() > lo).count();
+        let right = |run: &Run| {
+            (0..n)
+                .filter(|&index| inside(index) && run.outcomes[index].correct)
+                .count()
+        };
+        let comparison = Comparison::new(users, before, after, inside);
+        let _ = writeln!(
+            out,
+            "  {label:<8}{count:>6} {active:>6} {:>7.1}% {:>7.1}%  {}",
+            percent(right(before), count),
+            percent(right(after), count),
+            comparison.columns()
+        );
+    }
+}
+
 /// The whole comparison.
 pub struct Report {
     pub baseline: Run,
@@ -206,6 +444,7 @@ pub fn run(
     let off = Arm {
         learn: false,
         class: false,
+        habits: false,
     };
     let baseline = simulate(dict, items, &users, off, params);
     let arms = [
@@ -214,13 +453,23 @@ pub fn run(
             Arm {
                 learn: false,
                 class: true,
+                habits: false,
             },
         ),
         (
-            "learning",
+            "learning, without habits",
             Arm {
                 learn: true,
                 class: false,
+                habits: false,
+            },
+        ),
+        (
+            WITHOUT_HABITS,
+            Arm {
+                learn: true,
+                class: true,
+                habits: false,
             },
         ),
         (
@@ -228,6 +477,7 @@ pub fn run(
             Arm {
                 learn: true,
                 class: true,
+                habits: true,
             },
         ),
     ]
@@ -248,13 +498,22 @@ impl Report {
         &self.arms[self.arms.len() - 1].2
     }
 
+    fn run(&self, name: &str) -> &Run {
+        &self
+            .arms
+            .iter()
+            .find(|(arm, _, _)| *arm == name)
+            .expect("a name of an arm")
+            .2
+    }
+
     /// Net items fixed by the product arm, in points of top-1 accuracy.
     pub fn gain_points(&self) -> f64 {
         let (fixed, broken) = paired(&self.baseline, self.product(), |_| true);
         100.0 * (fixed as f64 - broken as f64) / self.prior.len().max(1) as f64
     }
 
-    pub fn render(&self) -> String {
+    pub fn render(&self, items: &[Item]) -> String {
         let n = self.prior.len();
         let mut out = String::new();
         let _ = writeln!(
@@ -263,11 +522,7 @@ impl Report {
             self.users.len(),
             self.users.iter().map(Vec::len).max().unwrap_or(0)
         );
-        let _ = writeln!(
-            out,
-            "\n{:<30}{:>20}  {:>6} {:>6} {:>8}  sign test",
-            "", "top-1", "fixed", "broken", "points"
-        );
+        let _ = writeln!(out, "\n{:<30}{:>20}  {}", "", "top-1", comparison_header());
         let base = self.baseline.correct();
         let _ = writeln!(
             out,
@@ -276,49 +531,54 @@ impl Report {
             format!("{:.1}% ({base}/{n})", percent(base, n))
         );
         for (name, _, run) in &self.arms {
-            let (fixed, broken) = paired(&self.baseline, run, |_| true);
             let correct = run.correct();
             let _ = writeln!(
                 out,
-                "{name:<30}{:>20}  {fixed:>6} {broken:>6} {:>+8.2}  p = {:.4}",
+                "{name:<30}{:>20}  {}",
                 format!("{:.1}% ({correct}/{n})", percent(correct, n)),
-                100.0 * (fixed as f64 - broken as f64) / n.max(1) as f64,
-                sign_test(fixed, broken)
+                Comparison::new(&self.users, &self.baseline, run, |_| true).columns()
             );
         }
-
         let product = self.product();
+        let without = self.run(WITHOUT_HABITS);
         let _ = writeln!(
             out,
-            "\nby the number of sentences the user had committed before (learning + class):"
+            "{:<50}  {}",
+            "habits (learning + class against no habits)",
+            Comparison::new(&self.users, without, product, |_| true).columns()
         );
-        let _ = writeln!(
-            out,
-            "  {:<8}{:>6} {:>6} {:>10} {:>10}  {:>6} {:>6} {:>8}  sign test",
-            "before", "items", "users", "baseline", "learning", "fixed", "broken", "points"
+
+        render_buckets(
+            &mut out,
+            &self.users,
+            &self.prior,
+            ("no learning", &self.baseline),
+            ("learning + class", product),
         );
-        for (lo, hi, label) in BUCKETS {
-            let inside = |index: usize| (lo..=hi).contains(&self.prior[index]);
-            let count = (0..n).filter(|&index| inside(index)).count();
-            if count == 0 {
-                continue;
-            }
-            let users = self.users.iter().filter(|user| user.len() > lo).count();
-            let right = |run: &Run| {
-                (0..n)
-                    .filter(|&index| inside(index) && run.outcomes[index].correct)
-                    .count()
-            };
-            let (fixed, broken) = paired(&self.baseline, product, inside);
-            let _ = writeln!(
-                out,
-                "  {label:<8}{count:>6} {users:>6} {:>9.1}% {:>9.1}%  {fixed:>6} {broken:>6} {:>+8.2}  p = {:.4}",
-                percent(right(&self.baseline), count),
-                percent(right(product), count),
-                100.0 * (fixed as f64 - broken as f64) / count as f64,
-                sign_test(fixed, broken)
-            );
-        }
+        render_buckets(
+            &mut out,
+            &self.users,
+            &self.prior,
+            ("no habits", without),
+            ("habits", product),
+        );
+        render_split(
+            &mut out,
+            items,
+            &[
+                ("no learning (baseline)", &self.baseline),
+                (WITHOUT_HABITS, without),
+                ("learning + class", product),
+            ],
+            &[
+                (
+                    "learning + class against no learning",
+                    &self.baseline,
+                    product,
+                ),
+                ("habits (against no habits)", without, product),
+            ],
+        );
         let commits = n.max(1);
         let _ = writeln!(
             out,
@@ -330,6 +590,25 @@ impl Report {
             "remembered at the end: {} (reading, spelling) pairs over all users",
             product.lessons
         );
+        let _ = writeln!(
+            out,
+            "writing habits: of {} words of the expected texts that a habit had a say about, it \
+             favoured the author's spelling for {} ({:.1}%)",
+            product.habit_agrees + product.habit_disagrees,
+            product.habit_agrees,
+            percent(
+                product.habit_agrees,
+                product.habit_agrees + product.habit_disagrees
+            )
+        );
+        for (group, (agrees, disagrees)) in &product.habit_by_group {
+            let _ = writeln!(
+                out,
+                "  {group:<22}{:>6} words {:>6.1}%",
+                agrees + disagrees,
+                percent(*agrees, agrees + disagrees)
+            );
+        }
         let _ = writeln!(
             out,
             "mean time per commit with learning: {:.0} µs (this machine)",
@@ -521,6 +800,9 @@ mod tests {
             taught: 0,
             lessons: 0,
             commit_seconds: 0.0,
+            habit_agrees: 0,
+            habit_disagrees: 0,
+            habit_by_group: BTreeMap::new(),
         }
     }
 
@@ -567,15 +849,35 @@ mod tests {
         let arm = Arm {
             learn: true,
             class: true,
+            habits: true,
         };
         let report = Report {
             baseline,
-            arms: vec![("class", arm, class), ("learning + class", arm, both)],
+            arms: vec![
+                ("class", arm, class.clone()),
+                (WITHOUT_HABITS, arm, class),
+                ("learning + class", arm, both),
+            ],
             prior: prior_commits(&items, &users),
             users,
         };
         assert_eq!(report.gain_points(), 25.0);
-        let text = report.render();
+        let text = report.render(&items);
+        // The habits: the two items the product has right and the arm
+        // without habits wrong.
+        let habits = text
+            .lines()
+            .find(|line| line.starts_with("habits (learning + class against no habits)"))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(
+            habits
+                .split_whitespace()
+                .skip(7)
+                .take(3)
+                .collect::<Vec<_>>(),
+            ["2", "0", "+16.67"],
+            "{habits}"
+        );
         assert!(text.contains("items 12, simulated users 1 (largest 12 sentences)"));
         assert!(text.contains("no learning (baseline)"), "{text}");
         // One of the first ten items, both of the two after them.

@@ -47,7 +47,7 @@ pub use convert::{
 pub use dict::builder::{
     BuildError, BuildStats, build_to_file, build_to_file_with, compile, compile_with,
 };
-pub use dict::source::{DictionarySource, MozcSource, RawEntry, SourceData};
+pub use dict::source::{ClassParts, DictionarySource, MozcSource, RawEntry, SourceData};
 pub use dict::special::{Extras, PostalEntry, SpecialEntry};
 pub use dict::{DictError, Dictionary, Entry, VerifyPart};
 pub use rewrite::Rewriter;

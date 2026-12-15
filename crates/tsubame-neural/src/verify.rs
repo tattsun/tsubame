@@ -36,6 +36,15 @@
 //!   never);
 //! * a constraint whose word the user has corrected away from is not
 //!   applied ([`VerifyOptions::refuse_corrected`]).
+//!
+//! A third rule carries the user's way of writing over to the words they
+//! never corrected. The dictionary lane derives *writing habits* from the
+//! lessons (`tsubame_core::user::habits`: this user writes formal nouns in
+//! kana, say). An objection whose only effect is to write a word of the
+//! draft the other way, kana for kanji or the reverse, against such a habit
+//! (`とき` → `時` for a user who writes `とき`, `こと`, `ため` in kana) is acted on
+//! only above [`VerifyOptions::habit_margin`]. It is asked of the lattice
+//! through [`Lattice::habit`].
 
 use std::collections::HashSet;
 use std::fmt;
@@ -101,6 +110,12 @@ pub struct VerifyOptions {
     /// Do not apply a constraint that brings in a word the user has
     /// corrected away from.
     pub refuse_corrected: bool,
+    /// The margin an objection needs when all it changes is the spelling of
+    /// one word of the draft, kana for kanji or the reverse, against the
+    /// user's writing habit for words of its kind (see the module
+    /// documentation), instead of `min_margin`. Infinite: never. Equal to
+    /// `min_margin`: no special treatment.
+    pub habit_margin: f32,
 }
 
 impl Default for VerifyOptions {
@@ -115,6 +130,7 @@ impl Default for VerifyOptions {
             admission: Admission::default(),
             taught_margin: f32::INFINITY,
             refuse_corrected: true,
+            habit_margin: f32::INFINITY,
         }
     }
 }
@@ -202,7 +218,7 @@ pub struct Verified {
     /// Forward passes over a draft that this request used.
     pub passes: u32,
     /// Objections of the model that were not followed because the user has
-    /// taught otherwise.
+    /// taught otherwise, or writes words of that kind otherwise.
     pub kept: u32,
     pub usage: Usage,
 }
@@ -321,6 +337,14 @@ pub trait Lattice {
         0
     }
 
+    /// How much the user's writing habits prefer writing `reading` as
+    /// `from` over writing it as `to`, in cost units: positive if the change
+    /// goes against a habit, negative if it follows one, zero if no habit
+    /// has a say (always for a reading the user taught something about).
+    fn habit(&mut self, _reading: &str, _from: &str, _to: &str) -> i32 {
+        0
+    }
+
     /// True once the lattice no longer belongs to the reading the request
     /// was made for. The loop then stops and keeps nothing.
     fn is_stale(&mut self) -> bool {
@@ -353,15 +377,47 @@ impl Lattice for Session {
             None => 0,
         }
     }
+
+    fn habit(&mut self, reading: &str, from: &str, to: &str) -> i32 {
+        self.user_data()
+            .map_or(0, |user| user.habit(reading, from, to))
+    }
 }
 
 /// The word of `candidate` that byte `at` of its text lies in.
 fn word_at(candidate: &Candidate, at: usize) -> Option<&tsubame_core::Segment> {
-    let mut end = 0;
-    candidate.segments.iter().find(|segment| {
+    word_and_reading_at(candidate, at).map(|(word, _)| word)
+}
+
+/// The word of `candidate` that byte `at` of its text lies in, and the
+/// characters of reading before it.
+fn word_and_reading_at(
+    candidate: &Candidate,
+    at: usize,
+) -> Option<(&tsubame_core::Segment, usize)> {
+    let (mut end, mut reading) = (0, 0);
+    for segment in &candidate.segments {
         end += segment.surface.len();
-        end > at
-    })
+        if end > at {
+            return Some((segment, reading));
+        }
+        reading += segment.reading.chars().count();
+    }
+    None
+}
+
+/// The word that `found` writes another way than `draft` at byte `at`: the
+/// draft's word there and `found`'s, if they cover the same stretch of the
+/// reading and differ only in how they are written.
+fn respelled<'a>(
+    draft: &'a Candidate,
+    found: &'a Candidate,
+    at: usize,
+) -> Option<(&'a tsubame_core::Segment, &'a tsubame_core::Segment)> {
+    let (before, start) = word_and_reading_at(draft, at)?;
+    let (after, found_start) = word_and_reading_at(found, at)?;
+    (start == found_start && before.reading == after.reading && before.surface != after.surface)
+        .then_some((before, after))
 }
 
 /// What the previous request established, to start the next one from.
@@ -742,6 +798,20 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
                     .as_ref()
                     .and_then(|candidate| word_at(candidate, disagreement.at))
                     .is_some_and(|word| lattice.taught(&word.reading, &word.surface) > 0)
+            {
+                result.kept += 1;
+                unresolved = true;
+                rejected.insert(constraint);
+                continue;
+            }
+            // All it changes is how one word is written, and the user's
+            // habit for words of its kind is the draft's way: leave it,
+            // unless the model is surer than `habit_margin` asks.
+            if disagreement.margin < options.habit_margin
+                && let Some((before, after)) = found
+                    .as_ref()
+                    .and_then(|candidate| respelled(&draft, candidate, disagreement.at))
+                && lattice.habit(&before.reading, &before.surface, &after.surface) > 0
             {
                 result.kept += 1;
                 unresolved = true;

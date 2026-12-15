@@ -156,6 +156,10 @@ pub(crate) fn mini_source() -> SourceData {
             flags[usize::from(AUXILIARY)] = function;
             flags
         },
+        // No parts of speech, and so no writing habits: the tests of
+        // learning here are about lessons alone (`user::habits` has its own
+        // dictionary).
+        class_parts: crate::dict::source::ClassParts::default(),
     }
 }
 

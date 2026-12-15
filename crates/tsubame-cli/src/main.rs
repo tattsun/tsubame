@@ -213,7 +213,9 @@ bench learning: what learning from commits recovers. Each author's items are
                           points of top-1 accuracy
         --margin <N>, --max-steps <N>, --max-step <N>, --max-weight <N>,
         --half-life <N>, --learned-word-cost <N>, --no-penalize,
-        --no-identity, --function-words
+        --no-identity, --function-words, --no-habits, --no-habit-costs,
+        --habit-weight <N>,
+        --habit-prior <N>, --habit-groups <NAME,..|-NAME,..>, --habit-penalty-only
                           Parameters of the model, for experiments
                           (docs/learning.md)
         --through-host    Learning and neural verification together, through
@@ -221,6 +223,9 @@ bench learning: what learning from commits recovers. Each author's items are
                           and on, and with and without the rule that the model
                           does not undo what the user taught (see below)
         --jobs <N>        With --through-host: hosts to run at a time [default: 1]
+        --habit-margin <M>  With --through-host: how sure the model must be to
+                          write a word against the user's writing habit
+                          [default: the host's, never]
 
 bench context: what remembering the class of the last committed word does.
     Each item is cut in two at a word boundary; the first part is committed
@@ -842,6 +847,9 @@ fn hosted_launch(args: &Args, budget_ms: Option<u64>) -> Result<bench::hosted::L
         lane: true,
         user_data: false,
         ignore_taught: false,
+        no_habits: false,
+        no_habit_costs: false,
+        habit_margin: None,
         seen_at_once: false,
         now: None,
     })
@@ -1100,6 +1108,44 @@ fn learning_params(args: &Args) -> Result<tsubame_core::LearningParams, String> 
     if args.flag("function-words") {
         params.function_words = true;
     }
+    if args.flag("no-habits") {
+        params.habits = false;
+    }
+    if args.flag("no-habit-costs") {
+        params.habit_costs = false;
+    }
+    if args.flag("habit-penalty-only") {
+        params.habit_penalty_only = true;
+    }
+    params.habit_weight = number("habit-weight", params.habit_weight)?;
+    params.habit_prior = args.number("habit-prior", params.habit_prior as usize)? as u32;
+    if let Some(names) = args.get("habit-groups") {
+        let groups = tsubame_core::user::habits::GROUPS;
+        let mut mask = 0u32;
+        for name in names.split(',').filter(|name| !name.is_empty()) {
+            let (name, off) = match name.strip_prefix('-') {
+                Some(name) => (name, true),
+                None => (name, false),
+            };
+            let Some(at) = groups.iter().position(|group| group.name == name) else {
+                let known: Vec<&str> = groups.iter().map(|group| group.name).collect();
+                return Err(format!(
+                    "`--habit-groups`: no group `{name}` (there are {})",
+                    known.join(", ")
+                ));
+            };
+            if off {
+                // `-name`: every group but these.
+                if mask == 0 {
+                    mask = tsubame_core::user::habits::ALL_GROUPS;
+                }
+                mask &= !(1 << at);
+            } else {
+                mask |= 1 << at;
+            }
+        }
+        params.habit_groups = mask;
+    }
     Ok(params)
 }
 
@@ -1121,6 +1167,13 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
             flag("no-penalize"),
             flag("no-identity"),
             flag("function-words"),
+            flag("no-habits"),
+            flag("no-habit-costs"),
+            flag("habit-penalty-only"),
+            value("habit-weight", None),
+            value("habit-prior", None),
+            value("habit-groups", None),
+            value("habit-margin", None),
             flag("through-host"),
             value("host", None),
             value("infer", None),
@@ -1151,13 +1204,25 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
     let params = learning_params(&args)?;
     let (_, dict) = open_dict(&args)?;
     if args.flag("through-host") {
-        if params != tsubame_core::LearningParams::default() || args.get("dump").is_some() {
+        let plain = tsubame_core::LearningParams {
+            habit_costs: true,
+            ..params
+        };
+        if plain != tsubame_core::LearningParams::default() {
             return Err(
-                "`--through-host` measures the host as it is: no learning parameters, no --dump"
-                    .to_string(),
+                "`--through-host` measures the host as it is: no learning parameters".to_string(),
             );
         }
-        let launch = hosted_launch(&args, Some(0))?;
+        let mut launch = hosted_launch(&args, Some(0))?;
+        launch.no_habit_costs = args.flag("no-habit-costs");
+        if let Some(text) = args.get("habit-margin") {
+            launch.habit_margin = Some(
+                text.parse::<f32>()
+                    .ok()
+                    .filter(|margin| !margin.is_nan() && *margin >= 0.0)
+                    .ok_or_else(|| format!("`--habit-margin` expects a margin, got `{text}`"))?,
+            );
+        }
         println!("tsubame learning benchmark: {data}, through the engine host");
         println!(
             "each user's sentences in order: convert, wait for the verified conversion where \
@@ -1171,7 +1236,11 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
             args.flag("as-one-user"),
             args.number("jobs", 1)?,
         )?;
-        print!("{}", report.render());
+        print!("{}", report.render(&items));
+        if let Some(path) = args.get("dump") {
+            std::fs::write(path, report.render_dump(&items))
+                .map_err(|e| format!("writing {path}: {e}"))?;
+        }
         return match floor {
             Some(floor) if report.learning_gain_points() < floor => Err(format!(
                 "with verification on, learning gains {:+.2} points of top-1 accuracy, below \
@@ -1184,7 +1253,7 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
     let report = bench::learning::run(&dict, &items, params, args.flag("as-one-user"));
     println!("tsubame learning benchmark: {data}, dictionary lane only");
     println!("each user's sentences in order: convert, score, then commit the user's own text");
-    print!("{}", report.render());
+    print!("{}", report.render(&items));
     if let Some(path) = args.get("dump") {
         std::fs::write(path, report.render_dump(&items))
             .map_err(|e| format!("writing {path}: {e}"))?;
@@ -1692,6 +1761,9 @@ fn bench_live_through_host(args: &Args, items: &[bench::Item]) -> Result<(), Str
             lane: false,
             user_data: false,
             ignore_taught: false,
+            no_habits: false,
+            no_habit_costs: false,
+            habit_margin: None,
             seen_at_once: false,
             now: None,
         }

@@ -110,6 +110,27 @@ pub struct LearningParams {
     /// a split of the reading into dictionary pieces is often a little
     /// cheaper (`ば得ない` against `映えない`, by 155; TSU-48).
     pub user_verb_cost: i32,
+    /// Whether the user's writing habits are derived from the lessons and
+    /// applied to words they never corrected ([`super::habits`]).
+    pub habits: bool,
+    /// Whether habits change the costs of the dictionary lane. Without it
+    /// they are only asked by a second lane (the neural lane) before it
+    /// changes how a word is written.
+    pub habit_costs: bool,
+    /// The largest cost change a habit makes to a spelling.
+    pub habit_weight: i32,
+    /// Votes a habit is weighed against, as if that many readings had voted
+    /// for neither side: the larger, the more corrections a habit takes to
+    /// grow strong.
+    pub habit_prior: u32,
+    /// The groups of [`super::habits::GROUPS`] that can have a habit, one
+    /// bit each (for experiments; all by default).
+    pub habit_groups: u32,
+    /// Whether a habit only makes the other spelling dearer (by twice its
+    /// strength), and never makes the spelling it favours cheaper: then a
+    /// habit cannot draw the search to a word it did not draw before (for
+    /// experiments).
+    pub habit_penalty_only: bool,
 }
 
 impl Default for LearningParams {
@@ -127,6 +148,12 @@ impl Default for LearningParams {
             learned_word_cost: 6000,
             user_word_cost: 5000,
             user_verb_cost: 4500,
+            habits: true,
+            habit_costs: true,
+            habit_weight: 1000,
+            habit_prior: 2,
+            habit_groups: super::habits::ALL_GROUPS,
+            habit_penalty_only: false,
         }
     }
 }

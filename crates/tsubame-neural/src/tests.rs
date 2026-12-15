@@ -669,6 +669,100 @@ mod taught {
     }
 }
 
+mod habits {
+    //! The model against the user's way of writing a kind of word.
+
+    use std::sync::Arc;
+
+    use tsubame_core::Session;
+
+    use super::*;
+
+    /// A lattice whose user writes `いい` in kana, by habit.
+    struct Habitual {
+        session: Session,
+        asked: Vec<(String, String, String)>,
+    }
+
+    impl crate::Lattice for Habitual {
+        fn dictionary(&self) -> Arc<tsubame_core::Dictionary> {
+            crate::Lattice::dictionary(&self.session)
+        }
+
+        fn best(&mut self) -> Option<tsubame_core::Candidate> {
+            self.session.best()
+        }
+
+        fn constrained(&mut self, prefix: &str) -> Option<tsubame_core::Candidate> {
+            self.session.constrained(prefix)
+        }
+
+        fn add_word(&mut self, _: usize, _: usize, _: &str, _: tsubame_core::Entry) -> bool {
+            false
+        }
+
+        fn habit(&mut self, reading: &str, from: &str, to: &str) -> i32 {
+            self.asked
+                .push((reading.to_string(), from.to_string(), to.to_string()));
+            match (reading, from, to) {
+                ("いい", "いい", "良い") => 300,
+                ("いい", "良い", "いい") => -300,
+                _ => 0,
+            }
+        }
+    }
+
+    fn verify(options: VerifyOptions, reading: &str) -> (Verified, Vec<(String, String, String)>) {
+        let oracle = OracleScorer::new()
+            .with("いい", "良い")
+            .with("きょうはいいてんき", "今日はいい転機");
+        let mut verifier = Verifier::new(dictionary(), oracle, options);
+        let mut session = Session::new(dictionary());
+        session.set_reading(reading);
+        let mut lattice = Habitual {
+            session,
+            asked: Vec::new(),
+        };
+        let result = verifier.verify_on(&mut lattice, &request(1, reading));
+        (result, lattice.asked)
+    }
+
+    #[test]
+    fn a_spelling_the_users_habit_chose_is_not_changed_back() {
+        let (result, asked) = verify(VerifyOptions::default(), "いい");
+        assert_eq!(result.draft, "いい");
+        assert_eq!(result.text(), "いい");
+        assert_eq!(result.kept, 1);
+        assert_eq!(result.status, Status::Unresolved);
+        assert_eq!(asked, [("いい".into(), "いい".into(), "良い".into())]);
+
+        // A word without a habit is changed as the model asks.
+        let (result, asked) = verify(VerifyOptions::default(), "きょうはいいてんき");
+        assert_eq!(result.draft, "今日はいい天気");
+        assert_eq!(result.text(), "今日はいい転機");
+        assert_eq!(result.kept, 0);
+        assert_eq!(asked, [("てんき".into(), "天気".into(), "転機".into())]);
+
+        // A model surer than the margin asks is followed.
+        let sure = VerifyOptions {
+            habit_margin: VerifyOptions::default().min_margin,
+            ..VerifyOptions::default()
+        };
+        let (result, _) = verify(sure, "いい");
+        assert_eq!((result.text(), result.kept), ("良い", 0));
+    }
+
+    #[test]
+    fn without_a_habit_the_model_is_followed() {
+        let oracle = OracleScorer::new().with("いい", "良い");
+        let mut verifier = Verifier::new(dictionary(), oracle, VerifyOptions::default());
+        let mut session = Session::new(dictionary());
+        session.set_reading("いい");
+        let result = verifier.verify_on(&mut session, &request(1, "いい"));
+        assert_eq!((result.text(), result.kept), ("良い", 0));
+    }
+}
+
 /// A model that objects to two places of one draft at once, as a real one
 /// does (the oracle only ever names the first).
 struct TwoObjections;

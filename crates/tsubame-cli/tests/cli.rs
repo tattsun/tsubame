@@ -735,8 +735,9 @@ fn simulates_users_who_correct_the_converter() {
     assert_eq!(row("no learning (baseline)")[..2], ["40.0%", "(2/5)"]);
     assert_eq!(row("class of the committed word")[..2], ["40.0%", "(2/5)"]);
     // Fixed: the first author's second and third sentence. Broken: none.
+    // (The space: not the row "learning + class, no habits".)
     assert_eq!(
-        row("learning + class")[..5],
+        row("learning + class ")[..5],
         ["80.0%", "(4/5)", "2", "0", "+40.00"]
     );
     assert!(

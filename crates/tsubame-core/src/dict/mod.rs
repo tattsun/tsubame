@@ -39,6 +39,11 @@
 //!   META  UTF-8              free-form `key=value` lines describing the source
 //!   CLSF  u8 × classes       optional: what kind of word each class is
 //!                            (see [`class`]); absent in older files
+//!   CLSP  u8 × classes, then optional: the part of speech of each class,
+//!         names              coarsely (0 for none, n for the n-th name),
+//!                            then the names, each ending in a line break
+//!                            (see [`Dictionary::class_part`]); absent in
+//!                            older files
 //!   SPCL                     optional: symbols, 顔文字 and emoji by reading
 //!   ZIPC                     optional: postal codes and their addresses
 //!                            (both described in [`special`])
@@ -90,6 +95,7 @@ pub(crate) const TAG_SURFACES: [u8; 4] = *b"SURF";
 pub(crate) const TAG_CONNECTION: [u8; 4] = *b"CONN";
 pub(crate) const TAG_META: [u8; 4] = *b"META";
 pub(crate) const TAG_CLASS_FLAGS: [u8; 4] = *b"CLSF";
+pub(crate) const TAG_CLASS_PARTS: [u8; 4] = *b"CLSP";
 pub(crate) const TAG_SPECIAL: [u8; 4] = *b"SPCL";
 pub(crate) const TAG_POSTAL: [u8; 4] = *b"ZIPC";
 pub(crate) const TAG_REVERSE: [u8; 4] = *b"RVRS";
@@ -199,6 +205,10 @@ pub struct Dictionary {
     meta: Range<usize>,
     /// Empty if the file has no `CLSF` section.
     class_flags: Range<usize>,
+    /// The part numbers of [`TAG_CLASS_PARTS`], one per class, and the
+    /// names after them.
+    class_parts: Range<usize>,
+    part_names: Range<usize>,
     /// Empty if the file has no `SPCL` section.
     special: Range<usize>,
     /// Empty if the file has no `ZIPC` section.
@@ -417,6 +427,32 @@ impl Dictionary {
         let connection = find(TAG_CONNECTION, Some(classes * classes * 2))?;
         let meta = find(TAG_META, None)?;
         let class_flags = find_optional(TAG_CLASS_FLAGS, Some(classes))?.unwrap_or(0..0);
+        let (class_parts, part_names) = match find_optional(TAG_CLASS_PARTS, None)? {
+            None => (0..0, 0..0),
+            Some(range) => {
+                let classes = num_classes;
+                if range.len() < classes {
+                    return invalid("section CLSP is shorter than one byte per class");
+                }
+                let (ids, names) = (
+                    range.start..range.start + classes,
+                    range.start + classes..range.end,
+                );
+                let Ok(text) = std::str::from_utf8(&bytes[names.clone()]) else {
+                    return invalid("section CLSP names no parts in UTF-8");
+                };
+                if !(text.is_empty() || text.ends_with('\n'))
+                    || text.split_terminator('\n').any(str::is_empty)
+                {
+                    return invalid("section CLSP has an empty or unterminated name");
+                }
+                let count = text.split_terminator('\n').count();
+                if bytes[ids.clone()].iter().any(|&id| usize::from(id) > count) {
+                    return invalid("section CLSP has a part that it does not name");
+                }
+                (ids, names)
+            }
+        };
         let special = find_optional(TAG_SPECIAL, None)?.unwrap_or(0..0);
         let postal = find_optional(TAG_POSTAL, None)?.unwrap_or(0..0);
         let reverse = find_optional(TAG_REVERSE, None)?.unwrap_or(0..0);
@@ -445,6 +481,8 @@ impl Dictionary {
             connection,
             meta,
             class_flags,
+            class_parts,
+            part_names,
             special,
             postal,
             reverse,
@@ -652,6 +690,26 @@ impl Dictionary {
         !self.class_flags.is_empty()
     }
 
+    /// The part of speech of class `id`, coarsely (for Mozc's dictionary the
+    /// first two fields of the class's name: `名詞,非自立`): a number that
+    /// [`Dictionary::part_names`] names, or 0 if the dictionary does not say
+    /// (older files say nothing about any class).
+    #[inline]
+    pub fn class_part(&self, id: u16) -> u8 {
+        self.section(&self.class_parts)
+            .get(usize::from(id))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The names of the parts of speech of [`Dictionary::class_part`]:
+    /// part `n` is the `n`-th, counting from 1.
+    pub fn part_names(&self) -> impl Iterator<Item = &str> {
+        std::str::from_utf8(self.section(&self.part_names))
+            .unwrap_or("")
+            .split_terminator('\n')
+    }
+
     /// What identifies this dictionary's word classes (the metadata line
     /// `classes=`; see [`source::class_table_id`]), if it records it: a
     /// class id means the same in two dictionaries with the same value.
@@ -719,6 +777,10 @@ impl Dictionary {
             ("connection matrix", self.connection.len()),
             ("metadata", self.meta.len()),
             ("class kinds", self.class_flags.len()),
+            (
+                "class parts",
+                self.class_parts.len() + self.part_names.len(),
+            ),
             ("special entries", self.special.len()),
             ("postal codes", self.postal.len()),
             ("reverse index", self.reverse.len()),

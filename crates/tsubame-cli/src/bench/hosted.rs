@@ -66,6 +66,13 @@ pub struct Launch {
     pub user_data: bool,
     /// Let the model overrule what the user taught (the control).
     pub ignore_taught: bool,
+    /// Learn no writing habits (the control).
+    pub no_habits: bool,
+    /// Writing habits change no costs; only the lane asks them.
+    pub no_habit_costs: bool,
+    /// How sure the model must be to write a word against the user's
+    /// writing habit; the host's default if `None`.
+    pub habit_margin: Option<f32>,
     /// A verified conversion counts as seen at once: the simulated user
     /// always looks before committing.
     pub seen_at_once: bool,
@@ -177,11 +184,20 @@ impl Running {
             if launch.ignore_taught {
                 command.arg("--neural-ignore-taught");
             }
+            if let Some(margin) = launch.habit_margin {
+                command.arg("--neural-habit-margin").arg(margin.to_string());
+            }
             if launch.seen_at_once {
                 command.arg("--neural-shown-after-ms").arg("0");
             }
         } else {
             command.arg("--no-neural");
+        }
+        if launch.no_habits {
+            command.arg("--no-habits");
+        }
+        if launch.no_habit_costs {
+            command.arg("--no-habit-costs");
         }
         let scratch = if launch.user_data {
             let dir = std::env::temp_dir().join(format!("tsubame-{name}"));
@@ -1237,38 +1253,58 @@ struct Arm {
     lane: bool,
     learn: bool,
     ignore_taught: bool,
+    habits: bool,
 }
 
-const ARMS: [Arm; 5] = [
+const ARMS: [Arm; 7] = [
     Arm {
         name: "dictionary alone",
         lane: false,
         learn: false,
         ignore_taught: false,
+        habits: true,
+    },
+    Arm {
+        name: "learning, no habits",
+        lane: false,
+        learn: true,
+        ignore_taught: false,
+        habits: false,
     },
     Arm {
         name: "learning",
         lane: false,
         learn: true,
         ignore_taught: false,
+        habits: true,
     },
     Arm {
         name: "verification",
         lane: true,
         learn: false,
         ignore_taught: false,
+        habits: true,
+    },
+    Arm {
+        name: "verification + learning, no habits",
+        lane: true,
+        learn: true,
+        ignore_taught: false,
+        habits: false,
     },
     Arm {
         name: "verification + learning",
         lane: true,
         learn: true,
         ignore_taught: false,
+        habits: true,
     },
     Arm {
         name: "the same without the guard",
         lane: true,
         learn: true,
         ignore_taught: true,
+        habits: true,
     },
 ];
 
@@ -1293,6 +1329,7 @@ fn simulate(
         lane: arm.lane,
         user_data: true,
         ignore_taught: arm.ignore_taught,
+        no_habits: launch.no_habits || !arm.habits,
         seen_at_once: true,
         // Every verification runs to its end: the question is what the
         // model does to what was learned, not how fast this machine is.
@@ -1312,6 +1349,9 @@ fn simulate(
             taught: 0,
             lessons: 0,
             commit_seconds: 0.0,
+            habit_agrees: 0,
+            habit_disagrees: 0,
+            habit_by_group: Default::default(),
         },
         changed: 0,
         unverified: 0,
@@ -1384,6 +1424,8 @@ fn simulate(
 pub struct HostedLearning {
     arms: Vec<(Arm, ArmRun)>,
     users: Vec<Vec<usize>>,
+    /// For each item, how many sentences its user had committed before it.
+    prior: Vec<usize>,
     /// Items on which the host's dictionary-lane arms differ from the same
     /// arms run in this process.
     differs_plain: usize,
@@ -1433,11 +1475,26 @@ pub fn learning(
         arms.push((arm, result.expect("every arm was run")?));
     }
 
-    // The two arms without the lane are what `bench learning` measures in
+    // The arms without the lane are what `bench learning` measures in
     // this process: the host must give the same answers.
-    let differs = |learn: bool, hosted: &learning::Run| {
-        let arm = learning::Arm { learn, class: true };
-        let local = learning::simulate(dict, items, &users, arm, LearningParams::default());
+    let params = LearningParams {
+        habits: !launch.no_habits,
+        habit_costs: !launch.no_habit_costs,
+        ..LearningParams::default()
+    };
+    let differs = |learn: bool, habits: bool, name: &str| {
+        let arm = learning::Arm {
+            learn,
+            class: true,
+            habits,
+        };
+        let local = learning::simulate(dict, items, &users, arm, params);
+        let hosted = &arms
+            .iter()
+            .find(|(arm, _)| arm.name == name)
+            .expect("a name from ARMS")
+            .1
+            .run;
         local
             .outcomes
             .iter()
@@ -1446,8 +1503,9 @@ pub fn learning(
             .count()
     };
     Ok(HostedLearning {
-        differs_plain: differs(false, &arms[0].1.run),
-        differs_learning: differs(true, &arms[1].1.run),
+        differs_plain: differs(false, false, "dictionary alone"),
+        differs_learning: differs(true, true, "learning"),
+        prior: learning::prior_commits(items, &users),
         arms,
         users,
     })
@@ -1476,7 +1534,7 @@ impl HostedLearning {
         100.0 * (fixed as f64 - broken as f64) / n as f64
     }
 
-    pub fn render(&self) -> String {
+    pub fn render(&self, items: &[Item]) -> String {
         let mut out = String::new();
         let n = self.arms[0].1.run.outcomes.len();
         let _ = writeln!(
@@ -1487,7 +1545,7 @@ impl HostedLearning {
         );
         let _ = writeln!(
             out,
-            "\n{:<30}{:>20}  {:>9} {:>11}",
+            "\n{:<36}{:>20}  {:>9} {:>11}",
             "", "top-1", "changed", "unverified"
         );
         for (arm, result) in &self.arms {
@@ -1499,7 +1557,7 @@ impl HostedLearning {
             };
             let _ = writeln!(
                 out,
-                "{:<30}{:>20}  {changed:>9} {unverified:>11}",
+                "{:<36}{:>20}  {changed:>9} {unverified:>11}",
                 arm.name,
                 format!("{:.1}% ({correct}/{n})", percent(correct, n)),
             );
@@ -1512,17 +1570,14 @@ impl HostedLearning {
 
         let _ = writeln!(
             out,
-            "\n{:<52} {:>6} {:>6} {:>8}  sign test",
-            "item by item", "fixed", "broken", "points"
+            "\n{:<52} {}",
+            "item by item",
+            learning::comparison_header()
         );
         let mut compare = |label: &str, from: &str, to: &str| {
-            let (fixed, broken) = learning::paired(self.run(from), self.run(to), |_| true);
-            let _ = writeln!(
-                out,
-                "{label:<52} {fixed:>6} {broken:>6} {:>+8.2}  p = {:.4}",
-                100.0 * (fixed as f64 - broken as f64) / n.max(1) as f64,
-                sign_test(fixed, broken)
-            );
+            let comparison =
+                learning::Comparison::new(&self.users, self.run(from), self.run(to), |_| true);
+            let _ = writeln!(out, "{label:<52} {}", comparison.columns());
         };
         compare(
             "learning, without verification",
@@ -1549,6 +1604,66 @@ impl HostedLearning {
             "the same without the guard",
             "verification + learning",
         );
+        compare(
+            "habits, without verification",
+            "learning, no habits",
+            "learning",
+        );
+        compare(
+            "habits, with verification",
+            "verification + learning, no habits",
+            "verification + learning",
+        );
+        compare(
+            "learning without habits added to verification",
+            "verification",
+            "verification + learning, no habits",
+        );
+
+        learning::render_buckets(
+            &mut out,
+            &self.users,
+            &self.prior,
+            ("verification", self.run("verification")),
+            (
+                "verification + learning",
+                self.run("verification + learning"),
+            ),
+        );
+        learning::render_buckets(
+            &mut out,
+            &self.users,
+            &self.prior,
+            ("no habits", self.run("verification + learning, no habits")),
+            ("habits", self.run("verification + learning")),
+        );
+        learning::render_split(
+            &mut out,
+            items,
+            &[
+                ("verification", self.run("verification")),
+                (
+                    "verification + learning, no habits",
+                    self.run("verification + learning, no habits"),
+                ),
+                (
+                    "verification + learning",
+                    self.run("verification + learning"),
+                ),
+            ],
+            &[
+                (
+                    "learning added to verification",
+                    self.run("verification"),
+                    self.run("verification + learning"),
+                ),
+                (
+                    "habits, with verification",
+                    self.run("verification + learning, no habits"),
+                    self.run("verification + learning"),
+                ),
+            ],
+        );
 
         let _ = writeln!(
             out,
@@ -1568,6 +1683,37 @@ impl HostedLearning {
             "mean time per commit through the host: {:.0} µs (this machine)",
             1e6 * product.commit_seconds / n.max(1) as f64
         );
+        out
+    }
+
+    /// One line per item: index, sentences committed before, and for each
+    /// arm whether it was right and what it showed.
+    pub fn render_dump(&self, items: &[Item]) -> String {
+        let mut out = String::from("#index\tbefore\texpected");
+        for (arm, _) in &self.arms {
+            let _ = write!(out, "\t{}\t{} (output)", arm.name, arm.name);
+        }
+        out.push('\n');
+        let clean = |text: &str| text.replace(['\t', '\n'], " ");
+        for (index, item) in items.iter().enumerate() {
+            let _ = write!(
+                out,
+                "{}\t{}\t{}",
+                clean(&item.index),
+                self.prior[index],
+                clean(&item.expected[item.expected.len() - 1])
+            );
+            for (_, result) in &self.arms {
+                let outcome = &result.run.outcomes[index];
+                let _ = write!(
+                    out,
+                    "\t{}\t{}",
+                    u8::from(outcome.correct),
+                    clean(&outcome.output)
+                );
+            }
+            out.push('\n');
+        }
         out
     }
 }
