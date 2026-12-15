@@ -176,9 +176,9 @@ mod probe {
         EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetCurrentThreadId, GetExitCodeProcess,
         INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
         OpenProcessToken, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
-        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-        STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute,
-        WaitForSingleObject,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        QueryFullProcessImageNameW, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
+        UpdateProcThreadAttribute, WaitForSingleObject,
     };
     use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
     use windows_sys::Win32::UI::Accessibility::{
@@ -1958,8 +1958,6 @@ mod probe {
             .is_some_and(|status| status.success())
     }
 
-    /// Ends every engine host this process may end. Whether that worked,
-    /// and how long it took.
     /// Experiment (TSU-78): the processes that run, as (id, parent, program).
     fn processes() -> Vec<(u32, u32, String)> {
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
@@ -2002,31 +2000,45 @@ mod probe {
     /// it was seen.
     fn watch_processes(
         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        every: Duration,
     ) -> std::thread::JoinHandle<String> {
         std::thread::spawn(move || {
             let mut known: Vec<(u32, u32, String)> = processes();
             let mut appeared: Vec<(String, u32)> = Vec::new();
             let mut hosts = Vec::new();
+            let started = Instant::now();
             while !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(every);
                 let now = processes();
+                let name_of = |pid: &u32| {
+                    now.iter()
+                        .chain(known.iter())
+                        .find(|(other, _, _)| other == pid)
+                        .map_or("gone".to_string(), |(_, _, name)| name.clone())
+                };
                 for (pid, parent, name) in &now {
                     if known.iter().any(|(other, _, _)| other == pid) {
                         continue;
                     }
-                    match appeared.iter_mut().find(|(other, _)| other == name) {
+                    let seen = format!("{name} (from {})", name_of(parent));
+                    match appeared.iter_mut().find(|(other, _)| *other == seen) {
                         Some((_, count)) => *count += 1,
-                        None => appeared.push((name.clone(), 1)),
+                        None => appeared.push((seen, 1)),
                     }
                     if name.eq_ignore_ascii_case("tsubame-host.exe") {
-                        let parent_name = now
+                        let grand = now
                             .iter()
                             .chain(known.iter())
                             .find(|(other, _, _)| other == parent)
-                            .map_or("gone".to_string(), |(_, grand, name)| {
-                                format!("{name}, whose parent is {grand}")
-                            });
-                        hosts.push(format!("host {pid} from {parent} ({parent_name})"));
+                            .map(|(_, grand, _)| *grand);
+                        let grand = grand.map_or("?".to_string(), |grand| {
+                            format!("{grand} {}", name_of(&grand))
+                        });
+                        hosts.push(format!(
+                            "host {pid} at {:.2} s from {parent} {} <- {grand}",
+                            started.elapsed().as_secs_f64(),
+                            name_of(parent)
+                        ));
                     }
                 }
                 // Keep what was seen, so that a parent that is gone by the
@@ -2175,9 +2187,61 @@ mod probe {
             }
             out.push(line);
         }
+        // Each host seen is held, so that once it has gone, how long it
+        // lived and the exit code it ended with can be told.
+        static HELD: std::sync::Mutex<Vec<(u32, usize)>> = std::sync::Mutex::new(Vec::new());
+        let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for host in entries
+            .iter()
+            .filter(|entry| entry.name.eq_ignore_ascii_case("tsubame-host.exe"))
+        {
+            if held.iter().any(|(pid, _)| *pid == host.pid) {
+                continue;
+            }
+            // SAFETY: the handle is kept until the process has ended.
+            let process = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    0,
+                    host.pid,
+                )
+            };
+            if !process.is_null() {
+                held.push((host.pid, process as usize));
+            }
+        }
+        held.retain(|&(pid, process)| {
+            let process = process as HANDLE;
+            // SAFETY: a handle held since the process was seen.
+            unsafe {
+                if WaitForSingleObject(process, 0) != WAIT_OBJECT_0 {
+                    return true;
+                }
+                let mut code = 0u32;
+                GetExitCodeProcess(process, &mut code);
+                let mut times: [FILETIME; 4] = core::mem::zeroed();
+                let [created, exited, kernel, user] = &mut times;
+                let timed = GetProcessTimes(process, created, exited, kernel, user) != 0;
+                let at = |time: &FILETIME| {
+                    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+                };
+                let lived = if timed {
+                    format!("{:.1}", (at(&times[1]) as f64 - at(&times[0]) as f64) / 1e7)
+                } else {
+                    "?".into()
+                };
+                out.push(format!(
+                    "host {pid} ended after {lived} s with exit code {code:#x}"
+                ));
+                CloseHandle(process);
+            }
+            false
+        });
         out.join("; ")
     }
 
+    /// Ends every engine host this process may end. Whether that worked,
+    /// and how long it took.
     fn kill_host() -> (bool, Duration) {
         let (status, took) = run_pumping(
             "taskkill",
@@ -2697,6 +2761,8 @@ mod probe {
                 ),
             );
 
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let watcher = watch_processes(stop.clone(), Duration::from_millis(10));
             // Dark while open, as the Settings app switches it.
             let set = set_apps_theme(Some(0));
             let dark = set
@@ -2728,6 +2794,18 @@ mod probe {
                 format!(
                     "high contrast off: {off}; AppsUseLightTheme back to {was:?}: {back}; {how}"
                 ),
+            );
+            stop.store(true, Ordering::Relaxed);
+            let watched = watcher
+                .join()
+                .unwrap_or_else(|_| "the watcher panicked".into());
+            self.note(
+                &format!("experiment/{kind}-processes-during-theme"),
+                watched,
+            );
+            self.note(
+                &format!("experiment/{kind}-hosts-after-theme"),
+                host_origins(),
             );
             press(VK_ESCAPE);
             press(VK_ESCAPE);
@@ -3184,7 +3262,7 @@ mod probe {
             let aware =
                 list_shown() && candidate_awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let watcher = watch_processes(stop.clone());
+            let watcher = watch_processes(stop.clone(), Duration::from_millis(50));
             let scaled = self.scale_while_open(kind, control);
             stop.store(true, Ordering::Relaxed);
             let watched = watcher
@@ -6356,6 +6434,7 @@ mod probe {
             // is started here with the stand-in the host has for tests,
             // which answers again after a delay with the conversion that
             // starts like the second-best candidate.
+            self.note("experiment/hosts-before-updates", host_origins());
             let (killed, _) = kill_host();
             pump(Duration::from_millis(300));
             let mut arguments: Vec<OsString> = vec![
