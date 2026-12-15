@@ -1840,6 +1840,9 @@ impl Core {
             state.key_passed(&event, wparam, lparam);
             return false;
         }
+        // A key typed here: a host may be started from this process now,
+        // also where it would end with the process's job (`host`).
+        host::typed();
         let before = state.machine.stats();
         let out = state.machine.key_down(&event, &mut state.engine);
         state.account(before);

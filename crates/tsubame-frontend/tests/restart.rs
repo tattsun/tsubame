@@ -19,7 +19,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::{Call, Rig};
-use tsubame_frontend::{Key, KeyEvent, Phase};
+use tsubame_frontend::{Key, KeyEvent, Phase, Policy};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -77,6 +77,39 @@ fn every_key_typed_while_the_host_restarts_ends_up_as_kana_in_order() {
     // The host was asked for once: the second one was found listening.
     assert_eq!(rig.starts.load(Ordering::SeqCst), 1);
     assert!(!rig.machine.wants_poll());
+}
+
+#[test]
+fn where_the_host_waits_for_the_first_key_that_key_is_kept_and_starts_it() {
+    // Loaded and focused, and focused again: the engine is asked about,
+    // and no host is asked for.
+    let mut rig = Rig::starting_on_first_key();
+    for _ in 0..2 {
+        rig.wait_for_retry();
+        rig.machine.enter(Policy::Normal, &mut rig.engine);
+        assert!(!rig.machine.engine_available());
+    }
+    assert_eq!(rig.starts.load(Ordering::SeqCst), 0);
+    assert!(!rig.machine.wants_poll());
+
+    // The first key is eaten and kept, and the host is asked for.
+    let out = rig.key(Key::Char('n'));
+    assert!(out.eaten && out.commit.is_none());
+    assert_eq!(rig.preedit(), "n");
+    rig.wait_for_retry();
+    rig.tick();
+    assert_eq!(rig.starts.load(Ordering::SeqCst), 1);
+    rig.key(Key::Char('e'));
+    assert_eq!(rig.preedit(), "ne");
+
+    // The host comes: what was typed becomes kana, and typing goes on.
+    rig.start_host();
+    assert!(rig.tick_until_done(PATIENCE));
+    assert_eq!(rig.preedit(), "ね");
+    rig.type_keys("ko");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "ねこ");
+    assert_eq!(rig.starts.load(Ordering::SeqCst), 1);
 }
 
 #[test]

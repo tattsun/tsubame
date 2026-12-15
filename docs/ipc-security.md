@@ -47,7 +47,11 @@ principal, and pretending otherwise would be decoration. The one place
 where two processes of the same user *are* different principals is
 privilege level, which is what integrity classes on Windows are about.
 
-There is no network code anywhere in tsubame. The transports are local by
+There is no network code in the engine, the host, the text service or the
+settings program; the one program of tsubame that connects is the updater,
+which speaks to GitHub and not this protocol
+([updater.md](updater.md#one-program-the-only-one-on-the-network)). The
+transports are local by
 construction: a Unix domain socket has no address another machine can
 reach, and the Windows pipe is created with `PIPE_REJECT_REMOTE_CLIENTS`.
 (llama.cpp, which the inference process is built from, is compiled without
@@ -418,7 +422,9 @@ sandbox, and a sandbox cannot read it), everything of
 suggestions (protocol version 6): `CONFIGURE` suggestions,
 `SUGGESTION_STATUS`, `FORGET_SUGGESTION` and `CLEAR_HISTORY`, and live
 conversion's `LIVE_STATUS`, `EDIT`, `DECIDE` and `CONVERTING` (protocol
-version 7; below). **A request or a setting
+version 7; below), and the lists of what was learned and committed,
+`LIST_LESSONS`, `LIST_HISTORY` and `FORGET_LESSON` (protocol version 9).
+**A request or a setting
 added later is refused** until someone adds it to the list, with a test:
 the list names what is allowed, not what is forbidden. The host's unit
 tests classify every request by a `match` without a catch-all, and every
@@ -900,9 +906,19 @@ learned from commits ([user-data.md](user-data.md)). That changes what a
 connection is worth: a process that can connect could already read what the
 user types into it; now it can also add words to the user's dictionary,
 switch learning off or clear it, and teach the converter by committing.
-What it still cannot do is *read* what was learned: no message returns it
-(the user dictionary can be listed; that is its purpose). The rule about
-who may connect is unchanged and now carries this too.
+Until version 9 it could not *read* what was learned: no message returned
+it (the user dictionary can be listed; that is its purpose). Since version
+9 it can: `LIST_LESSONS` and `LIST_HISTORY` return the lessons and the
+input history, for the settings program's page where the user sees them
+and deletes some ([user-data.md](user-data.md#seeing-what-was-learned)).
+This gives a connection nothing it did not have: whoever may connect to
+the ordinary endpoint is a process of the user (on Windows at medium
+integrity) that the files' permissions already let read `learning.tsv`
+and `input-history.tsv`. A process they do not let read them, at low
+integrity or in an AppContainer, comes in through the sandboxed endpoint
+([Sandboxed processes](#sandboxed-processes)), which refuses the lists
+too. The rule about who may connect is unchanged
+and now carries this too.
 
 The files are held to the same standard as the socket directory, by code in
 the same crate (`tsubame-ipc/src/store`):

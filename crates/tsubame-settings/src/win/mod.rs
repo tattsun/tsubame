@@ -17,6 +17,7 @@ mod crash;
 mod dialog;
 mod dictionary;
 mod import;
+mod learned;
 mod look;
 mod settings;
 mod table;
@@ -37,6 +38,7 @@ use std::time::{Duration, Instant};
 use tsubame_ipc::client::Client;
 use tsubame_ipc::transport::{Endpoint, spawn_host};
 use tsubame_settings::host::{HostError, connect};
+use tsubame_settings::learned::List;
 use tsubame_settings::table::Table;
 use tsubame_settings::text::{self, Lang, T};
 use tsubame_settings::word::WordForm;
@@ -101,6 +103,8 @@ enum Command {
     /// The window of the romaji table or of the user's key table, with a
     /// file to read at once.
     Table(Table, Option<PathBuf>),
+    /// The window of one list of what was learned, without the settings.
+    Learned(List),
     Welcome,
 }
 
@@ -130,6 +134,11 @@ fn parse(args: &[OsString]) -> (Command, Option<bool>) {
         Some("import") => Command::Import(words.get(1).map(PathBuf::from)),
         Some("romaji") => Command::Table(Table::Romaji, words.get(1).map(PathBuf::from)),
         Some("keys") => Command::Table(Table::Keys, words.get(1).map(PathBuf::from)),
+        Some("learned") => match words.get(1).and_then(|w| w.to_str()) {
+            Some("words") => Command::Learned(List::Words),
+            Some("history") => Command::Learned(List::History),
+            _ => Command::Learned(List::Spellings),
+        },
         Some("first-run") => Command::Welcome,
         _ => Command::Settings,
     };
@@ -170,6 +179,7 @@ pub fn main() -> i32 {
         Command::Dictionary => dictionary::show(&ui, null_mut()),
         Command::Import(file) => import::show(&ui, null_mut(), file.as_deref()),
         Command::Table(which, file) => table::show(&ui, null_mut(), which, file.as_deref()),
+        Command::Learned(list) => learned::show(&ui, null_mut(), list),
         Command::Welcome => welcome::show(&ui),
     }
     0
@@ -886,5 +896,13 @@ mod tests {
             Command::Table(Table::Romaji, Some(PathBuf::from("C:\\romantable.txt")))
         );
         assert_eq!(parse(&args(&["keys"])).0, Command::Table(Table::Keys, None));
+        assert_eq!(
+            parse(&args(&["learned", "history"])).0,
+            Command::Learned(List::History)
+        );
+        assert_eq!(
+            parse(&args(&["learned"])).0,
+            Command::Learned(List::Spellings)
+        );
     }
 }

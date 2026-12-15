@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, versions 1 to 8
+# The tsubame IPC protocol, versions 1 to 9
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -157,6 +157,19 @@ connection it is refused with `Unsupported` and the connection stays open;
 a frontend then asks with `PHRASE_CANDIDATES` as before, and its list ends
 at 64. Nothing existing was renumbered or changed.
 
+**Version 9** adds the lists of what was learned and committed, for the
+settings program's page 「覚えたこと」, where the user reads them and
+forgets one pair at a time ([user-data.md](user-data.md#seeing-what-was-learned)):
+`LIST_LESSONS` and `LIST_HISTORY`, with their replies `LESSON_PAGE` and
+`HISTORY_PAGE`, and `FORGET_LESSON`, marked (9) below. A pair of the input
+history is forgotten with `FORGET_SUGGESTION` of version 6. These are the
+first messages that return what the user typed rather than counts: only
+the ordinary endpoint answers them, to a process of the user that could
+read the files they come from ([ipc-security.md](ipc-security.md)), and the
+sandboxed endpoint refuses them. On an older connection they are refused
+with `Unsupported` and the connection stays open; the settings program
+then shows the counts only. Nothing existing was renumbered or changed.
+
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
 the host knows or not, is answered with `ERROR HandshakeRequired` and the
@@ -214,6 +227,9 @@ just typing.
 | 0x29 | `EDIT` (7) | `op`: u8, then the operation's fields | `DISPLAY` |
 | 0x2a | `DECIDE` (7) | `fixed`, every phrase with its text | `DISPLAY` |
 | 0x2b | `CONVERTING` (7) | `on`: u8, 0 or 1 | `DISPLAY` |
+| 0x2c | `LIST_LESSONS` (9) | `kind`: u8, 1 spellings or 2 words; `start`: u32; `count`: u16, 0 to 1024; `search`: string, up to 256 bytes, no control characters | `LESSON_PAGE` |
+| 0x2d | `FORGET_LESSON` (9) | `reading`, `surface`: strings, 1 to 256 bytes each, no control characters | `COUNT` |
+| 0x2e | `LIST_HISTORY` (9) | `start`: u32; `count`: u16, 0 to 1024; `search` as above | `HISTORY_PAGE` |
 | 0x30 | `RECONVERT` (4) | `start`: u16, `end`: u16, `text`: string, 1 to 4096 bytes and at most 2048 characters, no control characters | `RECONVERSION` |
 | 0x40 | `GET_SETTING` (5) | `name`: printable ASCII, 1 to 64 bytes | `SETTING` |
 | 0x41 | `SET_SETTING` (5) | `name` as above; `value`: string, up to 49152 bytes | `ACK` |
@@ -353,6 +369,34 @@ What they do:
   as fit in a frame (at most 1024). A frontend pages through with `start`
   set to the previous `start` plus the number it received, until that
   reaches `total`.
+* **`LIST_LESSONS`** (9) returns a page of what was learned: with `kind`
+  1 the spellings the user chose (a negative weight) or corrected away
+  from (a positive one), with 2 the words learned from commits that are in
+  no dictionary. Lessons that have decayed away are not listed. The order
+  is the last used first (the commit clock, never a date: the host keeps
+  none), then by reading and spelling. A non-empty `search` keeps the
+  pairs whose reading contains it (in hiragana; katakana is read as
+  hiragana) or whose spelling contains it (also without regard to case).
+  `count` 0 asks for `total` alone. The page holds as many of the `count`
+  pairs from `start` as fit in a frame. It is listed whether learning is
+  on or off.
+* **`FORGET_LESSON`** (9) forgets one pair of what was learned, whether a
+  spelling or a word: it no longer takes part in any conversion, from the
+  next request of every connection on (the neural lane's included), and
+  is gone from the learning file at the next save, which the host makes at
+  once. The reply counts the pairs forgotten: 1, or 0 if there was none.
+  Forgetting a spelling leaves the other lessons of its reading; with all
+  of them forgotten the reading converts as the dictionary has it. The
+  set-aside copy of a damaged learning file is not touched (clearing is
+  what deletes it, [user-data.md](user-data.md#damaged-files)).
+* **`LIST_HISTORY`** (9) returns a page of the input history as
+  `LIST_LESSONS` does of the lessons: (reading, text) pairs, the last used
+  first, with the same `search`. A pair is forgotten with
+  `FORGET_SUGGESTION`.
+
+  A host that keeps no user data answers these three with
+  `UserDataUnavailable`, and one still reading the user's data with
+  `NotReady`.
 * **`RECONVERT`** (4) makes text that is already in the document the
   composition, in place of whatever was being composed. `text` is a
   stretch of one line of the document and `start..end` a range of its
@@ -526,6 +570,10 @@ TEXT_LIST       0x94   revision:u32 flags:u8 count:u8 text:string*              
 TEXT_PAGE       0x9B   revision:u32 flags:u8 start:u16 count:u8 text:string*           (8)
 COUNT           0x95   count:u32                                                       (2)
 ENTRY_LIST      0x96   total:u32 start:u32 count:u16 entry*                            (2)
+LESSON_PAGE     0x9C   generation:u32 total:u32 start:u32 count:u16                    (9)
+                       (reading:string surface:string weight:i32)*
+HISTORY_PAGE    0x9D   generation:u32 total:u32 start:u32 count:u16                    (9)
+                       (reading:string text:string)*
 USER_DATA_STATUS 0x97  flags:u8 entries:u32 lessons:u32                                (2)
 LIVE_STATUS     0x99   flags:u8 policy:string patience_millis:u32 pause_millis:u32     (7)
                        answers:u16 gaps:u16
@@ -595,8 +643,18 @@ suggestion  = text:string reading:string source:u8
   all), bit 1 `learning` (it is switched on), bit 2 `secure_input` (this
   connection switched it on itself; private mode does not set it);
   `entries` is the size of the user dictionary and `lessons` the number
-  of reading-spelling pairs learned. Counts only: no message returns what
-  was learned.
+  of reading-spelling pairs learned. Counts only: what was learned is
+  returned by `LIST_LESSONS` (9) alone.
+* `LESSON_PAGE` and `HISTORY_PAGE` (9): `total` is the number of pairs
+  that match the search, `start` the index of the first pair in the page,
+  and `count` the number in it; `start + count` is at most `total`, unless
+  `count` is 0. `generation` changes whenever what was learned (for
+  `LESSON_PAGE`) or the input history (for `HISTORY_PAGE`) changes, and is
+  read before the page is made; a client reading a list in pages starts
+  again when it moves, so that no pair is missed or shown twice. `weight`
+  is the lesson's weight now: below 0 the spelling comes earlier, above 0
+  later. Every reading, spelling and text is 1 to 256 bytes with no
+  control character; a decoder refuses any other.
 
 * `SETTING`: flag bit 0 (`user_set`) says that the user set the value; if
   not, `value` is the default (from a host that keeps no user data, `off`
@@ -664,8 +722,8 @@ suggestion  = text:string reading:string source:u8
 * `SUGGESTION_STATUS` (6): flag bit 0 `stored` (the host keeps user
   data), bit 1 `secure_input` (this connection has it on); other bits must
   be 0. `history` is the number of (reading, text) pairs in the input
-  history. These are counts only: no message returns what is in the
-  history.
+  history. These are counts only: what is in the history is returned by
+  `LIST_HISTORY` (9) alone.
 * `STATUS`: `late_updates_available` is 1 if switching late updates on
   will produce updates: the neural lane is working, or is expected back
   (it is starting, restarting its process, or resting). It is 0 if the host
@@ -914,7 +972,7 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` and `InlineClient` speak versions 1 to 8. `InlineClient` has the
+`Client` and `InlineClient` speak versions 1 to 9. `InlineClient` has the
 requests the Windows text service needs: the version 1 requests; of
 version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the
 user data status and pushed updates; `RECONVERT` of version 4;
@@ -922,14 +980,17 @@ user data status and pushed updates; `RECONVERT` of version 4;
 `FORGET_SUGGESTION`; of version 7 `EDIT`, `DECIDE`, `CONVERTING` and
 the pushed `DISPLAY`; and `PHRASE_PAGE` of version 8 (the user dictionary, the learning switches, changing
 a setting, the input history as a whole and `LIVE_STATUS` are the
-command-line tool's business and stay with `Client`, and so does
-`NEURAL_STATUS` of version 3, which a frontend does not need). An older
+command-line tool's business and stay with `Client`, and so do
+`NEURAL_STATUS` of version 3, which a frontend does not need, and the lists
+of version 9, which are the settings program's). An older
 host refuses the newer requests as unsupported; the connection stays
 usable, and the frontend falls back to what that version can do (without
 version 4, 変換 with nothing composed does nothing; without version 5, the
 settings are their defaults; without version 6, no list of suggestions
 appears; without version 7, the text stays kana until Space whatever the
-settings; without version 8, a phrase's list ends at 64 candidates).
+settings; without version 8, a phrase's list ends at 64 candidates;
+without version 9, the settings program shows how much was learned but not
+what).
 
 A host that does not answer in time is treated differently from one that is
 absent. `Link` then tries nothing for a second, then for twice as long, up
@@ -955,6 +1016,9 @@ unconverted and reconnect without making a keystroke wait for it.
 `Supervisor` reconnects on its own thread and can start the host if none
 is running; `Link` reconnects when the frontend next calls it, no more
 often than a growing pause allows, and asks the frontend to start the host.
+The frontend may decline until a host is needed for typing (the Windows text
+service does where the host would be ended with the application's job); the
+link then asks again at its next attempt and counts a host as on its way.
 
 ## Sandboxed connections
 
@@ -976,7 +1040,8 @@ is the same, every version included; what differs is what the host does:
   among them), and `GET_SETTING` for any other name, including a setting
   added later, is answered with `ERROR NotPermitted` and the connection
   stays open. In particular
-  nothing reads or changes the user dictionary or the learning, no
+  nothing reads or changes the user dictionary or the learning (the lists
+  of version 9 and `FORGET_LESSON` included), no
   setting can be changed (`SET_SETTING`), no romaji table can be set, and
   nothing of suggestions (version 6) is allowed: `CONFIGURE` suggestions,
   `SUGGESTION_STATUS`, `FORGET_SUGGESTION`, `CLEAR_HISTORY`. A sandboxed
