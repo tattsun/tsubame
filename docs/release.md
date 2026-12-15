@@ -230,7 +230,8 @@ before publishing. On the owner's own machine, never in CI.
    so it cannot show a refusal of an older manifest, and it installs
    nothing.)
 6. Update the official site: the version, date, file name and size under
-   its download button, in `site/index.html`, from the published release
+   its first download button, and the file name in its first installation
+   step, in `site/index.html`, from the published release
    ([site.md](site.md#on-each-release)), in a pull request like any other;
    `pages.yml` publishes it when it merges.
 
