@@ -142,6 +142,21 @@ impl Canvas<'_> {
         });
     }
 
+    /// A straight line from `from` to `to`, `width` pixels wide, with
+    /// round ends: the strokes of a chevron.
+    pub fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: Rgb) {
+        let half = width / 2.0;
+        let area = [
+            from.0.min(to.0) - half,
+            from.1.min(to.1) - half,
+            from.0.max(to.0) + half,
+            from.1.max(to.1) + half,
+        ];
+        self.shape(area, color, |x, y| {
+            coverage(segment_distance(x, y, from, to) - half)
+        });
+    }
+
     /// A filled circle.
     pub fn circle(&mut self, cx: f32, cy: f32, radius: f32, color: Rgb) {
         let area = [cx - radius, cy - radius, cx + radius, cy + radius];
@@ -164,6 +179,19 @@ fn distance(x: f32, y: f32, rect: Rect, radius: f32) -> f32 {
     let qy = (y - cy).abs() - ((bottom - top) / 2.0 - radius);
     let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
     outside + qx.max(qy).min(0.0) - radius
+}
+
+/// The distance from a point to the segment from `a` to `b`.
+fn segment_distance(x: f32, y: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = dx * dx + dy * dy;
+    let t = if length == 0.0 {
+        0.0
+    } else {
+        (((x - a.0) * dx + (y - a.1) * dy) / length).clamp(0.0, 1.0)
+    };
+    let (px, py) = (a.0 + t * dx, a.1 + t * dy);
+    ((x - px).powi(2) + (y - py).powi(2)).sqrt()
 }
 
 /// How much of a pixel a shape covers, from the distance of the pixel's
@@ -423,6 +451,26 @@ mod tests {
         assert_eq!(c.get(4, 4), Rgb(9, 9, 9));
         assert_eq!(c.get(5, 4), Rgb(0, 0, 0));
         assert_eq!(c.get(4, 5), Rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn a_line_covers_the_pixels_along_it_and_nothing_beside() {
+        let mut pixels = Vec::new();
+        let mut c = canvas(&mut pixels, 20);
+        c.line((2.0, 10.5), (18.0, 10.5), 1.0, Rgb(255, 255, 255));
+        // Along it, fully; a pixel away, not at all.
+        assert_eq!(c.get(10, 10), Rgb(255, 255, 255));
+        assert_eq!(c.get(10, 8), Rgb(0, 0, 0));
+        assert_eq!(c.get(10, 12), Rgb(0, 0, 0));
+        // Not past its round ends.
+        assert_eq!(c.get(0, 10), Rgb(0, 0, 0));
+        assert_eq!(c.get(19, 10), Rgb(0, 0, 0));
+        // A slanted one passes through the pixels between its ends.
+        let mut pixels = Vec::new();
+        let mut c = canvas(&mut pixels, 20);
+        c.line((2.0, 2.0), (18.0, 18.0), 1.5, Rgb(200, 0, 0));
+        assert_eq!(c.get(10, 10), Rgb(200, 0, 0));
+        assert_eq!(c.get(15, 5), Rgb(0, 0, 0));
     }
 
     #[test]

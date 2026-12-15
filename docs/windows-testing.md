@@ -581,6 +581,20 @@ number (CONTRIBUTING.md, "Shared files"). -->
     ([why](windows-frontend.md#candidate-window)). On Windows 10, say
     whether the window has a visible edge (it has no rounded corners
     there).
+1. <a id="mouse-in-the-candidate-window"></a>**The mouse in the candidate window.** In Notepad, type
+    `kou` and press Space twice: under the candidates are two buttons, an
+    up and a down chevron (the up one greyed on the first page). Click
+    down and up, and turn the wheel over the window:
+    the page should turn each time, and the text cursor in Notepad should
+    keep blinking (Notepad keeps the keyboard). Click a candidate: it
+    should replace the phrase, as its number would, and the window close.
+    Type `arigatou` and click a suggestion in the list under it: it should
+    be committed. Move the pointer over the entries: the one under it is
+    shaded. Do the same in a Store app (the Settings app's search box, the
+    Start menu's search) and in a program run as administrator. With
+    "Scroll inactive windows when I hover over them" off (Settings >
+    Bluetooth & devices > Mouse), the wheel goes to the program instead;
+    say what it did.
 1. **A game or a full-screen program**: can you still type? (The candidate
     window may not show; that is a known gap.)
 1. <a id="sandboxed-applications"></a>**Sandboxed applications.** These run in a sandbox, and tsubame reaches
@@ -776,8 +790,8 @@ they work and how they differ from Microsoft IME's)
     the list should appear at the latest with the next key.
 
 Not in the build yet, so not worth reporting: thumb-shift input, modes and
-private mode in the indicator's menu, a key for private mode, clicking in
-the candidate window or the suggestion list, an × button on a suggestion,
+private mode in the indicator's menu, a key for private mode, an ×
+button on a suggestion,
 the suggestion list growing past its setting when entered. Live
 conversion is [below](#live-conversion).
 

@@ -147,9 +147,12 @@ pub enum Counter {
     /// A page of a candidate list after its first brought candidates: the
     /// user moved past the last there was (protocol 8).
     CandidatePages,
+    /// A click in the candidate window (or a turn of the wheel over it)
+    /// chose a candidate or a suggestion, or turned the page.
+    WindowPicks,
 }
 
-const COUNTERS: usize = Counter::CandidatePages as usize + 1;
+const COUNTERS: usize = Counter::WindowPicks as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -200,6 +203,7 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "lists_repainted",
     "lists_late",
     "candidate_pages",
+    "window_picks",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];

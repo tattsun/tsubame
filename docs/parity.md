@@ -242,7 +242,7 @@ convenience.
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
 | Convert with Space; candidate list; pick with digits; page through | ✅ | ✅ nine per page | ✅ | ✅ Win, nine per page; a list goes on past its 64th candidate when the user moves past it | — | M-ime-support; Z `protocol/config.proto`; A-candidate-window; R-windows-testing |
-| Choosing a candidate with the mouse | ❓ not looked up | ❓ not looked up | ✅ tabs are clickable; candidates ❓ | ❌ the window ignores clicks | P2 | A-candidate-window; R-windows-frontend |
+| Choosing a candidate with the mouse | ❓ not looked up | ❓ not looked up | ✅ tabs are clickable; candidates ❓ | ✅ Win: a click takes a candidate or commits a suggestion; buttons and the wheel turn pages; the application keeps the keyboard. Automation clicks on the runner | P2 | A-candidate-window; R-windows-frontend, R-windows-testing |
 | A larger view of the candidates (Tab) | ✅ a table when there are ten or more | ◐ a cascading second window | ✅ tabs that group candidates | ❌ | P3 | M-ime-support, M-blog-18277; Z `protocol/config.proto`; A-candidate-window |
 | Moving between phrases (文節) with ← → | ❓ current IME; ✅ old IME, sec. | ✅ | ✅ | ✅ Win | — | m-pcwatch-keys; Z `data/keymap/ms-ime.tsv`; A-candidate-window; R-windows-testing |
 | Resizing a phrase with Shift+← → | ❓ current IME; ✅ old IME, sec. | ✅ also Ctrl+K/L | ✅ | ✅ engine (`PHRASES` with fixed boundaries, protocol version 2) and Win | **P1** | m-pcwatch-keys; Z `data/keymap/ms-ime.tsv`; A-candidate-window, A-shortcuts; R-ipc-protocol, R-windows-frontend |
@@ -903,9 +903,9 @@ candidate window and has not been tried on a real machine.)
     refuse tsubame either way.
 
 1. <a id="next-candidate-window"></a>**Candidate window to Microsoft's requirements:** the UI Automation
-    convention for screen readers, UI-less mode for games, mouse clicks,
-    several monitors with different scaling. Dark mode and high contrast
-    are done (TSU-22). *Depends on:* the window rebuilt for
+    convention for screen readers, UI-less mode for games, several
+    monitors with different scaling. Dark mode, high contrast and the
+    mouse are done (TSU-22). *Depends on:* the window rebuilt for
     [Store applications](#next-store-applications).
 
 1. <a id="next-kana-romaji"></a>**Kana input and the romaji table.** The five input modes, the

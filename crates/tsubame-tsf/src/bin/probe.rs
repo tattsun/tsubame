@@ -174,6 +174,9 @@ mod probe {
     use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetFocus, MOUSE_EVENT_FLAGS, MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL,
+    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MAPVK_VSC_TO_VK,
         MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, SetFocus,
@@ -200,15 +203,15 @@ mod probe {
         WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, HWND_BROADCAST, SPI_GETHIGHCONTRAST, SPI_GETMOUSEWHEELROUTING,
+        SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SystemParametersInfoW, WM_SETTINGCHANGE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetDlgItem, GetMenuItemCount, GetMenuState, GetMenuStringW, HMENU, KillTimer,
         MF_BYPOSITION, MF_GRAYED, MsgWaitForMultipleObjects, PM_QS_INPUT, PM_QS_SENDMESSAGE,
         QS_ALLINPUT, QS_INPUT, QS_POSTMESSAGE, QS_SENDMESSAGE, SMTO_ABORTIFHUNG, SWP_NOACTIVATE,
         SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetTimer, SetWindowPos, WM_GETTEXT,
         WM_GETTEXTLENGTH, WM_KEYUP, WM_SYSKEYUP, WM_TIMER,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        HWND_BROADCAST, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE,
-        SystemParametersInfoW, WM_SETTINGCHANGE,
     };
 
     // Virtual-key codes the tests press.
@@ -2437,6 +2440,267 @@ mod probe {
             self.clear(control);
         }
 
+        /// The mouse in the candidate window, as a person uses it: the
+        /// entry under the pointer is shaded, and no longer once it has
+        /// gone; a click on a candidate takes it as its digit does; the
+        /// page buttons and the wheel turn pages as PageDown and PageUp
+        /// do; a click on a suggestion commits it as Tab and Enter do.
+        /// Each is compared with what the keys give, whatever the words
+        /// are. The application keeps the foreground and the keyboard
+        /// throughout: the window is never activated.
+        fn mouse(&mut self, kind: &str, control: HWND) {
+            let mut was = POINT::default();
+            // SAFETY: the point is valid for writes.
+            unsafe {
+                GetCursorPos(&mut was);
+            }
+            self.focus(control);
+            self.japanese();
+            let picks = counter("window_picks");
+            let kept = |probe: &Self| {
+                // SAFETY: plain queries.
+                unsafe { GetForegroundWindow() == probe.frame && GetFocus() == control }
+            };
+
+            // The first candidate (the second is selected after two
+            // Spaces), by its digit and by a click.
+            self.clear(control);
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            type_text("1");
+            press(VK_RETURN);
+            let by_key = self.committed(control);
+            self.clear(control);
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let Some((frame, laid_out)) = list_shown().then(|| window_layout(9)).flatten() else {
+                self.check(
+                    &format!("{kind}/mouse"),
+                    false,
+                    "no candidate window to click".into(),
+                );
+                self.clear(control);
+                return;
+            };
+            let (x, y) = entry_point(&frame, &laid_out, 0);
+            point_at(x, y);
+            let theme = diagnostic("theme").unwrap_or_default();
+            let palette = match theme.as_str() {
+                "dark" => Some(Palette::dark()),
+                "light" => Some(Palette::light()),
+                _ => None,
+            };
+            let fill = laid_out.fill(0);
+            let (shade_x, shade_y) = (
+                frame.left + (laid_out.mark(0)[2] + laid_out.number_x()) / 2,
+                frame.top + (fill[1] + fill[3]) / 2,
+            );
+            match palette {
+                Some(palette) => {
+                    let shaded = wait_for(Duration::from_secs(2), || {
+                        pixel(shade_x, shade_y) == palette.list_hover.colorref()
+                    });
+                    let under = pixel(shade_x, shade_y);
+                    // Away from the window: the shade goes.
+                    point_at(frame.right + 40, frame.bottom + 40);
+                    let gone = wait_for(Duration::from_secs(2), || {
+                        pixel(shade_x, shade_y) == palette.flyout.colorref()
+                    });
+                    self.check(
+                        &format!("{kind}/mouse-hover"),
+                        shaded && gone,
+                        format!(
+                            "theme {theme}: under the pointer #{under:06X}, wanted #{:06X}; \
+                             shade gone when it left: {gone} (as COLORREF, BGR)",
+                            palette.list_hover.colorref()
+                        ),
+                    );
+                }
+                None => self.note(
+                    &format!("{kind}/mouse-hover"),
+                    format!("theme {theme}: the outline is not measured"),
+                ),
+            }
+            click_at(x, y);
+            let closed = wait_for(Duration::from_secs(2), || !list_visible());
+            let phase = self.phase();
+            let focus_kept = kept(self);
+            press(VK_RETURN);
+            let by_click = self.committed(control);
+            self.check(
+                &format!("{kind}/mouse-chooses-candidate"),
+                !by_key.is_empty() && by_click == by_key && closed && focus_kept,
+                format!(
+                    "digit 1 gave {}, a click on the first gave {}; the window closed: {closed}, \
+                     the text service was `{phase}`; the application kept the foreground and \
+                     the keyboard: {focus_kept}",
+                    code_points(&by_key),
+                    code_points(&by_click)
+                ),
+            );
+
+            // The second of the second page, by PageDown and its digit, by
+            // the page buttons (on twice, back once) and a click, and by
+            // the wheel (a notch towards the user) and the digit. Chosen,
+            // not committed: a commit teaches the engine, and the next
+            // attempt would be compared with a list in another order.
+            self.clear(control);
+            type_text("kou");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            press(VK_NEXT);
+            type_text("2");
+            let by_key = self.chosen(control);
+            self.clear(control);
+            type_text("kou");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let buttons =
+                list_shown()
+                    .then(|| window_layout(9))
+                    .flatten()
+                    .and_then(|(frame, laid_out)| {
+                        let point = |[left, top, right, bottom]: layout::Rect| {
+                            (
+                                frame.left + (left + right) / 2,
+                                frame.top + (top + bottom) / 2,
+                            )
+                        };
+                        Some((
+                            point(laid_out.previous()?),
+                            point(laid_out.next()?),
+                            entry_point(&frame, &laid_out, 1),
+                        ))
+                    });
+            let mut by_buttons = String::new();
+            let mut focus_kept = false;
+            if let Some((previous, next, second)) = buttons {
+                click_at(next.0, next.1);
+                point_at(next.0, next.1);
+                self.theme_picture(kind, "pages");
+                click_at(next.0, next.1);
+                click_at(previous.0, previous.1);
+                click_at(second.0, second.1);
+                wait_for(Duration::from_secs(2), || !list_visible());
+                focus_kept = kept(self);
+                by_buttons = self.chosen(control);
+            }
+            let kana = |text: &str| ["こう", "コウ", "ｺｳ"].contains(&text);
+            self.check(
+                &format!("{kind}/mouse-page-buttons"),
+                !by_key.is_empty() && !kana(&by_key) && by_buttons == by_key && focus_kept,
+                format!(
+                    "buttons found: {}; PageDown and 2 gave {}, the buttons and a click gave {}; \
+                     the application kept the foreground and the keyboard: {focus_kept}",
+                    buttons.is_some(),
+                    code_points(&by_key),
+                    code_points(&by_buttons)
+                ),
+            );
+            let mut routing = 0u32;
+            // SAFETY: the value is a u32, valid for writes.
+            unsafe {
+                SystemParametersInfoW(SPI_GETMOUSEWHEELROUTING, 0, (&raw mut routing).cast(), 0);
+            }
+            self.clear(control);
+            type_text("kou");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let mut by_wheel = String::new();
+            if let Some((frame, laid_out)) = list_shown().then(|| window_layout(9)).flatten() {
+                let (x, y) = entry_point(&frame, &laid_out, 0);
+                point_at(x, y);
+                mouse_input(MOUSEEVENTF_WHEEL, -120);
+                pump(Duration::from_millis(200));
+                type_text("2");
+                by_wheel = self.chosen(control);
+            }
+            // 2 is "the window under the pointer", as Windows 10 and 11 have
+            // it unless the user switched "Scroll inactive windows" off;
+            // otherwise the wheel goes to the application.
+            let name = format!("{kind}/mouse-wheel");
+            let details = format!(
+                "wheel routing {routing}; PageDown and 2 gave {}, a notch and 2 gave {}",
+                code_points(&by_key),
+                code_points(&by_wheel)
+            );
+            if routing == 2 {
+                self.check(&name, !by_key.is_empty() && by_wheel == by_key, details);
+            } else {
+                self.note(&name, details);
+            }
+
+            // A suggestion: the first, by Tab and Enter and by a click.
+            if suggestion_settings().is_some_and(|settings| settings.show) {
+                self.clear(control);
+                type_text("arigatou");
+                let mut by_key = String::new();
+                if wait_for(Duration::from_secs(3), list_visible) {
+                    press(VK_TAB);
+                    press(VK_RETURN);
+                    by_key = self.committed(control);
+                }
+                self.clear(control);
+                type_text("arigatou");
+                let mut by_click = String::new();
+                if wait_for(Duration::from_secs(3), list_visible) {
+                    // Where the list settled once the application laid the
+                    // text out.
+                    pump(Duration::from_millis(300));
+                    if let Some((frame, laid_out)) = window_layout(9) {
+                        let (x, y) = entry_point(&frame, &laid_out, 0);
+                        click_at(x, y);
+                        by_click = self.committed(control);
+                    }
+                }
+                let focus_kept = kept(self);
+                self.check(
+                    &format!("{kind}/mouse-chooses-suggestion"),
+                    !by_key.is_empty() && by_click == by_key && focus_kept,
+                    format!(
+                        "Tab and Enter gave {}, a click on the first gave {}; the application \
+                         kept the foreground and the keyboard: {focus_kept}",
+                        code_points(&by_key),
+                        code_points(&by_click)
+                    ),
+                );
+            } else {
+                self.note(
+                    &format!("{kind}/mouse-chooses-suggestion"),
+                    "skipped: suggestions are switched off for this user".into(),
+                );
+            }
+            self.note(
+                &format!("{kind}/mouse-picks"),
+                format!("window_picks counted {}", counter("window_picks") - picks),
+            );
+            // SAFETY: plain call.
+            unsafe {
+                SetCursorPos(was.x, was.y);
+            }
+            self.clear(control);
+        }
+
+        /// The composition once a candidate was chosen and the window
+        /// closed, still uncommitted.
+        fn chosen(&self, control: HWND) -> String {
+            wait_for(TEXT_TIMEOUT, || {
+                !list_visible() && !text_of(control).is_empty()
+            });
+            pump(Duration::from_millis(100));
+            text_of(control)
+        }
+
+        /// Waits for a commit to end in `control` and returns its text.
+        fn committed(&self, control: HWND) -> String {
+            wait_for(TEXT_TIMEOUT, || {
+                !text_of(control).is_empty() && self.phase() == "idle"
+            });
+            text_of(control)
+        }
+
         /// Waits for the candidate window to show `theme`. If it closes
         /// instead (on the CI runner, switching high contrast ends the
         /// composition), says what became of it, opens it again as the
@@ -2452,11 +2716,15 @@ mod probe {
                 wait_for(Duration::from_secs(2), list_visible);
             }
             if list_visible() {
-                let shown = wait_for(Duration::from_secs(2), shows);
-                return (
-                    shown,
-                    format!("it stayed open and shows {}", describe_look()),
-                );
+                // It may still close: the end of the composition can come
+                // after the window was shown again.
+                wait_for(Duration::from_secs(2), || shows() || !list_visible());
+                if list_visible() {
+                    return (
+                        shows(),
+                        format!("it stayed open and shows {}", describe_look()),
+                    );
+                }
             }
             let what = format!(
                 "it closed: the text service is `{}`, the control has {}, the foreground \
@@ -6662,6 +6930,94 @@ mod probe {
         }
     }
 
+    /// The candidate window's rectangle on screen and its layout at its
+    /// DPI, for `rows` entries, with page buttons; `None` if it is not up.
+    /// (Entries are where they are whatever the number; the buttons are
+    /// under the last.)
+    fn window_layout(rows: usize) -> Option<(RECT, Layout)> {
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        // SAFETY: plain window queries.
+        unsafe {
+            let window = FindWindowW(class.as_ptr(), null());
+            if window.is_null() || IsWindowVisible(window) == 0 {
+                return None;
+            }
+            let mut frame = RECT::default();
+            GetWindowRect(window, &mut frame);
+            let laid_out = Layout::new(
+                layout::metrics(GetDpiForWindow(window)),
+                Measured {
+                    rows,
+                    pages: true,
+                    ..Measured::default()
+                },
+            );
+            Some((frame, laid_out))
+        }
+    }
+
+    /// A point on entry `index`, on screen: beside its number.
+    fn entry_point(frame: &RECT, laid_out: &Layout, index: usize) -> (i32, i32) {
+        let [_, top, _, bottom] = laid_out.slot(index);
+        (
+            frame.left + laid_out.number_x() + 2,
+            frame.top + (top + bottom) / 2,
+        )
+    }
+
+    /// The colour of a pixel of the screen.
+    fn pixel(x: i32, y: i32) -> u32 {
+        // SAFETY: the screen's device context is released at once.
+        unsafe {
+            let screen = GetDC(null_mut());
+            let color = GetPixel(screen, x, y);
+            ReleaseDC(null_mut(), screen);
+            color
+        }
+    }
+
+    /// A mouse event where the pointer is: a button, or the wheel by
+    /// `data`.
+    fn mouse_input(flags: MOUSE_EVENT_FLAGS, data: i32) {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: data as u32,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        // SAFETY: the structure is fully initialized; its size is passed.
+        unsafe {
+            SendInput(1, &input, size_of::<INPUT>() as i32);
+        }
+        pump(Duration::from_millis(50));
+    }
+
+    /// Moves the pointer to `(x, y)` on the screen, as a hand does: the
+    /// window under it hears of the move.
+    fn point_at(x: i32, y: i32) {
+        // SAFETY: plain call.
+        unsafe {
+            SetCursorPos(x, y);
+        }
+        mouse_input(MOUSEEVENTF_MOVE, 0);
+        pump(Duration::from_millis(100));
+    }
+
+    /// A click of the left button at `(x, y)` on the screen.
+    fn click_at(x: i32, y: i32) {
+        point_at(x, y);
+        mouse_input(MOUSEEVENTF_LEFTDOWN, 0);
+        mouse_input(MOUSEEVENTF_LEFTUP, 0);
+        pump(Duration::from_millis(200));
+    }
+
     /// Which window has the foreground, for the log: the probe's own, or
     /// another's class and whether it is of this process.
     fn describe_foreground(ours: HWND) -> String {
@@ -7378,6 +7734,7 @@ mod probe {
         probe.typing("richedit", rich);
         probe.candidates("richedit", rich);
         probe.themes("richedit", rich);
+        probe.mouse("richedit", rich);
         probe.suggestions("richedit", rich);
         probe.deferred_list("richedit", rich, plain);
         probe.list_follows_layout("richedit", rich);

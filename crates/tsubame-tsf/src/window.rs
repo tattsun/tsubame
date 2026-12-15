@@ -3,8 +3,7 @@
 //! A small pop-up owned by the text service: a numbered list of candidates
 //! with the selected one marked and a position counter underneath. It
 //! never takes the focus or activation (the application must keep both,
-//! or the composition would end), and it is not resizable or clickable
-//! yet.
+//! or the composition would end), and it is not resizable.
 //!
 //! While the user types, the same pop-up lists the suggestions instead
 //! (the two are never wanted at once: candidates are for a conversion,
@@ -33,6 +32,25 @@
 //! light and dark; Windows itself when high contrast goes on or off), so
 //! that an open window changes with it.
 //!
+//! # The mouse
+//!
+//! A click on an entry chooses it, as its digit does: the candidate
+//! becomes the phrase's, or the suggestion is committed. A list of
+//! candidates longer than a page has buttons for the previous and the
+//! next page under it, and the wheel turns pages too (one page a notch,
+//! down for the next). An entry or a button under the pointer is shaded,
+//! and a button that would do nothing is greyed. What a click does is
+//! decided by the state machine (`Machine::choose`,
+//! `Machine::turn_candidate_page`) through the callback the text service
+//! gave the window; the window only says where the click was. It acts
+//! when the button is released over what it was pressed on, as buttons
+//! do. The window is never activated by a click
+//! (`WM_MOUSEACTIVATE`, `WS_EX_NOACTIVATE`), so the application keeps the
+//! keyboard and its composition. The wheel reaches the window only where
+//! Windows sends it to the window under the pointer (Settings >
+//! Bluetooth & devices > Mouse > "Scroll inactive windows when hovering
+//! over them", on by default); otherwise the application gets it.
+//!
 //! # Position and scaling
 //!
 //! The window is created on the application's thread and therefore has the
@@ -59,9 +77,11 @@
 
 use core::ffi::c_void;
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Once;
 use std::time::Instant;
 
+use tsubame_frontend::machine::PAGE_SIZE;
 use tsubame_frontend::{CandidatePage, SuggestionList};
 use tsubame_look::Canvas;
 use windows_sys::Win32::Foundation::{LRESULT, SIZE};
@@ -77,18 +97,22 @@ use windows_sys::Win32::Graphics::Gdi::{
     SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT, TextOutW,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect,
     GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, LoadCursorW, MA_NOACTIVATE,
     RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_MOUSEACTIVATE,
-    WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_PAINT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::com::{HWND, LPARAM, RECT, WPARAM, wide};
 use crate::guids::CANDIDATE_WINDOW_CLASS;
-use crate::layout::{self, Layout, Measured};
+use crate::layout::{self, Hit, Layout, Measured};
 use crate::theme::{self, Kind, Theme};
 use crate::trace::{self, Counter, Timer};
 use crate::{dll, guard};
@@ -104,6 +128,26 @@ const OFF_SCREEN: i32 = -32000;
 /// What the line under a suggestion that can be removed says.
 const REMOVE_HINT: &str = "Ctrl+Delete で削除";
 
+/// `WM_MOUSELEAVE` (in the common controls' part of the headers).
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// How far the wheel turns for one notch (`WHEEL_DELTA`).
+const WHEEL_DELTA: i32 = 120;
+
+/// What a click or the wheel asks of the list on screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    /// An entry of the list on screen: its place, from 0, and its text
+    /// (what the user saw there, should the list have moved on since it
+    /// was drawn).
+    Entry(usize, String),
+    /// The page `n` pages on (1 is the next, -1 the previous).
+    Page(isize),
+}
+
+/// What the window calls with a [`Pick`]: the text service's.
+pub type OnPick = Rc<dyn Fn(Pick)>;
+
 /// What the window lists, whichever list it is.
 #[derive(Clone, PartialEq, Eq)]
 struct Listing {
@@ -115,6 +159,9 @@ struct Listing {
     footer: Option<String>,
     /// Whether this is the list of suggestions.
     suggestions: bool,
+    /// For a list of more than one page: whether there is a page before
+    /// this one, and one after it.
+    pages: Option<(bool, bool)>,
 }
 
 impl Listing {
@@ -132,6 +179,7 @@ impl Listing {
                 if page.more { "+" } else { "" }
             )),
             suggestions: false,
+            pages: pages_of(page),
         }
     }
 
@@ -145,8 +193,18 @@ impl Listing {
             numbered: list.selected.is_some(),
             footer: removable.then(|| REMOVE_HINT.to_string()),
             suggestions: true,
+            pages: None,
         }
     }
+}
+
+/// For a list of more than one page, whether there is a page before the
+/// one on screen and one after it.
+fn pages_of(page: &CandidatePage) -> Option<(bool, bool)> {
+    let first = page.position.saturating_sub(1) / PAGE_SIZE * PAGE_SIZE;
+    let previous = first > 0;
+    let next = page.more || first + PAGE_SIZE < page.total;
+    (previous || next).then_some((previous, next))
 }
 
 /// What the window procedure needs to paint.
@@ -168,6 +226,16 @@ struct Paint {
     layout: Option<Layout>,
     /// The colours.
     theme: Theme,
+    /// Where the text service hears of clicks and the wheel.
+    on_pick: Option<OnPick>,
+    /// What the pointer is over, and what the left button was pressed on
+    /// (held until it is released).
+    hover: Option<Hit>,
+    pressed: Option<Hit>,
+    /// Whether Windows will say when the pointer leaves.
+    tracking: bool,
+    /// How far the wheel has turned towards the next notch.
+    wheel: i32,
 }
 
 /// The candidate window of one text service instance.
@@ -204,8 +272,9 @@ fn register_class() {
 }
 
 impl CandidateWindow {
-    /// Creates the window, hidden.
-    pub fn create() -> Option<CandidateWindow> {
+    /// Creates the window, hidden. `on_pick` hears what clicks and the
+    /// wheel ask for.
+    pub fn create(on_pick: Option<OnPick>) -> Option<CandidateWindow> {
         register_class();
         let name = wide(CANDIDATE_WINDOW_CLASS);
         // SAFETY: the class is registered; all pointers are valid or null
@@ -254,6 +323,11 @@ impl CandidateWindow {
             monitor: core::ptr::null_mut(),
             layout: None,
             theme,
+            on_pick,
+            hover: None,
+            pressed: None,
+            tracking: false,
+            wheel: 0,
         }));
         // SAFETY: the window was just created on this thread. The box is
         // owned by the window from here on and freed in WM_NCDESTROY.
@@ -283,6 +357,12 @@ impl CandidateWindow {
         // SAFETY: the handle is ours.
         unsafe {
             ShowWindow(self.window, SW_HIDE);
+        }
+        if let Some(Ok(mut paint)) = self.paint().map(RefCell::try_borrow_mut) {
+            // Nothing is under the pointer of a window that is not there.
+            paint.hover = None;
+            paint.tracking = false;
+            paint.wheel = 0;
         }
     }
 
@@ -463,6 +543,7 @@ impl CandidateWindow {
                     number,
                     widest,
                     footer,
+                    pages: page.pages.is_some(),
                     line: paint.line,
                 },
             );
@@ -658,6 +739,94 @@ fn float(rect: layout::Rect) -> tsubame_look::Rect {
     rect.map(|value| value as f32)
 }
 
+/// A chevron in the middle of `rect`, pointing up or down, in thin
+/// strokes as Windows 11 draws them.
+fn chevron(canvas: &mut Canvas, rect: layout::Rect, up: bool, dpi: u32, color: tsubame_look::Rgb) {
+    let scale = dpi.max(96) as f32 / 96.0;
+    let x = (rect[0] + rect[2]) as f32 / 2.0;
+    let y = (rect[1] + rect[3]) as f32 / 2.0;
+    let (half_width, half_height) = (4.0 * scale, 2.0 * scale);
+    let (tip, base) = if up {
+        (y - half_height, y + half_height)
+    } else {
+        (y + half_height, y - half_height)
+    };
+    let width = 1.25 * scale;
+    canvas.line((x - half_width, base), (x, tip), width, color);
+    canvas.line((x, tip), (x + half_width, base), width, color);
+}
+
+/// The point a mouse message is about, in client coordinates.
+fn point_of(lparam: LPARAM) -> (i32, i32) {
+    let x = (lparam & 0xFFFF) as u16 as i16;
+    let y = ((lparam >> 16) & 0xFFFF) as u16 as i16;
+    (i32::from(x), i32::from(y))
+}
+
+/// What is under `(x, y)`.
+fn hit_at(paint: &Paint, x: i32, y: i32) -> Option<Hit> {
+    paint.listing.as_ref()?;
+    paint.layout?.hit(x, y)
+}
+
+/// What a click on `hit` asks for, if anything: a button whose page is
+/// not there asks for nothing.
+fn pick_of(paint: &Paint, hit: Hit) -> Option<Pick> {
+    let listing = paint.listing.as_ref()?;
+    let pages = listing.pages;
+    match hit {
+        Hit::Entry(index) => Some(Pick::Entry(index, listing.items.get(index)?.clone())),
+        Hit::Previous => pages.filter(|(before, _)| *before).map(|_| Pick::Page(-1)),
+        Hit::Next => pages.filter(|(_, after)| *after).map(|_| Pick::Page(1)),
+    }
+}
+
+/// Repaints the window.
+///
+/// # Safety
+/// `window` must be a live window.
+unsafe fn repaint(window: HWND) {
+    // SAFETY: as the caller promises.
+    unsafe {
+        InvalidateRect(window, core::ptr::null(), 0);
+    }
+}
+
+/// `WM_MOUSEMOVE`: what is under the pointer is shaded.
+///
+/// # Safety
+/// `window` must be a live candidate window and `cell` its data.
+unsafe fn pointer_moved(window: HWND, cell: &RefCell<Paint>, (x, y): (i32, i32)) {
+    let Ok(mut paint) = cell.try_borrow_mut() else {
+        return;
+    };
+    if !paint.tracking {
+        let mut track = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: window,
+            dwHoverTime: 0,
+        };
+        // SAFETY: the structure is initialized with its size.
+        paint.tracking = unsafe { TrackMouseEvent(&mut track) } != 0;
+    }
+    let hit = hit_at(&paint, x, y);
+    if hit != paint.hover {
+        paint.hover = hit;
+        drop(paint);
+        // SAFETY: as the caller promises.
+        unsafe { repaint(window) };
+    }
+}
+
+/// `WM_LBUTTONUP` and the wheel: tells the text service, with nothing of
+/// the window borrowed (what it does comes back here to draw).
+fn tell(callback: Option<OnPick>, pick: Option<Pick>) {
+    if let (Some(callback), Some(pick)) = (callback, pick) {
+        callback(pick);
+    }
+}
+
 /// Paints the window.
 ///
 /// # Safety
@@ -722,6 +891,8 @@ unsafe fn draw(window: HWND, paint: &Paint) {
             .as_ref()
             .and_then(|listing| listing.selected)
             .filter(|&index| laid_out.is_some_and(|l| index < l.measured.rows));
+        let pages = paint.listing.as_ref().and_then(|listing| listing.pages);
+        let contrast = theme.kind == Kind::HighContrast;
         if off_screen {
             let pixels =
                 core::slice::from_raw_parts_mut(bits.cast::<u32>(), (width * height) as usize);
@@ -735,8 +906,45 @@ unsafe fn draw(window: HWND, paint: &Paint) {
             if let (Some(l), Some(index)) = (laid_out, selected) {
                 let m = l.metrics;
                 canvas.round_rect(float(l.fill(index)), m.radius as f32, p.list_selected);
-                if theme.kind != Kind::HighContrast {
+                if !contrast {
                     canvas.round_rect(float(l.mark(index)), m.mark.0 as f32 / 2.0, p.accent);
+                }
+            }
+            if let Some(l) = laid_out {
+                let radius = l.metrics.radius as f32;
+                // What the pointer is over: shaded, or in high contrast
+                // outlined in the highlight colour.
+                let shade = |canvas: &mut Canvas, rect: layout::Rect, color| {
+                    if contrast {
+                        canvas.round_rect_stroke(float(rect), radius, 1.0, p.accent);
+                    } else {
+                        canvas.round_rect(float(rect), radius, color);
+                    }
+                };
+                if let Some(Hit::Entry(index)) = paint.hover
+                    && index < l.measured.rows
+                    && Some(index) != selected
+                {
+                    shade(&mut canvas, l.fill(index), p.list_hover);
+                }
+                if let (Some((before, after)), Some(previous), Some(next)) =
+                    (pages, l.previous(), l.next())
+                {
+                    for (rect, enabled, hit, up) in [
+                        (previous, before, Hit::Previous, true),
+                        (next, after, Hit::Next, false),
+                    ] {
+                        let over = paint.hover == Some(hit);
+                        let held = over && paint.pressed == Some(hit);
+                        let mut color = if enabled { p.text } else { p.text_disabled };
+                        if enabled && held {
+                            canvas.round_rect(float(rect), radius, p.list_selected);
+                            color = p.list_selected_text;
+                        } else if enabled && over {
+                            shade(&mut canvas, rect, p.list_hover);
+                        }
+                        chevron(&mut canvas, rect, up, paint.dpi, color);
+                    }
                 }
             }
             let frame = laid_out.map_or(1, |l| l.metrics.frame) as f32;
@@ -838,6 +1046,77 @@ unsafe extern "system" fn window_procedure(
                 WM_PAINT => {
                     let paint = data.as_ref()?.try_borrow().ok()?;
                     draw(window, &paint);
+                    Some(0)
+                }
+                WM_MOUSEMOVE => {
+                    pointer_moved(window, data.as_ref()?, point_of(lparam));
+                    Some(0)
+                }
+                WM_MOUSELEAVE => {
+                    let mut paint = data.as_ref()?.try_borrow_mut().ok()?;
+                    paint.tracking = false;
+                    if paint.hover.take().is_some() {
+                        drop(paint);
+                        repaint(window);
+                    }
+                    Some(0)
+                }
+                // Pressed: held until released over the same thing. The
+                // window keeps the pointer meanwhile; it is never
+                // activated (above).
+                WM_LBUTTONDOWN => {
+                    let mut paint = data.as_ref()?.try_borrow_mut().ok()?;
+                    let (x, y) = point_of(lparam);
+                    paint.pressed = hit_at(&paint, x, y);
+                    paint.hover = paint.pressed;
+                    let held = paint.pressed.is_some();
+                    drop(paint);
+                    if held {
+                        SetCapture(window);
+                    }
+                    repaint(window);
+                    Some(0)
+                }
+                WM_LBUTTONUP => {
+                    let (callback, pick) = {
+                        let mut paint = data.as_ref()?.try_borrow_mut().ok()?;
+                        let (x, y) = point_of(lparam);
+                        let at = hit_at(&paint, x, y);
+                        let pick = match paint.pressed.take() {
+                            Some(pressed) if at == Some(pressed) => pick_of(&paint, pressed),
+                            _ => None,
+                        };
+                        (paint.on_pick.clone(), pick)
+                    };
+                    ReleaseCapture();
+                    repaint(window);
+                    tell(callback, pick);
+                    Some(0)
+                }
+                WM_CAPTURECHANGED => {
+                    let mut paint = data.as_ref()?.try_borrow_mut().ok()?;
+                    if paint.pressed.take().is_some() {
+                        drop(paint);
+                        repaint(window);
+                    }
+                    Some(0)
+                }
+                // A notch turns a page: towards the user is the next one.
+                WM_MOUSEWHEEL => {
+                    let (callback, pick) = {
+                        let mut paint = data.as_ref()?.try_borrow_mut().ok()?;
+                        if paint.listing.as_ref().is_none_or(|l| l.pages.is_none()) {
+                            paint.wheel = 0;
+                            return Some(0);
+                        }
+                        let delta = i32::from(((wparam >> 16) & 0xFFFF) as u16 as i16);
+                        paint.wheel += delta;
+                        let notches = paint.wheel / WHEEL_DELTA;
+                        paint.wheel -= notches * WHEEL_DELTA;
+                        let pick = (notches != 0).then_some(Pick::Page(-notches.signum() as isize));
+                        (paint.on_pick.clone(), pick)
+                    };
+                    tell(callback, pick);
                     Some(0)
                 }
                 // Light or dark switched (the Settings app says
