@@ -17,7 +17,6 @@
 //! enough to tell a wait for a message from a wait for an object. No symbol
 //! server is asked: the search path is set, not taken from the environment.
 
-use core::ffi::c_void;
 use core::ptr::{null, null_mut};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -27,25 +26,21 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddrModeFlat, CONTEXT, CONTEXT_FULL_AMD64, CloseThreadWaitChainSession, GetThreadContext,
-    GetThreadWaitChain, IMAGEHLP_LINEW64, MINIDUMP_TYPE, MiniDumpWithFullMemory,
+    CloseThreadWaitChainSession, GetThreadWaitChain, MINIDUMP_TYPE, MiniDumpWithFullMemory,
     MiniDumpWithFullMemoryInfo, MiniDumpWithHandleData, MiniDumpWithThreadInfo,
-    MiniDumpWithUnloadedModules, MiniDumpWriteDump, OpenThreadWaitChainSession, STACKFRAME64,
-    SYMBOL_INFOW, SYMOPT_DEFERRED_LOADS, SYMOPT_FAIL_CRITICAL_ERRORS, SYMOPT_LOAD_LINES,
-    SYMOPT_NO_PROMPTS, SYMOPT_UNDNAME, StackWalk64, SymCleanup, SymFromAddrW,
-    SymFunctionTableAccess64, SymGetLineFromAddrW64, SymGetModuleBase64, SymInitializeW,
-    SymSetOptions, WAITCHAIN_NODE_INFO, WCT_MAX_NODE_COUNT, WCT_OUT_OF_PROC_COM_FLAG,
-    WCT_OUT_OF_PROC_CS_FLAG, WCT_OUT_OF_PROC_FLAG, WctThreadType,
+    MiniDumpWithUnloadedModules, MiniDumpWriteDump, OpenThreadWaitChainSession,
+    SYMOPT_DEFERRED_LOADS, SYMOPT_FAIL_CRITICAL_ERRORS, SYMOPT_LOAD_LINES, SYMOPT_NO_PROMPTS,
+    SYMOPT_UNDNAME, SymCleanup, SymInitializeW, SymSetOptions, WAITCHAIN_NODE_INFO,
+    WCT_MAX_NODE_COUNT, WCT_OUT_OF_PROC_COM_FLAG, WCT_OUT_OF_PROC_CS_FLAG, WCT_OUT_OF_PROC_FLAG,
+    WctThreadType,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
     TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
-use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_AMD64;
 use windows_sys::Win32::System::Threading::{
     GetThreadDescription, OpenProcess, OpenThread, PROCESS_DUP_HANDLE, PROCESS_QUERY_INFORMATION,
-    PROCESS_VM_READ, ResumeThread, SuspendThread, THREAD_GET_CONTEXT,
-    THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
+    PROCESS_VM_READ, THREAD_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -56,6 +51,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// tsubame's text service, as Windows loads it into a program.
 const TEXT_SERVICE: &str = "tsubame_tsf.dll";
 /// Frames written for each thread, at most.
+#[cfg(target_arch = "x86_64")]
 const FRAMES: usize = 48;
 
 /// The thread that owns `window`, and its process.
@@ -154,6 +150,8 @@ fn describe(window: HWND) -> String {
     )
 }
 
+// Where a module lies is only used to name addresses in stacks.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 struct Module {
     name: String,
     base: u64,
@@ -214,10 +212,6 @@ fn threads(pid: u32) -> Vec<u32> {
     }
     found
 }
-
-/// `GetThreadContext` wants the structure on a 16-byte boundary on x64.
-#[repr(C, align(16))]
-struct Context(CONTEXT);
 
 /// Writes `<name>-stacks.txt`, every thread's stack with `first` (the
 /// window's thread) first, and `<name>.dmp`, a full memory dump, into
@@ -444,114 +438,148 @@ fn thread_description(id: u32) -> Option<String> {
     }
 }
 
-/// The frames of thread `id`, suspended while they are read.
-fn walk(process: HANDLE, id: u32, loaded: &[Module]) -> Result<Vec<String>, String> {
-    // SAFETY: a thread of the opened process, suspended for the walk and
-    // resumed after it; the context and the frame are valid for the calls.
-    unsafe {
-        let thread = OpenThread(
-            THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION,
-            0,
-            id,
-        );
-        if thread.is_null() {
-            return Err(format!("not opened: {}", std::io::Error::last_os_error()));
-        }
-        if SuspendThread(thread) == u32::MAX {
-            let error = std::io::Error::last_os_error();
-            CloseHandle(thread);
-            return Err(format!("not suspended: {error}"));
-        }
-        let mut context = Context(core::mem::zeroed());
-        context.0.ContextFlags = CONTEXT_FULL_AMD64;
-        let result = if GetThreadContext(thread, &mut context.0) == 0 {
-            Err(format!("no context: {}", std::io::Error::last_os_error()))
-        } else {
-            let mut frame: STACKFRAME64 = core::mem::zeroed();
-            frame.AddrPC.Offset = context.0.Rip;
-            frame.AddrPC.Mode = AddrModeFlat;
-            frame.AddrFrame.Offset = context.0.Rbp;
-            frame.AddrFrame.Mode = AddrModeFlat;
-            frame.AddrStack.Offset = context.0.Rsp;
-            frame.AddrStack.Mode = AddrModeFlat;
-            let mut frames = Vec::new();
-            while frames.len() < FRAMES
-                && StackWalk64(
-                    u32::from(IMAGE_FILE_MACHINE_AMD64),
-                    process,
-                    thread,
-                    &mut frame,
-                    (&raw mut context.0).cast::<c_void>(),
-                    None,
-                    Some(SymFunctionTableAccess64),
-                    Some(SymGetModuleBase64),
-                    None,
-                ) != 0
-                && frame.AddrPC.Offset != 0
-            {
-                frames.push(symbol(process, frame.AddrPC.Offset, loaded));
-            }
-            Ok(frames)
-        };
-        ResumeThread(thread);
-        CloseHandle(thread);
-        result
-    }
+/// Stacks are read by the x64 checker, the one CI runs; the others say so.
+#[cfg(not(target_arch = "x86_64"))]
+fn walk(_: HANDLE, _: u32, _: &[Module]) -> Result<Vec<String>, String> {
+    Err("stacks are read by the x64 checker only".into())
 }
 
-/// An address as module!function+offset (file:line) where dbghelp knows
-/// them, or module+offset.
-fn symbol(process: HANDLE, address: u64, loaded: &[Module]) -> String {
-    let module = loaded
-        .iter()
-        .find(|m| address >= m.base && address < m.base + m.size);
-    let mut text = match module {
-        Some(m) => format!("{}+{:#x}", m.name, address - m.base),
-        None => format!("{address:#x}"),
+#[cfg(target_arch = "x86_64")]
+use x64::walk;
+
+#[cfg(target_arch = "x86_64")]
+mod x64 {
+    use core::ffi::c_void;
+    use std::fmt::Write as _;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        AddrModeFlat, CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext, IMAGEHLP_LINEW64,
+        STACKFRAME64, SYMBOL_INFOW, StackWalk64, SymFromAddrW, SymFunctionTableAccess64,
+        SymGetLineFromAddrW64, SymGetModuleBase64,
     };
-    const MAX_NAME: usize = 256;
-    // SYMBOL_INFOW ends in the name; room for MAX_NAME characters after it.
-    #[repr(C)]
-    struct Symbol {
-        info: SYMBOL_INFOW,
-        rest: [u16; MAX_NAME],
-    }
-    // SAFETY: the structures are valid for writing, with their sizes set;
-    // dbghelp writes at most MaxNameLen characters of the name.
-    unsafe {
-        let mut found: Symbol = core::mem::zeroed();
-        found.info.SizeOfStruct = size_of::<SYMBOL_INFOW>() as u32;
-        found.info.MaxNameLen = MAX_NAME as u32;
-        let mut displacement = 0u64;
-        if SymFromAddrW(process, address, &mut displacement, &mut found.info) != 0 {
-            let len = (found.info.NameLen as usize).min(MAX_NAME);
-            let name = core::slice::from_raw_parts(found.info.Name.as_ptr(), len);
-            let module_name = module.map_or("?", |m| m.name.as_str());
-            text = format!(
-                "{module_name}!{}+{displacement:#x}",
-                String::from_utf16_lossy(name)
+    use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_AMD64;
+    use windows_sys::Win32::System::Threading::{
+        OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT,
+        THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
+    };
+
+    use super::{FRAMES, Module};
+
+    /// `GetThreadContext` wants the structure on a 16-byte boundary on x64.
+    #[repr(C, align(16))]
+    struct Context(CONTEXT);
+
+    /// The frames of thread `id`, suspended while they are read.
+    pub(super) fn walk(process: HANDLE, id: u32, loaded: &[Module]) -> Result<Vec<String>, String> {
+        // SAFETY: a thread of the opened process, suspended for the walk and
+        // resumed after it; the context and the frame are valid for the calls.
+        unsafe {
+            let thread = OpenThread(
+                THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION,
+                0,
+                id,
             );
+            if thread.is_null() {
+                return Err(format!("not opened: {}", std::io::Error::last_os_error()));
+            }
+            if SuspendThread(thread) == u32::MAX {
+                let error = std::io::Error::last_os_error();
+                CloseHandle(thread);
+                return Err(format!("not suspended: {error}"));
+            }
+            let mut context = Context(core::mem::zeroed());
+            context.0.ContextFlags = CONTEXT_FULL_AMD64;
+            let result = if GetThreadContext(thread, &mut context.0) == 0 {
+                Err(format!("no context: {}", std::io::Error::last_os_error()))
+            } else {
+                let mut frame: STACKFRAME64 = core::mem::zeroed();
+                frame.AddrPC.Offset = context.0.Rip;
+                frame.AddrPC.Mode = AddrModeFlat;
+                frame.AddrFrame.Offset = context.0.Rbp;
+                frame.AddrFrame.Mode = AddrModeFlat;
+                frame.AddrStack.Offset = context.0.Rsp;
+                frame.AddrStack.Mode = AddrModeFlat;
+                let mut frames = Vec::new();
+                while frames.len() < FRAMES
+                    && StackWalk64(
+                        u32::from(IMAGE_FILE_MACHINE_AMD64),
+                        process,
+                        thread,
+                        &mut frame,
+                        (&raw mut context.0).cast::<c_void>(),
+                        None,
+                        Some(SymFunctionTableAccess64),
+                        Some(SymGetModuleBase64),
+                        None,
+                    ) != 0
+                    && frame.AddrPC.Offset != 0
+                {
+                    frames.push(symbol(process, frame.AddrPC.Offset, loaded));
+                }
+                Ok(frames)
+            };
+            ResumeThread(thread);
+            CloseHandle(thread);
+            result
         }
-        let mut line = IMAGEHLP_LINEW64 {
-            SizeOfStruct: size_of::<IMAGEHLP_LINEW64>() as u32,
-            ..Default::default()
+    }
+
+    /// An address as module!function+offset (file:line) where dbghelp knows
+    /// them, or module+offset.
+    fn symbol(process: HANDLE, address: u64, loaded: &[Module]) -> String {
+        let module = loaded
+            .iter()
+            .find(|m| address >= m.base && address < m.base + m.size);
+        let mut text = match module {
+            Some(m) => format!("{}+{:#x}", m.name, address - m.base),
+            None => format!("{address:#x}"),
         };
-        let mut from_line = 0u32;
-        if SymGetLineFromAddrW64(process, address, &mut from_line, &mut line) != 0
-            && !line.FileName.is_null()
-        {
-            let len = (0..).take_while(|&i| *line.FileName.add(i) != 0).count();
-            let file = String::from_utf16_lossy(core::slice::from_raw_parts(line.FileName, len));
-            let short = file.rsplit(['\\', '/']).take(2).collect::<Vec<_>>();
-            let _ = write!(
-                text,
-                " ({}:{})",
-                short.into_iter().rev().collect::<Vec<_>>().join("/"),
-                line.LineNumber
-            );
+        const MAX_NAME: usize = 256;
+        // SYMBOL_INFOW ends in the name; room for MAX_NAME characters after it.
+        #[repr(C)]
+        struct Symbol {
+            info: SYMBOL_INFOW,
+            rest: [u16; MAX_NAME],
         }
+        // SAFETY: the structures are valid for writing, with their sizes set;
+        // dbghelp writes at most MaxNameLen characters of the name.
+        unsafe {
+            let mut found: Symbol = core::mem::zeroed();
+            found.info.SizeOfStruct = size_of::<SYMBOL_INFOW>() as u32;
+            found.info.MaxNameLen = MAX_NAME as u32;
+            let mut displacement = 0u64;
+            if SymFromAddrW(process, address, &mut displacement, &mut found.info) != 0 {
+                let len = (found.info.NameLen as usize).min(MAX_NAME);
+                let name = core::slice::from_raw_parts(found.info.Name.as_ptr(), len);
+                let module_name = module.map_or("?", |m| m.name.as_str());
+                text = format!(
+                    "{module_name}!{}+{displacement:#x}",
+                    String::from_utf16_lossy(name)
+                );
+            }
+            let mut line = IMAGEHLP_LINEW64 {
+                SizeOfStruct: size_of::<IMAGEHLP_LINEW64>() as u32,
+                ..Default::default()
+            };
+            let mut from_line = 0u32;
+            if SymGetLineFromAddrW64(process, address, &mut from_line, &mut line) != 0
+                && !line.FileName.is_null()
+            {
+                let len = (0..).take_while(|&i| *line.FileName.add(i) != 0).count();
+                let file =
+                    String::from_utf16_lossy(core::slice::from_raw_parts(line.FileName, len));
+                let short = file.rsplit(['\\', '/']).take(2).collect::<Vec<_>>();
+                let _ = write!(
+                    text,
+                    " ({}:{})",
+                    short.into_iter().rev().collect::<Vec<_>>().join("/"),
+                    line.LineNumber
+                );
+            }
+        }
+        text
     }
-    text
 }
 
 /// A full memory dump of the process, with its handles, threads' times and
