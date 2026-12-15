@@ -1384,6 +1384,8 @@ fn simulate(
 pub struct HostedLearning {
     arms: Vec<(Arm, ArmRun)>,
     users: Vec<Vec<usize>>,
+    /// Sentences each item's user had committed before it.
+    prior: Vec<usize>,
     /// Items on which the host's dictionary-lane arms differ from the same
     /// arms run in this process.
     differs_plain: usize,
@@ -1448,6 +1450,7 @@ pub fn learning(
     Ok(HostedLearning {
         differs_plain: differs(false, &arms[0].1.run),
         differs_learning: differs(true, &arms[1].1.run),
+        prior: learning::prior_commits(items, &users),
         arms,
         users,
     })
@@ -1476,7 +1479,7 @@ impl HostedLearning {
         100.0 * (fixed as f64 - broken as f64) / n as f64
     }
 
-    pub fn render(&self) -> String {
+    pub fn render(&self, items: &[Item]) -> String {
         let mut out = String::new();
         let n = self.arms[0].1.run.outcomes.len();
         let _ = writeln!(
@@ -1512,17 +1515,14 @@ impl HostedLearning {
 
         let _ = writeln!(
             out,
-            "\n{:<52} {:>6} {:>6} {:>8}  sign test",
-            "item by item", "fixed", "broken", "points"
+            "\n{:<52} {}",
+            "item by item",
+            learning::comparison_header()
         );
         let mut compare = |label: &str, from: &str, to: &str| {
-            let (fixed, broken) = learning::paired(self.run(from), self.run(to), |_| true);
-            let _ = writeln!(
-                out,
-                "{label:<52} {fixed:>6} {broken:>6} {:>+8.2}  p = {:.4}",
-                100.0 * (fixed as f64 - broken as f64) / n.max(1) as f64,
-                sign_test(fixed, broken)
-            );
+            let comparison =
+                learning::Comparison::new(&self.users, self.run(from), self.run(to), |_| true);
+            let _ = writeln!(out, "{label:<52} {}", comparison.columns());
         };
         compare(
             "learning, without verification",
@@ -1548,6 +1548,33 @@ impl HostedLearning {
             "the guard (with it, against without it)",
             "the same without the guard",
             "verification + learning",
+        );
+
+        learning::render_buckets(
+            &mut out,
+            &self.users,
+            &self.prior,
+            ("verification", self.run("verification")),
+            (
+                "verification + learning",
+                self.run("verification + learning"),
+            ),
+        );
+        learning::render_split(
+            &mut out,
+            items,
+            &[
+                ("verification", self.run("verification")),
+                (
+                    "verification + learning",
+                    self.run("verification + learning"),
+                ),
+            ],
+            &[(
+                "learning added to verification",
+                self.run("verification"),
+                self.run("verification + learning"),
+            )],
         );
 
         let _ = writeln!(
