@@ -722,8 +722,8 @@ guide; the sample code and notes about packaging date from 2005 to 2008.
 For tsubame the consequences are: a signing identity is needed on both
 systems before anything can be distributed; on macOS the engine host should
 be started by launchd as [ipc-security.md](ipc-security.md) already plans;
-and the Windows candidate window needs to be rebuilt to the rules above
-before Store-application support is claimed.
+and the Windows candidate window follows the rules above (TSU-22) except
+one: it does not yet keep out from under the touch keyboard.
 
 ## What tsubame has that the others do not
 
