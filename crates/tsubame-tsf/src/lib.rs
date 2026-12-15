@@ -60,6 +60,8 @@ pub mod dll;
 #[cfg(windows)]
 pub mod edit;
 #[cfg(windows)]
+pub mod elements;
+#[cfg(windows)]
 pub mod guard;
 #[cfg(windows)]
 pub mod guids;

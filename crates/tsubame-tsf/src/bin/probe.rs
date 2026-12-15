@@ -94,6 +94,7 @@ fn main() {
 #[cfg(windows)]
 mod probe {
     mod uia;
+    mod uiless;
 
     use core::ffi::c_void;
     use core::ptr::{null, null_mut};
@@ -204,12 +205,13 @@ mod probe {
     use windows_sys::Win32::UI::TextServices::{
         CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr,
         GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-        GUID_LBI_INPUTMODE, GUID_SYSTEM_FUNCTIONPROVIDER, GUID_TFCAT_TIP_KEYBOARD,
-        TF_CONVERSIONMODE_FULLSHAPE, TF_CONVERSIONMODE_NATIVE, TF_DEFAULT_SELECTION,
-        TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_INPUTPROCESSORPROFILE,
-        TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE, TF_IPPMF_FORPROCESS,
-        TF_IPPMF_FORSESSION, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT,
-        TF_PROFILETYPE_INPUTPROCESSOR, TF_SELECTION,
+        GUID_LBI_INPUTMODE, GUID_SYSTEM_FUNCTIONPROVIDER, GUID_TFCAT_TIP_KEYBOARD, TF_CLUIE_COUNT,
+        TF_CLUIE_CURRENTPAGE, TF_CLUIE_DOCUMENTMGR, TF_CLUIE_PAGEINDEX, TF_CLUIE_SELECTION,
+        TF_CLUIE_STRING, TF_CONVERSIONMODE_FULLSHAPE, TF_CONVERSIONMODE_NATIVE,
+        TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE,
+        TF_INPUTPROCESSORPROFILE, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE,
+        TF_IPPMF_FORPROCESS, TF_IPPMF_FORSESSION, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT,
+        TF_LBI_CLK_RIGHT, TF_PROFILETYPE_INPUTPROCESSOR, TF_SELECTION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow,
@@ -2957,6 +2959,344 @@ mod probe {
                     counter("access_answers") - answers,
                     counter("access_events") - events,
                     counter("entries_invoked") - invoked
+                ),
+            );
+        }
+
+        /// UI-less mode (crates/tsubame-tsf/src/elements.rs), as a
+        /// full-screen game uses it: a sink of the probe's on the thread
+        /// manager answers that it draws tsubame's lists itself, reads
+        /// them when told they changed and selects, chooses and leaves
+        /// entries through them. The candidate window must stay hidden
+        /// throughout.
+        fn uiless(&mut self, kind: &str, control: HWND) {
+            let name = |check: &str| format!("{kind}/{check}");
+            let Some(thread) = self
+                .framework
+                .as_ref()
+                .map(|framework| framework.manager.clone())
+            else {
+                self.check(
+                    &name("uiless"),
+                    false,
+                    "the probe has no thread manager".into(),
+                );
+                return;
+            };
+            let game = match uiless::Game::start(&thread) {
+                Ok(game) => game,
+                Err(why) => {
+                    self.check(&name("uiless"), false, why);
+                    return;
+                }
+            };
+            let counts = [
+                "elements_begun",
+                "elements_drawn_by_app",
+                "element_updates",
+                "element_acts",
+            ]
+            .map(counter);
+            let describe = |read: &uiless::Read| {
+                format!(
+                    "flags {:#x}, {} entries, selection {:?} ({}), pages {:?}, page {}, \
+                     shown {}, document {}, description {}{}",
+                    read.flags,
+                    read.items.len(),
+                    read.selection,
+                    read.selection
+                        .and_then(|at| read.item(at))
+                        .map_or_else(|| "-".into(), code_points),
+                    read.pages,
+                    read.current_page,
+                    read.shown,
+                    read.document,
+                    code_points(&read.description),
+                    if read.errors.is_empty() {
+                        String::new()
+                    } else {
+                        format!("; errors: {}", read.errors.join(", "))
+                    }
+                )
+            };
+            // The last read of `list` from `mark` on that `ok` says yes
+            // to, waited for.
+            let last = |mark: usize, list: uiless::Kind, ok: &dyn Fn(&uiless::Read) -> bool| {
+                wait_for(Duration::from_secs(5), || {
+                    game.reads(mark, list).last().is_some_and(ok)
+                });
+                game.reads(mark, list).pop()
+            };
+            let all = TF_CLUIE_DOCUMENTMGR
+                | TF_CLUIE_COUNT
+                | TF_CLUIE_SELECTION
+                | TF_CLUIE_STRING
+                | TF_CLUIE_PAGEINDEX
+                | TF_CLUIE_CURRENTPAGE;
+
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+
+            // The list comes up drawn by the game: everything in the
+            // first update, the second candidate selected.
+            let mark = game.mark();
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let first = last(mark, "candidates", &|read| read.selection == Some(1));
+            pump(Duration::from_millis(300));
+            let hidden = !list_visible();
+            let phrase = text_of(control);
+            let first_flags = game
+                .reads(mark, "candidates")
+                .first()
+                .map(|read| read.flags);
+            self.check(
+                &name("uiless-candidates"),
+                hidden
+                    && first_flags == Some(all)
+                    && first.as_ref().is_some_and(|read| {
+                        read.errors.is_empty()
+                            && read.items.len() >= 9
+                            && read.item(1) == Some(phrase.as_str())
+                            && read.pages.first() == Some(&0)
+                            && read.pages.get(1).is_none_or(|second| *second == 9)
+                            && read.current_page == 0
+                            && !read.shown
+                            && read.document
+                            && read.description == "変換候補"
+                    }),
+                format!(
+                    "the window hidden: {hidden}; the first update's flags {first_flags:#x?}; \
+                     the last: {}; the composition {}",
+                    first.as_ref().map_or_else(|| "no update".into(), describe),
+                    code_points(&phrase)
+                ),
+            );
+
+            // The keys move the selection; the game is told.
+            let mut moves = Vec::new();
+            for (key, at, flag, label) in [
+                (VK_SPACE, 2, TF_CLUIE_SELECTION, "Space"),
+                (
+                    VK_NEXT,
+                    9,
+                    TF_CLUIE_SELECTION | TF_CLUIE_CURRENTPAGE,
+                    "PageDown",
+                ),
+            ] {
+                let mark = game.mark();
+                press(key);
+                let read = last(mark, "candidates", &|read| read.selection == Some(at));
+                pump(Duration::from_millis(100));
+                let now = text_of(control);
+                let ok = read.as_ref().is_some_and(|read| {
+                    read.flags & flag == flag && read.item(at) == Some(now.as_str())
+                });
+                moves.push(format!(
+                    "after {label}: {} with the composition {}: {ok}",
+                    read.as_ref().map_or_else(|| "no update".into(), describe),
+                    code_points(&now)
+                ));
+                if !ok {
+                    moves.push("stopped".into());
+                    break;
+                }
+            }
+            let hidden = !list_visible();
+            self.check(
+                &name("uiless-keys"),
+                hidden
+                    && !moves
+                        .iter()
+                        .any(|line| line.ends_with("false") || line == "stopped"),
+                format!("{}; the window hidden: {hidden}", moves.join("; ")),
+            );
+
+            // The game selects the fifth candidate, then chooses it.
+            let open = game.open("candidates");
+            let element = open.map(|id| game.element(id));
+            let wanted = open
+                .map(|id| game.read(id, "candidates"))
+                .and_then(|read| read.item(4).map(str::to_string));
+            let mark = game.mark();
+            let selected = match &element {
+                // SAFETY: a live element of tsubame's.
+                Some(Ok(element)) => unsafe { element.SetSelection(4) },
+                _ => -1,
+            };
+            let read = last(mark, "candidates", &|read| read.selection == Some(4));
+            wait_for(Duration::from_secs(3), || Some(text_of(control)) == wanted);
+            let now = text_of(control);
+            self.check(
+                &name("uiless-select"),
+                selected == 0 && wanted.as_deref() == Some(now.as_str()) && !list_visible(),
+                format!(
+                    "SetSelection(4): {selected:#x}; the fifth entry {}, the composition {}; \
+                     then {}",
+                    wanted.as_deref().map_or_else(|| "?".into(), code_points),
+                    code_points(&now),
+                    read.as_ref().map_or_else(|| "no update".into(), describe)
+                ),
+            );
+            let mark = game.mark();
+            let finalized = match &element {
+                // SAFETY: as above.
+                Some(Ok(element)) => unsafe { element.Finalize() },
+                _ => -1,
+            };
+            let ended = wait_for(Duration::from_secs(3), || {
+                open.is_some_and(|id| game.ended(mark, id))
+            });
+            pump(Duration::from_millis(100));
+            let chosen = text_of(control);
+            self.check(
+                &name("uiless-finalize"),
+                finalized == 0
+                    && ended
+                    && wanted.as_deref() == Some(chosen.as_str())
+                    && !list_visible(),
+                format!(
+                    "Finalize: {finalized:#x}; the list ended: {ended}; the composition {} \
+                     (uncommitted)",
+                    code_points(&chosen)
+                ),
+            );
+            drop(element);
+
+            // Opened again with Space, left as Escape leaves it.
+            let mark = game.mark();
+            press(VK_SPACE);
+            let again = last(mark, "candidates", &|_| true);
+            let open = game.open("candidates");
+            let mark = game.mark();
+            let aborted = match open.map(|id| game.element(id)) {
+                // SAFETY: as above.
+                Some(Ok(element)) => unsafe { element.Abort() },
+                _ => -1,
+            };
+            let ended = wait_for(Duration::from_secs(3), || {
+                open.is_some_and(|id| game.ended(mark, id))
+            });
+            pump(Duration::from_millis(100));
+            let back = text_of(control);
+            self.check(
+                &name("uiless-abort"),
+                again.is_some() && aborted == 0 && ended && back == chosen && !list_visible(),
+                format!(
+                    "opened again: {}; Abort: {aborted:#x}; the list ended: {ended}; the \
+                     composition {} (before: {})",
+                    again.as_ref().map_or_else(|| "no update".into(), describe),
+                    code_points(&back),
+                    code_points(&chosen)
+                ),
+            );
+
+            // The game lets tsubame draw the list after all, then not.
+            press(VK_SPACE);
+            let open = wait_for(Duration::from_secs(3), || game.open("candidates").is_some())
+                .then(|| game.open("candidates"))
+                .flatten();
+            let element = open.map(|id| game.element(id));
+            let (shown, hidden_again) = match &element {
+                Some(Ok(element)) => {
+                    // SAFETY: as above.
+                    let on = unsafe { element.Show(1) };
+                    let shown = on == 0 && wait_for(Duration::from_secs(3), list_visible);
+                    // SAFETY: as above.
+                    let off = unsafe { element.Show(0) };
+                    let hidden = off == 0 && wait_for(Duration::from_secs(3), || !list_visible());
+                    (shown, hidden)
+                }
+                _ => (false, false),
+            };
+            self.check(
+                &name("uiless-show"),
+                shown && hidden_again,
+                format!(
+                    "Show(TRUE) brought the window: {shown}; Show(FALSE) hid it again: \
+                     {hidden_again}{}",
+                    match &element {
+                        Some(Err(why)) => format!(" ({why})"),
+                        None => " (no list open)".into(),
+                        _ => String::new(),
+                    }
+                ),
+            );
+            drop(element);
+            self.clear(control);
+
+            // The list of suggestions is a list of its own, without a
+            // selection until the game makes one.
+            if suggestion_settings().is_some_and(|settings| settings.show) {
+                let mark = game.mark();
+                type_text("arigatou");
+                let read = last(mark, "suggestions", &|read| !read.items.is_empty());
+                pump(Duration::from_millis(300));
+                let hidden = !list_visible();
+                let open = game.open("suggestions");
+                let selected = match open.map(|id| game.element(id)) {
+                    // SAFETY: as above.
+                    Some(Ok(element)) => unsafe { element.SetSelection(0) },
+                    _ => -1,
+                };
+                let wanted = read
+                    .as_ref()
+                    .and_then(|read| read.item(0))
+                    .map(str::to_string);
+                wait_for(Duration::from_secs(3), || Some(text_of(control)) == wanted);
+                let now = text_of(control);
+                self.check(
+                    &name("uiless-suggestions"),
+                    hidden
+                        && read.as_ref().is_some_and(|read| {
+                            read.selection.is_none()
+                                && read.errors.is_empty()
+                                && read.pages == [0]
+                                && read.description == "サジェスト"
+                        })
+                        && selected == 0
+                        && wanted.as_deref() == Some(now.as_str()),
+                    format!(
+                        "the window hidden: {hidden}; {}; SetSelection(0): {selected:#x}, the \
+                         composition {}",
+                        read.as_ref().map_or_else(|| "no update".into(), describe),
+                        code_points(&now)
+                    ),
+                );
+                self.clear(control);
+            }
+
+            // Without the game, the window is back.
+            let calls = game.calls();
+            let finished = game.finish();
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let shown = list_shown();
+            self.check(
+                &name("uiless-off"),
+                finished.is_ok() && shown,
+                format!("the sink unadvised: {finished:?}; the window shown again: {shown}"),
+            );
+            self.clear(control);
+            let [begun, drawn, updates, acts] = [
+                "elements_begun",
+                "elements_drawn_by_app",
+                "element_updates",
+                "element_acts",
+            ]
+            .map(counter);
+            self.note(
+                &name("uiless-counts"),
+                format!(
+                    "lists begun {}, drawn by the game {}, updates {}, acts {}; the sink was \
+                     called {calls} time(s)",
+                    begun - counts[0],
+                    drawn - counts[1],
+                    updates - counts[2],
+                    acts - counts[3]
                 ),
             );
         }
@@ -8693,6 +9033,7 @@ mod probe {
         probe.mouse("richedit", rich);
         probe.screens("richedit", rich);
         probe.access("richedit", rich);
+        probe.uiless("richedit", rich);
         probe.suggestions("richedit", rich);
         probe.deferred_list("richedit", rich, plain);
         probe.list_follows_layout("richedit", rich);
