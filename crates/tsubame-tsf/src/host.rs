@@ -30,6 +30,16 @@
 //! DLL still owns no thread, and the key that found no host passes through
 //! as direct input.
 //!
+//! The host is started out of the application's job object where the job
+//! lets it go (`spawn_host`). Where it does not, the host would live only
+//! as long as the job, which may be ended while other applications use the
+//! host: Windows runs its accessibility helper `sethc.exe` in a job of
+//! `winlogon.exe`'s when high contrast or sticky keys are switched, the
+//! helper loads this DLL without anyone typing in it, and the job is ended
+//! about five minutes later. In such a process the DLL starts the host only
+//! once a key has been typed there (`typed`); until then the link counts a
+//! host as on its way, so that the first key is held while it starts.
+//!
 //! A DLL in a sandboxed process (an AppContainer or low integrity: a Store
 //! application, the Start menu's search box) never starts the host. The
 //! program would run in the same sandbox, which is not a host anyone should
@@ -47,7 +57,9 @@ use std::time::Duration;
 use core::ffi::c_void;
 use tsubame_frontend::HostEngine;
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
-use tsubame_ipc::transport::{Endpoint, IntegrityClass, integrity_class, spawn_host};
+use tsubame_ipc::transport::{
+    Endpoint, IntegrityClass, children_stay_in_job, integrity_class, spawn_host,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Threading::{PTP_CALLBACK_INSTANCE, TrySubmitThreadpoolCallback};
 
@@ -151,10 +163,32 @@ pub fn link_options() -> LinkOptions {
 /// that several threads that miss the host at once start it once.
 static STARTING: AtomicBool = AtomicBool::new(false);
 
-/// Asks the thread pool to start the host. Returns at once.
-fn request_start() {
+/// Set once a key has been typed in this process: the text service took
+/// it (see the module's notes).
+static TYPED: AtomicBool = AtomicBool::new(false);
+
+/// Tells that a key has been typed in this process, one the text service
+/// takes: from here on a host may be started from this process wherever
+/// it would live.
+pub fn typed() {
+    TYPED.store(true, Ordering::Relaxed);
+}
+
+/// Whether a host may be started from this process now: anywhere it would
+/// outlive this process's job, and elsewhere once a key has been typed.
+fn may_start(stays_in_job: bool, typed: bool) -> bool {
+    !stays_in_job || typed
+}
+
+/// Asks the thread pool to start the host. Returns at once, with whether a
+/// start was asked for (or is under way); `false` while this process may
+/// not start one yet.
+fn request_start() -> bool {
+    if !may_start(children_stay_in_job(), TYPED.load(Ordering::Relaxed)) {
+        return false;
+    }
     if install().is_none() || STARTING.swap(true, Ordering::AcqRel) {
-        return;
+        return true;
     }
     // SAFETY: the callback is a function of this DLL, which is never
     // unloaded once the text service has been used (see `dll::pin`); it
@@ -166,6 +200,7 @@ fn request_start() {
         STARTING.store(false, Ordering::Release);
         trace::count(Counter::HostStartFailures);
     }
+    true
 }
 
 /// Runs on a thread of the process's thread pool.
@@ -195,4 +230,17 @@ unsafe extern "system" fn start(_instance: PTP_CALLBACK_INSTANCE, _context: *mut
         }
     });
     STARTING.store(false, Ordering::Release);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_start;
+
+    #[test]
+    fn a_host_that_would_end_with_the_job_waits_for_the_first_key() {
+        assert!(may_start(false, false));
+        assert!(may_start(false, true));
+        assert!(!may_start(true, false));
+        assert!(may_start(true, true));
+    }
 }
