@@ -3263,15 +3263,17 @@ mod probe {
                 let seen = candidate_dpi_and_height();
                 let told = counter("dpi_changes") - ours;
                 let witness_told = WITNESS_TOLD.load(Ordering::Relaxed) - theirs;
-                if let Some(picture) = picture {
-                    probe.theme_picture(kind, picture);
-                }
                 probe.clear(control);
                 type_text("neko");
                 press(VK_SPACE);
                 press(VK_SPACE);
                 let reopened = list_shown() && wait_for(Duration::from_secs(2), || at(dpi));
                 let seen_again = candidate_dpi_and_height();
+                // The window shown again: the one that is drawn at the new
+                // scale (the open one is not, where nothing was told).
+                if let Some(picture) = picture {
+                    probe.theme_picture(kind, picture);
+                }
                 // The open window must follow if anything was told.
                 let ok = set && reopened && (open || (told == 0 && witness_told == 0));
                 (
