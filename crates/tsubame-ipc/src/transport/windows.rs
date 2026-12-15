@@ -93,10 +93,10 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_WAIT, PeekNamedPipe,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateEventW, CreateProcessW, GetCurrentProcess,
-    GetCurrentProcessId, GetCurrentThread, INFINITE, OpenProcess, OpenProcessToken,
-    OpenThreadToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
-    SetEvent, WaitForMultipleObjects,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateEventW,
+    CreateProcessW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, INFINITE,
+    OpenProcess, OpenProcessToken, OpenThreadToken, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW, SetEvent, WaitForMultipleObjects,
 };
 
 use super::{Endpoint, PeerInfo, TransportError, clamp_timeout};
@@ -1707,26 +1707,40 @@ pub(super) fn spawn_detached(program: &Path, args: &[OsString]) -> io::Result<()
         ..Default::default()
     };
     let mut info = PROCESS_INFORMATION::default();
-    // SAFETY: every string is NUL-terminated (and, as `command_line` has
-    // checked, has no NUL inside) and outlives the call; the command line
-    // is a mutable buffer as the API requires; `startup` and `info` are
-    // valid for the call. bInheritHandles is FALSE: the new process gets
-    // none of this process's handles. The program is named by its full path
-    // in lpApplicationName, so nothing is searched for.
-    let ok = unsafe {
-        CreateProcessW(
-            application.as_ptr(),
-            line.as_mut_ptr(),
-            ptr::null(),
-            ptr::null(),
-            0,
-            CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
-            ptr::null(),
-            directory.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
-            &raw const startup,
-            &raw mut info,
-        )
-    };
+    // Out of the application's job object, where the job lets it: a job
+    // that is closed or terminated with the application must not take the
+    // host, which every other application shares, with it. A job that does
+    // not allow it refuses the flag; then the host is started in the job.
+    let mut ok = 0;
+    for flags in [
+        CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
+        CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+    ] {
+        // SAFETY: every string is NUL-terminated (and, as `command_line`
+        // has checked, has no NUL inside) and outlives the call; the command
+        // line is a mutable buffer as the API requires; `startup` and `info`
+        // are valid for the call. bInheritHandles is FALSE: the new process
+        // gets none of this process's handles. The program is named by its
+        // full path in lpApplicationName, so nothing is searched for.
+        ok = unsafe {
+            CreateProcessW(
+                application.as_ptr(),
+                line.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                flags,
+                ptr::null(),
+                directory.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
+                &raw const startup,
+                &raw mut info,
+            )
+        };
+        // SAFETY: GetLastError has no preconditions.
+        if ok != 0 || unsafe { GetLastError() } != ERROR_ACCESS_DENIED {
+            break;
+        }
+    }
     if ok == 0 {
         return Err(last_error());
     }

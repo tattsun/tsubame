@@ -1960,6 +1960,103 @@ mod probe {
 
     /// Ends every engine host this process may end. Whether that worked,
     /// and how long it took.
+    /// Experiment (TSU-78): the processes that run, as (id, parent, program).
+    fn processes() -> Vec<(u32, u32, String)> {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        let mut found = Vec::new();
+        // SAFETY: a snapshot of the processes of this moment, closed below;
+        // the entry's size is set as the calls require.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return found;
+            }
+            let mut entry: PROCESSENTRY32W = core::mem::zeroed();
+            entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+            while more {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                found.push((
+                    entry.th32ProcessID,
+                    entry.th32ParentProcessID,
+                    String::from_utf16_lossy(&entry.szExeFile[..len]),
+                ));
+                more = Process32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+        }
+        found
+    }
+
+    /// Experiment (TSU-78): watches the processes every 50 ms until `stop`
+    /// is set, and says which programs appeared meanwhile (how many times),
+    /// and for each engine host that appeared, the program of its parent as
+    /// it was seen.
+    fn watch_processes(
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut known: Vec<(u32, u32, String)> = processes();
+            let mut appeared: Vec<(String, u32)> = Vec::new();
+            let mut hosts = Vec::new();
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(50));
+                let now = processes();
+                for (pid, parent, name) in &now {
+                    if known.iter().any(|(other, _, _)| other == pid) {
+                        continue;
+                    }
+                    match appeared.iter_mut().find(|(other, _)| other == name) {
+                        Some((_, count)) => *count += 1,
+                        None => appeared.push((name.clone(), 1)),
+                    }
+                    if name.eq_ignore_ascii_case("tsubame-host.exe") {
+                        let parent_name = now
+                            .iter()
+                            .chain(known.iter())
+                            .find(|(other, _, _)| other == parent)
+                            .map_or("gone".to_string(), |(_, grand, name)| {
+                                format!("{name}, whose parent is {grand}")
+                            });
+                        hosts.push(format!("host {pid} from {parent} ({parent_name})"));
+                    }
+                }
+                // Keep what was seen, so that a parent that is gone by the
+                // next snapshot can still be named.
+                for entry in now {
+                    if !known.iter().any(|(other, _, _)| *other == entry.0) {
+                        known.push(entry);
+                    }
+                }
+            }
+            let appeared: Vec<String> = appeared
+                .into_iter()
+                .map(|(name, count)| format!("{name} x{count}"))
+                .collect();
+            format!(
+                "appeared: {}; hosts: {}",
+                if appeared.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    appeared.join(", ")
+                },
+                if hosts.is_empty() {
+                    "none".to_string()
+                } else {
+                    hosts.join(", ")
+                }
+            )
+        })
+    }
+
     /// Experiment (TSU-78): every engine host that runs, with how long
     /// before this probe it started, whether it is in a job object, and the
     /// programs it descends from, as far as they still run.
@@ -3086,7 +3183,17 @@ mod probe {
             press(VK_SPACE);
             let aware =
                 list_shown() && candidate_awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let watcher = watch_processes(stop.clone());
             let scaled = self.scale_while_open(kind, control);
+            stop.store(true, Ordering::Relaxed);
+            let watched = watcher
+                .join()
+                .unwrap_or_else(|_| "the watcher panicked".into());
+            self.note(
+                &format!("experiment/{kind}-processes-during-scale"),
+                watched,
+            );
             self.clear(control);
             // SAFETY: the awareness the thread had.
             unsafe {
