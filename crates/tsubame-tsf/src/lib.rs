@@ -48,6 +48,8 @@ compile_error!(
 );
 
 #[cfg(windows)]
+pub mod access;
+#[cfg(windows)]
 pub mod attrs;
 pub mod closing;
 #[cfg(windows)]

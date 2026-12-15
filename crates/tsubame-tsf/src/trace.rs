@@ -157,9 +157,19 @@ pub enum Counter {
     /// Windows told the candidate window that its DPI changed while it
     /// was open (`WM_DPICHANGED`).
     DpiChanges,
+    /// A UI Automation client asked the candidate window for its list
+    /// (`WM_GETOBJECT`), and was given it.
+    AccessAnswers,
+    /// The candidate window told UI Automation's clients that it opened or
+    /// closed or that another entry is selected (only while a client
+    /// listens).
+    AccessEvents,
+    /// A UI Automation client invoked an entry of the candidate window,
+    /// which chose it.
+    Invoked,
 }
 
-const COUNTERS: usize = Counter::DpiChanges as usize + 1;
+const COUNTERS: usize = Counter::Invoked as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -213,6 +223,9 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "window_picks",
     "windows_replaced",
     "dpi_changes",
+    "access_answers",
+    "access_events",
+    "entries_invoked",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
