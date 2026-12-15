@@ -2716,11 +2716,15 @@ mod probe {
                 wait_for(Duration::from_secs(2), list_visible);
             }
             if list_visible() {
-                let shown = wait_for(Duration::from_secs(2), shows);
-                return (
-                    shown,
-                    format!("it stayed open and shows {}", describe_look()),
-                );
+                // It may still close: the end of the composition can come
+                // after the window was shown again.
+                wait_for(Duration::from_secs(2), || shows() || !list_visible());
+                if list_visible() {
+                    return (
+                        shows(),
+                        format!("it stayed open and shows {}", describe_look()),
+                    );
+                }
             }
             let what = format!(
                 "it closed: the text service is `{}`, the control has {}, the foreground \
