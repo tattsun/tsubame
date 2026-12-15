@@ -188,8 +188,10 @@ mod check {
     /// what was learned: each teaches a spelling chosen and one passed over,
     /// and adds to the input history. Forgotten again at the end.
     const TAUGHT: [&str; 2] = ["きしゃ", "はし"];
-    /// A made-up word in katakana, in no dictionary: a word learned.
-    const TAUGHT_WORD: (&str, &str) = ("つばめどう", "ツバメドウ");
+    /// A made-up word in katakana that the dictionary can only spell one
+    /// character at a time: a word learned. (One whose kana each have a
+    /// katakana entry, ツバメドウ say, teaches spellings of its pieces.)
+    const TAUGHT_WORD: (&str, &str) = ("ぢゅぢぇ", "ヂュヂェ");
     const ROMAJI_FILE: &str = "zq\tねこ\r\nka\tカ\r\nKy\tキ\r\nタブのない行\r\n";
     /// A made-up romaji table that could hang a key: refused.
     const ROMAJI_HANGING: &str = "ka\tか\nn\tん\tnn\n";
