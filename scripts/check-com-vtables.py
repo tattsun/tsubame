@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compares the hand-written COM declarations of crates/tsubame-tsf/src/com.rs
-(the text service) and crates/tsubame-settings/src/bin/check/uia.rs (UI
-Automation, for the settings program's CI checker) with Microsoft's
+(the text service), crates/tsubame-settings/src/bin/check/uia.rs and
+crates/tsubame-tsf/src/bin/probe/uia.rs (UI Automation, for the settings
+program's CI checker and the text service's probe) with Microsoft's
 `windows` crate, which is generated from the Windows SDK's metadata.
 
 tsubame does not depend on the `windows` crate (see the note in com.rs); it
@@ -36,6 +37,7 @@ CRATES = os.path.join(HERE, "..", "crates")
 OURS = [
     (os.path.join(CRATES, "tsubame-tsf", "src", "com.rs"), 30),
     (os.path.join(CRATES, "tsubame-settings", "src", "bin", "check", "uia.rs"), 4),
+    (os.path.join(CRATES, "tsubame-tsf", "src", "bin", "probe", "uia.rs"), 6),
 ]
 
 # Files of the reference that declare the interfaces tsubame uses.

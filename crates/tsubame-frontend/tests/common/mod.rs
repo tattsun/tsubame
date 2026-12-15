@@ -1092,6 +1092,25 @@ impl Rig {
         out
     }
 
+    /// Selects entry `index` of the list on screen without choosing it,
+    /// as an application that draws the list itself may.
+    pub fn select(&mut self, index: usize) -> Outcome {
+        let out = self.machine.select_listed(index);
+        assert!(!out.eaten && out.commit.is_none());
+        self.apply(&out);
+        self.check_display();
+        out
+    }
+
+    /// Leaves the list on screen as such an application may.
+    pub fn close_list(&mut self) -> Outcome {
+        let out = self.machine.leave_list();
+        assert!(!out.eaten && out.commit.is_none());
+        self.apply(&out);
+        self.check_display();
+        out
+    }
+
     pub fn page(&self) -> CandidatePage {
         self.machine
             .candidates()

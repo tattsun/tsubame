@@ -38,4 +38,4 @@ pub use key::{Key, KeyEvent, RawKey, translate};
 pub use keymap::{Action, Keymap, Preset, Stage};
 pub use machine::{Machine, Missed, Outcome, Phase, Policy, Reach, Stats, Surrounding};
 pub use mode::InputMode;
-pub use view::{CandidatePage, Preedit, Span, SpanStyle, SuggestionList};
+pub use view::{CandidatePage, Preedit, Span, SpanStyle, SuggestionList, WholeList};

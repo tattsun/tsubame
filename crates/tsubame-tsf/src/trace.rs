@@ -150,6 +150,35 @@ pub enum Counter {
     /// A click in the candidate window (or a turn of the wheel over it)
     /// chose a candidate or a suggestion, or turned the page.
     WindowPicks,
+    /// The candidate window was made again before it was shown: the
+    /// application's thread had changed its DPI awareness since it was
+    /// made, or Windows had destroyed it with the window that owned it.
+    WindowsReplaced,
+    /// Windows told the candidate window that its DPI changed while it
+    /// was open (`WM_DPICHANGED`).
+    DpiChanges,
+    /// A UI Automation client asked the candidate window for its list
+    /// (`WM_GETOBJECT`), and was given it.
+    AccessAnswers,
+    /// The candidate window told UI Automation's clients that it opened or
+    /// closed or that another entry is selected (only while a client
+    /// listens).
+    AccessEvents,
+    /// A UI Automation client invoked an entry of the candidate window,
+    /// which chose it.
+    Invoked,
+    /// A list on screen was announced to the application as a UI element
+    /// (`ITfUIElementMgr::BeginUIElement`).
+    ElementsBegun,
+    /// The application said it draws such a list itself: the candidate
+    /// window stayed hidden (UI-less mode).
+    ElementsDrawnByApp,
+    /// The application was told that a list it draws changed
+    /// (`UpdateUIElement`).
+    ElementUpdates,
+    /// The application selected, chose or left an entry of a list it
+    /// draws (`ITfCandidateListUIElementBehavior`).
+    ElementActs,
     // Why a reconversion took nothing: each one counted in
     // `ReconversionsEmpty` is also counted in exactly one of these, when
     // the state machine said why (it always should).
@@ -264,6 +293,15 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "lists_late",
     "candidate_pages",
     "window_picks",
+    "windows_replaced",
+    "dpi_changes",
+    "access_answers",
+    "access_events",
+    "entries_invoked",
+    "elements_begun",
+    "elements_drawn_by_app",
+    "element_updates",
+    "element_acts",
     "reconversions_empty_not_focus",
     "reconversions_empty_composition",
     "reconversions_empty_not_idle",

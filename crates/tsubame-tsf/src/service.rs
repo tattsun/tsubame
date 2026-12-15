@@ -57,7 +57,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use tsubame_frontend::machine::{RECONVERT_CONTEXT_CHARS, Stats};
+use tsubame_frontend::machine::{PAGE_SIZE, RECONVERT_CONTEXT_CHARS, Stats};
 use tsubame_frontend::user_keys::UserKeys;
 use tsubame_frontend::{
     CandidatePage, HostEngine, InputMode, Key, KeyEvent, Machine, Missed, Outcome, Phase, Policy,
@@ -70,12 +70,12 @@ use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F7, VK_KANJI};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_F7, VK_KANJI};
 use windows_sys::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE,
     TF_ES_SYNC, TF_MOD_ALT, TF_MOD_CONTROL, TF_MOD_IGNORE_ALL_MODIFIER, TF_PRESERVEDKEY,
-    TF_S_ASYNC, TF_TMAE_SECUREMODE,
+    TF_S_ASYNC, TF_TMAE_SECUREMODE, TF_TMAE_UIELEMENTENABLEDONLY,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, GetWindowRect};
 
@@ -91,12 +91,13 @@ use crate::com::{
     ITfFunctionProviderVtbl, ITfKeyEventSink, ITfKeyEventSinkVtbl, ITfKeystrokeMgr,
     ITfLangBarItemMgr, ITfRange, ITfSource, ITfSourceSingle, ITfTextInputProcessor,
     ITfTextInputProcessorEx, ITfTextInputProcessorExVtbl, ITfTextLayoutSink, ITfTextLayoutSinkVtbl,
-    ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSinkVtbl, IUnknown, IUnknownVtbl,
-    Interface, LPARAM, RECT, S_OK, WPARAM, create_instance, current_thread, new_object,
-    object_add_ref, object_data, object_query_interface, object_release, same_guid, variant_as_i32,
-    variant_i32,
+    ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSinkVtbl, ITfUIElementMgr, IUnknown,
+    IUnknownVtbl, Interface, LPARAM, RECT, S_OK, WPARAM, create_instance, current_thread,
+    new_object, object_add_ref, object_data, object_query_interface, object_release, same_guid,
+    variant_as_i32, variant_i32,
 };
 use crate::edit::{self, Atoms, Doc, same_context};
+use crate::elements::{self, Act, Element, Kind, OnAct};
 use crate::guids::{
     CLSID_TSUBAME, DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, PRESERVED_ADD_WORD,
     PRESERVED_ALT_GRAVE, PRESERVED_ALT_IME_ON, PRESERVED_KANJI,
@@ -541,6 +542,10 @@ struct State {
     client: u32,
     /// Activated on a secure desktop: never compose.
     secure: bool,
+    /// Activated by an application that draws every list itself (a
+    /// full-screen game in UI-less mode, `TF_TMAE_UIELEMENTENABLEDONLY`):
+    /// the candidate window is not prepared in advance.
+    elements_only: bool,
     machine: Machine,
     engine: HostEngine,
     /// The user's key table and input method, as the host has them.
@@ -591,6 +596,15 @@ struct State {
     /// What a click in the candidate window does ([`Core::pointed`]),
     /// given to the window when it is made.
     on_pick: Option<OnPick>,
+    /// The thread's UI element manager, to which the lists on screen are
+    /// announced ([`elements`]).
+    elements: Option<ITfUIElementMgr>,
+    /// The list on screen as the application knows it, while there is
+    /// one; ended when dropped.
+    element: Option<Element>,
+    /// What an application that draws the list itself asks of it
+    /// ([`Core::element_act`]).
+    on_act: Option<OnAct>,
     /// The composition the list of suggestions on screen was drawn for;
     /// `None` while the window is hidden or lists candidates.
     listed_for: Option<ITfComposition>,
@@ -810,6 +824,74 @@ enum Listed {
     Suggestions(SuggestionList),
 }
 
+/// The list on screen as an application that draws it reads it: in the
+/// candidate window every candidate, on all pages.
+fn whole_list(machine: &Machine, listed: &Listed) -> Option<elements::List> {
+    Some(match listed {
+        Listed::Candidates(_) => {
+            let whole = machine.candidate_list()?;
+            elements::List {
+                kind: Kind::Candidates,
+                items: whole.items,
+                selected: Some(whole.selected),
+                page: PAGE_SIZE,
+            }
+        }
+        Listed::Suggestions(list) => elements::List {
+            kind: Kind::Suggestions,
+            items: list.items.clone(),
+            selected: list.selected,
+            page: list.items.len(),
+        },
+    })
+}
+
+/// What [`Core::place_window`] announces to the application, taken out
+/// of the state while it calls out.
+struct Announced {
+    /// The list, if there is one.
+    list: Option<elements::List>,
+    /// The element the application knows, if any.
+    element: Option<Element>,
+    manager: Option<ITfUIElementMgr>,
+    on_act: Option<OnAct>,
+}
+
+impl Announced {
+    /// Tells the application about the list in `context`: the element it
+    /// knows is updated, or a new one begun in place of one of the other
+    /// list. `None` if there is no list or the application has no element
+    /// manager to tell.
+    fn announce(self, context: &ITfContext) -> Option<Element> {
+        let list = self.list?;
+        let document = document_of(context);
+        match self.element {
+            Some(element) if element.kind() == list.kind => {
+                element.update(list, document);
+                Some(element)
+            }
+            other => {
+                // The other list ends before this one begins.
+                drop(other);
+                Element::begin(&self.manager?, list, document, self.on_act?)
+            }
+        }
+    }
+}
+
+/// The document manager `context` belongs to.
+fn document_of(context: &ITfContext) -> Option<ITfDocumentMgr> {
+    let mut raw = ptr::null_mut();
+    // SAFETY: the out-pointer is valid; on success it holds a reference
+    // for us.
+    unsafe {
+        if context.GetDocumentMgr(&mut raw) < 0 {
+            return None;
+        }
+        ITfDocumentMgr::from_raw(raw)
+    }
+}
+
 /// Whether the machine has something for the candidate window to list.
 fn lists(machine: &Machine) -> bool {
     machine.candidates().is_some() || machine.suggestions().is_some()
@@ -902,6 +984,9 @@ impl State {
         if let Some(window) = &self.window {
             window.hide();
         }
+        // The application is told that the list went (its sink may read
+        // the element, which never borrows the state).
+        self.element = None;
         self.listed_for = None;
         self.stop_list_timer();
         self.list_since = None;
@@ -1013,6 +1098,7 @@ impl Core {
                 thread_manager: None,
                 client: 0,
                 secure: false,
+                elements_only: false,
                 machine: Machine::new(false),
                 engine: host::engine(),
                 keys: UserKeys::new(),
@@ -1040,6 +1126,9 @@ impl Core {
                 commits: Vec::new(),
                 window: None,
                 on_pick: None,
+                elements: None,
+                element: None,
+                on_act: None,
                 listed_for: None,
                 list_timer: false,
                 list_since: None,
@@ -1242,6 +1331,14 @@ impl Core {
                 core.pointed(pick);
             }
         });
+        // What an application that draws the lists itself does with them.
+        let weak = Rc::downgrade(self);
+        let on_act: OnAct = Rc::new(move |act| {
+            if let Some(core) = weak.upgrade() {
+                core.element_act(act);
+            }
+        });
+        let elements = thread_manager.cast::<ITfUIElementMgr>().ok();
         let atoms = register_atoms();
 
         {
@@ -1251,6 +1348,7 @@ impl Core {
             state.thread_manager = Some(thread_manager.clone());
             state.client = client;
             state.secure = flags & TF_TMAE_SECUREMODE != 0;
+            state.elements_only = flags & TF_TMAE_UIELEMENTENABLEDONLY != 0;
             state.machine = Machine::new(start.is_some());
             if let Some(mode) = start {
                 let state = &mut *state;
@@ -1278,6 +1376,8 @@ impl Core {
             }
             state.ticker = ticker;
             state.on_pick = Some(on_pick);
+            state.elements = elements;
+            state.on_act = Some(on_act);
             state.list_timer = false;
             state.list_since = None;
             state.listed_for = None;
@@ -1334,6 +1434,9 @@ impl Core {
         let language_bar = state.language_bar.take();
         let ticker = state.ticker.take();
         state.on_pick = None;
+        state.on_act = None;
+        let element = state.element.take();
+        let elements = state.elements.take();
         state.list_timer = false;
         state.list_since = None;
         let listed_for = state.listed_for.take();
@@ -1385,6 +1488,8 @@ impl Core {
         // not.
         drop(ticker);
         drop((
+            element,
+            elements,
             listed_for,
             window,
             doc,
@@ -1923,6 +2028,51 @@ impl Core {
         }
     }
 
+    /// What an application that draws the list on screen itself asked of
+    /// it ([`elements`]): an entry selected, the selected one chosen or the
+    /// list left, as the arrow keys, its digit and Escape do; or the
+    /// window is to come or go.
+    fn element_act(self: &Rc<Self>, act: Act) {
+        if guard::poisoned() {
+            return;
+        }
+        let Some(mut guard) = self.active() else {
+            return;
+        };
+        let state = &mut *guard;
+        if !state.foreground || state.doc.is_none() {
+            return;
+        }
+        if act == Act::Shown {
+            let focus = state.focus.clone().filter(|_| lists(&state.machine));
+            drop(guard);
+            if let Some(focus) = focus {
+                self.request(&focus, Purpose::Place);
+            }
+            return;
+        }
+        let before = state.machine.stats();
+        let out = match act {
+            Act::Select(index) => state.machine.select_listed(index),
+            Act::Choose => {
+                let selected = match state.machine.candidates() {
+                    Some(page) => Some(page.selected),
+                    None => state.machine.suggestions().and_then(|list| list.selected),
+                };
+                match selected {
+                    Some(on_page) => state.machine.choose(on_page, &mut state.engine),
+                    None => Outcome::default(),
+                }
+            }
+            Act::Leave => state.machine.leave_list(),
+            Act::Shown => Outcome::default(),
+        };
+        state.account(before);
+        if out.changed || out.commit.is_some() {
+            self.apply(guard, out);
+        }
+    }
+
     /// Prepares the candidate window, so that the first conversion does
     /// not wait for it. Called from the timer, when the application's
     /// message loop has nothing else to do.
@@ -1935,6 +2085,11 @@ impl Core {
                 return;
             }
             state.warm = true;
+            if state.elements_only {
+                // Not even off screen: the application draws the lists,
+                // and the window is made if it ever wants it.
+                return;
+            }
             (state.window.take(), state.on_pick.clone())
         };
         // Not while the state is borrowed: creating a window calls out.
@@ -2782,7 +2937,7 @@ impl Core {
         focused: bool,
         later: bool,
     ) {
-        let (page, span, window, previous, since, on_pick) = {
+        let (page, span, window, previous, since, on_pick, announced) = {
             let Some(mut guard) = self.active() else {
                 return;
             };
@@ -2819,6 +2974,15 @@ impl Core {
                     window.hide();
                     state.listed_for = None;
                 }
+                // So does the candidate list of an application that draws
+                // it.
+                if state
+                    .element
+                    .as_ref()
+                    .is_some_and(|element| element.kind() != Kind::Suggestions)
+                {
+                    state.element = None;
+                }
                 trace::count(Counter::ListsDeferred);
                 return;
             }
@@ -2827,6 +2991,14 @@ impl Core {
             // Taken out while it is used, so that nothing that happens
             // while the window is moved finds the state borrowed.
             state.warm = true;
+            let announced = Announced {
+                list: page
+                    .as_ref()
+                    .and_then(|page| whole_list(&state.machine, page)),
+                element: state.element.take(),
+                manager: state.elements.clone(),
+                on_act: state.on_act.clone(),
+            };
             (
                 page,
                 span,
@@ -2834,13 +3006,35 @@ impl Core {
                 state.anchor,
                 state.list_since.take(),
                 state.on_pick.clone(),
+                announced,
             )
         };
+
+        // The list is announced to the application first: one that draws
+        // it itself says so, and the window stays hidden.
+        let listing = page.is_some() && doc.is_some() && span.is_some();
+        let element = if listing {
+            announced.announce(context)
+        } else {
+            // Ended now, if there was one.
+            drop(announced);
+            None
+        };
+        let drawn_by_app = element.as_ref().is_some_and(|element| !element.shown());
 
         let mut anchor = previous;
         let mut awaiting = false;
         let mut listed_for = None;
         let window = match (page, doc, span) {
+            (Some(page), Some(doc), Some(_)) if drawn_by_app => {
+                if let Some(window) = &window {
+                    window.hide();
+                }
+                if matches!(page, Listed::Suggestions(_)) {
+                    listed_for = Some(doc.composition.clone());
+                }
+                window
+            }
             (Some(page), Some(doc), Some((start, end))) => {
                 match edit::text_rectangle(ec, doc, start, end) {
                     Ok(rectangle) => anchor = Some(rectangle),
@@ -2857,12 +3051,29 @@ impl Core {
                     }
                 }
                 let started = Instant::now();
+                // A window made in another DPI awareness than the thread
+                // has now, or destroyed by Windows with its owner, is
+                // replaced.
+                let window = match window {
+                    Some(window) if !window.suits() => {
+                        trace::count(Counter::WindowsReplaced);
+                        drop(window);
+                        None
+                    }
+                    window => window,
+                };
                 let window = window.or_else(|| CandidateWindow::create(on_pick));
+                // Owned by the document's window, else by the window with
+                // the keyboard, as Microsoft's requirements say.
+                let owner = edit::window_of(context).unwrap_or_else(|| {
+                    // SAFETY: no preconditions.
+                    unsafe { GetFocus() }
+                });
                 if let (Some(window), Some(anchor)) = (&window, anchor) {
                     match &page {
-                        Listed::Candidates(page) => window.show(page, anchor),
+                        Listed::Candidates(page) => window.show(page, anchor, owner),
                         Listed::Suggestions(list) => {
-                            window.show_suggestions(list, anchor);
+                            window.show_suggestions(list, anchor, owner);
                             listed_for = Some(doc.composition.clone());
                             if let Some(since) = since {
                                 trace::time(Timer::ListWait, since.elapsed());
@@ -2883,8 +3094,9 @@ impl Core {
 
         if let Some(mut state) = self.borrow() {
             // If another window was created meanwhile, this one replaces
-            // it and the other is destroyed.
+            // it and the other is destroyed; so is an element.
             state.window = window;
+            state.element = element;
             state.anchor = anchor;
             state.awaiting_layout = awaiting;
             state.listed_for = listed_for;

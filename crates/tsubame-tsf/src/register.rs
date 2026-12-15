@@ -51,6 +51,7 @@ use windows_sys::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
     GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
 };
 
 use crate::com::{
@@ -63,13 +64,17 @@ use crate::guids::{
 use crate::host::module_path;
 
 /// What the text service is registered as.
-const CATEGORIES: [GUID; 6] = [
+const CATEGORIES: [GUID; 7] = [
     GUID_TFCAT_TIP_KEYBOARD,
     GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     GUID_TFCAT_TIPCAP_COMLESS,
     GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
     GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
     GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+    // The lists are announced as UI elements, which an application that
+    // draws them itself hides (UI-less mode, src/elements.rs). A thread
+    // that takes only such text services asks for this.
+    GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
 ];
 
 fn class_key() -> String {

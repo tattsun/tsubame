@@ -30,6 +30,14 @@ pub const DISPLAY_CONVERTED: GUID = GUID::from_u128(0x227efd89_cd42_4d28_9972_45
 /// Display attribute of the segment whose candidates are being chosen.
 pub const DISPLAY_FOCUSED: GUID = GUID::from_u128(0x47f745e6_258b_4c80_868a_b6c55da6b81f);
 
+/// What the candidate window is to an application that draws it itself
+/// (`ITfUIElement::GetGUID`): `{4C218512-6FDF-45C5-82AD-E4DC75368D21}`.
+pub const ELEMENT_CANDIDATES: GUID = GUID::from_u128(0x4c218512_6fdf_45c5_82ad_e4dc75368d21);
+
+/// The same for the list of suggestions:
+/// `{22FBD621-637D-4246-893C-9A0492ADA699}`.
+pub const ELEMENT_SUGGESTIONS: GUID = GUID::from_u128(0x22fbd621_637d_4246_893c_9a0492ada699);
+
 /// The window class of the candidate window.
 pub const CANDIDATE_WINDOW_CLASS: &str = "TsubameCandidateWindow";
 

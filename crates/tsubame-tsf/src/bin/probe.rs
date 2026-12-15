@@ -93,6 +93,9 @@ fn main() {
 
 #[cfg(windows)]
 mod probe {
+    mod uia;
+    mod uiless;
+
     use core::ffi::c_void;
     use core::ptr::{null, null_mut};
     use std::cell::{Cell, RefCell};
@@ -100,7 +103,7 @@ mod probe {
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
     use tsubame_frontend::{InputMode, kana_input};
@@ -131,10 +134,16 @@ mod probe {
     use tsubame_tsf::modebar::{MENU, unavailable_text};
     use tsubame_tsf::modes;
     use tsubame_tsf::tools::Unavailable;
+    use windows_sys::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+        DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes,
+        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    };
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE, LocalFree, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Foundation::{LRESULT, POINT};
+    use windows_sys::Win32::Foundation::{LUID, POINTL};
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BLACKNESS, BitBlt, COLOR_BTNFACE,
@@ -142,6 +151,10 @@ mod probe {
         COLOR_WINDOWTEXT, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
         DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetObjectW, GetPixel,
         GetSysColor, PatBlt, ReleaseDC, SRCCOPY, SelectObject, UpdateWindow, WHITENESS,
+    };
+    use windows_sys::Win32::Graphics::Gdi::{
+        ChangeDisplaySettingsExW, DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{
@@ -171,8 +184,15 @@ mod probe {
         WaitForSingleObject,
     };
     use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
-    use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    use windows_sys::Win32::UI::Accessibility::{
+        HCF_HIGHCONTRASTON, HIGHCONTRASTW, HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent,
+    };
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::HiDpi::{
+        AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetWindowDpiAwarenessContext,
+        SetThreadDpiAwarenessContext,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetFocus, MOUSE_EVENT_FLAGS, MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL,
     };
@@ -185,12 +205,13 @@ mod probe {
     use windows_sys::Win32::UI::TextServices::{
         CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr,
         GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-        GUID_LBI_INPUTMODE, GUID_SYSTEM_FUNCTIONPROVIDER, GUID_TFCAT_TIP_KEYBOARD,
-        TF_CONVERSIONMODE_FULLSHAPE, TF_CONVERSIONMODE_NATIVE, TF_DEFAULT_SELECTION,
-        TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_INPUTPROCESSORPROFILE,
-        TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE, TF_IPPMF_FORPROCESS,
-        TF_IPPMF_FORSESSION, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT,
-        TF_PROFILETYPE_INPUTPROCESSOR, TF_SELECTION,
+        GUID_LBI_INPUTMODE, GUID_SYSTEM_FUNCTIONPROVIDER, GUID_TFCAT_TIP_KEYBOARD, TF_CLUIE_COUNT,
+        TF_CLUIE_CURRENTPAGE, TF_CLUIE_DOCUMENTMGR, TF_CLUIE_PAGEINDEX, TF_CLUIE_SELECTION,
+        TF_CLUIE_STRING, TF_CONVERSIONMODE_FULLSHAPE, TF_CONVERSIONMODE_NATIVE,
+        TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE,
+        TF_INPUTPROCESSORPROFILE, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE,
+        TF_IPPMF_FORPROCESS, TF_IPPMF_FORSESSION, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT,
+        TF_LBI_CLK_RIGHT, TF_PROFILETYPE_INPUTPROCESSOR, TF_SELECTION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow,
@@ -201,6 +222,12 @@ mod probe {
         SendMessageW, SetCursorPos, SetForegroundWindow, SetWindowTextW, ShowWindow,
         TranslateMessage, WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN, WNDCLASSEXW, WS_CHILD,
         WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CHILDID_SELF, EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW,
+        GA_ROOT, GW_OWNER, GetAncestor, GetWindow, OBJID_CLIENT, SW_SHOWNOACTIVATE,
+        WINEVENT_OUTOFCONTEXT, WM_DPICHANGED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        WindowFromPoint,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, HWND_BROADCAST, SPI_GETHIGHCONTRAST, SPI_GETMOUSEWHEELROUTING,
@@ -275,6 +302,12 @@ mod probe {
     /// (the low word of the `lParam`), in pixels.
     const EM_SETMARGINS: u32 = 0x00D3;
     const EC_LEFTMARGIN: WPARAM = 0x0001;
+    /// Where a character of a rich edit control is: `wParam` points to a
+    /// `POINTL` that receives its client coordinates, `lParam` is its index.
+    const EM_POSFROMCHAR: u32 = 0x00D6;
+    /// The display scales Windows offers, in order: the Settings app's
+    /// steps (as the settings program's check has them).
+    const SCALES: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
 
     // Edit control styles and messages that are not in the bindings used.
     const ES_MULTILINE: u32 = 0x0004;
@@ -2837,6 +2870,936 @@ mod probe {
             self.clear(control);
         }
 
+        /// The candidate window's place among the application's windows
+        /// and on the screen, as Microsoft's requirements for input
+        /// methods ask: owned by the application's window while it is up
+        /// and by none when hidden; `EVENT_OBJECT_IME_SHOW`, `_CHANGE` and
+        /// `_HIDE` as it comes, moves with the text and goes (counted by a
+        /// WinEvent hook, as pop-ups that close when something else comes
+        /// up would see them); inside the screen's work area, above the
+        /// text, when the text is in the bottom right corner; made again in
+        /// the DPI awareness the application's thread has when it changes
+        /// it; and laid out again at the new DPI when the display's scale
+        /// changes while it is open.
+        /// What a screen reader reads of the candidate window, through the
+        /// probe's own UI Automation client (`uia`): Microsoft's convention
+        /// for input methods' lists (`IME_Candidate_Window` and
+        /// `IME_Prediction_Window`, `MenuOpened`, `ElementSelected` on the
+        /// selected entry, named by its candidate, `MenuClosed`), each
+        /// entry's place in the whole list, and Invoke choosing one.
+        fn access(&mut self, kind: &str, control: HWND) {
+            let step = || pump(Duration::from_millis(5));
+            let mut watcher = match uia::Watcher::start(&step) {
+                Ok(watcher) => watcher,
+                Err(why) => {
+                    self.check(
+                        &format!("{kind}/access"),
+                        false,
+                        format!("UI Automation's events could not be watched: {why}"),
+                    );
+                    return;
+                }
+            };
+            let answers = counter("access_answers");
+            let events = counter("access_events");
+            let invoked = counter("entries_invoked");
+            let read = || {
+                let window = candidate_window() as usize;
+                uia::pumping(&step, move |automation| {
+                    uia::list(automation, window as HWND)
+                })
+            };
+            // The event `kind` about an element named `name` (any name if
+            // `None`) with the `AutomationId` `id`, among those seen from
+            // `from` on: its index.
+            let find =
+                |watcher: &uia::Watcher, from: usize, kind: &str, id: &str, name: Option<&str>| {
+                    watcher
+                        .seen()
+                        .iter()
+                        .enumerate()
+                        .skip(from)
+                        .find(|(_, event)| {
+                            event.kind == kind
+                                && event.element.automation_id == id
+                                && name.is_none_or(|name| event.element.name == name)
+                        })
+                        .map(|(at, _)| at)
+                };
+            let selected = |list: &uia::List| {
+                let picked: Vec<_> = list.entries.iter().filter(|entry| entry.selected).collect();
+                match picked.as_slice() {
+                    [one] => Some((*one).clone()),
+                    _ => None,
+                }
+            };
+            let describe = |list: &uia::List| {
+                let picked = selected(list);
+                format!(
+                    "the list: type {}, AutomationId {:?}, name {}; {} entries ({} list items); \
+                     selected: {}",
+                    list.list.kind,
+                    list.list.automation_id,
+                    code_points(&list.list.name),
+                    list.entries.len(),
+                    list.entries
+                        .iter()
+                        .filter(|e| e.kind == uia::LIST_ITEM)
+                        .count(),
+                    picked.map_or_else(
+                        || "none or several".to_string(),
+                        |entry| format!(
+                            "{} at {} of {}",
+                            code_points(&entry.name),
+                            entry.position,
+                            entry.size
+                        )
+                    ),
+                )
+            };
+
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+
+            // Opened, the second candidate selected.
+            let mark = watcher.seen().len();
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let shown = list_shown();
+            let phrase = text_of(control);
+            let told = wait_for(Duration::from_secs(5), || {
+                find(&watcher, mark, "selected", "", Some(&phrase)).is_some()
+            });
+            let opened_at = find(&watcher, mark, "opened", "IME_Candidate_Window", None);
+            let selected_at = find(&watcher, mark, "selected", "", Some(&phrase));
+            let list = read();
+            match &list {
+                Ok(list) => {
+                    let picked = selected(list);
+                    let places = list
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .all(|(at, entry)| entry.position == at as i32 + 1);
+                    self.check(
+                        &format!("{kind}/access-list"),
+                        shown
+                            && list.list.kind == uia::LIST
+                            && list.list.automation_id == "IME_Candidate_Window"
+                            && list.list.name == "変換候補"
+                            && list.entries.len() == 9
+                            && list.entries.iter().all(|e| e.kind == uia::LIST_ITEM)
+                            && places
+                            && picked.is_some_and(|entry| {
+                                entry.name == phrase && entry.position == 2 && entry.size >= 9
+                            }),
+                        format!(
+                            "{}; the composition {}; places 1 to 9: {places}",
+                            describe(list),
+                            code_points(&phrase)
+                        ),
+                    );
+                }
+                Err(why) => self.check(
+                    &format!("{kind}/access-list"),
+                    false,
+                    format!("shown: {shown}; UI Automation: {why}"),
+                ),
+            }
+            self.check(
+                &format!("{kind}/access-opened"),
+                told && opened_at.is_some_and(|opened| selected_at.is_some_and(|at| opened < at)),
+                format!(
+                    "MenuOpened on IME_Candidate_Window: {opened_at:?}, then ElementSelected on \
+                     the entry {}: {selected_at:?} (events from {mark})",
+                    code_points(&phrase)
+                ),
+            );
+
+            // The selection moves: Space, then PageDown to the next page.
+            let mut moves = Vec::new();
+            for (key, position) in [(VK_SPACE, 2), (VK_NEXT, 9)] {
+                let mark = watcher.seen().len();
+                press(key);
+                pump(Duration::from_millis(100));
+                let now = text_of(control);
+                let told = wait_for(Duration::from_secs(3), || {
+                    find(&watcher, mark, "selected", "", Some(&now)).is_some()
+                });
+                let place = read()
+                    .ok()
+                    .and_then(|list| selected(&list))
+                    .map(|entry| entry.position);
+                moves.push((told && place == Some(position + 1), now, place));
+            }
+            self.check(
+                &format!("{kind}/access-selection-moves"),
+                moves.iter().all(|(ok, ..)| *ok),
+                moves
+                    .iter()
+                    .zip(["Space", "PageDown"])
+                    .map(|((ok, now, place), key)| {
+                        format!(
+                            "after {key}: ElementSelected on {} and selected at {place:?}: {ok}",
+                            code_points(now)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            );
+
+            // Invoke on the second entry of the page chooses it.
+            let mark = watcher.seen().len();
+            let second = read()
+                .ok()
+                .and_then(|list| list.entries.get(1).map(|entry| entry.name.clone()));
+            let window = candidate_window() as usize;
+            let done = uia::pumping(&step, move |automation| {
+                uia::invoke(automation, window as HWND, 1)
+            });
+            let closed = wait_for(Duration::from_secs(3), || !list_visible());
+            pump(Duration::from_millis(100));
+            let chosen = text_of(control);
+            let told_closed = wait_for(Duration::from_secs(3), || {
+                find(&watcher, mark, "closed", "IME_Candidate_Window", None).is_some()
+            });
+            self.check(
+                &format!("{kind}/access-invoke"),
+                done.is_ok() && closed && second.as_deref() == Some(chosen.as_str()) && told_closed,
+                format!(
+                    "Invoke: {done:?}; the second entry {}, the composition after {}; the \
+                     window closed: {closed}; MenuClosed: {told_closed}",
+                    second.as_deref().map_or_else(|| "?".into(), code_points),
+                    code_points(&chosen)
+                ),
+            );
+
+            // The list of suggestions is the prediction window.
+            if suggestion_settings().is_some_and(|settings| settings.show) {
+                self.clear(control);
+                let mark = watcher.seen().len();
+                type_text("arigatou");
+                let shown = wait_for(Duration::from_secs(3), list_visible);
+                pump(Duration::from_millis(300));
+                let list = read();
+                let told = wait_for(Duration::from_secs(3), || {
+                    find(&watcher, mark, "opened", "IME_Prediction_Window", None).is_some()
+                });
+                self.check(
+                    &format!("{kind}/access-suggestions"),
+                    shown
+                        && told
+                        && list.as_ref().is_ok_and(|list| {
+                            list.list.automation_id == "IME_Prediction_Window"
+                                && list.list.name == "サジェスト"
+                                && !list.entries.is_empty()
+                        }),
+                    format!(
+                        "shown: {shown}; MenuOpened on IME_Prediction_Window: {told}; {}",
+                        list.as_ref()
+                            .map_or_else(|why| format!("UI Automation: {why}"), describe)
+                    ),
+                );
+            }
+            self.clear(control);
+            let finished = watcher.finish(&step);
+            self.note(
+                &format!("{kind}/access-counts"),
+                format!(
+                    "the window answered WM_GETOBJECT {} time(s), raised {} event(s), was \
+                     invoked {} time(s); the watcher ended: {finished:?}",
+                    counter("access_answers") - answers,
+                    counter("access_events") - events,
+                    counter("entries_invoked") - invoked
+                ),
+            );
+        }
+
+        /// UI-less mode (crates/tsubame-tsf/src/elements.rs), as a
+        /// full-screen game uses it: a sink of the probe's on the thread
+        /// manager answers that it draws tsubame's lists itself, reads
+        /// them when told they changed and selects, chooses and leaves
+        /// entries through them. The candidate window must stay hidden
+        /// throughout.
+        fn uiless(&mut self, kind: &str, control: HWND) {
+            let name = |check: &str| format!("{kind}/{check}");
+            let Some(thread) = self
+                .framework
+                .as_ref()
+                .map(|framework| framework.manager.clone())
+            else {
+                self.check(
+                    &name("uiless"),
+                    false,
+                    "the probe has no thread manager".into(),
+                );
+                return;
+            };
+            let game = match uiless::Game::start(&thread) {
+                Ok(game) => game,
+                Err(why) => {
+                    self.check(&name("uiless"), false, why);
+                    return;
+                }
+            };
+            let counts = [
+                "elements_begun",
+                "elements_drawn_by_app",
+                "element_updates",
+                "element_acts",
+            ]
+            .map(counter);
+            let describe = |read: &uiless::Read| {
+                format!(
+                    "flags {:#x}, {} entries, selection {:?} ({}), pages {:?}, page {}, \
+                     shown {}, document {}, description {}{}",
+                    read.flags,
+                    read.items.len(),
+                    read.selection,
+                    read.selection
+                        .and_then(|at| read.item(at))
+                        .map_or_else(|| "-".into(), code_points),
+                    read.pages,
+                    read.current_page,
+                    read.shown,
+                    read.document,
+                    code_points(&read.description),
+                    if read.errors.is_empty() {
+                        String::new()
+                    } else {
+                        format!("; errors: {}", read.errors.join(", "))
+                    }
+                )
+            };
+            // The last read of `list` from `mark` on that `ok` says yes
+            // to, waited for.
+            let last = |mark: usize, list: uiless::Kind, ok: &dyn Fn(&uiless::Read) -> bool| {
+                wait_for(Duration::from_secs(5), || {
+                    game.reads(mark, list).last().is_some_and(ok)
+                });
+                game.reads(mark, list).pop()
+            };
+            let all = TF_CLUIE_DOCUMENTMGR
+                | TF_CLUIE_COUNT
+                | TF_CLUIE_SELECTION
+                | TF_CLUIE_STRING
+                | TF_CLUIE_PAGEINDEX
+                | TF_CLUIE_CURRENTPAGE;
+
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+
+            // The list comes up drawn by the game: everything in the
+            // first update, the second candidate selected.
+            let mark = game.mark();
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let first = last(mark, "candidates", &|read| read.selection == Some(1));
+            pump(Duration::from_millis(300));
+            let hidden = !list_visible();
+            let phrase = text_of(control);
+            let first_flags = game
+                .reads(mark, "candidates")
+                .first()
+                .map(|read| read.flags);
+            self.check(
+                &name("uiless-candidates"),
+                hidden
+                    && first_flags == Some(all)
+                    && first.as_ref().is_some_and(|read| {
+                        read.errors.is_empty()
+                            && read.items.len() >= 9
+                            && read.item(1) == Some(phrase.as_str())
+                            && read.pages.first() == Some(&0)
+                            && read.pages.get(1).is_none_or(|second| *second == 9)
+                            && read.current_page == 0
+                            && !read.shown
+                            && read.document
+                            && read.description == "変換候補"
+                    }),
+                format!(
+                    "the window hidden: {hidden}; the first update's flags {first_flags:#x?}; \
+                     the last: {}; the composition {}",
+                    first.as_ref().map_or_else(|| "no update".into(), describe),
+                    code_points(&phrase)
+                ),
+            );
+
+            // The keys move the selection; the game is told.
+            let mut moves = Vec::new();
+            for (key, at, flag, label) in [
+                (VK_SPACE, 2, TF_CLUIE_SELECTION, "Space"),
+                (
+                    VK_NEXT,
+                    9,
+                    TF_CLUIE_SELECTION | TF_CLUIE_CURRENTPAGE,
+                    "PageDown",
+                ),
+            ] {
+                let mark = game.mark();
+                press(key);
+                let read = last(mark, "candidates", &|read| read.selection == Some(at));
+                pump(Duration::from_millis(100));
+                let now = text_of(control);
+                let ok = read.as_ref().is_some_and(|read| {
+                    read.flags & flag == flag && read.item(at) == Some(now.as_str())
+                });
+                moves.push(format!(
+                    "after {label}: {} with the composition {}: {ok}",
+                    read.as_ref().map_or_else(|| "no update".into(), describe),
+                    code_points(&now)
+                ));
+                if !ok {
+                    moves.push("stopped".into());
+                    break;
+                }
+            }
+            let hidden = !list_visible();
+            self.check(
+                &name("uiless-keys"),
+                hidden
+                    && !moves
+                        .iter()
+                        .any(|line| line.ends_with("false") || line == "stopped"),
+                format!("{}; the window hidden: {hidden}", moves.join("; ")),
+            );
+
+            // The game selects the fifth candidate, then chooses it.
+            let open = game.open("candidates");
+            let element = open.map(|id| game.element(id));
+            let wanted = open
+                .map(|id| game.read(id, "candidates"))
+                .and_then(|read| read.item(4).map(str::to_string));
+            let mark = game.mark();
+            let selected = match &element {
+                // SAFETY: a live element of tsubame's.
+                Some(Ok(element)) => unsafe { element.SetSelection(4) },
+                _ => -1,
+            };
+            let read = last(mark, "candidates", &|read| read.selection == Some(4));
+            wait_for(Duration::from_secs(3), || Some(text_of(control)) == wanted);
+            let now = text_of(control);
+            self.check(
+                &name("uiless-select"),
+                selected == 0 && wanted.as_deref() == Some(now.as_str()) && !list_visible(),
+                format!(
+                    "SetSelection(4): {selected:#x}; the fifth entry {}, the composition {}; \
+                     then {}",
+                    wanted.as_deref().map_or_else(|| "?".into(), code_points),
+                    code_points(&now),
+                    read.as_ref().map_or_else(|| "no update".into(), describe)
+                ),
+            );
+            let mark = game.mark();
+            let finalized = match &element {
+                // SAFETY: as above.
+                Some(Ok(element)) => unsafe { element.Finalize() },
+                _ => -1,
+            };
+            let ended = wait_for(Duration::from_secs(3), || {
+                open.is_some_and(|id| game.ended(mark, id))
+            });
+            pump(Duration::from_millis(100));
+            let chosen = text_of(control);
+            self.check(
+                &name("uiless-finalize"),
+                finalized == 0
+                    && ended
+                    && wanted.as_deref() == Some(chosen.as_str())
+                    && !list_visible(),
+                format!(
+                    "Finalize: {finalized:#x}; the list ended: {ended}; the composition {} \
+                     (uncommitted)",
+                    code_points(&chosen)
+                ),
+            );
+            drop(element);
+
+            // Opened again with Space, left as Escape leaves it.
+            let mark = game.mark();
+            press(VK_SPACE);
+            let again = last(mark, "candidates", &|_| true);
+            let open = game.open("candidates");
+            let mark = game.mark();
+            let aborted = match open.map(|id| game.element(id)) {
+                // SAFETY: as above.
+                Some(Ok(element)) => unsafe { element.Abort() },
+                _ => -1,
+            };
+            let ended = wait_for(Duration::from_secs(3), || {
+                open.is_some_and(|id| game.ended(mark, id))
+            });
+            pump(Duration::from_millis(100));
+            let back = text_of(control);
+            self.check(
+                &name("uiless-abort"),
+                again.is_some() && aborted == 0 && ended && back == chosen && !list_visible(),
+                format!(
+                    "opened again: {}; Abort: {aborted:#x}; the list ended: {ended}; the \
+                     composition {} (before: {})",
+                    again.as_ref().map_or_else(|| "no update".into(), describe),
+                    code_points(&back),
+                    code_points(&chosen)
+                ),
+            );
+
+            // The game lets tsubame draw the list after all, then not.
+            press(VK_SPACE);
+            let open = wait_for(Duration::from_secs(3), || game.open("candidates").is_some())
+                .then(|| game.open("candidates"))
+                .flatten();
+            let element = open.map(|id| game.element(id));
+            let (shown, hidden_again) = match &element {
+                Some(Ok(element)) => {
+                    // SAFETY: as above.
+                    let on = unsafe { element.Show(1) };
+                    let shown = on == 0 && wait_for(Duration::from_secs(3), list_visible);
+                    // SAFETY: as above.
+                    let off = unsafe { element.Show(0) };
+                    let hidden = off == 0 && wait_for(Duration::from_secs(3), || !list_visible());
+                    (shown, hidden)
+                }
+                _ => (false, false),
+            };
+            self.check(
+                &name("uiless-show"),
+                shown && hidden_again,
+                format!(
+                    "Show(TRUE) brought the window: {shown}; Show(FALSE) hid it again: \
+                     {hidden_again}{}",
+                    match &element {
+                        Some(Err(why)) => format!(" ({why})"),
+                        None => " (no list open)".into(),
+                        _ => String::new(),
+                    }
+                ),
+            );
+            drop(element);
+            self.clear(control);
+
+            // The list of suggestions is a list of its own, without a
+            // selection until the game makes one.
+            if suggestion_settings().is_some_and(|settings| settings.show) {
+                let mark = game.mark();
+                type_text("arigatou");
+                let read = last(mark, "suggestions", &|read| !read.items.is_empty());
+                pump(Duration::from_millis(300));
+                let hidden = !list_visible();
+                let open = game.open("suggestions");
+                let selected = match open.map(|id| game.element(id)) {
+                    // SAFETY: as above.
+                    Some(Ok(element)) => unsafe { element.SetSelection(0) },
+                    _ => -1,
+                };
+                let wanted = read
+                    .as_ref()
+                    .and_then(|read| read.item(0))
+                    .map(str::to_string);
+                wait_for(Duration::from_secs(3), || Some(text_of(control)) == wanted);
+                let now = text_of(control);
+                self.check(
+                    &name("uiless-suggestions"),
+                    hidden
+                        && read.as_ref().is_some_and(|read| {
+                            read.selection.is_none()
+                                && read.errors.is_empty()
+                                && read.pages == [0]
+                                && read.description == "サジェスト"
+                        })
+                        && selected == 0
+                        && wanted.as_deref() == Some(now.as_str()),
+                    format!(
+                        "the window hidden: {hidden}; {}; SetSelection(0): {selected:#x}, the \
+                         composition {}",
+                        read.as_ref().map_or_else(|| "no update".into(), describe),
+                        code_points(&now)
+                    ),
+                );
+                self.clear(control);
+            }
+
+            // Without the game, the window is back.
+            let calls = game.calls();
+            let finished = game.finish();
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let shown = list_shown();
+            self.check(
+                &name("uiless-off"),
+                finished.is_ok() && shown,
+                format!("the sink unadvised: {finished:?}; the window shown again: {shown}"),
+            );
+            self.clear(control);
+            let [begun, drawn, updates, acts] = [
+                "elements_begun",
+                "elements_drawn_by_app",
+                "element_updates",
+                "element_acts",
+            ]
+            .map(counter);
+            self.note(
+                &name("uiless-counts"),
+                format!(
+                    "lists begun {}, drawn by the game {}, updates {}, acts {}; the sink was \
+                     called {calls} time(s)",
+                    begun - counts[0],
+                    drawn - counts[1],
+                    updates - counts[2],
+                    acts - counts[3]
+                ),
+            );
+        }
+
+        fn screens(&mut self, kind: &str, control: HWND) {
+            IME_EVENTS.with(|counts| counts.set([0; 3]));
+            // SAFETY: the procedure is a function of this program; the
+            // hook is removed below.
+            let hook = unsafe {
+                SetWinEventHook(
+                    EVENT_OBJECT_IME_SHOW,
+                    EVENT_OBJECT_IME_CHANGE,
+                    null_mut(),
+                    Some(ime_event),
+                    std::process::id(),
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                )
+            };
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let shown = list_shown();
+            let owner = candidate_owner();
+            // The control lower in its window: the text moves, and the
+            // window with it.
+            const SHIFT: i32 = 40;
+            let before = list_rect();
+            let mut place = RECT::default();
+            // SAFETY: our own windows; the rectangle and the point are
+            // valid for writes.
+            let corner = unsafe {
+                GetWindowRect(control, &mut place);
+                let mut corner = POINT {
+                    x: place.left,
+                    y: place.top,
+                };
+                ScreenToClient(self.frame, &mut corner);
+                SetWindowPos(
+                    control,
+                    null_mut(),
+                    corner.x,
+                    corner.y + SHIFT,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                corner
+            };
+            let followed = wait_for(Duration::from_secs(2), || {
+                list_rect().top - before.top >= SHIFT - 8
+            });
+            let moved_by = list_rect().top - before.top;
+            press(VK_ESCAPE);
+            let hidden = wait_for(Duration::from_secs(2), || !list_visible());
+            pump(Duration::from_millis(200));
+            let owner_hidden = candidate_owner();
+            let [came, went, changed] = IME_EVENTS.with(Cell::get);
+            // SAFETY: our own control, put back where it was.
+            unsafe {
+                SetWindowPos(
+                    control,
+                    null_mut(),
+                    corner.x,
+                    corner.y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            self.check(
+                &format!("{kind}/candidate-window-owner"),
+                shown && owner == self.frame && hidden && owner_hidden.is_null(),
+                format!(
+                    "shown: {shown}; owned by the probe's window while up: {}; hidden: {hidden}; \
+                     owned by none when hidden: {}",
+                    owner == self.frame,
+                    owner_hidden.is_null()
+                ),
+            );
+            self.check(
+                &format!("{kind}/ime-events"),
+                came >= 1 && changed >= 1 && went >= 1 && followed,
+                format!(
+                    "EVENT_OBJECT_IME_SHOW {came}, _CHANGE {changed}, _HIDE {went}; with the \
+                     control {SHIFT} px lower the window moved {moved_by} px"
+                ),
+            );
+            if !hook.is_null() {
+                // SAFETY: the hook installed above.
+                unsafe {
+                    UnhookWinEvent(hook);
+                }
+            }
+            self.clear(control);
+            self.at_the_edge(kind, control);
+            self.dpi_awareness(kind, control);
+            self.clear(control);
+        }
+
+        /// The probe's window moved so that the control's text is in the
+        /// bottom right corner of the work area: the candidate window
+        /// stays inside the work area, above the text.
+        fn at_the_edge(&mut self, kind: &str, control: HWND) {
+            let mut frame = RECT::default();
+            let mut place = RECT::default();
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: our own windows; the structures are valid for writes.
+            unsafe {
+                GetWindowRect(self.frame, &mut frame);
+                GetWindowRect(control, &mut place);
+                GetMonitorInfoW(
+                    MonitorFromWindow(self.frame, MONITOR_DEFAULTTONEAREST),
+                    &mut info,
+                );
+            }
+            let work = info.rcWork;
+            // The control's top left corner 90 px from the right edge and
+            // 50 px above the bottom one.
+            let (x, y) = (
+                frame.left + (work.right - 90 - place.left),
+                frame.top + (work.bottom - 50 - place.top),
+            );
+            // SAFETY: our own window.
+            unsafe {
+                SetWindowPos(
+                    self.frame,
+                    null_mut(),
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            pump(Duration::from_millis(200));
+            self.focus(control);
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let shown = list_shown();
+            let window = list_rect();
+            let text_top = text_top(control);
+            let inside = window.left >= work.left
+                && window.top >= work.top
+                && window.right <= work.right
+                && window.bottom <= work.bottom;
+            let above = text_top.is_some_and(|top| window.bottom <= top);
+            self.check(
+                &format!("{kind}/candidate-window-at-the-edge"),
+                shown && inside && above,
+                format!(
+                    "work area {:?}; the window {:?}; the text's top {text_top:?}; inside: \
+                     {inside}, above the text: {above}",
+                    [work.left, work.top, work.right, work.bottom],
+                    [window.left, window.top, window.right, window.bottom]
+                ),
+            );
+            self.clear(control);
+            // SAFETY: our own window, put back.
+            unsafe {
+                SetWindowPos(
+                    self.frame,
+                    null_mut(),
+                    frame.left,
+                    frame.top,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            pump(Duration::from_millis(200));
+        }
+
+        /// The application's thread switched to per-monitor awareness (v2)
+        /// and back, as applications that mix awareness do: the candidate
+        /// window is made again in the awareness the thread has when it is
+        /// shown. Then, per-monitor aware, the display's scale is changed
+        /// while the window is open (larger display mode first if the
+        /// runner's is too small for a larger scale, as the settings
+        /// program's check does): the window must be at the new DPI and of
+        /// the height its layout has there; then everything is put back.
+        fn dpi_awareness(&mut self, kind: &str, control: HWND) {
+            let replaced = counter("windows_replaced");
+            // SAFETY: changes this thread's awareness; put back below.
+            let previous =
+                unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+            self.focus(control);
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let aware =
+                list_shown() && candidate_awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let scaled = self.scale_while_open(kind, control);
+            self.clear(control);
+            // SAFETY: the awareness the thread had.
+            unsafe {
+                SetThreadDpiAwarenessContext(previous);
+            }
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let back = list_shown() && candidate_awareness(previous);
+            let made = counter("windows_replaced") - replaced;
+            self.check(
+                &format!("{kind}/candidate-window-dpi-awareness"),
+                aware && back && made >= 2,
+                format!(
+                    "made per-monitor aware for a per-monitor-aware thread: {aware}; made \
+                     again in the thread's own awareness after: {back}; windows replaced: {made}"
+                ),
+            );
+            match scaled {
+                Ok((ok, details)) => self.check(
+                    &format!("{kind}/candidate-window-scale-change"),
+                    ok,
+                    details,
+                ),
+                Err(why) => self.note(&format!("{kind}/candidate-window-scale-change"), why),
+            }
+            self.clear(control);
+        }
+
+        /// With a per-monitor-aware candidate window open, the display's
+        /// scale changed: whether the window is at the new DPI and of the
+        /// height its layout has there, while open if Windows tells it
+        /// (`WM_DPICHANGED`) and once shown again in any case; then the
+        /// same back at the old scale. A plain per-monitor-aware window of
+        /// the probe's, not owned by anything, says whether Windows told
+        /// windows at all: on the CI runner it may not, and then only the
+        /// reopened window is checked. `Err` when the display could not be
+        /// switched.
+        fn scale_while_open(
+            &mut self,
+            kind: &str,
+            control: HWND,
+        ) -> Result<(bool, String), String> {
+            let Some(before) = current_scale() else {
+                return Err("not tried: the display's scale could not be read".into());
+            };
+            let mut mode = None;
+            if largest_scale().is_none_or(|largest| largest < 150)
+                && let Some((current, largest)) = display_modes()
+                && largest.dmPelsWidth > current.dmPelsWidth
+            {
+                // SAFETY: a mode the display listed; 0 changes it for now,
+                // not in the registry.
+                let result =
+                    unsafe { ChangeDisplaySettingsExW(null(), &largest, null_mut(), 0, null()) };
+                if result == 0 {
+                    mode = Some(current);
+                }
+                pump(Duration::from_secs(2));
+            }
+            let put_back = |mode: Option<DEVMODEW>| {
+                if mode.is_some() {
+                    // SAFETY: null asks for the mode stored in the
+                    // registry, which this program never changed.
+                    unsafe {
+                        ChangeDisplaySettingsExW(null(), null(), null_mut(), 0, null());
+                    }
+                    pump(Duration::from_secs(2));
+                }
+            };
+            let target = if largest_scale().is_some_and(|largest| largest >= 150) {
+                150
+            } else {
+                put_back(mode);
+                return Err(format!(
+                    "not tried: the display offers no scale of 150% (largest {:?}%)",
+                    largest_scale()
+                ));
+            };
+            let wanted = |dpi: u32| {
+                Layout::new(
+                    layout::metrics(dpi),
+                    Measured {
+                        rows: 9,
+                        footer: Some(1),
+                        ..Measured::default()
+                    },
+                )
+                .height
+            };
+            let at = |dpi: u32| {
+                candidate_dpi_and_height()
+                    .is_some_and(|(now, height)| now == dpi && height == wanted(dpi))
+            };
+            let witness = dpi_witness();
+            // To `percent`: what the open window did, and what Windows
+            // told; then the window shown again.
+            let step = |probe: &mut Self, percent: u32, picture: Option<&str>| {
+                let dpi = percent * 96 / 100;
+                let ours = counter("dpi_changes");
+                let theirs = WITNESS_TOLD.load(Ordering::Relaxed);
+                let set = set_scale(percent);
+                let open = set && wait_for(Duration::from_secs(10), || at(dpi));
+                let seen = candidate_dpi_and_height();
+                let told = counter("dpi_changes") - ours;
+                let witness_told = WITNESS_TOLD.load(Ordering::Relaxed) - theirs;
+                // The window that was open while the scale changed: drawn
+                // at the new scale only where Windows told it so.
+                if let Some(picture) = picture {
+                    probe.theme_picture(kind, picture);
+                }
+                probe.clear(control);
+                type_text("neko");
+                press(VK_SPACE);
+                press(VK_SPACE);
+                let reopened = list_shown() && wait_for(Duration::from_secs(2), || at(dpi));
+                let seen_again = candidate_dpi_and_height();
+                // The open window must follow if anything was told.
+                let ok = set && reopened && (open || (told == 0 && witness_told == 0));
+                (
+                    ok,
+                    format!(
+                        "at {percent}%: {set}; the open window (DPI, height) {seen:?}, wanted \
+                         ({dpi}, {}), told {told} time(s), the probe's own window {witness_told}; \
+                         shown again {seen_again:?}",
+                        wanted(dpi)
+                    ),
+                )
+            };
+            let (up, up_details) = step(self, target, Some("150-open"));
+            let (down, down_details) = step(self, before, None);
+            if !witness.is_null() {
+                // SAFETY: our own window.
+                unsafe { DestroyWindow(witness) };
+            }
+            put_back(mode);
+            Ok((
+                up && down,
+                format!(
+                    "display {}{up_details}; back {down_details}",
+                    if mode.is_some() {
+                        "in a larger mode, "
+                    } else {
+                        ""
+                    }
+                ),
+            ))
+        }
+
         /// The composition once a candidate was chosen and the window
         /// closed, still uncommitted.
         fn chosen(&self, control: HWND) -> String {
@@ -2873,10 +3836,24 @@ mod probe {
                 // It may still close: the end of the composition can come
                 // after the window was shown again.
                 wait_for(Duration::from_secs(2), || shows() || !list_visible());
+                // Something may lie over it for a while (seen once on CI:
+                // every pixel read was the same blue, as of the screen
+                // Windows shows while it changes the theme): wait for that
+                // to go, and say what it was.
+                let mut over = String::new();
+                if list_visible()
+                    && !shows()
+                    && let Some(other) = covering()
+                {
+                    let gone = wait_for(Duration::from_secs(10), || {
+                        covering().is_none() && (shows() || !list_visible())
+                    });
+                    over = format!("{other} lay over it (gone after: {gone}); ");
+                }
                 if list_visible() {
                     return (
                         shows(),
-                        format!("it stayed open and shows {}", describe_look()),
+                        format!("{over}it stayed open and shows {}", describe_look()),
                     );
                 }
             }
@@ -7172,6 +8149,302 @@ mod probe {
         pump(Duration::from_millis(200));
     }
 
+    thread_local! {
+        /// `EVENT_OBJECT_IME_SHOW`, `_HIDE` and `_CHANGE` seen for the
+        /// candidate window, in that order.
+        static IME_EVENTS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
+    }
+
+    /// The WinEvent hook of [`Probe::screens`]: counts the input method
+    /// events of the candidate window.
+    unsafe extern "system" fn ime_event(
+        _hook: HWINEVENTHOOK,
+        event: u32,
+        window: HWND,
+        object: i32,
+        child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        let mut class = [0u16; 64];
+        // SAFETY: the buffer is as long as announced.
+        let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) }.max(0);
+        if object != OBJID_CLIENT
+            || child != CHILDID_SELF as i32
+            || String::from_utf16_lossy(&class[..len as usize]) != CANDIDATE_WINDOW_CLASS
+        {
+            return;
+        }
+        let slot = match event {
+            EVENT_OBJECT_IME_SHOW => 0,
+            EVENT_OBJECT_IME_HIDE => 1,
+            EVENT_OBJECT_IME_CHANGE => 2,
+            _ => return,
+        };
+        IME_EVENTS.with(|counts| {
+            let mut now = counts.get();
+            now[slot] += 1;
+            counts.set(now);
+        });
+    }
+
+    /// The candidate window's owner (null if none or no window).
+    fn candidate_owner() -> HWND {
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        // SAFETY: plain window queries.
+        unsafe {
+            let window = FindWindowW(class.as_ptr(), null());
+            if window.is_null() {
+                return null_mut();
+            }
+            GetWindow(window, GW_OWNER)
+        }
+    }
+
+    /// Whether the candidate window was made in the DPI awareness
+    /// `context`.
+    fn candidate_awareness(context: DPI_AWARENESS_CONTEXT) -> bool {
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        // SAFETY: plain window queries.
+        unsafe {
+            let window = FindWindowW(class.as_ptr(), null());
+            !window.is_null()
+                && AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(window), context) != 0
+        }
+    }
+
+    /// How often the probe's witness window was told that its DPI changed.
+    static WITNESS_TOLD: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "system" fn witness_procedure(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if message == WM_DPICHANGED {
+            WITNESS_TOLD.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: forwarding the message we were given.
+        unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }
+
+    /// A tiny window in the top left corner of the screen, in the thread's
+    /// awareness, owned by nothing, that counts `WM_DPICHANGED`: whether
+    /// Windows tells a window at all when the display's scale changes.
+    /// Null if it could not be made.
+    fn dpi_witness() -> HWND {
+        let class_name = wide("TsubameProbeDpiWitness");
+        // SAFETY: the class name outlives the calls; the procedure is a
+        // function of this program.
+        unsafe {
+            let class = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(witness_procedure),
+                lpszClassName: class_name.as_ptr(),
+                ..Default::default()
+            };
+            // Registered again if it already is: that fails, harmlessly.
+            RegisterClassExW(&class);
+            let window = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                class_name.as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                8,
+                8,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            if !window.is_null() {
+                ShowWindow(window, SW_SHOWNOACTIVATE);
+            }
+            window
+        }
+    }
+
+    /// The candidate window, shown or not; null if there is none.
+    fn candidate_window() -> HWND {
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        // SAFETY: the class name is NUL-terminated.
+        unsafe { FindWindowW(class.as_ptr(), null()) }
+    }
+
+    /// The candidate window's DPI and its height in its own pixels (read
+    /// in its awareness), if it is up.
+    fn candidate_dpi_and_height() -> Option<(u32, i32)> {
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        // SAFETY: plain window queries; the thread's awareness is put back.
+        unsafe {
+            let window = FindWindowW(class.as_ptr(), null());
+            if window.is_null() || IsWindowVisible(window) == 0 {
+                return None;
+            }
+            let previous = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(window));
+            let mut rect = RECT::default();
+            GetWindowRect(window, &mut rect);
+            SetThreadDpiAwarenessContext(previous);
+            Some((GetDpiForWindow(window), rect.bottom - rect.top))
+        }
+    }
+
+    /// The top of the first character of a rich edit control, on screen.
+    fn text_top(control: HWND) -> Option<i32> {
+        let mut point = POINTL::default();
+        // SAFETY: the message writes the point; the conversion reads and
+        // writes the point given.
+        unsafe {
+            SendMessageW(control, EM_POSFROMCHAR, (&raw mut point) as WPARAM, 0);
+            let mut on_screen = POINT {
+                x: point.x,
+                y: point.y,
+            };
+            (ClientToScreen(control, &mut on_screen) != 0).then_some(on_screen.y)
+        }
+    }
+
+    // -- The display scale (as the settings program's check does it) -------
+
+    #[repr(C)]
+    struct ScaleGet {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        min: i32,
+        current: i32,
+        max: i32,
+    }
+
+    #[repr(C)]
+    struct ScaleSet {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        scale: i32,
+    }
+
+    /// The source of the first active display: adapter and source number.
+    fn display_source() -> Option<(LUID, u32)> {
+        let (mut paths, mut modes) = (0u32, 0u32);
+        // SAFETY: the arrays have the sizes the first call returned.
+        unsafe {
+            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) != 0 {
+                return None;
+            }
+            let mut path_info = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+            let mut mode_info = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+            if QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut paths,
+                path_info.as_mut_ptr(),
+                &mut modes,
+                mode_info.as_mut_ptr(),
+                null_mut(),
+            ) != 0
+            {
+                return None;
+            }
+            path_info
+                .first()
+                .map(|path| (path.sourceInfo.adapterId, path.sourceInfo.id))
+        }
+    }
+
+    /// The scales the display allows, as indexes into `SCALES`: the
+    /// recommended one, the current one, the largest. Not documented by
+    /// Microsoft; see the settings program's check, where this comes from.
+    fn scale_range() -> Option<(LUID, u32, usize, usize, usize)> {
+        let (adapter, source) = display_source()?;
+        let mut packet = ScaleGet {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: -3,
+                size: size_of::<ScaleGet>() as u32,
+                adapterId: adapter,
+                id: source,
+            },
+            min: 0,
+            current: 0,
+            max: 0,
+        };
+        // SAFETY: the packet starts with its header and has the size it
+        // says.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut packet.header) } != 0 {
+            return None;
+        }
+        let recommended = packet.min.unsigned_abs() as usize;
+        let at = |relative: i32| recommended.checked_add_signed(relative as isize);
+        Some((
+            adapter,
+            source,
+            recommended,
+            at(packet.current)?,
+            at(packet.max)?.min(SCALES.len() - 1),
+        ))
+    }
+
+    /// Sets the display scale to `percent`. Returns whether the display
+    /// accepted it.
+    fn set_scale(percent: u32) -> bool {
+        let Some((adapter, source, recommended, _, max)) = scale_range() else {
+            return false;
+        };
+        let Some(index) = SCALES.iter().position(|&scale| scale == percent) else {
+            return false;
+        };
+        if index > max {
+            return false;
+        }
+        let packet = ScaleSet {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: -4,
+                size: size_of::<ScaleSet>() as u32,
+                adapterId: adapter,
+                id: source,
+            },
+            scale: index as i32 - recommended as i32,
+        };
+        // SAFETY: as in `scale_range`.
+        unsafe { DisplayConfigSetDeviceInfo(&packet.header) == 0 }
+    }
+
+    fn current_scale() -> Option<u32> {
+        scale_range().map(|(_, _, _, current, _)| SCALES[current])
+    }
+
+    fn largest_scale() -> Option<u32> {
+        scale_range().map(|(_, _, _, _, max)| SCALES[max])
+    }
+
+    /// The current display mode, and the largest one the display offers.
+    fn display_modes() -> Option<(DEVMODEW, DEVMODEW)> {
+        let empty = || DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        let mut current = empty();
+        // SAFETY: the structures are initialized with their size.
+        unsafe {
+            if EnumDisplaySettingsW(null(), ENUM_CURRENT_SETTINGS, &mut current) == 0 {
+                return None;
+            }
+            let mut largest = current;
+            let mut index = 0;
+            loop {
+                let mut mode = empty();
+                if EnumDisplaySettingsW(null(), index, &mut mode) == 0 {
+                    break;
+                }
+                let area =
+                    |mode: &DEVMODEW| u64::from(mode.dmPelsWidth) * u64::from(mode.dmPelsHeight);
+                if mode.dmBitsPerPel == current.dmBitsPerPel && area(&mode) > area(&largest) {
+                    largest = mode;
+                }
+                index += 1;
+            }
+            Some((current, largest))
+        }
+    }
+
     /// Which window has the foreground, for the log: the probe's own, or
     /// another's class and whether it is of this process.
     fn describe_foreground(ours: HWND) -> String {
@@ -7197,6 +8470,31 @@ mod probe {
                     "another process"
                 }
             )
+        }
+    }
+
+    /// The window over the middle of the candidate window, if another is.
+    fn covering() -> Option<String> {
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        // SAFETY: plain window queries.
+        unsafe {
+            let window = FindWindowW(class.as_ptr(), null());
+            if window.is_null() {
+                return None;
+            }
+            let mut frame = RECT::default();
+            GetWindowRect(window, &mut frame);
+            let middle = POINT {
+                x: (frame.left + frame.right) / 2,
+                y: (frame.top + frame.bottom) / 2,
+            };
+            let there = WindowFromPoint(middle);
+            let top = if there.is_null() {
+                there
+            } else {
+                GetAncestor(there, GA_ROOT)
+            };
+            (top != window).then(|| describe_window(top))
         }
     }
 
@@ -7921,6 +9219,9 @@ mod probe {
         probe.candidates("richedit", rich);
         probe.themes("richedit", rich);
         probe.mouse("richedit", rich);
+        probe.screens("richedit", rich);
+        probe.access("richedit", rich);
+        probe.uiless("richedit", rich);
         probe.suggestions("richedit", rich);
         probe.deferred_list("richedit", rich, plain);
         probe.list_follows_layout("richedit", rich);
