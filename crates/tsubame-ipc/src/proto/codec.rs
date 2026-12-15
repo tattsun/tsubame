@@ -15,16 +15,17 @@ use std::fmt;
 
 use super::{
     Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EntryList,
-    ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, LiveStatus, MAX_CANDIDATES,
-    MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES,
-    MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN, MAX_KEYS_BYTES, MAX_LISTED, MAX_MODEL_NAME_BYTES,
-    MAX_PHRASES, MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES, MAX_READING_BYTES,
-    MAX_RECONVERT_BYTES, MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES,
-    MAX_SEGMENTS, MAX_SETTING_NAME_BYTES, MAX_SETTING_VALUE_BYTES, MAX_SUGGESTION_BYTES,
-    MAX_SUGGESTIONS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase,
-    PhraseList, PieceState, Reconversion, Reply, Request, Segment, Setting, SettingValue, Status,
-    Suggestion, SuggestionSource, SuggestionStatus, TextList, TextPage, Update, UpdateSource,
-    UserDataStatus, UserEntry, Want,
+    ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, HistoryEntry, HistoryPage,
+    LessonKind, LessonPage, ListedLesson, LiveStatus, MAX_CANDIDATES, MAX_COMMIT_BYTES,
+    MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES,
+    MAX_FRAME_LEN, MAX_KEYS_BYTES, MAX_LISTED, MAX_LISTED_BYTES, MAX_MODEL_NAME_BYTES,
+    MAX_PAGE_ITEMS, MAX_PHRASES, MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES,
+    MAX_READING_BYTES, MAX_RECONVERT_BYTES, MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES,
+    MAX_RUNTIME_BYTES, MAX_SEARCH_BYTES, MAX_SEGMENTS, MAX_SETTING_NAME_BYTES,
+    MAX_SETTING_VALUE_BYTES, MAX_SUGGESTION_BYTES, MAX_SUGGESTIONS, MAX_TEXT_BYTES,
+    MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase, PhraseList, PieceState, Reconversion,
+    Reply, Request, Segment, Setting, SettingValue, Status, Suggestion, SuggestionSource,
+    SuggestionStatus, TextList, TextPage, Update, UpdateSource, UserDataStatus, UserEntry, Want,
 };
 
 // Message types, client to host.
@@ -74,6 +75,12 @@ const T_SET_SETTING: u8 = 0x41;
 const T_FORGET_SUGGESTION: u8 = 0x70;
 const T_SUGGESTION_STATUS_REQUEST: u8 = 0x71;
 const T_CLEAR_HISTORY: u8 = 0x72;
+// Protocol 9: what was learned and committed, as lists the user reads and
+// forgets one pair of at a time. One pair of the history is forgotten with
+// FORGET_SUGGESTION.
+const T_LIST_LESSONS: u8 = 0x2c;
+const T_FORGET_LESSON: u8 = 0x2d;
+const T_LIST_HISTORY: u8 = 0x2e;
 
 // Message types, host to client.
 const T_HELLO_ACK: u8 = 0x81;
@@ -94,6 +101,9 @@ const T_LIVE_STATUS_REPLY: u8 = 0x99;
 const T_DISPLAY: u8 = 0x9a;
 // Protocol 8.
 const T_TEXT_PAGE: u8 = 0x9b;
+// Protocol 9.
+const T_LESSON_PAGE: u8 = 0x9c;
+const T_HISTORY_PAGE: u8 = 0x9d;
 const T_UPDATE: u8 = 0xa0;
 // Protocol 4.
 const T_RECONVERSION: u8 = 0xb0;
@@ -125,6 +135,10 @@ const FLAG_MORE: u8 = 0x02;
 const FLAG_LIVE: u8 = 0x04;
 const FLAG_SETTLED: u8 = 0x01;
 const FLAG_PAGE_MORE: u8 = 0x01;
+
+// Kinds of lessons (protocol 9).
+const K_SPELLINGS: u8 = 1;
+const K_WORDS: u8 = 2;
 
 // Edit operations.
 const E_INSERT: u8 = 1;
@@ -251,6 +265,50 @@ impl<'a> Writer<'a> {
         self.u16(text.len() as u16);
         self.out.extend_from_slice(text.as_bytes());
         Ok(())
+    }
+
+    /// What a request for a page of a list (protocol 9) carries after its
+    /// kind: where it starts, how many, and the search.
+    fn page_request(&mut self, search: &str, start: u32, count: u16) -> Result<(), EncodeError> {
+        if usize::from(count) > MAX_PAGE_ITEMS {
+            return Err(EncodeError::FieldTooLong("count"));
+        }
+        if search.chars().any(char::is_control) {
+            return Err(EncodeError::InvalidValue("search"));
+        }
+        self.u32(start);
+        self.u16(count);
+        self.string("search", search, MAX_SEARCH_BYTES)
+    }
+
+    /// The start of a page of a list (protocol 9), before its pairs.
+    fn page_header(
+        &mut self,
+        generation: u32,
+        total: u32,
+        start: u32,
+        count: usize,
+    ) -> Result<(), EncodeError> {
+        if count > MAX_PAGE_ITEMS {
+            return Err(EncodeError::FieldTooLong("page"));
+        }
+        if !is_list_shape(total, start, count) {
+            return Err(EncodeError::InvalidValue("page"));
+        }
+        self.u32(generation);
+        self.u32(total);
+        self.u32(start);
+        self.u16(count as u16);
+        Ok(())
+    }
+
+    /// A reading and a spelling or text of a listed pair (protocol 9).
+    fn pair(&mut self, reading: &str, text: &str) -> Result<(), EncodeError> {
+        if !is_listed_text(reading) || !is_listed_text(text) {
+            return Err(EncodeError::InvalidValue("pair"));
+        }
+        self.string("reading", reading, MAX_LISTED_BYTES)?;
+        self.string("text", text, MAX_LISTED_BYTES)
     }
 
     /// A string of printable ASCII: a name, not text.
@@ -561,6 +619,32 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
             w.u8(*count);
             w.fixed(fixed)
         }),
+        Request::ListLessons {
+            kind,
+            search,
+            start,
+            count,
+        } => framed(out, T_LIST_LESSONS, seq, |w| {
+            w.u8(match kind {
+                LessonKind::Spellings => K_SPELLINGS,
+                LessonKind::Words => K_WORDS,
+            });
+            w.page_request(search, *start, *count)
+        }),
+        Request::ForgetLesson { reading, surface } => framed(out, T_FORGET_LESSON, seq, |w| {
+            if !is_listed_text(reading) || !is_listed_text(surface) {
+                return Err(EncodeError::InvalidValue("lesson"));
+            }
+            w.string("reading", reading, MAX_LISTED_BYTES)?;
+            w.string("surface", surface, MAX_LISTED_BYTES)
+        }),
+        Request::ListHistory {
+            search,
+            start,
+            count,
+        } => framed(out, T_LIST_HISTORY, seq, |w| {
+            w.page_request(search, *start, *count)
+        }),
     }
 }
 
@@ -796,11 +880,38 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             }
             Ok(())
         }),
+        Reply::Lessons(page) => framed(out, T_LESSON_PAGE, seq, |w| {
+            w.page_header(page.generation, page.total, page.start, page.lessons.len())?;
+            for lesson in &page.lessons {
+                w.pair(&lesson.reading, &lesson.surface)?;
+                w.u32(lesson.weight as u32);
+            }
+            Ok(())
+        }),
+        Reply::History(page) => framed(out, T_HISTORY_PAGE, seq, |w| {
+            w.page_header(page.generation, page.total, page.start, page.entries.len())?;
+            for entry in &page.entries {
+                w.pair(&entry.reading, &entry.text)?;
+            }
+            Ok(())
+        }),
         Reply::Error(code) => framed(out, T_ERROR, seq, |w| {
             w.u16(code.to_wire());
             Ok(())
         }),
     }
+}
+
+/// Whether a reading, spelling or text of a listed pair (protocol 9) is one
+/// the host can have kept: not empty, no control characters. Its length is
+/// checked with the string.
+fn is_listed_text(text: &str) -> bool {
+    !text.is_empty() && !text.chars().any(char::is_control)
+}
+
+/// Whether a page of `count` pairs from `start` lies within `total`.
+fn is_list_shape(total: u32, start: u32, count: usize) -> bool {
+    count == 0 || u64::from(start) + count as u64 <= u64::from(total)
 }
 
 /// Whether the pieces of `display` cover its reading exactly, each at least
@@ -879,6 +990,19 @@ pub fn entry_len(entry: &UserEntry) -> usize {
 
 /// Body bytes of a [`Reply::Entries`] besides its entries.
 pub const ENTRY_LIST_OVERHEAD: usize = 5 + 4 + 4 + 2;
+/// Body bytes of a [`Reply::Lessons`] or a [`Reply::History`] besides its
+/// pairs (protocol 9).
+pub const PAGE_OVERHEAD: usize = 5 + 4 + 4 + 4 + 2;
+
+/// Encoded size of one pair of a [`Reply::Lessons`].
+pub fn listed_lesson_len(lesson: &ListedLesson) -> usize {
+    2 + lesson.reading.len() + 2 + lesson.surface.len() + 4
+}
+
+/// Encoded size of one pair of a [`Reply::History`].
+pub fn history_entry_len(entry: &HistoryEntry) -> usize {
+    2 + entry.reading.len() + 2 + entry.text.len()
+}
 /// Body bytes of a [`Reply::Phrases`] besides its phrases.
 pub const PHRASE_LIST_OVERHEAD: usize = 5 + 4 + 1 + 2;
 /// Body bytes of a [`Reply::Texts`] besides its texts.
@@ -1241,6 +1365,51 @@ impl<'a> Reader<'a> {
         Ok(entry)
     }
 
+    /// What a request for a page of a list carries after its kind
+    /// (protocol 9): (search, start, count).
+    fn page_request(&mut self) -> Result<(String, u32, u16), DecodeError> {
+        let start = self.u32()?;
+        let count = self.u16()?;
+        if usize::from(count) > MAX_PAGE_ITEMS {
+            return Err(DecodeError::TooLong);
+        }
+        let search = self.string(MAX_SEARCH_BYTES)?;
+        if search.chars().any(char::is_control) {
+            return Err(DecodeError::InvalidValue);
+        }
+        Ok((search, start, count))
+    }
+
+    /// The start of a page of a list (protocol 9): (generation, total,
+    /// start, number of pairs). `least` is the fewest bytes a pair takes,
+    /// so that no list is allocated for pairs that are not there.
+    fn page_header(&mut self, least: usize) -> Result<(u32, u32, u32, usize), DecodeError> {
+        let generation = self.u32()?;
+        let total = self.u32()?;
+        let start = self.u32()?;
+        let count = usize::from(self.u16()?);
+        if count > MAX_PAGE_ITEMS {
+            return Err(DecodeError::TooLong);
+        }
+        if count > self.bytes.len() / least {
+            return Err(DecodeError::Truncated);
+        }
+        if !is_list_shape(total, start, count) {
+            return Err(DecodeError::InvalidValue);
+        }
+        Ok((generation, total, start, count))
+    }
+
+    /// A reading and a spelling or text of a listed pair (protocol 9).
+    fn pair(&mut self) -> Result<(String, String), DecodeError> {
+        let reading = self.string(MAX_LISTED_BYTES)?;
+        let text = self.string(MAX_LISTED_BYTES)?;
+        if !is_listed_text(&reading) || !is_listed_text(&text) {
+            return Err(DecodeError::InvalidValue);
+        }
+        Ok((reading, text))
+    }
+
     fn finish(self) -> Result<(), DecodeError> {
         if self.bytes.is_empty() {
             Ok(())
@@ -1418,6 +1587,32 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
                 count,
             }
         }
+        T_LIST_LESSONS => {
+            let kind = match r.u8()? {
+                K_SPELLINGS => LessonKind::Spellings,
+                K_WORDS => LessonKind::Words,
+                _ => return Err(DecodeError::InvalidValue),
+            };
+            let (search, start, count) = r.page_request()?;
+            Request::ListLessons {
+                kind,
+                search,
+                start,
+                count,
+            }
+        }
+        T_FORGET_LESSON => {
+            let (reading, surface) = r.pair()?;
+            Request::ForgetLesson { reading, surface }
+        }
+        T_LIST_HISTORY => {
+            let (search, start, count) = r.page_request()?;
+            Request::ListHistory {
+                search,
+                start,
+                count,
+            }
+        }
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
     };
     r.finish()?;
@@ -1557,6 +1752,40 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
                 entries.push(r.entry()?);
             }
             Reply::Entries(EntryList {
+                total,
+                start,
+                entries,
+            })
+        }
+        T_LESSON_PAGE => {
+            // A pair is at least two strings of one byte and a weight.
+            let (generation, total, start, count) = r.page_header(2 + 1 + 2 + 1 + 4)?;
+            let mut lessons = Vec::with_capacity(count);
+            for _ in 0..count {
+                let (reading, surface) = r.pair()?;
+                let weight = r.u32()? as i32;
+                lessons.push(ListedLesson {
+                    reading,
+                    surface,
+                    weight,
+                });
+            }
+            Reply::Lessons(LessonPage {
+                generation,
+                total,
+                start,
+                lessons,
+            })
+        }
+        T_HISTORY_PAGE => {
+            let (generation, total, start, count) = r.page_header(2 + 1 + 2 + 1)?;
+            let mut entries = Vec::with_capacity(count);
+            for _ in 0..count {
+                let (reading, text) = r.pair()?;
+                entries.push(HistoryEntry { reading, text });
+            }
+            Reply::History(HistoryPage {
+                generation,
                 total,
                 start,
                 entries,
@@ -1905,6 +2134,27 @@ mod tests {
             },
             Request::SuggestionStatus,
             Request::ClearHistory,
+            Request::ListLessons {
+                kind: LessonKind::Spellings,
+                search: String::new(),
+                start: 0,
+                count: MAX_PAGE_ITEMS as u16,
+            },
+            Request::ListLessons {
+                kind: LessonKind::Words,
+                search: "ツバメ".to_string(),
+                start: u32::MAX,
+                count: 0,
+            },
+            Request::ForgetLesson {
+                reading: "はし".to_string(),
+                surface: "箸".to_string(),
+            },
+            Request::ListHistory {
+                search: "おせわ".to_string(),
+                start: 40,
+                count: 20,
+            },
         ]
     }
 
@@ -2173,6 +2423,39 @@ mod tests {
                 secure_input: true,
                 history: 1234,
             }),
+            Reply::Lessons(LessonPage {
+                generation: 12,
+                total: 3,
+                start: 1,
+                lessons: vec![
+                    ListedLesson {
+                        reading: "はし".to_string(),
+                        surface: "箸".to_string(),
+                        weight: -900,
+                    },
+                    ListedLesson {
+                        reading: "はし".to_string(),
+                        surface: "橋".to_string(),
+                        weight: 900,
+                    },
+                ],
+            }),
+            Reply::Lessons(LessonPage {
+                generation: 0,
+                total: 20_000,
+                start: 0,
+                lessons: Vec::new(),
+            }),
+            Reply::History(HistoryPage {
+                generation: 3,
+                total: 1,
+                start: 0,
+                entries: vec![HistoryEntry {
+                    reading: "おせわになっております".to_string(),
+                    text: "お世話になっております".to_string(),
+                }],
+            }),
+            Reply::History(HistoryPage::default()),
         ]
     }
 
@@ -2893,6 +3176,210 @@ mod tests {
             encode_reply(1, &Reply::Reconversion(list), &mut out),
             Err(EncodeError::FieldTooLong("phrases"))
         );
+    }
+
+    #[test]
+    fn invalid_content_of_protocol_9_is_rejected() {
+        let encode = |request: &Request| encode_request(1, request, &mut Vec::new());
+        let list = |search: &str, count: u16| Request::ListLessons {
+            kind: LessonKind::Spellings,
+            search: search.to_string(),
+            start: 0,
+            count,
+        };
+        assert!(encode(&list("", MAX_PAGE_ITEMS as u16)).is_ok());
+        assert_eq!(
+            encode(&list("", MAX_PAGE_ITEMS as u16 + 1)),
+            Err(EncodeError::FieldTooLong("count"))
+        );
+        assert!(encode(&list(&"あ".repeat(MAX_SEARCH_BYTES / 3), 1)).is_ok());
+        assert_eq!(
+            encode(&list(&"a".repeat(MAX_SEARCH_BYTES + 1), 1)),
+            Err(EncodeError::FieldTooLong("search"))
+        );
+        assert_eq!(
+            encode(&list("a\tb", 1)),
+            Err(EncodeError::InvalidValue("search"))
+        );
+        let forget = |reading: &str, surface: &str| Request::ForgetLesson {
+            reading: reading.to_string(),
+            surface: surface.to_string(),
+        };
+        for (reading, surface) in [("", "箸"), ("はし", ""), ("は\nし", "箸")] {
+            assert_eq!(
+                encode(&forget(reading, surface)),
+                Err(EncodeError::InvalidValue("lesson")),
+                "{reading:?} {surface:?}"
+            );
+        }
+        assert_eq!(
+            encode(&forget(&"a".repeat(MAX_LISTED_BYTES + 1), "箸")),
+            Err(EncodeError::FieldTooLong("reading"))
+        );
+
+        // A decoder refuses what an encoder would not write.
+        let with = |message_type: u8, payload: &[u8]| {
+            let mut body = vec![message_type, 1, 0, 0, 0];
+            body.extend_from_slice(payload);
+            body
+        };
+        // kind, start, count, search.
+        assert!(decode_request(&with(T_LIST_LESSONS, &[1, 0, 0, 0, 0, 5, 0, 0, 0])).is_ok());
+        assert!(decode_request(&with(T_LIST_LESSONS, &[2, 0, 0, 0, 0, 0, 0, 0, 0])).is_ok());
+        for kind in [0, 3, 0xff] {
+            assert_eq!(
+                decode_request(&with(T_LIST_LESSONS, &[kind, 0, 0, 0, 0, 5, 0, 0, 0])),
+                Err(DecodeError::InvalidValue),
+                "kind {kind}"
+            );
+        }
+        let count = (MAX_PAGE_ITEMS as u16 + 1).to_le_bytes();
+        assert_eq!(
+            decode_request(&with(
+                T_LIST_HISTORY,
+                &[0, 0, 0, 0, count[0], count[1], 0, 0]
+            )),
+            Err(DecodeError::TooLong)
+        );
+        assert_eq!(
+            decode_request(&with(T_LIST_HISTORY, &[0, 0, 0, 0, 1, 0, 1, 0, b'\n'])),
+            Err(DecodeError::InvalidValue),
+            "a control character in the search"
+        );
+        let long = (MAX_SEARCH_BYTES as u16 + 1).to_le_bytes();
+        assert_eq!(
+            decode_request(&with(T_LIST_HISTORY, &[0, 0, 0, 0, 1, 0, long[0], long[1]])),
+            Err(DecodeError::TooLong)
+        );
+        // An empty reading, or spelling, of a pair to forget.
+        assert_eq!(
+            decode_request(&with(T_FORGET_LESSON, &[0, 0, 1, 0, b'a'])),
+            Err(DecodeError::InvalidValue)
+        );
+        assert_eq!(
+            decode_request(&with(T_FORGET_LESSON, &[1, 0, b'a', 0, 0])),
+            Err(DecodeError::InvalidValue)
+        );
+
+        // Pages: never past their total, never more pairs than allowed,
+        // never an empty or control string.
+        let lesson = |reading: &str, surface: &str| ListedLesson {
+            reading: reading.to_string(),
+            surface: surface.to_string(),
+            weight: 1,
+        };
+        let page = |total: u32, start: u32, lessons: Vec<ListedLesson>| {
+            Reply::Lessons(LessonPage {
+                generation: 1,
+                total,
+                start,
+                lessons,
+            })
+        };
+        let encode = |reply: &Reply| encode_reply(1, reply, &mut Vec::new());
+        assert!(encode(&page(2, 1, vec![lesson("あ", "亜")])).is_ok());
+        assert!(encode(&page(0, 9, Vec::new())).is_ok(), "past the end, empty");
+        assert_eq!(
+            encode(&page(1, 1, vec![lesson("あ", "亜")])),
+            Err(EncodeError::InvalidValue("page"))
+        );
+        assert_eq!(
+            encode(&page(u32::MAX, u32::MAX, vec![lesson("あ", "亜")])),
+            Err(EncodeError::InvalidValue("page"))
+        );
+        assert_eq!(
+            encode(&page(5, 0, vec![lesson("", "亜")])),
+            Err(EncodeError::InvalidValue("pair"))
+        );
+        assert_eq!(
+            encode(&page(5, 0, vec![lesson("あ", "亜\t")])),
+            Err(EncodeError::InvalidValue("pair"))
+        );
+        let many = vec![lesson("あ", "亜"); MAX_PAGE_ITEMS + 1];
+        assert_eq!(
+            encode(&page(u32::MAX, 0, many)),
+            Err(EncodeError::FieldTooLong("page"))
+        );
+        // generation, total, start, count, then pairs.
+        let header = |total: u32, start: u32, count: u16| {
+            let mut payload = Vec::new();
+            payload.extend_from_slice(&7u32.to_le_bytes());
+            payload.extend_from_slice(&total.to_le_bytes());
+            payload.extend_from_slice(&start.to_le_bytes());
+            payload.extend_from_slice(&count.to_le_bytes());
+            payload
+        };
+        let mut good = header(2, 1, 1);
+        good.extend_from_slice(&[3, 0, 0xe3, 0x81, 0x82, 3, 0, 0xe4, 0xba, 0x9c, 1, 0, 0, 0]);
+        assert!(decode_reply(&with(T_LESSON_PAGE, &good)).is_ok());
+        let mut past = header(1, 1, 1);
+        past.extend_from_slice(&good[14..]);
+        assert_eq!(
+            decode_reply(&with(T_LESSON_PAGE, &past)),
+            Err(DecodeError::InvalidValue)
+        );
+        // More pairs announced than bytes for them: nothing is allocated.
+        assert_eq!(
+            decode_reply(&with(T_HISTORY_PAGE, &header(u32::MAX, 0, 1000))),
+            Err(DecodeError::Truncated)
+        );
+        let mut empty = header(1, 0, 1);
+        empty.extend_from_slice(&[0, 0, 2, 0, b'a', b'b']);
+        assert_eq!(
+            decode_reply(&with(T_HISTORY_PAGE, &empty)),
+            Err(DecodeError::InvalidValue)
+        );
+        let mut too_many = header(u32::MAX, 0, MAX_PAGE_ITEMS as u16 + 1);
+        too_many.extend(std::iter::repeat_n(0u8, 8 * (MAX_PAGE_ITEMS + 1)));
+        assert_eq!(
+            decode_reply(&with(T_HISTORY_PAGE, &too_many)),
+            Err(DecodeError::TooLong)
+        );
+    }
+
+    #[test]
+    fn a_page_of_long_pairs_fits_in_a_frame_when_measured() {
+        let lesson = ListedLesson {
+            reading: "あ".repeat(MAX_LISTED_BYTES / 3),
+            surface: "亜".repeat(MAX_LISTED_BYTES / 3),
+            weight: -1,
+        };
+        let fits = (MAX_FRAME_LEN - PAGE_OVERHEAD) / listed_lesson_len(&lesson);
+        let page = Reply::Lessons(LessonPage {
+            generation: 1,
+            total: u32::MAX,
+            start: 0,
+            lessons: vec![lesson.clone(); fits],
+        });
+        let mut frame = Vec::new();
+        encode_reply(1, &page, &mut frame).unwrap();
+        assert_eq!(
+            body(&frame).len(),
+            PAGE_OVERHEAD + fits * listed_lesson_len(&lesson)
+        );
+        let page = Reply::Lessons(LessonPage {
+            generation: 1,
+            total: u32::MAX,
+            start: 0,
+            lessons: vec![lesson; fits + 1],
+        });
+        assert_eq!(
+            encode_reply(1, &page, &mut Vec::new()),
+            Err(EncodeError::FrameTooLarge)
+        );
+        let entry = HistoryEntry {
+            reading: "おせわ".to_string(),
+            text: "お世話".to_string(),
+        };
+        let page = Reply::History(HistoryPage {
+            generation: 1,
+            total: 1,
+            start: 0,
+            entries: vec![entry.clone()],
+        });
+        let mut frame = Vec::new();
+        encode_reply(1, &page, &mut frame).unwrap();
+        assert_eq!(body(&frame).len(), PAGE_OVERHEAD + history_entry_len(&entry));
     }
 
     #[test]

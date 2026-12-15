@@ -82,6 +82,12 @@ use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
 /// connection, and the search behind it by the phrase's length; its time is
 /// charged to the [`Budget`] like any request's.
 ///
+/// The lists of what was learned and committed (protocol 9: `ListLessons`,
+/// `ListHistory`) are refused, and so is `ForgetLesson`: they are the
+/// user's typing in other applications, word by word, and forgetting
+/// changes what every application gets. They are for the user's own eyes,
+/// in the settings program.
+///
 /// Live conversion (protocol 7: `LiveStatus`, `Edit`, `Decide`,
 /// `Converting`) is refused: a sandboxed text service types as with live
 /// conversion off, converting on Space. Its display policy would run
@@ -194,7 +200,9 @@ pub(crate) fn neutral(reply: &Reply) -> Cow<'_, Reply> {
         | Reply::NeuralStatus(_)
         | Reply::LiveStatus(_)
         | Reply::Display(_)
-        | Reply::Suggestions(_) => Cow::Borrowed(reply),
+        | Reply::Suggestions(_)
+        | Reply::Lessons(_)
+        | Reply::History(_) => Cow::Borrowed(reply),
     }
 }
 
