@@ -487,10 +487,21 @@ and with Windows' own functions only:
   tsubame's text service was loaded in the program;
 - every thread's stack and what Windows says it waits for (its wait chain),
   in `<name>-hang-stacks.txt`;
-- a full memory dump, `<name>-hang.dmp`, to open in a debugger. It is of
-  the settings program alone, which on CI holds only the checks' test data.
-  It stays in the run's evidence (`windows-probe-evidence`), kept for 30
-  days like the rest.
+- a dump of the program's threads, `<name>-hang.dmp`, to open in a
+  debugger. It holds each thread's registers and stack, the modules
+  loaded, the handles and the threads' times, and nothing else of the
+  program's memory: not its heap, and not its environment block. It stays
+  in the run's evidence (`windows-probe-evidence`), kept for 30 days like
+  the rest, which anyone can download.
+
+The settings program the checker drives gets only a few named variables of
+the checker's environment, which on CI is the workflow step's
+(`crates/tsubame-settings/src/bin/check/environment.rs`). These are where
+Windows is, `LOCALAPPDATA`, where temporary files go, and where to write a
+note of a crash. Nothing of the runner's (`GITHUB_*`, `RUNNER_*`) and no
+token can be in its memory. `setup/environment` starts the checker itself
+the same way and fails if it gets any other variable. A note names the
+variables that were left out, without their values.
 
 `-f repeat-delete=N` (`windows.yml`, by hand only) runs, after the usual
 checks, what the check of that list does around the Delete key N times. Each
@@ -502,7 +513,7 @@ be told apart. Asking the window for the US keyboard did not switch it. The job
 may then take up to 150 minutes. Every attempt's line says how long the
 question took and which keyboard layout the thread had. The files of an
 attempt without a question are in `evidence/repeat-tsubame/` or
-`evidence/repeat-us/`, with a full dump for the first two of each.
+`evidence/repeat-us/`, with a dump for the first two of each.
 
 ### Without limits
 

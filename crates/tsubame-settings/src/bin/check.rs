@@ -23,8 +23,12 @@
 //! When the question that the Delete key asks in a list of what was learned
 //! does not come, the checker writes down what the program was doing
 //! (`check/hang.rs`): its input method and focus, every thread's stack and
-//! wait chain, and a full dump of it. `--repeat-delete` does only that part
-//! of the checks, again and again (`Check::repeat_delete`; TSU-81).
+//! wait chain, and a dump of its threads. `--repeat-delete` does only that
+//! part of the checks, again and again (`Check::repeat_delete`; TSU-81).
+//!
+//! The settings program gets only a few named variables of the checker's
+//! environment (`check/environment.rs`), never the workflow step's others;
+//! `setup/environment` checks that.
 //!
 //! `--integrity medium` makes an elevated checker start itself again at the
 //! integrity level of an ordinary program and report that run's result: the
@@ -55,6 +59,11 @@ mod uia;
 #[cfg(windows)]
 #[path = "check/hang.rs"]
 mod hang;
+
+// Not only on Windows, so that its tests run on every CI runner.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "check/environment.rs"]
+mod environment;
 
 #[cfg(windows)]
 mod check {
@@ -135,6 +144,7 @@ mod check {
         WS_VISIBLE,
     };
 
+    use crate::environment;
     use crate::hang;
 
     const LANG: Lang = Lang::Ja;
@@ -534,6 +544,20 @@ mod check {
     fn crash_note() -> PathBuf {
         std::env::temp_dir().join("tsubame-settings-crash.txt")
     }
+
+    /// A command for `program` as the settings program is started: the few
+    /// variables of `check/environment.rs`, and where to write a note of a
+    /// crash.
+    fn program_command(program: &Path) -> Command {
+        let mut command = environment::command(program);
+        command.env(environment::CRASH_NOTE, crash_note());
+        command
+    }
+
+    /// The argument that makes the checker print the names of its
+    /// environment's variables, one a line, and nothing else (no values):
+    /// for `setup/environment`.
+    const PRINT_ENVIRONMENT: &str = "--print-environment";
 
     /// Writes a made-up file for a window to read; its path.
     fn made_up_file(name: &str, text: &str) -> std::io::Result<PathBuf> {
@@ -1067,6 +1091,74 @@ mod check {
             );
         }
 
+        /// The environment the settings program gets (`check/environment.rs`):
+        /// this program, started the same way, prints the names of its
+        /// variables, and each must be one the settings program is meant to
+        /// get. A note names the variables of this checker's environment
+        /// (the workflow step's) that are left out, without their values.
+        fn environment(&mut self) {
+            let printed = std::env::current_exe().and_then(|exe| {
+                program_command(&exe)
+                    .arg(PRINT_ENVIRONMENT)
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+            });
+            match printed {
+                Ok(output) if output.status.success() => {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    let mut got: Vec<&str> = text.lines().collect();
+                    got.sort_unstable_by_key(|name| name.to_ascii_lowercase());
+                    let unexpected: Vec<&str> = got
+                        .iter()
+                        .copied()
+                        .filter(|name| !environment::expected(name))
+                        .collect();
+                    self.check(
+                        "setup/environment",
+                        unexpected.is_empty(),
+                        format!(
+                            "the settings program gets {} variable(s): {}{}",
+                            got.len(),
+                            got.join(" "),
+                            if unexpected.is_empty() {
+                                String::new()
+                            } else {
+                                format!("; not meant for it: {}", unexpected.join(" "))
+                            }
+                        ),
+                    );
+                }
+                Ok(output) => self.check(
+                    "setup/environment",
+                    false,
+                    format!(
+                        "this program, asked for its variables, ended with {}",
+                        output.status
+                    ),
+                ),
+                Err(error) => self.check(
+                    "setup/environment",
+                    false,
+                    format!("could not start this program to ask for its variables: {error}"),
+                ),
+            }
+            let mut own: Vec<String> = std::env::vars_os()
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect();
+            let all = own.len();
+            own.retain(|name| !environment::expected(name));
+            own.sort_unstable_by_key(|name| name.to_ascii_lowercase());
+            self.note(
+                "setup/environment-left-out",
+                format!(
+                    "{} of this checker's {all} variables are not passed on: {}",
+                    own.len(),
+                    own.join(" ")
+                ),
+            );
+        }
+
         fn check(&mut self, name: &str, ok: bool, detail: impl AsRef<str>) {
             if ok {
                 println!("check: ok      {name}: {}", detail.as_ref());
@@ -1082,10 +1174,9 @@ mod check {
 
         fn start(&self, args: &[&str], stdin: Option<&str>) -> std::io::Result<Child> {
             let _ = std::fs::remove_file(crash_note());
-            let mut command = Command::new(&self.program);
+            let mut command = program_command(&self.program);
             command
                 .args(args)
-                .env("TSUBAME_SETTINGS_CRASH_NOTE", crash_note())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             command.stdin(if stdin.is_some() {
@@ -2279,8 +2370,8 @@ mod check {
         /// thread's keyboard layout, and whether tsubame's text service was
         /// loaded in the program. When the question does not come within
         /// 10 s, the program's state, every thread's stack and (for the
-        /// first two) a full dump are written (`hang.rs`), and the program
-        /// is ended.
+        /// first two) a dump of its threads are written (`hang.rs`), and
+        /// the program is ended.
         fn repeat_delete(&mut self, attempts: u32, input: Input) {
             let Some(host) = self.host() else {
                 self.check("repeat/host", false, "no host");
@@ -2780,6 +2871,12 @@ mod check {
 
     pub fn main() -> i32 {
         let arguments: Vec<String> = std::env::args().skip(1).collect();
+        if arguments == [PRINT_ENVIRONMENT] {
+            for (name, _) in std::env::vars_os() {
+                println!("{}", name.to_string_lossy());
+            }
+            return 0;
+        }
         let mut program = None;
         let mut out = None;
         let mut scale = None;
@@ -2848,6 +2945,7 @@ mod check {
                 level.map_or("unknown".into(), |level| format!("{level:#x}"))
             ),
         );
+        check.environment();
         check.note(
             "setup/display",
             format!(
