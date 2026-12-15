@@ -2348,15 +2348,18 @@ mod probe {
             self.candidate_pages(kind, control);
         }
 
-        /// The candidate window follows light, dark and high contrast
-        /// while it is open. Dark is switched on as the Settings app
+        /// The candidate window follows light, dark and high contrast.
+        /// Dark is switched on while it is open, as the Settings app
         /// switches it: the value it writes for the user, and the message
         /// it then sends every window (`ImmersiveColorSet`). High contrast
         /// is switched on as the Settings app does, through Windows, which
-        /// tells every window itself. Each time the window's colours are
-        /// read off the screen (the room inside its frame, the selected
-        /// entry's fill and its mark) and compared with what the theme
-        /// says, and photographed; then everything is put back.
+        /// tells every window itself; if the switch ends the composition
+        /// (and with it the window), the probe says what became of it and
+        /// opens the window again, as the user would (`theme_shown`).
+        /// Each time the window's colours are read off the screen (the room
+        /// inside its frame, the selected entry's fill and its mark) and
+        /// compared with what the theme says, and photographed; then
+        /// everything is put back.
         fn themes(&mut self, kind: &str, control: HWND) {
             self.focus(control);
             self.japanese();
@@ -2413,32 +2416,23 @@ mod probe {
             );
             self.theme_picture(kind, "dark");
 
-            // High contrast while open, as Windows switches it.
+            // High contrast with the window open, as Windows switches it.
             let on = set_high_contrast(true);
-            let contrast = on
-                && wait_for(Duration::from_secs(15), || {
-                    window_look().is_some_and(|look| look.matches("high-contrast"))
-                });
+            let (contrast, how) = self.theme_shown(control, "high-contrast");
             self.check(
-                &format!("{kind}/theme-high-contrast-while-open"),
-                contrast,
-                format!("switched on: {on}; the window shows {}", describe_look()),
+                &format!("{kind}/theme-high-contrast"),
+                on && contrast,
+                format!("switched on: {on}; {how}"),
             );
             self.theme_picture(kind, "hc");
             let off = set_high_contrast(false);
             let back = set_apps_theme(was);
-            let restored = off
-                && back
-                && wait_for(Duration::from_secs(15), || {
-                    window_look().is_some_and(|look| look.matches(start))
-                });
+            let (restored, how) = self.theme_shown(control, start);
             self.check(
                 &format!("{kind}/theme-back"),
-                restored,
+                off && back && restored,
                 format!(
-                    "high contrast off: {off}; AppsUseLightTheme back to {was:?}: {back}; \
-                     the window shows {}",
-                    describe_look()
+                    "high contrast off: {off}; AppsUseLightTheme back to {was:?}: {back}; {how}"
                 ),
             );
             press(VK_ESCAPE);
@@ -2696,6 +2690,50 @@ mod probe {
                 !text_of(control).is_empty() && self.phase() == "idle"
             });
             text_of(control)
+        }
+
+        /// Waits for the candidate window to show `theme`. If it closes
+        /// instead (on the CI runner, switching high contrast ends the
+        /// composition), says what became of it, opens it again as the
+        /// user would (the probe's window brought back, `neko` and Space
+        /// twice) and looks again. Returns whether it shows `theme`, and
+        /// what happened.
+        fn theme_shown(&mut self, control: HWND, theme: &str) -> (bool, String) {
+            let shows = || window_look().is_some_and(|look| look.matches(theme));
+            wait_for(Duration::from_secs(15), || shows() || !list_visible());
+            // A window that closed for a moment (the keyboard went away
+            // and came back) is shown again by the text service.
+            if !list_visible() {
+                wait_for(Duration::from_secs(2), list_visible);
+            }
+            if list_visible() {
+                let shown = wait_for(Duration::from_secs(2), shows);
+                return (
+                    shown,
+                    format!("it stayed open and shows {}", describe_look()),
+                );
+            }
+            let what = format!(
+                "it closed: the text service is `{}`, the control has {}, the foreground \
+                 window is {}",
+                self.phase(),
+                code_points(&text_of(control)),
+                describe_foreground(self.frame)
+            );
+            let back = take_foreground(self.frame);
+            self.focus(control);
+            self.clear(control);
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let shown = list_shown() && wait_for(Duration::from_secs(3), shows);
+            (
+                shown,
+                format!(
+                    "{what}; opened again (the probe's window in front again: {back}), it shows {}",
+                    describe_look()
+                ),
+            )
         }
 
         /// A picture of the probe's window with the candidate window, named
@@ -6965,6 +7003,34 @@ mod probe {
         mouse_input(MOUSEEVENTF_LEFTDOWN, 0);
         mouse_input(MOUSEEVENTF_LEFTUP, 0);
         pump(Duration::from_millis(200));
+    }
+
+    /// Which window has the foreground, for the log: the probe's own, or
+    /// another's class and whether it is of this process.
+    fn describe_foreground(ours: HWND) -> String {
+        // SAFETY: plain window queries; the buffer is as long as announced.
+        unsafe {
+            let window = GetForegroundWindow();
+            if window == ours {
+                return "the probe's".into();
+            }
+            if window.is_null() {
+                return "none".into();
+            }
+            let mut class = [0u16; 128];
+            let len = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32).max(0);
+            let mut process = 0;
+            GetWindowThreadProcessId(window, &mut process);
+            format!(
+                "`{}` of {}",
+                String::from_utf16_lossy(&class[..len as usize]),
+                if process == std::process::id() {
+                    "this process"
+                } else {
+                    "another process"
+                }
+            )
+        }
     }
 
     fn describe_look() -> String {

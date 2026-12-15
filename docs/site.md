@@ -2,21 +2,45 @@
 
 `site/` is tsubame's official site, <https://tattsun.github.io/tsubame/>:
 one page, in Japanese only (tsubame is an input method for Japanese; the
-owner's decision, 2026-12-15), for people who might use tsubame. Plain
-HTML and CSS, written by hand: there is no build step, no generator and no
-dependency.
+owner's decision, 2026-12-15), for people who might use tsubame: anyone
+who types Japanese on Windows, not engineers, who go to GitHub anyway (the
+owner, 2026-12-15). Plain HTML and CSS, written by hand: there is no build
+step, no generator and no dependency.
 
 | File | What it is |
 | --- | --- |
 | `site/index.html` | The page |
 | `site/style.css` | Its style sheet, light and dark |
-| `site/mark.svg` | The swallow (tsubame means swallow), drawn for tsubame; the page's icon. The page draws the same path inline. |
+| `site/mark.svg` | The swallow (tsubame means swallow), drawn for tsubame; the page's icon. The page draws the same bird inline, three times (header, first view, last call), so that its colours follow light and dark. |
 
-Its text comes from the [README](../README.md), and the same rule holds:
+Its facts come from the [README](../README.md), and the same rule holds:
 every claim must be true of the code. When a fact in the README changes
 (supported systems, privacy, the installation steps, licences), change the
 site in the same pull request. It says once that tsubame is a beta and does
 not list what is not done.
+
+It says what tsubame does for the person typing, in everyday words: no
+model or benchmark names, no figures from measurements, no Rust, TSF,
+SBOM or links into `docs/` in the body. "AI" is said plainly. The footer
+keeps what has to stay: one link for developers (「開発者の方へ（GitHub）」),
+the licence line with the credit the AI model's licence asks for, and the
+privacy line. The page, top to bottom:
+
+1. **First view**: what tsubame is in one headline and three sentences,
+   the download button, the latest version under it, and the typing
+   illustration (below).
+2. **「tsubame のいいところ」**: seven benefits, each a short heading, one
+   or two sentences and a drawn icon: converting while typing, the AI
+   correcting, dictionaries brought along (Microsoft IME, Google 日本語入力,
+   Mozc), the usual keys (Microsoft IME; ATOK and ことえり styles), free and
+   open source, updating itself, and, across the full width, typed text
+   never leaving the computer.
+3. **「かんたん 3 ステップ」**: download and open; the SmartScreen warning,
+   drawn, with 「詳細情報」 and 「実行」 marked 1 and 2; choosing tsubame with
+   Windows key + Space. Then the Smart App Control note in plain words.
+4. **「よくある質問」**: free? safe? the warning? going back to the previous
+   IME? removing it? what it runs on? not in the keyboard list? where to ask?
+5. **The download button again**, and the footer.
 
 ## What the site promises
 
@@ -24,9 +48,11 @@ Privacy is the product's promise, so the site keeps it too:
 
 - **Nothing is loaded from anywhere else**: no CDN, no web fonts, no
   analytics, no trackers, no embeds, no cookies. Fonts are the visitor's
-  own: on Windows BIZ UDPGothic and BIZ UDPMincho (part of Windows since
-  Windows 10 version 1809), Hiragino on macOS and iOS, Noto CJK elsewhere.
-- **No JavaScript.** Nothing on the page needs it.
+  own: on Windows BIZ UDPGothic and BIZ UDGothic (part of Windows since
+  Windows 10 version 1809), Hiragino (Maru Gothic for the headings) on
+  macOS and iOS, Noto CJK elsewhere.
+- **No JavaScript.** Nothing on the page needs it: the typing illustration
+  is CSS animation, and the questions open with `<details>`.
 - Every page carries a Content-Security-Policy in a `<meta>`:
   `default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none';
   form-action 'none'`. A browser then refuses anything else, so a mistake
@@ -49,35 +75,57 @@ link (the upload follows them). Run it before pushing:
 
 ## The look
 
-- **Colours**, from the swallow: a navy back (`#15213b`), a red throat
-  (`#a3362a`), a pale sky (`#e2e8f0`) on a cool white page (`#f3f5f8`); in
-  dark mode a night-sky page (`#0f1729`) with light text and a lighter
-  throat red (`#ef9686`). Text contrast is at least 5.4:1 in both (WCAG AA;
-  most pairs above 7:1).
-- **Type**: Mincho for the headings, Gothic for the text, proportional
-  (`palt`) in headings, lines broken between phrases where the browser can
-  (`word-break: auto-phrase`), about 40 characters to a line.
-- **The headline is set as text being converted**: each phrase of
-  「変換は、あなたのパソコンの中で。」 underlined on its own in the throat
-  red, with a caret after it that blinks four times and stops (not at all
-  with reduced motion), as an input method shows a composition. The
-  section headings carry a short underline of the same kind.
-- **The download button** ends in a swallow's forked tail; keys are drawn
-  as keys (`<kbd>`); the installation steps are numbered because they are
-  a sequence.
-- **Accessibility**: a skip link, landmarks, headings in order, a
-  visible focus ring on everything that takes focus, the code block
-  scrollable by keyboard, `forced-colors` handled, readable from 320 pixels
-  wide.
+Pop and friendly, for everyone (the owner, 2026-12-15), and drawn
+entirely in the page: every picture is inline SVG or CSS, made for tsubame.
+
+- **Colours**, from a cheerful swallow: a navy back (`#1e2a5a`, also the
+  text and the outlines), a coral throat (`#f2554a`), a yellow beak and
+  sun (`#ffcb2f`, the download button), a sky to fly in (`#e3f2fd`), on
+  white. Each benefit has its own pale tint (lemon, sky, mint, lilac,
+  peach, pink); the one about privacy is navy. In dark mode the page is a
+  night sky (`#121a3a`), the tints are deep, the swallow turns a lighter
+  blue (`#5468c4`) so that it shows, and the icons keep a white badge.
+  Text contrast is at least 5.2:1 in both (WCAG AA; most pairs above 7:1);
+  the white step numbers on coral are 3.4:1, enough for their size (20
+  pixels, bold).
+- **Type**: rounded Gothic for the headings where the system has one
+  (Hiragino Maru Gothic), otherwise BIZ UDPGothic; Gothic for the text,
+  proportional (`palt`) in headings, lines broken between phrases where
+  the browser can (`word-break: auto-phrase`).
+- **Shapes**: thick navy outlines with a solid offset shadow, rounded
+  corners, the sky-blue sections curved at their edges.
+- **The swallow** is round, with big eyes and pink cheeks; it sits on the
+  typing illustration in the first view and above the last download button.
+- **The typing illustration**: a little memo window in which
+  「きょうはいいてんき」 is typed one character at a time, dotted-underlined
+  as an input method shows it, pauses, and becomes 「今日はいい天気」 (the
+  first candidate of tsubame's Mozc dictionary for this reading). It plays
+  only when the visitor's system allows motion
+  (`prefers-reduced-motion: no-preference`); otherwise, and in browsers
+  without animation, it is a still picture: the reading, an arrow, the
+  result. Screen readers get one sentence for it (`role="img"` with an
+  `aria-label`) and a visible caption says it is an illustration.
+- **The download button** ends in a swallow's forked tail; under it, the
+  latest version, its size and date, and the file to pick, since GitHub's
+  release page lists several.
+- **The SmartScreen step** draws the blue warning as Windows shows it, with
+  「詳細情報」 and 「実行」 ringed in yellow and numbered; keys are drawn as
+  keys (`<kbd>`); the installation steps are numbered because they are a
+  sequence, and the benefits are not.
+- **Accessibility**: a skip link, landmarks, headings in order, every
+  picture either described or hidden from screen readers (`aria-hidden`)
+  when the text beside it says the same, a visible focus ring on
+  everything that takes focus, `forced-colors` handled, readable from 320
+  pixels wide.
 
 ### Screenshots, later
 
-There are none yet. When there are: put them in `site/images/`, give each
-`img` its `width`, `height` and an `alt` that says what it shows, inside
-`<figure class="shot">` with a `<figcaption>`. In the first view, a
-screenshot takes the place of the large mark in `.hero-figure` (remove
-`aria-hidden` from that element then); after a feature, it follows the
-feature's paragraph.
+There are none: the pictures are drawings. If real screenshots are wanted
+later, put them in `site/images/`, give each `img` its `width`, `height`
+and an `alt` that says what it shows, inside a `<figure>` with a
+`<figcaption>`, and add their rule to `style.css` (there is none yet). Keep
+the drawn typing illustration unless the screenshot shows the same thing
+better.
 
 ### Looking at it locally
 
@@ -90,8 +138,9 @@ except for the links to `./`.
 
 ## On each release
 
-The download button links to `releases/latest`, so it never points at an
-old release, but the version, date, file name and size under it are text.
+Both download buttons link to `releases/latest`, so they never point at
+an old release, but the version, size, date and file name under the first
+one (`.get-note`) are text, and so is the file name in installation step 1.
 After publishing a release ([release.md](release.md#publishing-a-release)),
 update them in `site/index.html` from the release itself:
 

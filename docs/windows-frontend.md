@@ -317,8 +317,11 @@ keep the keyboard), topmost, without an owner window.
   the Settings app sends with `ImmersiveColorSet` after switching light
   and dark; `WM_SYSCOLORCHANGE` and `WM_THEMECHANGED` when high contrast
   goes on or off). Reading it costs one registry value and one system
-  parameter (`time.theme` in the diagnostics). The probe checks all three
-  while the window is open, from the screen's pixels.
+  parameter (`time.theme` in the diagnostics). The probe checks light and
+  dark from the screen's pixels with the window open; switching high
+  contrast on the CI runner ends the composition (the probe's text box is
+  empty afterwards, so the window closes with it), and there the probe
+  checks the window opened again in high contrast.
 * **The mode button's menu** stays Windows' own popup menu, drawn by
   Windows in the application's process. Windows draws it in the
   high-contrast colours; it has no documented dark look for menus: the
@@ -1883,7 +1886,11 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   time three pixels are read off the screen where the window's layout at
   its DPI puts them (the room inside the frame, the selected entry's fill,
   its mark) and must be the theme's colours, and the window is
-  photographed (`*-richedit-dark.png`, `*-richedit-hc.png`). In the
+  photographed (`*-richedit-dark.png`, `*-richedit-hc.png`). If a switch
+  closes the window (on the runner, switching high contrast ends the
+  composition), the probe logs what became of it (the text service's
+  phase, the control's text, which window has the foreground) and opens it
+  again by typing before it looks. In the
   sandboxed runs the probe notes whether the user's choice could be read
   from inside the sandbox.
 * *The mouse in the candidate window*, in the rich edit control, with

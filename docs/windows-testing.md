@@ -570,10 +570,13 @@ number (CONTRIBUTING.md, "Shared files"). -->
     Contrast themes, try each theme (Aquatic, Desert, Dusk, Night sky): the
     window should use only the theme's colours, the selected entry in the
     theme's highlight colours, and every text should be easy to read. CI
-    checks that an open window changes when the mode or high contrast is
-    switched; to see it yourself, open the window and press Left Alt + Left
-    Shift + Print Screen (high contrast on or off; if Windows asks first,
-    the window closes, which is expected). The mode icon's right-click
+    checks that an open window changes when the mode is switched, and that
+    a window opened after high contrast went on uses it; on the runner,
+    switching high contrast ended the composition. To see what happens on
+    your machine, open the window and press Left Alt + Left Shift + Print
+    Screen (high contrast on or off; if Windows asks first, the window
+    closes, which is expected), and say whether the window stayed open and
+    changed, or closed. The mode icon's right-click
     menu is Windows' own: it stays light in most programs in dark mode
     ([why](windows-frontend.md#candidate-window)). On Windows 10, say
     whether the window has a visible edge (it has no rounded corners
