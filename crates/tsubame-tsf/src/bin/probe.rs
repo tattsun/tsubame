@@ -3025,6 +3025,8 @@ mod probe {
                 let seen = candidate_dpi_and_height();
                 let told = counter("dpi_changes") - ours;
                 let witness_told = WITNESS_TOLD.load(Ordering::Relaxed) - theirs;
+                // The window that was open while the scale changed: drawn
+                // at the new scale only where Windows told it so.
                 if let Some(picture) = picture {
                     probe.theme_picture(kind, picture);
                 }
@@ -3046,7 +3048,7 @@ mod probe {
                     ),
                 )
             };
-            let (up, up_details) = step(self, target, Some("150"));
+            let (up, up_details) = step(self, target, Some("150-open"));
             let (down, down_details) = step(self, before, None);
             if !witness.is_null() {
                 // SAFETY: our own window.

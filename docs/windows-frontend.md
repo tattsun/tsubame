@@ -1956,7 +1956,8 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   largest mode if the runner's is too small for that scale, as the
   settings program's check does): the window at 144 DPI and of the height
   its layout has there, and at 96 again once the scale is back
-  (`*-richedit-150.png`).
+  (`*-richedit-150-open.png`: the window that was open while the scale
+  changed, drawn at 150% only where Windows told it so).
 * *The mode*: a new thread starts in direct input; writing the framework's
   compartment switches it; the language bar has tsubame's input-mode item,
   a click on it switches, its two icons differ and are painted into the
