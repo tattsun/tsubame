@@ -847,9 +847,9 @@ impl Live {
 
     /// Puts the marks that wait in place, unless the user is typing.
     fn show_marks(&mut self, now: Duration) {
-        if self.typing(now) {
-            return;
-        }
+        // Experiment: the marks of each complete result at once, also while
+        // the user types.
+        let _ = now;
         if let Some(waiting) = self.waiting.take_if(|waiting| waiting.current) {
             self.marks.retain(|mark| mark.end <= waiting.lock_end);
             self.marks.extend(waiting.marks);
