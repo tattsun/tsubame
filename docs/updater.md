@@ -222,7 +222,8 @@ owner:
 
 - `sequence`: the time the release workflow wrote it, in seconds since
   1970, so it grows with every release. The signing scripts refuse one
-  that is not between a day before the draft was made and now, or not
+  that is not between a day before the release's date on GitHub (the
+  date of its tagged commit, which comes before the draft) and now, or not
   above the sequence of the manifest published last. The updater never
   acts on a manifest older than the one it remembers, remembers a number
   never lower than before, and never more than a day past its own clock:
