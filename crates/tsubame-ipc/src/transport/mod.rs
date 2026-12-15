@@ -440,9 +440,24 @@ pub struct SpawnedHost {
     /// Kept so that the process can be reaped when it exits.
     #[cfg(unix)]
     child: std::process::Child,
+    /// The process's id; nothing else is kept of it.
+    #[cfg(windows)]
+    id: u32,
 }
 
 impl SpawnedHost {
+    /// The id of the process, as the system gave it when it was started.
+    pub fn id(&self) -> u32 {
+        #[cfg(unix)]
+        {
+            self.child.id()
+        }
+        #[cfg(windows)]
+        {
+            self.id
+        }
+    }
+
     /// Whether the process has exited (and, on Unix, has been reaped). On
     /// Windows nothing is kept of the process, so this is always true.
     pub fn has_exited(&mut self) -> bool {
@@ -471,6 +486,9 @@ impl SpawnedHost {
 /// * It gets its own process group (Unix) or no console window (Windows),
 ///   so that a Ctrl-C aimed at the application does not reach it and no
 ///   window flashes.
+/// * On Windows it leaves the application's job object where the job lets
+///   it (see [`children_stay_in_job`]), so that it is not ended with the
+///   job.
 ///
 /// `program` must be an absolute path: nothing is searched for.
 pub fn spawn_host(program: &Path, args: &[OsString]) -> io::Result<SpawnedHost> {
@@ -500,8 +518,32 @@ pub fn spawn_host(program: &Path, args: &[OsString]) -> io::Result<SpawnedHost> 
     }
     #[cfg(windows)]
     {
-        windows::spawn_detached(program, args)?;
-        Ok(SpawnedHost {})
+        Ok(SpawnedHost {
+            id: windows::spawn_detached(program, args)?,
+        })
+    }
+}
+
+/// Whether a program this process starts stays in a job object that this
+/// process is in, and so is ended whenever that job is: on Windows, the
+/// process's immediate job does not let child processes break away. (Where
+/// it does, [`spawn_host`] takes the host out of the job.) Always false
+/// elsewhere.
+///
+/// Such a job may belong to whoever started the program and be ended
+/// while the host still serves other programs: the accessibility helpers
+/// Windows starts (`sethc.exe`, in a job of `winlogon.exe`'s that is ended
+/// about five minutes later) load a text service without being typed in.
+/// A frontend in such a process starts the host only once it is needed
+/// for typing.
+pub fn children_stay_in_job() -> bool {
+    #[cfg(windows)]
+    {
+        windows::breakaway() == windows::Breakaway::Refused
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 

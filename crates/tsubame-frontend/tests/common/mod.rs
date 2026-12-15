@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -371,6 +371,12 @@ pub struct Rig {
     pub starts: Arc<AtomicUsize>,
     /// Whether the link asks for a host to be started.
     starter: bool,
+    /// Whether it may ask only once a key was typed (see
+    /// [`Rig::starting_on_first_key`]).
+    first_key: bool,
+    /// Set by the first key the machine eats, as the text service marks
+    /// that the user typed.
+    pub typed: Arc<AtomicBool>,
     /// How long the host's stand-in for the neural lane takes; `None`: the
     /// host pushes nothing.
     late: Option<Duration>,
@@ -518,6 +524,8 @@ impl Rig {
             gate: None,
             starts: Arc::new(AtomicUsize::new(0)),
             starter: false,
+            first_key: false,
+            typed: Arc::new(AtomicBool::new(false)),
             late: None,
             sandboxed: false,
             engine: Spy {
@@ -562,8 +570,13 @@ impl Rig {
             // As the text service does: the start is asked for and happens
             // elsewhere, later (here: when the test starts the host).
             let starts = Arc::clone(&self.starts);
+            let (first_key, typed) = (self.first_key, Arc::clone(&self.typed));
             options.start_host = Some(Box::new(move || {
+                if first_key && !typed.load(Ordering::SeqCst) {
+                    return false;
+                }
                 starts.fetch_add(1, Ordering::SeqCst);
+                true
             }));
         }
         options
@@ -578,6 +591,21 @@ impl Rig {
         rig.starter = true;
         rig.engine.inner = HostEngine::new(rig.link_options());
         Rig::started(rig)
+    }
+
+    /// No host, and a machine in Japanese input whose link may ask for one
+    /// only once a key has been typed, as the text service's does in a
+    /// process whose job keeps the programs it starts
+    /// (`tsubame_ipc::transport::children_stay_in_job`). The request is
+    /// only counted, as in [`Rig::restarting`].
+    pub fn starting_on_first_key() -> Rig {
+        let mut rig = Rig::without_host();
+        rig.starter = true;
+        rig.first_key = true;
+        rig.engine.inner = HostEngine::new(rig.link_options());
+        rig.machine.enter(Policy::Normal, &mut rig.engine);
+        rig.engine.calls.clear();
+        rig
     }
 
     /// [`Rig::restarting`] with a frontend that asked for suggestions.
@@ -823,6 +851,9 @@ impl Rig {
         let asked = self.machine.would_eat(&event);
         let again = self.machine.would_eat(&event);
         assert_eq!(asked, again, "asking twice gave two answers");
+        if asked {
+            self.typed.store(true, Ordering::SeqCst);
+        }
         let before = (
             self.machine.preedit(),
             self.machine.candidates(),

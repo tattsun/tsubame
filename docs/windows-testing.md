@@ -572,7 +572,11 @@ number (CONTRIBUTING.md, "Shared files"). -->
     theme's highlight colours, and every text should be easy to read. CI
     checks that an open window changes when the mode is switched, and that
     a window opened after high contrast went on uses it; on the runner,
-    switching high contrast ended the composition. To see what happens on
+    switching high contrast ended the composition. It also checks that the
+    helper Windows runs for the switch (`sethc.exe`, which loads tsubame)
+    starts no engine host (`theme-starts-no-host`): that host would be
+    ended with the helper's job about five minutes later
+    ([why](windows-frontend.md#starting-and-finding-the-host)). To see what happens on
     your machine, open the window and press Left Alt + Left Shift + Print
     Screen (high contrast on or off; if Windows asks first, the window
     closes, which is expected), and say whether the window stayed open and

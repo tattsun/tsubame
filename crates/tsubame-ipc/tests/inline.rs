@@ -749,6 +749,7 @@ fn a_link_without_a_host_fails_at_once_and_asks_for_one_sparingly() {
     let mut options = link_options(&test);
     options.start_host = Some(Box::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
+        true
     }));
     let mut link = Link::new(options);
     assert_eq!(link.state(), LinkState::Connecting);
