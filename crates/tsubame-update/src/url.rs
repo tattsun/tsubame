@@ -11,6 +11,10 @@ pub const HOSTS: [&str; 2] = ["github.com", "release-assets.githubusercontent.co
 /// The most redirects one fetch may follow.
 pub const REDIRECTS: usize = 5;
 
+/// The longest address read, and the longest followed, written out in full
+/// ([`Url::text`]), in bytes.
+pub const LONGEST: usize = 4096;
+
 /// An `https` address on port 443: the host, and the path with its query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Url {
@@ -29,10 +33,12 @@ impl Url {
 pub struct Refused(pub String);
 
 /// Reads an absolute `https` address, or one relative to `base` (a path
-/// from the root), and checks that its host is one of [`HOSTS`].
+/// from the root), and checks that its host is one of [`HOSTS`]. What it
+/// returns reads back as itself: [`Url::text`] is at most [`LONGEST`]
+/// bytes too.
 pub fn parse(text: &str, base: Option<&Url>) -> Result<Url, Refused> {
     let refuse = |why: &str| Refused(format!("{why}: {text}"));
-    if text.is_empty() || text.len() > 4096 || text.bytes().any(|b| b <= b' ' || b >= 0x7f) {
+    if text.is_empty() || text.len() > LONGEST || text.bytes().any(|b| b <= b' ' || b >= 0x7f) {
         return Err(refuse("not an address"));
     }
     // A fragment is not sent.
@@ -67,7 +73,13 @@ pub fn parse(text: &str, base: Option<&Url>) -> Result<Url, Refused> {
     if !HOSTS.contains(&host.as_str()) {
         return Err(refuse("a host other than GitHub's"));
     }
-    Ok(Url { host, path })
+    let url = Url { host, path };
+    // A relative address gains the scheme and host when written out, a
+    // query right after the host a `/`: what fits above may not fit then.
+    if url.text().len() > LONGEST {
+        return Err(refuse("an address too long written out in full"));
+    }
+    Ok(url)
 }
 
 #[cfg(test)]
@@ -125,5 +137,48 @@ mod tests {
             assert!(parse(bad, Some(&base)).is_err(), "{bad}");
         }
         assert!(parse("/a", None).is_err());
+    }
+
+    /// Nightly fuzz run 49081921929 (TSU-73): a relative address of 4,085
+    /// bytes was followed, but written out it was 4,103 bytes, more than
+    /// `parse` reads, so it did not read back.
+    #[test]
+    fn what_is_followed_reads_back_at_the_longest() {
+        let (github, assets) = (
+            "https://github.com",
+            "https://release-assets.githubusercontent.com",
+        );
+        let on_github = parse(github, None).unwrap();
+        let on_assets = parse(assets, None).unwrap();
+        // `head` padded with `a` to `length` bytes.
+        let padded =
+            |head: &str, length: usize| head.to_string() + &"a".repeat(length - head.len());
+        let fits = [
+            (padded("https://github.com/", LONGEST), None),
+            (padded("https://github.com:443/", LONGEST), None),
+            (padded("https://github.com?", LONGEST - 1), None),
+            (padded("/", LONGEST - github.len()), Some(&on_github)),
+            (padded("/", LONGEST - assets.len()), Some(&on_assets)),
+        ];
+        for (text, base) in &fits {
+            let followed = parse(text, *base).unwrap();
+            let again = followed.text();
+            assert!(again.len() <= LONGEST, "{}", again.len());
+            assert_eq!(parse(&again, None), Ok(followed));
+        }
+        let too_long = [
+            (padded("https://github.com?", LONGEST), None),
+            (padded("/", LONGEST - github.len() + 1), Some(&on_github)),
+            (padded("/", LONGEST), Some(&on_github)),
+            (padded("/", LONGEST - assets.len() + 1), Some(&on_assets)),
+        ];
+        for (text, base) in &too_long {
+            let why = parse(text, *base).unwrap_err().0;
+            assert!(why.starts_with("an address too long"), "{why}");
+        }
+        // The input of that run.
+        let input = include_str!("../../../fuzz/seeds/update_address/long-relative");
+        assert_eq!(input.len(), 4085);
+        assert!(parse(input, Some(&on_github)).is_err());
     }
 }
