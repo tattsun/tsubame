@@ -204,9 +204,15 @@ pub enum Counter {
     /// A request to the engine host failed: the host refused it, or it was
     /// not sent for breaking a limit.
     HostFailuresRefused,
+    /// An edit session was granted for later (`TF_S_ASYNC`): the
+    /// application's document was locked when it was asked for.
+    EditsQueued,
+    /// An edit session granted for later ran. Fewer than
+    /// [`Counter::EditsQueued`] means some are still waiting, or never ran.
+    EditsQueuedRan,
 }
 
-const COUNTERS: usize = Counter::HostFailuresRefused as usize + 1;
+const COUNTERS: usize = Counter::EditsQueuedRan as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -275,6 +281,8 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "host_failures_not_ready",
     "host_failures_unsupported",
     "host_failures_refused",
+    "edits_queued",
+    "edits_queued_ran",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];

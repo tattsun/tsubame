@@ -52,7 +52,7 @@
 use core::ffi::c_void;
 use core::mem::offset_of;
 use core::ptr;
-use std::cell::{RefCell, RefMut};
+use std::cell::{Cell, RefCell, RefMut};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -75,7 +75,7 @@ use windows_sys::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE,
     TF_ES_SYNC, TF_MOD_ALT, TF_MOD_CONTROL, TF_MOD_IGNORE_ALL_MODIFIER, TF_PRESERVEDKEY,
-    TF_TMAE_SECUREMODE,
+    TF_S_ASYNC, TF_TMAE_SECUREMODE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, GetWindowRect};
 
@@ -2236,11 +2236,13 @@ impl Core {
             Some(state) => state.client,
             None => return false,
         };
+        let when = Rc::new(Cell::new(When::Asked));
         let session = new_object(EditSession {
             core: Rc::clone(self),
             context: context.clone(),
             purpose,
             range,
+            when: Rc::clone(&when),
         });
         let mut result = E_FAIL;
         // SAFETY: `session` is a live ITfEditSession; the framework takes
@@ -2254,6 +2256,11 @@ impl Core {
                 "an edit session was refused",
                 i64::from(if hr < 0 { hr } else { result }),
             );
+        } else if result == TF_S_ASYNC && when.get() == When::Asked {
+            // Granted for later: the framework runs it when the
+            // application's lock allows.
+            when.set(When::Queued);
+            trace::count(Counter::EditsQueued);
         }
         granted
     }
@@ -3454,6 +3461,20 @@ struct EditSession {
     purpose: Purpose,
     /// The text a reconversion is asked for, if not the selection.
     range: Option<ITfRange>,
+    /// Whether it ran inside the request or was queued, for the
+    /// diagnostics.
+    when: Rc<Cell<When>>,
+}
+
+/// Where an edit session is, for the diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum When {
+    /// Asked for; the request has not returned.
+    Asked,
+    /// The request returned and the framework keeps it for later.
+    Queued,
+    /// It ran.
+    Ran,
 }
 
 impl Holder for EditSession {
@@ -3484,6 +3505,9 @@ unsafe extern "system" fn do_edit_session(this: *mut c_void, ec: u32) -> HRESULT
             let context = session.context.clone();
             let purpose = session.purpose;
             let range = session.range.clone();
+            if session.when.replace(When::Ran) == When::Queued {
+                trace::count(Counter::EditsQueuedRan);
+            }
             core.edit(ec, &context, purpose, range.as_ref());
             S_OK
         })
