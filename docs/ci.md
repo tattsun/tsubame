@@ -487,7 +487,10 @@ and with Windows' own functions only:
   tsubame's text service was loaded in the program;
 - every thread's stack and what Windows says it waits for (its wait chain),
   in `<name>-hang-stacks.txt`;
-- a full memory dump, `<name>-hang.dmp`, to open in a debugger.
+- a full memory dump, `<name>-hang.dmp`, to open in a debugger. It is of
+  the settings program alone, which on CI holds only the checks' test data.
+  It stays in the run's evidence (`windows-probe-evidence`), kept for 30
+  days like the rest.
 
 `-f repeat-delete=N` (`windows.yml`, by hand only) runs, after the usual
 checks, what the check of that list does around the Delete key N times. Each

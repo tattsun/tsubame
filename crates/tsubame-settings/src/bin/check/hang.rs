@@ -1,4 +1,5 @@
-//! What a program the checker started was doing when it stopped answering:
+//! What a program the checker started (the settings program, and nothing
+//! else) was doing when it stopped answering:
 //! the input method and the focus of its window's thread, every thread's
 //! stack and wait chain, and a full memory dump. All of it with Windows'
 //! own functions (user32, the tool help snapshot, the wait chain traversal
@@ -27,8 +28,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CloseThreadWaitChainSession, GetThreadWaitChain, MINIDUMP_TYPE, MiniDumpWithFullMemory,
-    MiniDumpWithFullMemoryInfo, MiniDumpWithHandleData, MiniDumpWithThreadInfo,
-    MiniDumpWithUnloadedModules, MiniDumpWriteDump, OpenThreadWaitChainSession,
+    MiniDumpWithHandleData, MiniDumpWithThreadInfo, MiniDumpWriteDump, OpenThreadWaitChainSession,
     SYMOPT_DEFERRED_LOADS, SYMOPT_FAIL_CRITICAL_ERRORS, SYMOPT_LOAD_LINES, SYMOPT_NO_PROMPTS,
     SYMOPT_UNDNAME, SymCleanup, SymInitializeW, SymSetOptions, WAITCHAIN_NODE_INFO,
     WCT_MAX_NODE_COUNT, WCT_OUT_OF_PROC_COM_FLAG, WCT_OUT_OF_PROC_CS_FLAG, WCT_OUT_OF_PROC_FLAG,
@@ -582,8 +582,11 @@ mod x64 {
     }
 }
 
-/// A full memory dump of the process, with its handles, threads' times and
-/// unloaded modules, as a debugger would want it.
+/// A full memory dump of the process, the settings program alone: its
+/// memory (the stacks and what they point to), its handles (what a thread
+/// waits on) and its threads' times (how long each has waited). On CI it
+/// holds only test data; it goes into the run's evidence, kept as long as
+/// the rest of it.
 fn dump(process: HANDLE, pid: u32, path: &Path) -> Result<(), String> {
     let wide: Vec<u16> = path
         .as_os_str()
@@ -591,11 +594,8 @@ fn dump(process: HANDLE, pid: u32, path: &Path) -> Result<(), String> {
         .encode_utf16()
         .chain(Some(0))
         .collect();
-    let kind: MINIDUMP_TYPE = MiniDumpWithFullMemory
-        | MiniDumpWithHandleData
-        | MiniDumpWithUnloadedModules
-        | MiniDumpWithFullMemoryInfo
-        | MiniDumpWithThreadInfo;
+    let kind: MINIDUMP_TYPE =
+        MiniDumpWithFullMemory | MiniDumpWithHandleData | MiniDumpWithThreadInfo;
     // SAFETY: the path is NUL-terminated; the file handle is closed; the
     // process was opened with the access MiniDumpWriteDump needs.
     unsafe {

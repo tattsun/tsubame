@@ -17,7 +17,14 @@
 //! tsubame-settings-check --program <tsubame-settings.exe> --out <dir>
 //!                        [--scale <percent>] [--high-contrast on]
 //!                        [--integrity medium]
+//!                        [--repeat-delete <attempts> [--input tsubame|us]]
 //! ```
+//!
+//! When the question that the Delete key asks in a list of what was learned
+//! does not come, the checker writes down what the program was doing
+//! (`check/hang.rs`): its input method and focus, every thread's stack and
+//! wait chain, and a full dump of it. `--repeat-delete` does only that part
+//! of the checks, again and again (`Check::repeat_delete`; TSU-81).
 //!
 //! `--integrity medium` makes an elevated checker start itself again at the
 //! integrity level of an ordinary program and report that run's result: the
