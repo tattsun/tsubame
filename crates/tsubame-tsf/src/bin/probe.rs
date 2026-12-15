@@ -2271,14 +2271,28 @@ mod probe {
         }
 
         /// Presses Shift now and then, which makes a text service that has
-        /// no engine ask for one again, until the engine is there.
+        /// no engine ask for one again, until the engine is there. In
+        /// direct input a key does not (the text service asks when Japanese
+        /// input is switched on, and when a document gets the keyboard):
+        /// there the keyboard goes to the window and back to the control
+        /// instead, which leaves the mode as it is. (Seen once on CI with
+        /// Shift alone: the host was ready a moment after the last focus
+        /// change of the setup, and the text service, in direct input as it
+        /// starts, never asked again.)
         fn wait_for_engine(&self, timeout: Duration) -> bool {
             let until = Instant::now() + timeout;
             while Instant::now() < until {
                 if self.engine_ready() {
                     return true;
                 }
-                press(VK_SHIFT);
+                // SAFETY: no preconditions.
+                let focused = unsafe { GetFocus() };
+                if self.mode() == "direct" && !focused.is_null() && focused != self.frame {
+                    self.focus(self.frame);
+                    self.focus(focused);
+                } else {
+                    press(VK_SHIFT);
+                }
                 pump(Duration::from_millis(200));
             }
             self.engine_ready()
@@ -7797,6 +7811,7 @@ mod probe {
         let started = Instant::now();
         let keeps = children_stay_in_job();
         let first_key = keeps && !probe.wait_for_engine(Duration::from_secs(2));
+        let mode_was = probe.mode();
         if first_key {
             probe.japanese();
             type_text("a");
@@ -7830,6 +7845,11 @@ mod probe {
             press(VK_ESCAPE);
             press(VK_ESCAPE);
             probe.clear(rich);
+            // The mode as tsubame started in, for the check of it below.
+            if mode_was == "direct" {
+                probe.set_open(false);
+                probe.mode_becomes("direct");
+            }
         }
         match Framework::open() {
             Ok(framework) => probe.framework = Some(framework),
