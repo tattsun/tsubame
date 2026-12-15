@@ -86,6 +86,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WRITE_DAC, WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::JobObjects::{
+    IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject,
+};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
     GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, ImpersonateNamedPipeClient,
@@ -93,10 +98,10 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_WAIT, PeekNamedPipe,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateEventW, CreateProcessW, GetCurrentProcess,
-    GetCurrentProcessId, GetCurrentThread, INFINITE, OpenProcess, OpenProcessToken,
-    OpenThreadToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
-    SetEvent, WaitForMultipleObjects,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateEventW,
+    CreateProcessW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, INFINITE,
+    OpenProcess, OpenProcessToken, OpenThreadToken, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW, SetEvent, WaitForMultipleObjects,
 };
 
 use super::{Endpoint, PeerInfo, TransportError, clamp_timeout};
@@ -1693,9 +1698,71 @@ pub(crate) fn command_line(program: &Path, args: &[OsString]) -> io::Result<Vec<
     Ok(line)
 }
 
+/// What this process's job object does with the processes it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Breakaway {
+    /// This process is in no job.
+    NoJob,
+    /// They leave the job on their own (`JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`).
+    Silent,
+    /// They leave it if they are created with `CREATE_BREAKAWAY_FROM_JOB`
+    /// (`JOB_OBJECT_LIMIT_BREAKAWAY_OK`).
+    OnRequest,
+    /// They stay in it, and end whenever the job is ended; also when the
+    /// job cannot be asked.
+    Refused,
+}
+
+impl Breakaway {
+    /// What a job with these limit flags does.
+    pub(super) fn of_flags(flags: u32) -> Breakaway {
+        if flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK != 0 {
+            Breakaway::Silent
+        } else if flags & JOB_OBJECT_LIMIT_BREAKAWAY_OK != 0 {
+            Breakaway::OnRequest
+        } else {
+            Breakaway::Refused
+        }
+    }
+}
+
+/// What this process's immediate job, if any, does with the processes it
+/// starts. Only the immediate job counts: Windows lets a process break
+/// away only if that one allows it, and then from every job above it up to
+/// the first that does not (see Microsoft's "Nested Jobs").
+pub(super) fn breakaway() -> Breakaway {
+    let mut in_job = 0;
+    // SAFETY: the pseudo handle of this process; a null job handle means
+    // "any job"; the flag is a local.
+    if unsafe { IsProcessInJob(GetCurrentProcess(), ptr::null_mut(), &raw mut in_job) } == 0 {
+        return Breakaway::Refused;
+    }
+    if in_job == 0 {
+        return Breakaway::NoJob;
+    }
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // SAFETY: a null handle asks about this process's immediate job; the
+    // buffer is a local of the size passed.
+    let asked = unsafe {
+        QueryInformationJobObject(
+            ptr::null_mut(),
+            JobObjectExtendedLimitInformation,
+            (&raw mut info).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ptr::null_mut(),
+        )
+    };
+    if asked == 0 {
+        return Breakaway::Refused;
+    }
+    Breakaway::of_flags(info.BasicLimitInformation.LimitFlags)
+}
+
 /// Starts `program` without letting it inherit anything from this process
-/// but the environment. See `spawn_host` in the parent module.
-pub(super) fn spawn_detached(program: &Path, args: &[OsString]) -> io::Result<()> {
+/// but the environment, and out of this process's job object where the job
+/// lets it go. Returns the new process's id. See `spawn_host` in the
+/// parent module.
+pub(super) fn spawn_detached(program: &Path, args: &[OsString]) -> io::Result<u32> {
     let mut line = command_line(program, args)?;
     let application: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
     let directory: Option<Vec<u16>> = program
@@ -1707,6 +1774,13 @@ pub(super) fn spawn_detached(program: &Path, args: &[OsString]) -> io::Result<()
         ..Default::default()
     };
     let mut info = PROCESS_INFORMATION::default();
+    // A job that is ended with the application must not take the program
+    // (the host every application shares) with it. Asked for only where the
+    // job allows it: elsewhere the flag makes the call fail.
+    let mut flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+    if breakaway() == Breakaway::OnRequest {
+        flags |= CREATE_BREAKAWAY_FROM_JOB;
+    }
     // SAFETY: every string is NUL-terminated (and, as `command_line` has
     // checked, has no NUL inside) and outlives the call; the command line
     // is a mutable buffer as the API requires; `startup` and `info` are
@@ -1720,7 +1794,7 @@ pub(super) fn spawn_detached(program: &Path, args: &[OsString]) -> io::Result<()
             ptr::null(),
             ptr::null(),
             0,
-            CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+            flags,
             ptr::null(),
             directory.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
             &raw const startup,
@@ -1733,7 +1807,7 @@ pub(super) fn spawn_detached(program: &Path, args: &[OsString]) -> io::Result<()
     // Nothing is done with the process afterwards: close both handles.
     drop(owned(info.hThread));
     drop(owned(info.hProcess));
-    Ok(())
+    Ok(info.dwProcessId)
 }
 
 #[cfg(test)]
@@ -1744,6 +1818,34 @@ mod tests {
         let mut line = Vec::new();
         append_argument(&arg.encode_utf16().collect::<Vec<u16>>(), &mut line);
         String::from_utf16(&line).unwrap()
+    }
+
+    #[test]
+    fn a_job_lets_its_children_go_only_as_its_flags_say() {
+        assert_eq!(Breakaway::of_flags(0), Breakaway::Refused);
+        assert_eq!(
+            Breakaway::of_flags(
+                windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            ),
+            Breakaway::Refused
+        );
+        assert_eq!(
+            Breakaway::of_flags(
+                JOB_OBJECT_LIMIT_BREAKAWAY_OK
+                    | windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            ),
+            Breakaway::OnRequest
+        );
+        assert_eq!(
+            Breakaway::of_flags(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK),
+            Breakaway::Silent
+        );
+        assert_eq!(
+            Breakaway::of_flags(
+                JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            ),
+            Breakaway::Silent
+        );
     }
 
     #[test]

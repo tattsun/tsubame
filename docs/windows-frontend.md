@@ -163,7 +163,7 @@ fuzz targets are unaffected (they cover the codec, which both clients share).
 | Situation | What the user sees | Cost on the application's thread |
 |---|---|---|
 | Host running | conversion | one request per key; see the CI summary for measured times |
-| No host | the DLL asks the thread pool to start the host. For three seconds after that, and for as long as a host that has answered says it is still loading its dictionary, a key starts a composition and stays in it as typed; the composition becomes kana as soon as the host can convert, without another key. With no host on its way (none installed, none came, or the DLL is waiting out the pause between starts of a host that keeps dying), keys pass through as direct input | one failed `CreateFile` per attempt; attempts are spaced out. While a composition waits, a timer looks every 25 ms for at most 10 s: a connection attempt when the link allows one, a status request at most every 40 ms to a host that is loading (each bounded as below) |
+| No host | the DLL asks the thread pool to start the host (in a process whose job object keeps the programs it starts, only once a key has been typed there; until then a host counts as on its way, so that key is held). For three seconds after that, and for as long as a host that has answered says it is still loading its dictionary, a key starts a composition and stays in it as typed; the composition becomes kana as soon as the host can convert, without another key. With no host on its way (none installed, none came, or the DLL is waiting out the pause between starts of a host that keeps dying), keys pass through as direct input | one failed `CreateFile` per attempt; attempts are spaced out. While a composition waits, a timer looks every 25 ms for at most 10 s: a connection attempt when the link allows one, a status request at most every 40 ms to a host that is loading (each bounded as below) |
 | Host slow or hung | the key that hits the deadline passes through or is kept unconverted in the composition | at most **100 ms** for a request, **50 ms** for connecting, once; then nothing is tried for 1 s, doubling to 60 s, and each attempt after such a pause gets only **30 ms** until the host has answered one call. A host that hangs for good costs one 100 ms stall and then 30 ms at ever longer intervals. `host_stalls` in the diagnostics counts them |
 | Host refuses the connection (wrong owner, failed trust checks) | direct input | retried every 5 s |
 | Sandboxed process (AppContainer, low integrity) | conversion through the host's sandboxed endpoint; if no host is running, direct input until one is (the DLL does not start one from a sandbox) | as "host running" or "no host", without the start |
@@ -1130,10 +1130,35 @@ application loads the 32-bit DLL and talks to the same 64-bit host.
   a console program started at sign-in would show one. Its output is still
   available when redirected, which is what `diagnose.ps1` does.
 
-A host started by the DLL belongs to the job of the application that happened
-to start it, if that application is in one; when that job is closed the host
-dies with it and is started again by the next application. The sign-in start
-avoids this for the common case.
+**Out of the application's job.** A process inherits the job objects of
+the process that creates it, and cannot leave them afterwards: a host the
+DLL started inside an application's job would be ended with that job, also
+while other applications use it. So:
+
+* Where the application's immediate job lets the programs it starts go
+  (`JOB_OBJECT_LIMIT_BREAKAWAY_OK`), the host is created with
+  `CREATE_BREAKAWAY_FROM_JOB` and is in none of the application's jobs that
+  allow it. (Windows moves it up the chain of jobs until one does not;
+  where the immediate job itself does not, the flag would make the call
+  fail, so it is asked for only where it is allowed.)
+* Where the immediate job keeps them, the DLL starts the host only once a
+  key has been typed in that process. Windows runs its accessibility helper
+  `sethc.exe` in such a job of `winlogon.exe`'s whenever high contrast or
+  sticky keys are switched: the helper loads the DLL without anyone typing
+  in it, and the job is ended about five minutes later. On the CI runner
+  (where UAC is off, so the helper is elevated) the elevated host it
+  started ended 299.9 s after its start with exit code `0x42b`
+  (`ERROR_PROCESS_ABORTED`), in three runs out of three, and the probe's
+  elevated pass lost it in the middle of its checks (TSU-78). Until the
+  first key a host counts as on its way, so that key starts a composition
+  and is held while the host starts.
+* What is left: a process in a job that keeps its children, where the user
+  did type, can still be the one that starts the host, which then ends with
+  that job. The other applications lose it then and start another; what
+  they were typing waits in the composition meanwhile. Avoiding that
+  altogether needs a starter outside every application's job (a COM server,
+  a scheduled task), a new privileged way in that tsubame does not have.
+  The sign-in start avoids it for the ordinary host in the common case.
 
 ## The settings program
 
