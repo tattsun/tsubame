@@ -705,7 +705,7 @@ jobs:
       # A program that does not ask within 10 s gets its input method and
       # focus, every thread's stack and wait chain and (the first two) a
       # full dump written under evidence/repeat-*/ (TSU-81: the program
-      # stopped answering after Delete, twice in about 60 runs).
+      # stopped answering after Delete, twice in about 50 runs).
       - name: "On request: Delete in the list of what was learned, again and again"
         if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.repeat-delete != '' }}
         shell: powershell

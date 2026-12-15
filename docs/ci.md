@@ -478,7 +478,7 @@ which in Windows PowerShell 5.1 writes UTF-16. In the summary:
 
 ### A program that stops answering
 
-Twice in about 60 runs (2026-12-15, TSU-81), the settings program stopped
+Twice in about 50 runs (2026-12-15, TSU-81), the settings program stopped
 answering after the checker pressed Delete in the list of spellings: no
 question came, and for the next 40 s the program read no message. The
 checker now writes down what such a program was doing, in the run itself
