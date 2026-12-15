@@ -1284,6 +1284,7 @@ unsafe extern "system" fn window_procedure(
                     None
                 }
                 WM_DPICHANGED => {
+                    trace::count(Counter::DpiChanges);
                     dpi_changed(window, data.as_ref()?);
                     Some(0)
                 }
