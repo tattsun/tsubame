@@ -23,7 +23,7 @@ tsubame（つばめ）は、Windows で使える日本語入力システム（IM
 
 ## インストール
 
-1. GitHub の[最新のリリース](https://github.com/tattsun/tsubame/releases/latest)から `tsubame-<バージョン>-x64.msi`（約 {{SIZE}} MB）をダウンロードして開きます。
+1. GitHub の[最新のリリース](https://github.com/tattsun/tsubame/releases/latest)から `tsubame-<バージョン>-x64.msi`（約 90 MB）をダウンロードして開きます。
 2. インストーラーにはコード署名がないため、「**WindowsによってPCが保護されました**」と表示されます。「**詳細情報**」を押し、出てきた「**実行**」で進みます。管理者の確認では、発行元が「不明」と表示されます。
 3. 使用条件に同意し、更新を自動で確認するかを選んで、インストールします。
 4. **Windows キー + Space** で tsubame を選びます。タスクバーに「あ」か「A」が出て、「半角/全角」キーで切り替わります。開いていたアプリでは、起動し直さないと使えないことがあります。

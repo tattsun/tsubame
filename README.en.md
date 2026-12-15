@@ -33,7 +33,7 @@ running locally, reads what the dictionary converted and corrects it.
 
 ## Install
 
-1. Download `tsubame-<version>-x64.msi` (about {{SIZE}} MB) from the
+1. Download `tsubame-<version>-x64.msi` (about 90 MB) from the
    [latest release](https://github.com/tattsun/tsubame/releases/latest) and
    open it.
 2. The installer is not code-signed, so Windows shows "**Windows protected
