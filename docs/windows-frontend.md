@@ -2418,8 +2418,8 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   composition the compatibility layer draws) draw the mark as a dashed
   line under きれい, plainly longer than the dots under the kana around it
   and different from the solid line under 字. The rich edit control
-  draws the dotted and the dashed line alike (dashes of 3 pixels and gaps
-  of 2 at 100%), so the mark cannot be seen there; its counter says it
+  draws the dotted and the dashed line alike (3 pixels on, 3 off, at
+  100%), so the mark cannot be seen there; its counter says it
   was asked for. After Ctrl+. the list opens on きれいな with 綺麗な
   second, in all four. Nobody has looked at the mark in Word or in a
   Store application.
