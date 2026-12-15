@@ -11,6 +11,8 @@
 //!   Japanese Input and Mozc export).
 //! * [`learning`]: the learning model and its file.
 //! * [`history`]: what the user committed, for suggestions while typing.
+//! * [`listing`]: what was learned and committed, as lists a person reads
+//!   and deletes from, one pair at a time.
 //! * [`import`]: reading a file another input method exported (Microsoft
 //!   IME's, Google Japanese Input's), in the encodings they write.
 //!
@@ -31,6 +33,7 @@ pub mod history;
 pub mod import;
 pub(crate) mod index;
 pub mod learning;
+pub mod listing;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;

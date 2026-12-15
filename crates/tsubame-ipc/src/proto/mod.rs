@@ -1,4 +1,4 @@
-//! The tsubame IPC protocol, versions 1 to 8: message types and limits.
+//! The tsubame IPC protocol, versions 1 to 9: message types and limits.
 //!
 //! The normative description is `docs/ipc-protocol.md`; this module and
 //! [`codec`] are its implementation. Everything here is plain data and safe
@@ -17,7 +17,7 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 9;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -83,6 +83,15 @@ pub const MAX_SETTING_VALUE_BYTES: usize = 49_152;
 pub const MAX_SUGGESTIONS: usize = 16;
 /// Longest reading or text of a suggestion, in bytes (protocol 6).
 pub const MAX_SUGGESTION_BYTES: usize = 1024;
+/// Most pairs in one page of what was learned or committed (protocol 9:
+/// [`Request::ListLessons`], [`Request::ListHistory`]).
+pub const MAX_PAGE_ITEMS: usize = 1024;
+/// Longest reading, spelling or text of a pair in such a page, and of a
+/// pair to forget, in bytes (protocol 9). The host keeps none longer than
+/// 192.
+pub const MAX_LISTED_BYTES: usize = 256;
+/// Longest search that narrows such a page, in bytes (protocol 9).
+pub const MAX_SEARCH_BYTES: usize = 256;
 
 /// Longest display policy in [`LiveStatus`], in bytes: the longest the
 /// setting takes ([`crate::settings::MAX_LIVE_POLICY_BYTES`]).
@@ -367,6 +376,57 @@ pub enum Request {
         /// How many, 1 to [`MAX_CANDIDATES`].
         count: u8,
     },
+    /// Protocol 9. One page of what was learned, of one kind: the pairs
+    /// whose reading or spelling contains `search` (every pair if it is
+    /// empty), the most recently used first, from the `start`th. Replied to
+    /// with [`Reply::Lessons`]. For the user's own eyes (the settings
+    /// program); a sandboxed connection is refused it.
+    ListLessons {
+        /// Which lessons.
+        kind: LessonKind,
+        /// Narrows the list; at most [`MAX_SEARCH_BYTES`].
+        search: String,
+        /// Index of the first pair wanted.
+        start: u32,
+        /// How many at most, up to [`MAX_PAGE_ITEMS`]; the host sends
+        /// fewer if they would not fit in a frame. 0 asks for the total
+        /// alone.
+        count: u16,
+    },
+    /// Protocol 9. Forgets what was learned about writing `reading` as
+    /// `surface` (a learned word included), in memory at once and on disk
+    /// at the next save. Replied to with [`Reply::Count`]: 1, or 0 if
+    /// nothing was learned about the pair.
+    ForgetLesson {
+        /// The pair's reading; 1 to [`MAX_LISTED_BYTES`].
+        reading: String,
+        /// The pair's spelling; 1 to [`MAX_LISTED_BYTES`].
+        surface: String,
+    },
+    /// Protocol 9. One page of the input history: the pairs whose reading
+    /// or text contains `search`, the most recently used first, from the
+    /// `start`th. Replied to with [`Reply::History`]. One pair is forgotten
+    /// with [`Request::ForgetSuggestion`].
+    ListHistory {
+        /// Narrows the list; at most [`MAX_SEARCH_BYTES`].
+        search: String,
+        /// Index of the first pair wanted.
+        start: u32,
+        /// How many at most, up to [`MAX_PAGE_ITEMS`]; 0 asks for the
+        /// total alone.
+        count: u16,
+    },
+}
+
+/// Which of the lessons [`Request::ListLessons`] lists (protocol 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LessonKind {
+    /// What commits taught about spellings the dictionaries have: one the
+    /// user chose (a negative weight), or one the user chose another
+    /// spelling over (positive).
+    Spellings,
+    /// Words learned from commits that no dictionary has.
+    Words,
 }
 
 /// What Enter does while part of a live conversion is still shown as
@@ -663,6 +723,9 @@ impl Request {
             | Request::SuggestionStatus
             | Request::ClearHistory => 6,
             Request::PhrasePage { .. } => 8,
+            Request::ListLessons { .. }
+            | Request::ForgetLesson { .. }
+            | Request::ListHistory { .. } => 9,
         }
     }
 }
@@ -756,6 +819,33 @@ impl fmt::Debug for Request {
             } => f
                 .debug_struct("PhrasePage")
                 .field("fixed", fixed)
+                .field("start", start)
+                .field("count", count)
+                .finish(),
+            Request::ListLessons {
+                kind,
+                search,
+                start,
+                count,
+            } => f
+                .debug_struct("ListLessons")
+                .field("kind", kind)
+                .field("search", &Size(search))
+                .field("start", start)
+                .field("count", count)
+                .finish(),
+            Request::ForgetLesson { reading, surface } => f
+                .debug_struct("ForgetLesson")
+                .field("reading", &Size(reading))
+                .field("surface", &Size(surface))
+                .finish(),
+            Request::ListHistory {
+                search,
+                start,
+                count,
+            } => f
+                .debug_struct("ListHistory")
+                .field("search", &Size(search))
                 .field("start", start)
                 .field("count", count)
                 .finish(),
@@ -907,6 +997,101 @@ impl fmt::Debug for TextPage {
     }
 }
 
+/// The reply to [`Request::ListLessons`] (protocol 9): one page of what
+/// was learned.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct LessonPage {
+    /// Changes whenever what was learned changes; the same number on two
+    /// pages of one connection means nothing changed between them, so that
+    /// they fit together. It counts from where the host started.
+    pub generation: u32,
+    /// How many pairs match the search, on all pages together.
+    pub total: u32,
+    /// Index of the first pair in `lessons`: the `start` asked for.
+    pub start: u32,
+    /// The pairs, in the list's order. `start` plus their number is at
+    /// most `total`.
+    pub lessons: Vec<ListedLesson>,
+}
+
+impl fmt::Debug for LessonPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LessonPage")
+            .field("generation", &self.generation)
+            .field("total", &self.total)
+            .field("start", &self.start)
+            .field("lessons", &self.lessons.len())
+            .finish()
+    }
+}
+
+/// One pair of a [`LessonPage`].
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct ListedLesson {
+    /// The reading. Not empty.
+    pub reading: String,
+    /// The spelling, or the learned word. Not empty.
+    pub surface: String,
+    /// What was learned, after fading: negative if the user chose this
+    /// spelling, positive if the user chose another one over it. A learned
+    /// word may have 0.
+    pub weight: i32,
+}
+
+impl fmt::Debug for ListedLesson {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ListedLesson")
+            .field("reading", &Size(&self.reading))
+            .field("surface", &Size(&self.surface))
+            .field("weight", &self.weight)
+            .finish()
+    }
+}
+
+/// The reply to [`Request::ListHistory`] (protocol 9): one page of the
+/// input history.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct HistoryPage {
+    /// As in [`LessonPage::generation`], for the input history.
+    pub generation: u32,
+    /// How many pairs match the search, on all pages together.
+    pub total: u32,
+    /// Index of the first pair in `entries`: the `start` asked for.
+    pub start: u32,
+    /// The pairs, in the list's order. `start` plus their number is at
+    /// most `total`.
+    pub entries: Vec<HistoryEntry>,
+}
+
+impl fmt::Debug for HistoryPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HistoryPage")
+            .field("generation", &self.generation)
+            .field("total", &self.total)
+            .field("start", &self.start)
+            .field("entries", &self.entries.len())
+            .finish()
+    }
+}
+
+/// One pair of a [`HistoryPage`]: what the user committed.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct HistoryEntry {
+    /// The reading. Not empty.
+    pub reading: String,
+    /// What was committed for it. Not empty.
+    pub text: String,
+}
+
+impl fmt::Debug for HistoryEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HistoryEntry")
+            .field("reading", &Size(&self.reading))
+            .field("text", &Size(&self.text))
+            .finish()
+    }
+}
+
 /// An entry of the user dictionary (protocol 2).
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct UserEntry {
@@ -988,7 +1173,8 @@ pub struct UserDataStatus {
 }
 
 /// The reply to [`Request::SuggestionStatus`] (protocol 6). Counts only:
-/// no message returns what is in the input history.
+/// what is in the input history is listed by [`Request::ListHistory`]
+/// (protocol 9), for the user's own eyes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SuggestionStatus {
     /// Whether the host keeps user data: without, there is no history.
@@ -1565,6 +1751,10 @@ pub enum Reply {
     Suggestions(SuggestionStatus),
     /// Protocol 8. Reply to [`Request::PhrasePage`].
     TextPage(TextPage),
+    /// Protocol 9. Reply to [`Request::ListLessons`].
+    Lessons(LessonPage),
+    /// Protocol 9. Reply to [`Request::ListHistory`].
+    History(HistoryPage),
     /// The request was refused.
     Error(ErrorCode),
 }
@@ -1594,6 +1784,8 @@ impl fmt::Debug for Reply {
             Reply::Setting(setting) => setting.fmt(f),
             Reply::Suggestions(status) => status.fmt(f),
             Reply::TextPage(page) => page.fmt(f),
+            Reply::Lessons(page) => page.fmt(f),
+            Reply::History(page) => page.fmt(f),
             Reply::Error(code) => f.debug_tuple("Error").field(code).finish(),
         }
     }
@@ -1705,6 +1897,21 @@ mod tests {
                 start: 64,
                 count: 64,
             },
+            Request::ListLessons {
+                kind: LessonKind::Spellings,
+                search: SECRET.to_string(),
+                start: 3,
+                count: 100,
+            },
+            Request::ForgetLesson {
+                reading: SECRET.to_string(),
+                surface: SECRET.to_string(),
+            },
+            Request::ListHistory {
+                search: SECRET.to_string(),
+                start: 3,
+                count: 100,
+            },
         ];
         let replies = [
             Reply::Composition(Composition {
@@ -1786,6 +1993,25 @@ mod tests {
                 texts: vec![SECRET.to_string()],
                 more: true,
             }),
+            Reply::Lessons(LessonPage {
+                generation: 7,
+                total: 1,
+                start: 0,
+                lessons: vec![ListedLesson {
+                    reading: SECRET.to_string(),
+                    surface: SECRET.to_string(),
+                    weight: -900,
+                }],
+            }),
+            Reply::History(HistoryPage {
+                generation: 7,
+                total: 1,
+                start: 0,
+                entries: vec![HistoryEntry {
+                    reading: SECRET.to_string(),
+                    text: SECRET.to_string(),
+                }],
+            }),
         ];
         let mut printed = String::new();
         for request in &requests {
@@ -1796,6 +2022,18 @@ mod tests {
         }
         printed.push_str(&format!("{:?}{:?}", candidate(), candidate().segments));
         printed.push_str(&format!("{:?}", entry()));
+        printed.push_str(&format!(
+            "{:?}{:?}",
+            ListedLesson {
+                reading: SECRET.to_string(),
+                surface: SECRET.to_string(),
+                weight: 1,
+            },
+            HistoryEntry {
+                reading: SECRET.to_string(),
+                text: SECRET.to_string(),
+            }
+        ));
         for needle in ["hunter2", "ひみつ", "秘密"] {
             assert!(!printed.contains(needle), "{printed}");
         }
