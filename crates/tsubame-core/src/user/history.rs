@@ -241,6 +241,17 @@ impl History {
         removed
     }
 
+    /// Every pair, as (reading, text, the commit at its last use), in
+    /// reading order: for the list a user reads and deletes from
+    /// ([`super::UserData::history_entries`]).
+    pub(crate) fn pairs(&self) -> impl Iterator<Item = (&str, &str, u32)> {
+        self.items.iter().flat_map(|(reading, items)| {
+            items
+                .iter()
+                .map(move |item| (reading.as_str(), item.text.as_str(), item.used))
+        })
+    }
+
     /// Forgets everything.
     pub fn clear(&mut self) {
         // Drop the text, not just the map.

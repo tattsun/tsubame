@@ -17,6 +17,12 @@
 //! conversion policy in full (`live.policy`) stays with `tsubame live
 //! policy`: it is a line of numbers that would need an editor of its own.
 //!
+//! The page 「覚えたこと」 shows how much was learned, opens the lists of
+//! it ([`crate::learned`], protocol version 9) and says where it is kept;
+//! the page 「安全のしくみ」 says what keeps the user's typing on the
+//! machine and out of what is kept ([`Safety`]). Each line there is what
+//! the host or the machine reports at the moment, read at every refresh.
+//!
 //! Except automatic updates (Windows, docs/updater.md): the machine's, not
 //! the host's. The window reads and writes them itself ([`Updates`]); the
 //! updater is a program of its own, and nothing here goes on the network.
@@ -28,8 +34,10 @@ use tsubame_ipc::settings::{
     self as user_settings, INPUT_METHOD, KEYS_PRESET, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET,
     PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_HISTORY, SUGGEST_MIN_CHARS, SUGGEST_SHOW,
 };
+use tsubame_ipc::worker::restriction;
 
 use crate::host::{HostError, Neural, Status, UserDataHost};
+use crate::learned::List;
 use crate::text::T;
 
 /// A switch.
@@ -125,6 +133,11 @@ pub enum Action {
     /// Ask the updater to check now: its scheduled task, started as any
     /// user may start it.
     CheckForUpdates,
+    /// Open the window of one of the lists of what was learned. The list is
+    /// read only then: nothing typed shows on the page itself.
+    ShowLearned(List),
+    /// Open the folder of the user's data in Explorer.
+    OpenDataFolder,
 }
 
 /// A number shown for information.
@@ -134,6 +147,24 @@ pub enum Count {
     Lessons,
     /// Entries in the input history.
     History,
+}
+
+/// A read-only card of what keeps the user's typing on the machine and out
+/// of what is kept (the page 「安全のしくみ」), or of where it is kept (the
+/// page 「覚えたこと」). Each says what is so at the moment, as the host or
+/// the machine reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Safety {
+    /// How the language model's process is confined ([`ModelSafety`]).
+    Model,
+    /// What goes on the network: the updater's checks, and their state.
+    Network,
+    /// Password fields and private mode, and whether private mode is on.
+    Private,
+    /// Applications in a sandbox (Store apps and the like) teach nothing.
+    Sandboxed,
+    /// Where the data is, and what each file holds.
+    Storage,
 }
 
 /// One line of a group.
@@ -150,6 +181,10 @@ pub enum Item {
     Updates,
     /// The installed version, and what the updater last found.
     UpdateStatus,
+    /// The sizes of the lists of what was learned. Read only.
+    Learned,
+    /// A card of [`Safety`]. Read only.
+    Safety(Safety),
 }
 
 /// A titled box of items.
@@ -244,6 +279,40 @@ pub const PAGES: &[Page] = &[
                 ],
             },
         ],
+    },
+    Page {
+        title: T::PageLearned,
+        groups: &[
+            Group {
+                title: T::GroupLearnedLists,
+                items: &[
+                    Item::Learned,
+                    Item::Action(Action::ShowLearned(List::Spellings)),
+                    Item::Action(Action::ShowLearned(List::Words)),
+                    Item::Action(Action::ShowLearned(List::History)),
+                ],
+            },
+            Group {
+                title: T::GroupStorage,
+                items: &[
+                    Item::Safety(Safety::Storage),
+                    Item::Action(Action::OpenDataFolder),
+                ],
+            },
+        ],
+    },
+    // A page of its own: with the lists it came to about 1,000 pixels.
+    Page {
+        title: T::PageSafety,
+        groups: &[Group {
+            title: T::GroupSafety,
+            items: &[
+                Item::Safety(Safety::Model),
+                Item::Safety(Safety::Network),
+                Item::Safety(Safety::Private),
+                Item::Safety(Safety::Sandboxed),
+            ],
+        }],
     },
     Page {
         title: T::PageNeural,
@@ -384,6 +453,50 @@ impl LaneSummary {
     }
 }
 
+/// How the language model runs, as the 「安全のしくみ」 card says it. That
+/// it cannot reach the network is said only while the host reports the
+/// process running with the restrictions the host requires
+/// ([`restriction::REQUIRED`]); otherwise what is so instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelSafety {
+    /// Running, with files, sockets and other processes taken away.
+    Confined,
+    /// Running without all of that (a host told it may, for development).
+    NotConfined,
+    /// Resting after verifications that ran out of time; `confined` while
+    /// its process still runs with the restrictions.
+    Resting { confined: bool },
+    /// Its process is starting, or being started again.
+    Starting,
+    /// Off, because the restrictions could not be put in place.
+    CouldNotConfine,
+    /// No model is installed.
+    NoModel,
+    /// Off for another reason, which the 言語モデル page names.
+    Off,
+    /// The host does not say.
+    Unknown,
+}
+
+impl ModelSafety {
+    pub fn of(neural: Option<&Neural>) -> ModelSafety {
+        let Some(neural) = neural else {
+            return ModelSafety::Unknown;
+        };
+        let required = restriction::REQUIRED;
+        let confined = neural.restrictions & required == required;
+        match neural.state {
+            NeuralState::Ready if confined => ModelSafety::Confined,
+            NeuralState::Ready => ModelSafety::NotConfined,
+            NeuralState::Paused => ModelSafety::Resting { confined },
+            NeuralState::Starting | NeuralState::Restarting => ModelSafety::Starting,
+            NeuralState::NoSandbox => ModelSafety::CouldNotConfine,
+            NeuralState::NoModel => ModelSafety::NoModel,
+            _ => ModelSafety::Off,
+        }
+    }
+}
+
 /// The values the window shows, as the host last reported them.
 #[derive(Debug, Default)]
 pub struct Settings {
@@ -398,6 +511,11 @@ pub struct Settings {
     error: Option<HostError>,
     /// Automatic updates: the machine's, read by the window.
     updates: Option<Updates>,
+    /// The sizes of the lists of what was learned, in the order of
+    /// [`List::ALL`]; `None` from a host before protocol version 9.
+    learned: Option<[u32; 3]>,
+    /// The folder of the user's data, as the window found it.
+    data_dir: Option<String>,
 }
 
 impl Settings {
@@ -421,6 +539,13 @@ impl Settings {
             }
         }
         self.history = host.history().ok();
+        self.learned = (|| {
+            let mut sizes = [0; 3];
+            for (size, list) in sizes.iter_mut().zip(List::ALL) {
+                *size = host.learned_total(list).ok()?;
+            }
+            Some(sizes)
+        })();
         match host.status() {
             Ok(status) if status.available => {
                 self.status = Some(status);
@@ -446,11 +571,37 @@ impl Settings {
         self.updates.as_ref()
     }
 
+    /// Where the window found the folder of the user's data.
+    pub fn set_data_dir(&mut self, dir: Option<String>) {
+        self.data_dir = dir;
+    }
+
+    pub fn data_dir(&self) -> Option<&str> {
+        self.data_dir.as_deref()
+    }
+
+    /// The size of a list of what was learned; `None` while not known.
+    pub fn learned(&self, list: List) -> Option<u32> {
+        let at = List::ALL.iter().position(|l| *l == list)?;
+        self.status.and(self.learned).map(|sizes| sizes[at])
+    }
+
+    /// How the language model runs, for the 「安全のしくみ」 card.
+    pub fn model_safety(&self) -> ModelSafety {
+        ModelSafety::of(self.neural.as_ref())
+    }
+
+    /// Whether private mode is on; `None` while not known.
+    pub fn private_mode(&self) -> Option<bool> {
+        self.toggle(Toggle::PrivateMode)
+    }
+
     /// The host could not be reached at all: nothing is known.
     pub fn unreachable(&mut self, error: HostError) {
         self.status = None;
         self.values.clear();
         self.history = None;
+        self.learned = None;
         self.neural = None;
         self.error = Some(error);
     }
@@ -483,6 +634,8 @@ impl Settings {
             Item::Count(Count::History) | Item::Action(Action::ClearHistory) => {
                 keeps && self.history.is_some()
             }
+            Item::Learned | Item::Action(Action::ShowLearned(_)) => keeps && self.learned.is_some(),
+            Item::Action(Action::OpenDataFolder) => self.data_dir.is_some(),
             // The tables are settings too: a host older than them has none.
             Item::Action(Action::RomajiTable | Action::KeyTable) => {
                 keeps && self.value(KEYS_PRESET).is_some()
@@ -493,7 +646,7 @@ impl Settings {
                 self.updates.as_ref().is_some_and(|u| u.installed && u.on())
             }
             Item::Count(_) | Item::Action(_) => keeps,
-            Item::NeuralLane | Item::UpdateStatus => true,
+            Item::NeuralLane | Item::UpdateStatus | Item::Safety(_) => true,
         }
     }
 
@@ -580,7 +733,9 @@ impl Settings {
             | Action::ImportDictionary
             | Action::RomajiTable
             | Action::KeyTable
-            | Action::CheckForUpdates => None,
+            | Action::CheckForUpdates
+            | Action::ShowLearned(_)
+            | Action::OpenDataFolder => None,
         }
     }
 
@@ -604,7 +759,9 @@ impl Settings {
             | Action::ImportDictionary
             | Action::RomajiTable
             | Action::KeyTable
-            | Action::CheckForUpdates => Ok(()),
+            | Action::CheckForUpdates
+            | Action::ShowLearned(_)
+            | Action::OpenDataFolder => Ok(()),
         };
         self.refresh(host);
         result
@@ -648,6 +805,16 @@ mod tests {
             Item::Updates,
             Item::UpdateStatus,
             Item::Action(Action::CheckForUpdates),
+            Item::Learned,
+            Item::Action(Action::ShowLearned(List::Spellings)),
+            Item::Action(Action::ShowLearned(List::Words)),
+            Item::Action(Action::ShowLearned(List::History)),
+            Item::Safety(Safety::Model),
+            Item::Safety(Safety::Network),
+            Item::Safety(Safety::Private),
+            Item::Safety(Safety::Sandboxed),
+            Item::Safety(Safety::Storage),
+            Item::Action(Action::OpenDataFolder),
         ] {
             assert!(items.contains(&item), "{item:?} on no page");
         }
@@ -725,5 +892,81 @@ mod tests {
                 assert!(!choice.values().is_empty(), "{choice:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_model_is_said_to_be_confined_only_while_it_is() {
+        let of = |state, restrictions| {
+            ModelSafety::of(Some(&Neural {
+                state,
+                model: String::new(),
+                restrictions,
+            }))
+        };
+        let all = restriction::REQUIRED | restriction::PRIORITY;
+        let without_sockets = restriction::FILES | restriction::PROCESSES;
+        assert_eq!(of(NeuralState::Ready, all), ModelSafety::Confined);
+        assert_eq!(
+            of(NeuralState::Ready, without_sockets),
+            ModelSafety::NotConfined
+        );
+        assert_eq!(of(NeuralState::Ready, 0), ModelSafety::NotConfined);
+        assert_eq!(
+            of(NeuralState::Paused, all),
+            ModelSafety::Resting { confined: true }
+        );
+        assert_eq!(
+            of(NeuralState::Paused, without_sockets),
+            ModelSafety::Resting { confined: false }
+        );
+        assert_eq!(of(NeuralState::Starting, all), ModelSafety::Starting);
+        assert_eq!(of(NeuralState::Restarting, 0), ModelSafety::Starting);
+        assert_eq!(of(NeuralState::NoSandbox, 0), ModelSafety::CouldNotConfine);
+        assert_eq!(of(NeuralState::NoModel, 0), ModelSafety::NoModel);
+        for state in [
+            NeuralState::Off,
+            NeuralState::WrongModel,
+            NeuralState::NoRuntime,
+            NeuralState::TooSlow,
+            NeuralState::Failed,
+            NeuralState::OldProcessor,
+        ] {
+            assert_eq!(of(state, 0), ModelSafety::Off, "{state:?}");
+        }
+        assert_eq!(ModelSafety::of(None), ModelSafety::Unknown);
+    }
+
+    #[test]
+    fn the_page_of_what_was_learned_needs_a_host_that_lists_it() {
+        use crate::learned::tests::ListHost;
+
+        let host = ListHost::with(List::Spellings, &[("はし", "箸", -1), ("はし", "橋", 1)]);
+        let mut settings = Settings::new();
+        settings.refresh(&host);
+        assert_eq!(settings.learned(List::Spellings), Some(2));
+        assert_eq!(settings.learned(List::Words), Some(0));
+        assert_eq!(settings.learned(List::History), Some(0));
+        for list in List::ALL {
+            assert!(settings.enabled(Item::Action(Action::ShowLearned(list))));
+        }
+        assert!(settings.enabled(Item::Learned));
+        assert!(settings.enabled(Item::Safety(Safety::Model)));
+        assert!(!settings.enabled(Item::Action(Action::OpenDataFolder)));
+        settings.set_data_dir(Some("D:\\data\\tsubame".to_string()));
+        assert!(settings.enabled(Item::Action(Action::OpenDataFolder)));
+        assert_eq!(
+            Settings::confirmation(Action::ShowLearned(List::Words)),
+            None
+        );
+
+        host.old.set(true);
+        settings.refresh(&host);
+        assert_eq!(settings.learned(List::Spellings), None);
+        assert!(!settings.enabled(Item::Learned));
+        assert!(!settings.enabled(Item::Action(Action::ShowLearned(List::History))));
+        settings.unreachable(HostError::NotRunning);
+        assert_eq!(settings.learned(List::Words), None);
+        assert_eq!(settings.model_safety(), ModelSafety::Unknown);
+        assert_eq!(settings.private_mode(), None);
     }
 }

@@ -15,7 +15,10 @@
 //! * re-searching under a prefix constraint, as the neural lane will ask for;
 //! * the first two again with the user's data in the way: a user dictionary,
 //!   learned preferences and an input history that touch every reading of
-//!   the benchmark, and what a commit costs when the session learns from it.
+//!   the benchmark, and what a commit costs when the session learns from it;
+//! * a page of the lists the settings program shows, as the engine host
+//!   makes one for `LIST_LESSONS`, with the store at its limit of lessons,
+//!   and forgetting one of them.
 //!
 //! Readings come from AJIMEE-Bench so that lengths and vocabulary are those of
 //! real sentences rather than synthetic strings.
@@ -28,10 +31,13 @@ use super::stats::Rng;
 use super::{Item, machine};
 use tsubame_core::kana::{is_hiragana, to_katakana};
 use tsubame_core::romaji::kana_to_romaji;
+use tsubame_core::user::learning::MAX_LESSONS;
+use tsubame_core::user::listing::LessonKind;
 use tsubame_core::{
     Composer, DateTime, Dictionary, FixedClock, Request, Rewriter, RomajiTable, Session,
     SuggestOptions, UserData, UserEntry,
 };
+use tsubame_ipc::proto::MAX_PAGE_ITEMS;
 
 /// Readings that the candidate-rewriting stage adds candidates to: numbers,
 /// dates and times, eras, a calculation, symbols, 顔文字, emoji, and a
@@ -369,6 +375,7 @@ pub fn run(
         rounds,
         [full_p95, key_p95, suggest_p95],
     );
+    lists(&dict, rounds);
 
     println!(
         "\ngoal: p95 under {} for readings of up to {TARGET_MAX_KANA} kana",
@@ -390,6 +397,117 @@ pub fn run(
         );
     }
     Ok(())
+}
+
+/// A reading and a spelling for lesson `n` of a made-up store: kana and
+/// kanji digits, all different.
+fn made_up_lesson(n: usize) -> (String, String) {
+    const KANA: [char; 10] = ['あ', 'い', 'う', 'え', 'お', 'か', 'き', 'く', 'け', 'こ'];
+    const KANJI: [char; 10] = ['零', '壱', '弐', '参', '四', '五', '六', '七', '八', '九'];
+    let digits = format!("{n:05}");
+    let of = |set: &[char; 10]| -> String {
+        digits
+            .bytes()
+            .map(|digit| set[usize::from(digit - b'0')])
+            .collect()
+    };
+    (format!("よみ{}", of(&KANA)), format!("読{}", of(&KANJI)))
+}
+
+/// A learning file (version 1, docs/learning.md) with `count` lessons, each
+/// used at a commit of its own, the last the most recent.
+fn made_up_learning_file(count: usize) -> String {
+    let mut file = format!("#tsubame-learning\t1\n#clock\t{count}\n");
+    for n in 0..count {
+        let (reading, surface) = made_up_lesson(n);
+        file.push_str(&format!("{reading}\t{surface}\t-900\t{n}\t-\n"));
+    }
+    // FNV-1a, 64 bits, of everything before the last line.
+    let mut checksum: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in file.as_bytes() {
+        checksum ^= u64::from(byte);
+        checksum = checksum.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    file.push_str(&format!("#end\t{count}\t{checksum:016x}\n"));
+    file
+}
+
+/// The settings program's lists (`tsubame_core::user::listing`) with the
+/// store at its limit: a page as the engine host makes one for
+/// `LIST_LESSONS` (the protocol's largest), the first and the last, one for
+/// a search, the whole list in pages as the settings window reads it, and
+/// forgetting one lesson (`FORGET_LESSON`). In one process: what the host
+/// spends, without the pipe.
+fn lists(dict: &Arc<Dictionary>, rounds: usize) {
+    let user = UserData::new(Arc::clone(dict));
+    let loaded = user.load_learning(&made_up_learning_file(MAX_LESSONS));
+    if loaded != Ok(MAX_LESSONS) {
+        println!(
+            "
+the settings program's lists: skipped (the made-up store: {loaded:?})"
+        );
+        return;
+    }
+    let page = MAX_PAGE_ITEMS;
+    let (first, last, searched, whole, forget) = (
+        &mut Samples::default(),
+        &mut Samples::default(),
+        &mut Samples::default(),
+        &mut Samples::default(),
+        &mut Samples::default(),
+    );
+    const SEARCH: &str = "あい";
+    let (mut pages, mut found) = (0, 0);
+    for _ in 0..rounds.max(1) {
+        let started = Instant::now();
+        std::hint::black_box(user.lessons(LessonKind::Spellings, "", 0, page));
+        first.add(started.elapsed());
+        let started = Instant::now();
+        std::hint::black_box(user.lessons(LessonKind::Spellings, "", MAX_LESSONS - page, page));
+        last.add(started.elapsed());
+        // A search that matches thousands of the readings.
+        let started = Instant::now();
+        let got = user.lessons(LessonKind::Spellings, SEARCH, 0, page);
+        searched.add(started.elapsed());
+        found = got.total;
+        let started = Instant::now();
+        let mut start = 0;
+        pages = 0;
+        loop {
+            let got = user.lessons(LessonKind::Spellings, "", start, page);
+            pages += 1;
+            start += got.items.len();
+            if got.items.len() < page || start >= got.total {
+                break;
+            }
+        }
+        whole.add(started.elapsed());
+    }
+    for n in 0..rounds.max(1) * 5 {
+        let (reading, surface) = made_up_lesson(n * 7 % MAX_LESSONS);
+        let started = Instant::now();
+        let forgotten = user.forget_lesson(&reading, &surface);
+        forget.add(started.elapsed());
+        std::hint::black_box(forgotten);
+    }
+    println!(
+        "
+the settings program's lists, the store at its limit ({MAX_LESSONS} lessons), \
+         p50 / max"
+    );
+    for (name, samples) in [
+        (format!("a page of {page}, the last used first"), first),
+        (format!("the last page of {page}"), last),
+        (
+            format!("a page of {page} of a search ({found} found)"),
+            searched,
+        ),
+        (format!("the whole list, {pages} pages"), whole),
+        ("forgetting one lesson".to_string(), forget),
+    ] {
+        let (p50, _, max) = samples.summary();
+        println!("  {name:<40} {:>11} / {}", format_ns(p50), format_ns(max));
+    }
 }
 
 /// Times the candidate list, and a commit of a candidate the stage added,

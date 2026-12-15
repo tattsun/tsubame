@@ -139,6 +139,21 @@ context (a password field) nothing is learned and the commit leaves no
 trace, and so it is everywhere while the user has private mode on; see
 [user-data.md](user-data.md).
 
+**Forgetting one lesson.** The lessons can be listed, the last used first
+(by the commit clock: no date is kept), and forgotten one (reading,
+spelling) pair at a time (`UserData::lessons` and
+`UserData::forget_lesson`; `LIST_LESSONS` and `FORGET_LESSON` in protocol
+version 9; the settings program's page 覚えたこと,
+[user-data.md](user-data.md#seeing-what-was-learned)). Lessons whose
+weight has decayed below what counts are not listed. A learned word is a
+lesson with its word class, and is forgotten the same way. Forgetting a
+pair leaves the other lessons of its reading: a correction from `橋` to
+`箸` leaves two, `箸` preferred and `橋` passed over, and forgetting the
+first still keeps `橋` back. With every lesson of a reading forgotten it
+converts as the dictionaries have it. The change applies from the next
+conversion of every connection, the neural lane's included, and is saved
+as any lesson is.
+
 **Sandboxed applications teach nothing.** On Windows, a commit from a
 sandboxed application (a Store application, the Start menu's search box,
 Settings, a low-integrity process; they reach the host through an endpoint
@@ -338,6 +353,139 @@ reveals.
   it.
 
   This is read from the code, not measured through the host.
+
+**Not carried over to words of the same kind either.** A user who
+corrected `時` to `とき` and `事` to `こと` has taught nothing about `ため`,
+`ほど` or `もの`, which they may well write in kana too. A *writing habit*
+would carry the choice over: this user writes formal nouns in kana, so
+write the ones they never corrected in kana as well, and do not let the
+model respell them. It was built and measured (2026-12, AI-run, on a
+development machine and in CI), and it is not adopted. How it worked:
+
+* **Groups.** Words were grouped by part of speech, coarsely: formal nouns
+  (`こと`, `とき`, `ため`), auxiliary verbs (`ください`, `しまう`), auxiliary
+  adjectives, adverbs, adnominals, conjunctions, interjections, pronouns,
+  adverbial nouns, suffixes, prefixes, verbs, adjectives, adjectival nouns
+  and general nouns. Proper nouns, numbers, particles and auxiliaries were
+  in none. The part of speech of a word class came from Mozc's `id.def`
+  (the first two fields of the class's name), kept in a new section of the
+  dictionary.
+* **Votes.** A reading of two characters or more that the user taught voted
+  for kana or for kanji if its lessons chose between a kana and a kanji
+  spelling of it in one group: one preferred, the other corrected away
+  from.
+* **Habit.** A group's habit was a cost change of
+  `1000 · (kana − kanji) / (kana + kanji + 2)` towards the side with more
+  votes: 333 after one vote, 833 after ten that agree.
+* **Where.** Only readings the user had said nothing about: no lesson, no
+  word of their own. What the user taught or registered still decided the
+  rest.
+* **The model.** An objection of the neural lane whose only effect was to
+  write one word the other way, against a habit, was passed over, as an
+  objection to a taught spelling is ("With the neural lane", below).
+* **Nothing stored.** The habits were worked out in memory from the lessons
+  whenever a lesson changed, so undo, clearing and the learning switch took
+  them with the lessons. Private sessions, secure input and sandboxed
+  applications teach nothing, so they made no habits.
+
+In the dictionary lane (`tsubame bench learning`; learning and the class
+of the committed word, against no learning, and the habits against none):
+
+| Variant | Top-1 | Fixed | Broken | Habits: fixed / broken | Habits: net |
+| --- | --- | --- | --- | --- | --- |
+| Without habits (what ships) | 1075 | 107 | 39 | | |
+| Habits | 1059 | 131 | 79 | 30 / 46 | −0.74 points (p = 0.08) |
+| Habits that only make the other spelling dearer | 1068 | 132 | 71 | 33 / 40 | −0.32 points |
+| The same at half the weight | 1072 | 120 | 55 | 18 / 21 | −0.14 points |
+| Formal nouns to adverbial nouns only (no suffixes, prefixes, verbs, adjectives or nouns) | 1070 | 116 | 53 | 12 / 17 | −0.23 points |
+| Formal nouns and auxiliary verbs and adjectives only | 1067 | 111 | 51 | 6 / 14 | −0.37 points |
+| All 39 authors as one user (1027 without habits) | 1027 | 192 | 172 | 37 / 37 | 0.00 points |
+
+The first two rows are also what CI measured on the experiment branch,
+figure for figure; with habits, learning fell below CI's floor of +2.5
+points.
+
+Through the host with the model (`--through-host`; CI runs of the
+experiment branch, the second with the habits for the model only, which
+change no cost of the dictionary lane):
+
+| | Top-1 | Learning added to verification: fixed / broken | Habits against none: fixed / broken |
+| --- | --- | --- | --- |
+| Verification | 57.4% (1244) | | |
+| Verification and learning, without habits (what ships) | 58.7% (1271) | 82 / 55 (+1.25 points) | |
+| Habits in both lanes | 58.1% (1260) | 110 / 94 (+0.74 points) | 37 / 48 (−0.51 points, p = 0.28) |
+| Habits for the model only | 58.2% (1262) | 84 / 66 (+0.83 points) | 4 / 13 (−0.42 points, p = 0.049) |
+
+Neither variant helps. For the model only, the interval from resampling
+the authors is −0.69 to −0.14 points: below zero. With the habits, more of
+the failures that remain are a matter of spelling than without them (590
+and 586 against 576).
+
+Why it does not help on this data:
+
+* **These authors' spellings belong to words more than to kinds of
+  word.** Of the words of the authors' texts that a habit had a say about,
+  it pointed to the author's spelling for 68%: verbs 73%, formal nouns 55%,
+  general nouns 42%, suffixes 18%. That includes the words the dictionary
+  already wrote the author's way. Where a habit changed the output, it
+  broke more sentences than it fixed (46 against 30). By a rough count of
+  the texts (AI-run, by pattern), 6 of the 30 authors who use the formal
+  noun `とき` write it both ways, and an author who writes `こと` in kana may write `時` with
+  its kanji: one writes `時` eleven times and `とき` once, `こと` seven
+  times and `事` twice.
+* **The rule for the model** passes over the model where the habit is
+  wrong as well as where it is right. On this data it broke more sentences
+  than it fixed (13 against 4).
+* **A habit that makes a spelling cheaper also draws the search to short
+  words** (`幹部` came out `完部`). Only making the other spelling dearer
+  removes most of that, but not the first problem.
+
+The mechanism works for a user whose habit is consistent. In its tests, a
+made-up user corrected `とき` and `こと` to kana once each. The converter
+then wrote `ため` and `もの` in kana without being corrected. It kept `物`
+once the user taught it, and dropped the habit with the lessons that made
+it.
+
+The code is kept, unmerged, on the branch
+`experiment-writing-habits-not-adopted`. Its commit messages have the
+details. Two of its parts could be taken on their own: the dictionary
+section with each class's part of speech, and a learning benchmark that
+splits the failures into spelling only and the rest, by how many sentences
+the author had committed before, with an interval from resampling the
+authors.
+
+**What would change the answer.**
+
+* **Users whose spelling is a habit.** The simulation's authors wrote blog
+  posts for a corpus, with short histories, and the reference is their
+  text as written. A real user may be more consistent, and one who prefers
+  kana for formal nouns would notice the difference. Measuring that needs
+  histories of people with a known, consistent style; this data does not
+  have them.
+* **Groups that match how people write.** A part of speech is too wide a
+  group: a verb's spelling tells little about the next verb. Narrower
+  groups need a table made by hand, and at the limit, one word per group,
+  they are the lesson per reading again.
+* **Telling the model the user's style** instead of passing over its
+  objections. The model's prompt format has a style condition, which its
+  format document calls experimental. A probe put a style line in front of
+  every prompt (on the experiment branch; in one process, verification
+  without learning, on a development machine, where verification alone
+  gets 1241 of 2,167):
+  * `ひらがな多め` for every sentence: 1253 (35 fixed, 23 broken,
+    p = 0.15). Kanji where the author wrote kana went from 356 failures to
+    332, kana where the author wrote kanji from 254 to 266.
+  * `漢字多め` for every sentence: 1244 (26 fixed, 23 broken).
+  * Each author's style taken from the corrections of their earlier
+    sentences, which is what a style derived from the lessons would be: at
+    best 6 more right (19 fixed, 13 broken, p = 0.38), depending on how
+    many corrections decide it.
+
+  So the model follows the style line, but a style that comes from what
+  the user corrected gains too little to measure here, and the change to
+  the inference process's messages that would carry it was not made. It
+  would take users whose style is more consistent than these authors', as
+  above.
 
 ## How it is measured
 
@@ -569,7 +717,9 @@ What this says, and does not:
 * **The ceiling is low on this data.** Three points, where failures that
   are a matter of spelling habit are estimated at over half. Most of a
   short history's mistakes are first occurrences; the model can only repeat
-  a correction, not generalize from one.
+  a correction, not generalize from one. Generalizing to words of the same
+  kind was tried and did worse ("Not carried over to words of the same
+  kind either", above).
 * **One spelling per reading and context.** `にわにわ → 二羽庭` cannot be
   learned: both halves have the same reading, and the lesson is per
   (reading, spelling), not per position. A reading does keep a number for
