@@ -11,7 +11,9 @@ step, no generator and no dependency.
 | --- | --- |
 | `site/index.html` | The page |
 | `site/style.css` | Its style sheet, light and dark |
-| `site/mark.svg` | The swallow (tsubame means swallow), drawn for tsubame; the page's icon. The page draws the same bird inline, three times (header, first view, last call), so that its colours follow light and dark. |
+| `site/mark.svg` | tsubame's mark, a swallow (tsubame means swallow): in the header and as the page's icon. In dark mode it draws itself on a pale badge. [Where it comes from](#the-mark-and-the-mascot). |
+| `site/mascot.svg` | The mascot, a cheerful swallow: in the first view and above the last download button. [Where it comes from](#the-mark-and-the-mascot). |
+| `site/apple-touch-icon.png` | The mark at 180 × 180 pixels on the sky blue, for iPhone and iPad home screens and bookmarks, which do not take an SVG icon |
 
 Its facts come from the [README](../README.md), and the same rule holds:
 every claim must be true of the code. When a fact in the README changes
@@ -75,16 +77,17 @@ link (the upload follows them). Run it before pushing:
 
 ## The look
 
-Pop and friendly, for everyone (the owner, 2026-12-15), and drawn
-entirely in the page: every picture is inline SVG or CSS, made for tsubame.
+Pop and friendly, for everyone (the owner, 2026-12-15). The mark and the
+mascot are SVG pictures the owner chose (below); every other picture is
+inline SVG or CSS in the page, drawn for tsubame.
 
 - **Colours**, from a cheerful swallow: a navy back (`#1e2a5a`, also the
   text and the outlines), a coral throat (`#f2554a`), a yellow beak and
   sun (`#ffcb2f`, the download button), a sky to fly in (`#e3f2fd`), on
   white. Each benefit has its own pale tint (lemon, sky, mint, lilac,
   peach, pink); the one about privacy is navy. In dark mode the page is a
-  night sky (`#121a3a`), the tints are deep, the swallow turns a lighter
-  blue (`#5468c4`) so that it shows, and the icons keep a white badge.
+  night sky (`#121a3a`), the tints are deep, and the icons keep a white
+  badge.
   Text contrast is at least 5.2:1 in both (WCAG AA; most pairs above 7:1);
   the white step numbers on coral are 3.4:1, enough for their size (20
   pixels, bold).
@@ -94,8 +97,13 @@ entirely in the page: every picture is inline SVG or CSS, made for tsubame.
   the browser can (`word-break: auto-phrase`).
 - **Shapes**: thick navy outlines with a solid offset shadow, rounded
   corners, the sky-blue sections curved at their edges.
-- **The swallow** is round, with big eyes and pink cheeks; it sits on the
-  typing illustration in the first view and above the last download button.
+- **The swallows**: the mark beside the name in the header; the mascot
+  flying above the typing illustration (overlapping only its title bar)
+  and above the last download button. In dark mode the mark sits on a pale
+  rounded badge (its own `<style>`, so the browser's tab icon gets it too)
+  and the mascot gets a thin light edge, like a sticker (`drop-shadow`),
+  because their navy would vanish on the night sky; their colours are
+  never changed.
 - **The typing illustration**: a little memo window in which
   「きょうはいいてんき」 is typed one character at a time, dotted-underlined
   as an input method shows it, pauses, and becomes 「今日はいい天気」 (the
@@ -113,10 +121,56 @@ entirely in the page: every picture is inline SVG or CSS, made for tsubame.
   keys (`<kbd>`); the installation steps are numbered because they are a
   sequence, and the benefits are not.
 - **Accessibility**: a skip link, landmarks, headings in order, every
-  picture either described or hidden from screen readers (`aria-hidden`)
-  when the text beside it says the same, a visible focus ring on
+  picture either described or hidden from screen readers (`aria-hidden`,
+  or an empty `alt` on the swallows) when the text beside it says the same, a visible focus ring on
   everything that takes focus, `forced-colors` handled, readable from 320
   pixels wide.
+
+### The mark and the mascot
+
+Both were generated with Recraft, an image-generation AI, and chosen by
+the owner (2026-12-15) from the candidates called "h2" (the mark) and "b1"
+(the mascot). They were made on a paid Recraft plan (through Recraft's
+API, with units the owner bought), so under §7.2 of Recraft's terms the
+owner owns them; on the free plan Recraft would own them (§7.1). The SVG
+files as downloaded had these SHA-256 sums:
+
+| Picture | SHA-256 of the download |
+| --- | --- |
+| Mark ("h2") | `e7d763676766eefa8455f2fe6c6ebf305639c06be722a9795cda0151c8c34ecd` |
+| Mascot ("b1") | `661e2f85ef10137f1fe70ff41619238438778a00449cba16ba291bdb3aca2186` |
+
+Before they were committed, each was rebuilt from a whitelist (paths and
+one linear gradient; anything else would have stopped it), which:
+
+- removed the `<metadata>` block, a C2PA manifest (provenance: "Created by
+  Recraft AI", Recraft's signing certificates, no personal details), and
+  the `xmlns:c2pa` attribute;
+- removed the fixed `width`, `height`, `preserveAspectRatio="none"`, the
+  `style`, the identity `transform`s and the gradient's `class`es;
+- removed the mascot's first path, a white rectangle over the whole canvas
+  (its background), so that the sky shows around it;
+- trimmed the `viewBox` to the drawing's exact bounds, with a margin of
+  1 % of its size.
+
+The coordinates are kept as generated: drawn at 1,024 pixels on white,
+each cleaned file matches its download pixel for pixel (largest difference
+0 for the mark, 2 of 255 for the mascot, from the removed background's
+off-white). Nothing in either file refers to anything outside it: no
+`href`, no URL but the SVG namespace, no script; the mark's only `url()`
+is its own gradient (`#g1`). `scripts/check-links.py` checks a site SVG's
+`url()`s as well as its links.
+
+`mark.svg` then got a square `viewBox` from 0 0 (the drawing moved by a
+`translate`, its numbers unchanged) and the dark-mode badge. It reads as a
+swallow at 24 and 32 pixels, and at 16 as a small navy bird with a red
+throat. `apple-touch-icon.png` was rendered from the cleaned mark in a
+browser (a canvas, 180 pixels, the bird 78 % of the width on `#e3f2fd`);
+the file has no metadata chunks.
+
+To replace either: keep the original's SHA-256 here, clean it the same
+way, compare it with the original at a large size, and look at the mark
+at 16 pixels.
 
 ### Screenshots, later
 
