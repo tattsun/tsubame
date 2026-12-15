@@ -55,8 +55,12 @@ pub use windows_sys::Win32::Foundation::{
     E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, E_UNEXPECTED, HWND, LPARAM, POINT, RECT, S_FALSE, S_OK,
     WPARAM,
 };
+use windows_sys::Win32::System::Com::SAFEARRAY;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::System::Variant::VARIANT;
+use windows_sys::Win32::UI::Accessibility::{
+    NavigateDirection, ProviderOptions, UIA_PATTERN_ID, UIA_PROPERTY_ID, UiaRect,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows_sys::Win32::UI::TextServices::{
     TF_DISPLAYATTRIBUTE, TF_HALTCOND, TF_INPUTPROCESSORPROFILE, TF_LANGBARITEMINFO,
@@ -598,6 +602,49 @@ interface!(IEnumTfDisplayAttributeInfo, IEnumTfDisplayAttributeInfoVtbl, 0x7cef0
     fn Next(ulcount: u32, rginfo: *mut *mut c_void, pcfetched: *mut u32) -> HRESULT;
     fn Reset() -> HRESULT;
     fn Skip(ulcount: u32) -> HRESULT;
+);
+
+// UI Automation, as a provider: what the candidate window gives screen
+// readers (crates/tsubame-tsf/src/access.rs). The `windows` crate names
+// the property getters without their `get_` prefix, and so do these.
+
+interface!(IRawElementProviderSimple, IRawElementProviderSimpleVtbl, 0xd6dd68d1_86fd_4332_8666_9abedea2d24c;
+    fn ProviderOptions(retval: *mut ProviderOptions) -> HRESULT;
+    fn GetPatternProvider(patternid: UIA_PATTERN_ID, retval: *mut *mut c_void) -> HRESULT;
+    fn GetPropertyValue(propertyid: UIA_PROPERTY_ID, retval: *mut VARIANT) -> HRESULT;
+    fn HostRawElementProvider(retval: *mut *mut c_void) -> HRESULT;
+);
+
+interface!(IRawElementProviderFragment, IRawElementProviderFragmentVtbl, 0xf7063da8_8359_439c_9297_bbc5299a7d87;
+    fn Navigate(direction: NavigateDirection, retval: *mut *mut c_void) -> HRESULT;
+    fn GetRuntimeId(retval: *mut *mut SAFEARRAY) -> HRESULT;
+    fn BoundingRectangle(retval: *mut UiaRect) -> HRESULT;
+    fn GetEmbeddedFragmentRoots(retval: *mut *mut SAFEARRAY) -> HRESULT;
+    fn SetFocus() -> HRESULT;
+    fn FragmentRoot(retval: *mut *mut c_void) -> HRESULT;
+);
+
+interface!(IRawElementProviderFragmentRoot, IRawElementProviderFragmentRootVtbl, 0x620ce2a5_ab8f_40a9_86cb_de3c75599b58;
+    fn ElementProviderFromPoint(x: f64, y: f64, retval: *mut *mut c_void) -> HRESULT;
+    fn GetFocus(retval: *mut *mut c_void) -> HRESULT;
+);
+
+interface!(ISelectionProvider, ISelectionProviderVtbl, 0xfb8b03af_3bdf_48d4_bd36_1a65793be168;
+    fn GetSelection(retval: *mut *mut SAFEARRAY) -> HRESULT;
+    fn CanSelectMultiple(retval: *mut BOOL) -> HRESULT;
+    fn IsSelectionRequired(retval: *mut BOOL) -> HRESULT;
+);
+
+interface!(ISelectionItemProvider, ISelectionItemProviderVtbl, 0x2acad808_b2d4_452d_a407_91ff1ad167b2;
+    fn Select() -> HRESULT;
+    fn AddToSelection() -> HRESULT;
+    fn RemoveFromSelection() -> HRESULT;
+    fn IsSelected(retval: *mut BOOL) -> HRESULT;
+    fn SelectionContainer(retval: *mut *mut c_void) -> HRESULT;
+);
+
+interface!(IInvokeProvider, IInvokeProviderVtbl, 0x54fcb24b_e18e_47a2_b4d3_eccbe77599a2;
+    fn Invoke() -> HRESULT;
 );
 
 // -- Objects tsubame implements -----------------------------------------------

@@ -612,6 +612,20 @@ number (CONTRIBUTING.md, "Shared files"). -->
     "Scroll inactive windows when I hover over them" off (Settings >
     Bluetooth & devices > Mouse), the wheel goes to the program instead;
     say what it did.
+1. <a id="narrator"></a>**Narrator.** Start it (Ctrl+Win+Enter), open Notepad, type `neko`
+    and press Space twice: Narrator should say the selected candidate
+    (ねこ or 猫) when the window opens, and each one as Space, the arrow
+    keys and PageDown move the selection, with its place ("2 of 64") if
+    your verbosity setting reads positions. Say what it read, word for
+    word if you can, and whether it read anything twice or not at all.
+    Press Enter: it should say nothing more of the list. Type `arigatou`
+    and press Tab: does it read the suggestion selected? With Narrator's
+    scan mode (Caps Lock+Space) in the window, can you move through the
+    candidates? Do the same in a Store app (the Settings app's search
+    box) and in a program run as administrator. CI checks with a UI
+    Automation client of its own that the window says what Microsoft asks
+    of an input method's list; how Narrator puts it into words is only
+    heard here.
 1. **A game or a full-screen program**: can you still type? (The candidate
     window may not show; that is a known gap.)
 1. <a id="sandboxed-applications"></a>**Sandboxed applications.** These run in a sandbox, and tsubame reaches

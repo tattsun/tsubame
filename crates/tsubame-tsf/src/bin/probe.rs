@@ -93,6 +93,8 @@ fn main() {
 
 #[cfg(windows)]
 mod probe {
+    mod uia;
+
     use core::ffi::c_void;
     use core::ptr::{null, null_mut};
     use std::cell::{Cell, RefCell};
@@ -2722,6 +2724,242 @@ mod probe {
         /// the DPI awareness the application's thread has when it changes
         /// it; and laid out again at the new DPI when the display's scale
         /// changes while it is open.
+        /// What a screen reader reads of the candidate window, through the
+        /// probe's own UI Automation client (`uia`): Microsoft's convention
+        /// for input methods' lists (`IME_Candidate_Window` and
+        /// `IME_Prediction_Window`, `MenuOpened`, `ElementSelected` on the
+        /// selected entry, named by its candidate, `MenuClosed`), each
+        /// entry's place in the whole list, and Invoke choosing one.
+        fn access(&mut self, kind: &str, control: HWND) {
+            let step = || pump(Duration::from_millis(5));
+            let mut watcher = match uia::Watcher::start(&step) {
+                Ok(watcher) => watcher,
+                Err(why) => {
+                    self.check(
+                        &format!("{kind}/access"),
+                        false,
+                        format!("UI Automation's events could not be watched: {why}"),
+                    );
+                    return;
+                }
+            };
+            let answers = counter("access_answers");
+            let events = counter("access_events");
+            let invoked = counter("entries_invoked");
+            let read = || {
+                let window = candidate_window() as usize;
+                uia::pumping(&step, move |automation| {
+                    uia::list(automation, window as HWND)
+                })
+            };
+            // The event `kind` about an element named `name` (any name if
+            // `None`) with the `AutomationId` `id`, among those seen from
+            // `from` on: its index.
+            let find =
+                |watcher: &uia::Watcher, from: usize, kind: &str, id: &str, name: Option<&str>| {
+                    watcher
+                        .seen()
+                        .iter()
+                        .enumerate()
+                        .skip(from)
+                        .find(|(_, event)| {
+                            event.kind == kind
+                                && event.element.automation_id == id
+                                && name.is_none_or(|name| event.element.name == name)
+                        })
+                        .map(|(at, _)| at)
+                };
+            let selected = |list: &uia::List| {
+                let picked: Vec<_> = list.entries.iter().filter(|entry| entry.selected).collect();
+                match picked.as_slice() {
+                    [one] => Some((*one).clone()),
+                    _ => None,
+                }
+            };
+            let describe = |list: &uia::List| {
+                let picked = selected(list);
+                format!(
+                    "the list: type {}, AutomationId {:?}, name {}; {} entries ({} list items); \
+                     selected: {}",
+                    list.list.kind,
+                    list.list.automation_id,
+                    code_points(&list.list.name),
+                    list.entries.len(),
+                    list.entries
+                        .iter()
+                        .filter(|e| e.kind == uia::LIST_ITEM)
+                        .count(),
+                    picked.map_or_else(
+                        || "none or several".to_string(),
+                        |entry| format!(
+                            "{} at {} of {}",
+                            code_points(&entry.name),
+                            entry.position,
+                            entry.size
+                        )
+                    ),
+                )
+            };
+
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+
+            // Opened, the second candidate selected.
+            let mark = watcher.seen().len();
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let shown = list_shown();
+            let phrase = text_of(control);
+            let told = wait_for(Duration::from_secs(5), || {
+                find(&watcher, mark, "selected", "", Some(&phrase)).is_some()
+            });
+            let opened_at = find(&watcher, mark, "opened", "IME_Candidate_Window", None);
+            let selected_at = find(&watcher, mark, "selected", "", Some(&phrase));
+            let list = read();
+            match &list {
+                Ok(list) => {
+                    let picked = selected(list);
+                    let places = list
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .all(|(at, entry)| entry.position == at as i32 + 1);
+                    self.check(
+                        &format!("{kind}/access-list"),
+                        shown
+                            && list.list.kind == uia::LIST
+                            && list.list.automation_id == "IME_Candidate_Window"
+                            && list.list.name == "変換候補"
+                            && list.entries.len() == 9
+                            && list.entries.iter().all(|e| e.kind == uia::LIST_ITEM)
+                            && places
+                            && picked.is_some_and(|entry| {
+                                entry.name == phrase && entry.position == 2 && entry.size >= 9
+                            }),
+                        format!(
+                            "{}; the composition {}; places 1 to 9: {places}",
+                            describe(list),
+                            code_points(&phrase)
+                        ),
+                    );
+                }
+                Err(why) => self.check(
+                    &format!("{kind}/access-list"),
+                    false,
+                    format!("shown: {shown}; UI Automation: {why}"),
+                ),
+            }
+            self.check(
+                &format!("{kind}/access-opened"),
+                told && opened_at.is_some_and(|opened| selected_at.is_some_and(|at| opened < at)),
+                format!(
+                    "MenuOpened on IME_Candidate_Window: {opened_at:?}, then ElementSelected on \
+                     the entry {}: {selected_at:?} (events from {mark})",
+                    code_points(&phrase)
+                ),
+            );
+
+            // The selection moves: Space, then PageDown to the next page.
+            let mut moves = Vec::new();
+            for (key, position) in [(VK_SPACE, 2), (VK_NEXT, 9)] {
+                let mark = watcher.seen().len();
+                press(key);
+                pump(Duration::from_millis(100));
+                let now = text_of(control);
+                let told = wait_for(Duration::from_secs(3), || {
+                    find(&watcher, mark, "selected", "", Some(&now)).is_some()
+                });
+                let place = read()
+                    .ok()
+                    .and_then(|list| selected(&list))
+                    .map(|entry| entry.position);
+                moves.push((told && place == Some(position + 1), now, place));
+            }
+            self.check(
+                &format!("{kind}/access-selection-moves"),
+                moves.iter().all(|(ok, ..)| *ok),
+                moves
+                    .iter()
+                    .zip(["Space", "PageDown"])
+                    .map(|((ok, now, place), key)| {
+                        format!(
+                            "after {key}: ElementSelected on {} and selected at {place:?}: {ok}",
+                            code_points(now)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            );
+
+            // Invoke on the second entry of the page chooses it.
+            let mark = watcher.seen().len();
+            let second = read()
+                .ok()
+                .and_then(|list| list.entries.get(1).map(|entry| entry.name.clone()));
+            let window = candidate_window() as usize;
+            let done = uia::pumping(&step, move |automation| {
+                uia::invoke(automation, window as HWND, 1)
+            });
+            let closed = wait_for(Duration::from_secs(3), || !list_visible());
+            pump(Duration::from_millis(100));
+            let chosen = text_of(control);
+            let told_closed = wait_for(Duration::from_secs(3), || {
+                find(&watcher, mark, "closed", "IME_Candidate_Window", None).is_some()
+            });
+            self.check(
+                &format!("{kind}/access-invoke"),
+                done.is_ok() && closed && second.as_deref() == Some(chosen.as_str()) && told_closed,
+                format!(
+                    "Invoke: {done:?}; the second entry {}, the composition after {}; the \
+                     window closed: {closed}; MenuClosed: {told_closed}",
+                    second.as_deref().map_or_else(|| "?".into(), code_points),
+                    code_points(&chosen)
+                ),
+            );
+
+            // The list of suggestions is the prediction window.
+            if suggestion_settings().is_some_and(|settings| settings.show) {
+                self.clear(control);
+                let mark = watcher.seen().len();
+                type_text("arigatou");
+                let shown = wait_for(Duration::from_secs(3), list_visible);
+                pump(Duration::from_millis(300));
+                let list = read();
+                let told = wait_for(Duration::from_secs(3), || {
+                    find(&watcher, mark, "opened", "IME_Prediction_Window", None).is_some()
+                });
+                self.check(
+                    &format!("{kind}/access-suggestions"),
+                    shown
+                        && told
+                        && list.as_ref().is_ok_and(|list| {
+                            list.list.automation_id == "IME_Prediction_Window"
+                                && list.list.name == "サジェスト"
+                                && !list.entries.is_empty()
+                        }),
+                    format!(
+                        "shown: {shown}; MenuOpened on IME_Prediction_Window: {told}; {}",
+                        list.as_ref()
+                            .map_or_else(|why| format!("UI Automation: {why}"), describe)
+                    ),
+                );
+            }
+            self.clear(control);
+            let finished = watcher.finish(&step);
+            self.note(
+                &format!("{kind}/access-counts"),
+                format!(
+                    "the window answered WM_GETOBJECT {} time(s), raised {} event(s), was \
+                     invoked {} time(s); the watcher ended: {finished:?}",
+                    counter("access_answers") - answers,
+                    counter("access_events") - events,
+                    counter("entries_invoked") - invoked
+                ),
+            );
+        }
+
         fn screens(&mut self, kind: &str, control: HWND) {
             IME_EVENTS.with(|counts| counts.set([0; 3]));
             // SAFETY: the procedure is a function of this program; the
@@ -7413,6 +7651,13 @@ mod probe {
 
     /// The candidate window's DPI and its height in its own pixels (read
     /// in its awareness), if it is up.
+    /// The candidate window, shown or not; null if there is none.
+    fn candidate_window() -> HWND {
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        // SAFETY: the class name is NUL-terminated.
+        unsafe { FindWindowW(class.as_ptr(), null()) }
+    }
+
     fn candidate_dpi_and_height() -> Option<(u32, i32)> {
         let class = wide(CANDIDATE_WINDOW_CLASS);
         // SAFETY: plain window queries; the thread's awareness is put back.
@@ -8300,6 +8545,7 @@ mod probe {
         probe.themes("richedit", rich);
         probe.mouse("richedit", rich);
         probe.screens("richedit", rich);
+        probe.access("richedit", rich);
         probe.suggestions("richedit", rich);
         probe.deferred_list("richedit", rich, plain);
         probe.list_follows_layout("richedit", rich);
