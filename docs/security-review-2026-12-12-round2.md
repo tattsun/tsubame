@@ -465,7 +465,7 @@ New:
 |---|---|---|---|
 | N1 | Low | The MSI installs the test probe in `tools\`, which runs elevated in CI and for testers | Leave the probes out of the MSI; keep them in the CI package |
 | N2 | Low | The development scripts that run elevated (`install.ps1`, `uninstall.ps1`, `diagnose.ps1`) trust the user's environment and PowerShell profile | Done in #68: the documents say plainly that daily-use machines install with the MSI only, and the documented elevated command lines carry `-NoProfile`. The scripts still read the user's environment; nothing in them can stop that |
-| N3 | Low | A tag `v*` on any commit, or a run by hand with `attest=true` from any branch, makes a release attestation | The release job refuses a commit not on main: done in #68. Left: a ruleset for `v*` tags (a repository setting) |
+| N3 | Low | A tag `v*` on any commit, or a run by hand with `attest=true` from any branch, makes a release attestation | The release job refuses a commit not on main: done in #68. The ruleset for `v*` tags (a repository setting): set by the owner on 2026-12-12 |
 | N4 | Low | Sandboxed apps together may take eight processors' worth of the host's time | One budget for all sandboxed connections together |
 | N5 | Low | The publisher's name is printed in two release steps' logs once the variable is set | Accept (it is public in every signed file), or keep it as a secret until the first release |
 | N6 | Low, with O2 | The job that makes attestations (`id-token: write`) also builds cargo-cyclonedx from source | Make the attestations in their own job, with O2's signing job |
@@ -480,8 +480,9 @@ New:
 - **N3**: a ruleset for `v*` tags that lets only the repository's
   administrators create, move or delete one. It is a setting of the
   repository; the agent that did the work was not allowed to create it
-  (GitHub refused its token), so the owner sets it by hand:
-  [release.md](release.md#protecting-the-release-tags) has the steps.
+  (GitHub refused its token), so the owner set it by hand, on
+  2026-12-12: [release.md](release.md#protecting-the-release-tags) has
+  the steps and the check.
 - **N4**: one share of the host for all sandboxed connections together,
   on top of each connection's quarter and each application's four
   connections: one processor's worth (one second of host time per
