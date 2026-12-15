@@ -261,6 +261,23 @@ fn differences(a: &str, b: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Whether `output` differs from `expected` only in how words are written:
+/// every stretch where the two differ has kanji on one side and kana alone
+/// on the other (`時`/`とき`, `下さい`/`ください`). Found from the two texts
+/// alone, without the lattice, so that it applies to results that came from
+/// elsewhere (the engine host); like the kinds of [`classify`] it is
+/// mechanical.
+pub fn spelling_only(output: &str, expected: &str) -> bool {
+    let chunks = differences(output, expected);
+    !chunks.is_empty()
+        && chunks.iter().all(|(out, exp)| {
+            matches!(
+                difference_kind(out, exp),
+                ErrorKind::KanaExpected | ErrorKind::KanjiExpected
+            )
+        })
+}
+
 /// The kind of one difference between the output and the expected text.
 fn difference_kind(output: &str, expected: &str) -> ErrorKind {
     let digit = |c: char| matches!(c, '0'..='9' | '０'..='９');
