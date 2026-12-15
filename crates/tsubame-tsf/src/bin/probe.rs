@@ -2543,15 +2543,16 @@ mod probe {
 
             // The second of the second page, by PageDown and its digit, by
             // the page buttons (on twice, back once) and a click, and by
-            // the wheel (a notch towards the user) and the digit.
+            // the wheel (a notch towards the user) and the digit. Chosen,
+            // not committed: a commit teaches the engine, and the next
+            // attempt would be compared with a list in another order.
             self.clear(control);
             type_text("kou");
             press(VK_SPACE);
             press(VK_SPACE);
             press(VK_NEXT);
             type_text("2");
-            press(VK_RETURN);
-            let by_key = self.committed(control);
+            let by_key = self.chosen(control);
             self.clear(control);
             type_text("kou");
             press(VK_SPACE);
@@ -2584,8 +2585,7 @@ mod probe {
                 click_at(second.0, second.1);
                 wait_for(Duration::from_secs(2), || !list_visible());
                 focus_kept = kept(self);
-                press(VK_RETURN);
-                by_buttons = self.committed(control);
+                by_buttons = self.chosen(control);
             }
             let kana = |text: &str| ["こう", "コウ", "ｺｳ"].contains(&text);
             self.check(
@@ -2615,8 +2615,7 @@ mod probe {
                 mouse_input(MOUSEEVENTF_WHEEL, -120);
                 pump(Duration::from_millis(200));
                 type_text("2");
-                press(VK_RETURN);
-                by_wheel = self.committed(control);
+                by_wheel = self.chosen(control);
             }
             // 2 is "the window under the pointer", as Windows 10 and 11 have
             // it unless the user switched "Scroll inactive windows" off;
@@ -2682,6 +2681,16 @@ mod probe {
                 SetCursorPos(was.x, was.y);
             }
             self.clear(control);
+        }
+
+        /// The composition once a candidate was chosen and the window
+        /// closed, still uncommitted.
+        fn chosen(&self, control: HWND) -> String {
+            wait_for(TEXT_TIMEOUT, || {
+                !list_visible() && !text_of(control).is_empty()
+            });
+            pump(Duration::from_millis(100));
+            text_of(control)
         }
 
         /// Waits for a commit to end in `control` and returns its text.
