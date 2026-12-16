@@ -18,9 +18,11 @@ review before it was a check:
   values with `${{ }}`: anything else reaches it through `env:`, so that
   no text from a pull request, an input or a branch name becomes shell
   code;
-* a step that downloads another run's artifact checks which repository
-  that run's code came from (`head_repository`): a pull request from a
-  fork can have a branch named like any of ours;
+* a step that downloads another run's artifact (`gh run download`, the
+  API's `actions/artifacts/<id>/zip`, or the download action with a
+  `run-id`) checks which repository that run's code came from
+  (`head_repository`): a pull request from a fork can have a branch named
+  like any of ours;
 * in windows.yml, every step that restores or saves a cache (an
   `actions/cache` action, a known caching action, or a `cache:` input) is
   skipped with `without-caches`, by a condition that cannot be true
@@ -193,7 +195,7 @@ def check(name, text):
                 )
         if "${{" in EXPRESSION.sub("", script.replace("\n", " ")):
             problems.append(f"{name}:{number + 1}: an expression this check cannot read in a run script")
-        if re.search(r"\bgh\s+run\s+download\b", script):
+        if re.search(r"\bgh\s+run\s+download\b|/actions/artifacts/\S*/zip\b", script):
             start, end = step_bounds(lines, number)
             if "head_repository" not in "\n".join(lines[start:end]):
                 problems.append(f"{name}:{number + 1}: another run's artifact, without checking that run's head_repository")
@@ -297,6 +299,7 @@ jobs:
             "pull_request_target": good.replace("permissions:", "on:\n  pull_request_target:\npermissions:"),
             "workflow_run": good.replace("permissions:", "on: [push, workflow_run]\npermissions:"),
             "another run's artifact": good.replace(script, '        run: gh run download "$RUN" --name x\n'),
+            "another run's artifact by the API": good.replace(script, '        run: gh api "repos/$R/actions/artifacts/$ID/zip" > a.zip\n'),
             "another run's artifact by action": good.replace(script, "        uses: actions/download-artifact@0123456789abcdef0123456789abcdef01234567\n        with:\n          run-id: ${{ inputs.run }}\n"),
         }
     )
