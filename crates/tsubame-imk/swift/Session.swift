@@ -58,7 +58,10 @@ final class Session {
             code: event.keyCode,
             modifiers: UInt64(event.modifierFlags.rawValue),
             chars: chars,
-            jis: Session.isJIS(event)
+            jis: Session.isJIS(event),
+            // Asked for every key: a terminal turns it on at a password
+            // prompt, with no new activation.
+            secure: IsSecureEventInputEnabled()
         ) else {
             return false
         }
@@ -154,20 +157,24 @@ final class Session {
     }
 
     /// Reads the text around the selection for a reconversion. `reach`:
-    /// "selection" (only if something is selected) or "caret".
+    /// "selection" (only if something is selected) or "caret". What the
+    /// client says of its selection and its length is checked first
+    /// (ClientValues.swift).
     private func reconvert(_ reach: String, client: IMKTextInput, controller: IMKInputController) {
         let selection = client.selectedRange()
         guard selection.location != NSNotFound else { return }
         if reach == "selection" && selection.length == 0 { return }
-        let start = max(0, selection.location - 64)
-        let end = min(client.length(), selection.location + selection.length + 64)
-        guard end > start,
-              let text = client.attributedSubstring(from: NSRange(location: start, length: end - start))?.string
+        let length = client.length()
+        guard let around = ClientValues.around(selection, length: length) else {
+            ClientValues.refused(
+                "a selection at \(selection.location), \(selection.length) long, in a text \(length) long")
+            return
+        }
+        guard let text = client.attributedSubstring(
+            from: NSRange(location: around.start, length: around.end - around.start))?.string
         else { return }
-        let reply = Core.reconvert(
-            text, start: selection.location - start,
-            end: selection.location + selection.length - start)
-        apply(reply, client: client, controller: controller, base: start)
+        let reply = Core.reconvert(text, start: around.selectionStart, end: around.selectionEnd)
+        apply(reply, client: client, controller: controller, base: around.start)
     }
 
     // MARK: Helpers
@@ -199,11 +206,10 @@ final class Session {
     /// The range of `text` if it is just before the cursor.
     private static func textBeforeCursor(_ text: String, in client: IMKTextInput) -> NSRange? {
         let selection = client.selectedRange()
-        let count = (text as NSString).length
-        guard selection.location != NSNotFound, selection.length == 0, selection.location >= count
+        guard selection.location != NSNotFound,
+              let range = ClientValues.before(selection, count: (text as NSString).length),
+              client.attributedSubstring(from: range)?.string == text
         else { return nil }
-        let range = NSRange(location: selection.location - count, length: count)
-        guard client.attributedSubstring(from: range)?.string == text else { return nil }
         return range
     }
 

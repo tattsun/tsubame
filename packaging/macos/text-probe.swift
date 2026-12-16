@@ -3,7 +3,7 @@
 // without Apple events or the Accessibility permission (which a runner may
 // not grant).
 //
-//     text-probe <output file> [slow]
+//     text-probe <output file> [slow | hostile | secure]
 //
 // Built into a small app bundle by ci-typing.sh and started with open(1),
 // so that it becomes the active app as a person's app would. The file has
@@ -20,6 +20,10 @@
 //            the view was handling a key> <how often at other times>
 //            <how often something else in the process asked, while the
 //            view was handling a key>
+//     hostile=<how many selections and how many line rectangles that
+//              cannot be were given to the input method>
+//     secure=<whether secure input is on>
+//     marks=<how many times the view has had marked text>
 //
 // The input method's question is told from others by the frame that
 // serves it in this process (InputMethodKit's attributesForCharacterIndex);
@@ -29,15 +33,68 @@
 // is handling a key, is answered after a second, and at once otherwise:
 // what Terminal seemed to do when it lost keys (docs/macos-frontend.md).
 //
+// With `hostile`, the view answers as an application that wants to end
+// the input method would: a line rectangle that cannot be one (not
+// finite, inverted, as tall as nothing on any screen) to every question
+// of where the text is, and a selection that cannot be one (an overflow,
+// a negative location, a negative length) to its questions of the
+// selection while a key with Control held is handled (Kotoeri's
+// reconversion key, Control-Shift-R).
+//
+// With `secure`, secure input is turned on before the window opens, as a
+// password field does, and SIGUSR1 turns it off and on again.
+//
 // The window is placed at a known place, so that a screenshot shows it.
 
+import Carbon
 import Cocoa
+
+/// The selections a hostile view gives, one after another: the end
+/// overflows; a negative location (an NSUInteger above Int.max); a
+/// negative length.
+let hostileSelections = [
+    NSRange(location: 1 << 62, length: 1 << 62),
+    NSRange(location: -5, length: 0),
+    NSRange(location: 2, length: -10),
+]
+
+/// The line rectangles a hostile view gives, one after another.
+let hostileLines = [
+    NSRect(x: CGFloat.nan, y: CGFloat.nan, width: 2, height: 20),
+    NSRect(x: 300, y: CGFloat.infinity, width: 2, height: 20),
+    NSRect(x: 300, y: 300, width: 2, height: 1e300),
+    NSRect(x: 300, y: 300, width: -1e9, height: -1e9),
+]
+
+/// Has `selectedRange` of `ProbeView` give the hostile selections: added
+/// through the Objective-C runtime, over NSTextView's, which Swift names
+/// both as a property and as a method.
+func answerSelections() {
+    let selector = NSSelectorFromString("selectedRange")
+    guard let method = class_getInstanceMethod(NSTextView.self, selector) else { return }
+    typealias Getter = @convention(c) (AnyObject, Selector) -> NSRange
+    let original = unsafeBitCast(method_getImplementation(method), to: Getter.self)
+    let replacement: @convention(block) (AnyObject) -> NSRange = { object in
+        if let view = object as? ProbeView, let range = view.hostileSelection() {
+            return range
+        }
+        return original(object, selector)
+    }
+    _ = class_addMethod(
+        ProbeView.self, selector, imp_implementationWithBlock(replacement),
+        method_getTypeEncoding(method))
+}
 
 /// The text view, which counts the input method's questions of where the
 /// text is (`firstRect`, which InputMethodKit's question of a character's
 /// line comes to), and can be slow to answer them while handling a key.
 final class ProbeView: NSTextView {
     var slow = false
+    var hostile = false
+    /// A key with Control held is being handled.
+    private var controlKey = false
+    private(set) var selectionsGiven = 0
+    private(set) var linesGiven = 0
     /// Where one call stack of each kind of question is written.
     var stacks: URL?
     /// The probe's own questions, which are not counted.
@@ -50,14 +107,44 @@ final class ProbeView: NSTextView {
 
     override func keyDown(with event: NSEvent) {
         inKey = true
-        defer { inKey = false }
+        controlKey = event.modifierFlags.contains(.control)
+        defer {
+            inKey = false
+            controlKey = false
+        }
         super.keyDown(with: event)
+    }
+
+    /// The next hostile selection, for the input method's question of the
+    /// selection while a key with Control held is handled; nil for any
+    /// other question. That question is told by InputMethodKit's frame that
+    /// serves it (imkxpc_selectedRange...); one call stack of each other
+    /// question through InputMethodKit in such a key is written down.
+    func hostileSelection() -> NSRange? {
+        guard hostile, controlKey, !asking else { return nil }
+        let symbols = Thread.callStackSymbols
+        guard symbols.contains(where: { $0.contains("imkxpc_selectedRange") }) else {
+            if symbols.contains(where: { $0.contains("IMKInputSession") }) {
+                write(symbols, as: "a question of the selection through InputMethodKit, not answered")
+            }
+            return nil
+        }
+        write(symbols, as: "the input method's question of the selection, answered with one that cannot be")
+        let range = hostileSelections[selectionsGiven % hostileSelections.count]
+        selectionsGiven += 1
+        return range
     }
 
     override func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         if !asking {
             let symbols = Thread.callStackSymbols
             let fromInputMethod = symbols.contains { $0.contains("attributesForCharacterIndex") }
+            if hostile && fromInputMethod {
+                write(symbols, as: "the input method, answered with a rectangle that cannot be")
+                let line = hostileLines[linesGiven % hostileLines.count]
+                linesGiven += 1
+                return line
+            }
             switch (fromInputMethod, inKey) {
             case (true, true):
                 askedInKey += 1
@@ -94,25 +181,51 @@ final class ProbeView: NSTextView {
 
 final class Probe: NSObject, NSApplicationDelegate {
     let output: URL
-    let slow: Bool
+    let mode: String
     var window: NSWindow!
     var view: ProbeView!
     var last = ""
+    /// Times the view had marked text, and whether it had at the last look.
+    var marks = 0
+    var marked = false
+    /// SIGUSR1, in `secure` mode.
+    var toggle: DispatchSourceSignal?
 
-    init(output: URL, slow: Bool) {
+    init(output: URL, mode: String) {
         self.output = output
-        self.slow = slow
+        self.mode = mode
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if mode == "secure" {
+            // Before the window opens, as a password field that has the
+            // focus when its window does.
+            EnableSecureEventInput()
+            signal(SIGUSR1, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+            source.setEventHandler {
+                if IsSecureEventInputEnabled() {
+                    DisableSecureEventInput()
+                } else {
+                    EnableSecureEventInput()
+                }
+            }
+            source.resume()
+            toggle = source
+        }
+        if mode == "hostile" {
+            answerSelections()
+        }
+        let y: CGFloat = mode == "" ? 360 : 100
         window = NSWindow(
-            contentRect: NSRect(x: 120, y: slow ? 100 : 360, width: 520, height: 200),
+            contentRect: NSRect(x: 120, y: y, width: 520, height: 200),
             styleMask: [.titled], backing: .buffered, defer: false)
-        window.title = slow ? "text-probe (slow)" : "text-probe"
+        window.title = mode == "" ? "text-probe" : "text-probe (\(mode))"
         let scroll = NSScrollView(frame: window.contentView!.bounds)
         scroll.autoresizingMask = [.width, .height]
         view = ProbeView(frame: scroll.bounds)
-        view.slow = slow
+        view.slow = mode == "slow"
+        view.hostile = mode == "hostile"
         view.stacks = URL(fileURLWithPath: output.path + ".stacks")
         view.autoresizingMask = [.width]
         view.font = .systemFont(ofSize: 20)
@@ -135,6 +248,10 @@ final class Probe: NSObject, NSApplicationDelegate {
         let string = view.string as NSString
         let markedRange = view.markedRange()
         let marked = view.hasMarkedText() ? string.substring(with: markedRange) : ""
+        if view.hasMarkedText() && !self.marked {
+            marks += 1
+        }
+        self.marked = view.hasMarkedText()
         var caret = ""
         if view.hasMarkedText() {
             var actual = NSRange()
@@ -153,6 +270,9 @@ final class Probe: NSObject, NSApplicationDelegate {
             candidate=\(candidateWindow())
             caret=\(caret)
             asked=\(view.askedInKey) \(view.askedOtherwise) \(view.othersInKey)
+            hostile=\(view.selectionsGiven) \(view.linesGiven)
+            secure=\(IsSecureEventInputEnabled())
+            marks=\(marks)
 
             """
         guard state != last else { return }
@@ -180,11 +300,13 @@ final class Probe: NSObject, NSApplicationDelegate {
 }
 
 let arguments = CommandLine.arguments
-guard arguments.count == 2 || (arguments.count == 3 && arguments[2] == "slow") else {
-    FileHandle.standardError.write("usage: text-probe <output file> [slow]\n".data(using: .utf8)!)
+let modes = ["slow", "hostile", "secure"]
+guard arguments.count == 2 || (arguments.count == 3 && modes.contains(arguments[2])) else {
+    FileHandle.standardError.write(
+        "usage: text-probe <output file> [slow | hostile | secure]\n".data(using: .utf8)!)
     exit(2)
 }
-let probe = Probe(output: URL(fileURLWithPath: arguments[1]), slow: arguments.count == 3)
+let probe = Probe(output: URL(fileURLWithPath: arguments[1]), mode: arguments.count == 3 ? arguments[2] : "")
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 app.delegate = probe

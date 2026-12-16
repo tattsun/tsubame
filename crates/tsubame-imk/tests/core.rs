@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use tsubame_core::{DictionarySource, MozcSource, build_to_file};
-use tsubame_frontend::{HostEngine, Policy, SpanStyle};
+use tsubame_frontend::{HostEngine, SpanStyle};
 use tsubame_host::{Host, HostOptions};
 use tsubame_imk::core::Core;
 use tsubame_imk::keys::{Keyboard, code, flags};
@@ -42,6 +42,8 @@ struct Rig {
     marked: String,
     /// The mode the client was last told.
     mode: &'static str,
+    /// Whether secure input is on, as the Swift layer asks for each key.
+    secure: bool,
 }
 
 impl Drop for Rig {
@@ -88,10 +90,11 @@ impl Rig {
             document: String::new(),
             marked: String::new(),
             mode: modes::DIRECT,
+            secure: false,
         };
         let reply = rig
             .core
-            .activate(Some(modes::HIRAGANA), Policy::Normal, Instant::now());
+            .activate(Some(modes::HIRAGANA), false, Instant::now());
         rig.apply(&reply, None);
         rig
     }
@@ -121,7 +124,9 @@ impl Rig {
     /// Presses a key, and lets the client have it.
     fn press(&mut self, code: u16, modifiers: u64, chars: &str) -> Reply {
         let now = Instant::now();
-        let reply = self.core.key(code, modifiers, chars, Keyboard::Other, now);
+        let reply = self
+            .core
+            .key(code, modifiers, chars, Keyboard::Other, self.secure, now);
         let typed = if modifiers & flags::COMMAND == 0 {
             chars.chars().next().filter(|c| !c.is_control())
         } else {
@@ -271,11 +276,59 @@ fn leaving_the_client_commits_what_is_shown() {
     // The next client starts with nothing composed.
     let reply = rig
         .core
-        .activate(Some(modes::HIRAGANA), Policy::Private, Instant::now());
+        .activate(Some(modes::HIRAGANA), false, Instant::now());
     assert!(reply.marked.is_none());
     rig.type_keys("ne");
     rig.enter();
     assert_eq!(rig.document, "猫ね");
+}
+
+#[test]
+fn with_secure_input_on_keys_go_to_the_client_as_they_are() {
+    let mut rig = Rig::new();
+    // A password field: secure input is on when it is entered.
+    rig.secure = true;
+    let reply = rig
+        .core
+        .activate(Some(modes::HIRAGANA), true, Instant::now());
+    rig.apply(&reply, None);
+    rig.type_keys("neko");
+    let reply = rig.space();
+    assert!(!reply.eaten);
+    assert!(reply.marked.is_none() && reply.candidates.is_none());
+    assert!(reply.suggestions.is_none());
+    assert_eq!(rig.document, "neko ");
+    assert_eq!(rig.marked, "");
+    // Still in Japanese input, for when it is off again.
+    assert_eq!(rig.mode, modes::HIRAGANA);
+
+    // Off again (the password typed): the next key converts.
+    rig.secure = false;
+    rig.type_keys("neko");
+    assert_eq!(rig.marked, "ねこ");
+    rig.space();
+    rig.enter();
+    assert_eq!(rig.document, "neko 猫");
+}
+
+#[test]
+fn secure_input_that_comes_on_while_composing_drops_the_composition() {
+    let mut rig = Rig::new();
+    rig.type_keys("ne");
+    assert_eq!(rig.marked, "ね");
+    // A terminal's password prompt: no new activation, only the next key
+    // says that secure input is on.
+    rig.secure = true;
+    let reply = rig.press(letter_code('k'), 0, "k");
+    assert!(!reply.eaten);
+    assert!(reply.changed && reply.marked.is_none() && reply.commit.is_none());
+    rig.type_keys("o");
+    assert_eq!(rig.document, "ko");
+    assert_eq!(rig.marked, "");
+
+    rig.secure = false;
+    rig.type_keys("ne");
+    assert_eq!(rig.marked, "ね");
 }
 
 #[test]

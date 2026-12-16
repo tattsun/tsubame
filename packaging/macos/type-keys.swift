@@ -5,7 +5,8 @@
 //
 // Each word is typed letter by letter (a-z and -, on an ANSI keyboard's
 // places), except the names space, return, escape, backspace, eisu and
-// kana, which press that key. Keys are 50 ms apart, or as many as
+// kana, which press that key, and a key with modifiers before it, joined
+// by + (ctrl, shift, alt, cmd: ctrl+shift+r). Keys are 50 ms apart, or as many as
 // TYPE_KEYS_GAP_MS says (at least 20). Posting keys needs the Accessibility
 // permission for the program that runs this.
 
@@ -27,12 +28,19 @@ let named: [String: CGKeyCode] = [
 /// key is held for 10 ms of it.
 let gap = useconds_t(max(20, Int(ProcessInfo.processInfo.environment["TYPE_KEYS_GAP_MS"] ?? "") ?? 50)) * 1000
 
-func press(_ code: CGKeyCode) {
+let modifiers: [String: CGEventFlags] = [
+    "ctrl": .maskControl, "shift": .maskShift, "alt": .maskAlternate, "cmd": .maskCommand,
+]
+
+func press(_ code: CGKeyCode, flags: CGEventFlags = []) {
     let source = CGEventSource(stateID: .hidSystemState)
     for down in [true, false] {
         guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else {
             FileHandle.standardError.write("type-keys: no event\n".data(using: .utf8)!)
             exit(1)
+        }
+        if !flags.isEmpty {
+            event.flags = flags
         }
         event.post(tap: .cghidEventTap)
         usleep(10_000)
@@ -43,9 +51,28 @@ func press(_ code: CGKeyCode) {
 if !CGPreflightPostEventAccess() {
     print("type-keys: this program may not post events (Accessibility); trying anyway")
 }
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write("type-keys: \(message)\n".data(using: .utf8)!)
+    exit(2)
+}
+
 for word in CommandLine.arguments.dropFirst() {
     if let code = named[word] {
         press(code)
+        continue
+    }
+    if word.contains("+") {
+        var parts = word.split(separator: "+").map(String.init)
+        let key = parts.removeLast()
+        var flags: CGEventFlags = []
+        for part in parts {
+            guard let flag = modifiers[part] else { fail("no modifier \(part)") }
+            flags.insert(flag)
+        }
+        guard let code = named[key] ?? (key.count == 1 ? letters[Character(key)] : nil) else {
+            fail("no key \(key)")
+        }
+        press(code, flags: flags)
         continue
     }
     for letter in word {

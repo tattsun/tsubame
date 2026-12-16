@@ -261,6 +261,16 @@ jobs:
           cargo build --release --locked -p tsubame-ipc --example sandbox-probe
           target/release/tsubame dict build \
             --mozc crates/tsubame-core/tests/fixtures/mozc-mini --output target/mini.dic
+      # What the input method makes of what an application says about its
+      # text (ranges, lengths, where a line is): Swift alone, without the
+      # Rust core or a window.
+      - name: Tests of the values applications give the input method
+        if: success() || failure()
+        run: |
+          swiftc -O -swift-version 5 -warnings-as-errors \
+            crates/tsubame-imk/swift/ClientValues.swift \
+            crates/tsubame-imk/swift-tests/main.swift -o target/client-values-tests
+          target/client-values-tests
       - name: Tests of the Mach service
         run: |
           cargo test --release --locked -p tsubame-ipc --lib transport::unix::service -- --nocapture
@@ -330,6 +340,7 @@ jobs:
         timeout-minutes: ${{ inputs.terminal_rounds > 0 && 25 || 12 }}
         env:
           TSUBAME_TERMINAL_ROUNDS: ${{ inputs.terminal_rounds || 0 }}
+          TSUBAME_CLI: ${{ github.workspace }}/target/release/tsubame
         run: packaging/macos/ci-typing.sh target/bundle/tsubame.app target/evidence
       # The inference process the installed host started, asked about from
       # outside: its sandbox, beside the host's (none) and the input

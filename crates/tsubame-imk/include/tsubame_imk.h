@@ -19,7 +19,8 @@
 bool tsubame_start(const char *service);
 
 // activateServer: a client is typed into, in input mode `mode` (NULL if
-// unknown); `secure`: secure input is on, nothing is learned.
+// unknown); `secure`: secure input is on, nothing is composed or sent to
+// the host.
 char *tsubame_activate(const char *mode, bool secure);
 
 // deactivateServer and commitComposition: commit what is shown.
@@ -29,8 +30,9 @@ char *tsubame_finish(void);
 char *tsubame_terminated(void);
 
 // A key press: keyCode, modifierFlags.rawValue, the characters with
-// Shift and Caps Lock applied, whether the keyboard is a JIS one.
-char *tsubame_key(uint16_t code, uint64_t modifiers, const char *chars, bool jis);
+// Shift and Caps Lock applied, whether the keyboard is a JIS one, whether
+// secure input is on (IsSecureEventInputEnabled, asked for every key).
+char *tsubame_key(uint16_t code, uint64_t modifiers, const char *chars, bool jis, bool secure);
 
 // Once the client has had the key (queued after it on the main thread).
 char *tsubame_after_key(void);

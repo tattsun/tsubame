@@ -4,8 +4,10 @@
 // so that it follows light and dark mode and the accent colour; VoiceOver
 // is told the selected candidate. A click chooses an entry.
 //
-// Where the phrase is, only the application knows, and asking it is a
-// round trip to it that InputMethodKit gives no time limit. Asked while a
+// Where the phrase is, only the application knows, and it can say
+// anything: a rectangle that cannot be one is not used
+// (ClientValues.swift). Asking it is a round trip to it that
+// InputMethodKit gives no time limit. Asked while a
 // key was being handled, Terminal sometimes took a second to answer, and
 // the keys typed meanwhile never reached tsubame. So the application is
 // never asked while a key is handled: the window goes where the
@@ -123,7 +125,8 @@ final class CandidateWindow {
 
     private func place(under line: NSRect) {
         guard wanted else { return }
-        panel.setFrame(CandidateWindow.place(list.fittingSize, under: line), display: true)
+        let screens = NSScreen.screens.map { ClientValues.Screen(frame: $0.frame, visible: $0.visibleFrame) }
+        panel.setFrame(ClientValues.place(list.fittingSize, under: line, screens: screens), display: true)
         if !panel.isVisible {
             panel.orderFrontRegardless()
         }
@@ -157,7 +160,9 @@ final class CandidateWindow {
 
     /// Where character `index` of the composition is on the screen: the
     /// rectangle of its line, as the client reports it (screen
-    /// coordinates). A slow answer is logged with how long it took.
+    /// coordinates), or under the mouse for a client that does not say or
+    /// says something that cannot be. A slow answer is logged with how
+    /// long it took.
     private static func line(of index: Int, in client: IMKTextInput) -> NSRect {
         var line = NSRect.zero
         let asked = Date()
@@ -166,29 +171,11 @@ final class CandidateWindow {
         if took > slowAnswer {
             NSLog("tsubame: the application took %ld ms to say where the text is", Int(took * 1000))
         }
-        if line == .zero {
-            // A client that does not say: under the mouse, as a last resort.
-            let mouse = NSEvent.mouseLocation
-            line = NSRect(x: mouse.x, y: mouse.y, width: 0, height: 0)
+        let screens = NSScreen.screens.map { $0.frame }
+        if line != .zero && !ClientValues.usable(line, screens: screens) {
+            ClientValues.refused("that its text is at \(line)")
         }
-        return line
-    }
-
-    /// The window's frame: under the line, inside the visible part of the
-    /// screen the line is on; above the line if there is no room below.
-    static func place(_ size: NSSize, under line: NSRect) -> NSRect {
-        let gap: CGFloat = 4
-        let screen = NSScreen.screens.first { $0.frame.intersects(line.insetBy(dx: -1, dy: -1)) }
-            ?? NSScreen.screens.first { $0.frame.contains(line.origin) }
-            ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        var frame = NSRect(x: line.minX, y: line.minY - gap - size.height, width: size.width, height: size.height)
-        if frame.minY < visible.minY {
-            frame.origin.y = line.maxY + gap
-        }
-        frame.origin.x = min(max(frame.minX, visible.minX), visible.maxX - size.width)
-        frame.origin.y = min(max(frame.minY, visible.minY), visible.maxY - size.height)
-        return frame
+        return ClientValues.line(line, mouse: NSEvent.mouseLocation, screens: screens)
     }
 }
 
