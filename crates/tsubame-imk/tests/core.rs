@@ -1,0 +1,336 @@
+//! The input method's core, typed into as the Swift layer does: macOS key
+//! codes in, replies out, applied to a stand-in for the client. Through a
+//! real engine host running in the test process, on every platform.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use tsubame_core::{DictionarySource, MozcSource, build_to_file};
+use tsubame_frontend::{HostEngine, Policy, SpanStyle};
+use tsubame_host::{Host, HostOptions};
+use tsubame_imk::core::Core;
+use tsubame_imk::keys::{Keyboard, code, flags};
+use tsubame_imk::modes;
+use tsubame_imk::reply::Reply;
+use tsubame_ipc::inline::LinkOptions;
+use tsubame_ipc::proto::EngineState;
+use tsubame_ipc::transport::Endpoint;
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+/// Where the test's socket directory goes: a socket's path must be shorter
+/// than 104 bytes on macOS, and its per-user temporary directory takes
+/// half of that.
+fn socket_base() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+/// A host, a core connected to it, and what the client shows.
+struct Rig {
+    dir: PathBuf,
+    _host: Option<Host>,
+    core: Core,
+    /// What the client holds: everything committed, and every character
+    /// of a key that was not eaten.
+    document: String,
+    /// The marked text, as the client shows it; empty: none.
+    marked: String,
+    /// The mode the client was last told.
+    mode: &'static str,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Rig {
+    fn new() -> Rig {
+        Rig::with_host(true)
+    }
+
+    fn with_host(host: bool) -> Rig {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let pid = std::process::id();
+        let dir = socket_base().join(format!("tsk{pid}x{n}"));
+        std::fs::create_dir_all(dir.join("user")).unwrap();
+        // Live conversion off: what is shown waits for Space.
+        std::fs::write(dir.join("user").join("settings.tsv"), "live\toff\n").unwrap();
+        let endpoint = Endpoint::new()
+            .with_instance(&format!("k{pid}x{n}"))
+            .unwrap()
+            .with_base_dir(&dir);
+        let host = host.then(|| {
+            let dictionary = dir.join("mini.dic");
+            build_dictionary(&dictionary);
+            let mut options = HostOptions::new(endpoint.clone(), &dictionary);
+            options.events = None;
+            options.user_data.dir = Some(dir.join("user"));
+            let host = Host::start(options).expect("the host starts");
+            assert_eq!(
+                host.wait_until_warm(Duration::from_secs(30)),
+                EngineState::Ready
+            );
+            host
+        });
+        let mut options = LinkOptions::new(endpoint);
+        options.settings = vec![HostEngine::update_setting()];
+        let mut rig = Rig {
+            dir,
+            _host: host,
+            core: Core::new(HostEngine::new(options)),
+            document: String::new(),
+            marked: String::new(),
+            mode: modes::DIRECT,
+        };
+        let reply = rig
+            .core
+            .activate(Some(modes::HIRAGANA), Policy::Normal, Instant::now());
+        rig.apply(&reply, None);
+        rig
+    }
+
+    /// Does what the Swift layer does with a reply; `typed` is the
+    /// character of the key, which the client types if it was not eaten.
+    fn apply(&mut self, reply: &Reply, typed: Option<char>) {
+        if let Some(commit) = &reply.commit {
+            self.document.push_str(commit);
+            self.marked.clear();
+        }
+        if reply.changed || reply.commit.is_some() {
+            self.marked = reply
+                .marked
+                .as_ref()
+                .map(|marked| marked.text.clone())
+                .unwrap_or_default();
+        }
+        if !reply.eaten
+            && let Some(c) = typed
+        {
+            self.document.push(c);
+        }
+        self.mode = reply.mode;
+    }
+
+    /// Presses a key, and lets the client have it.
+    fn press(&mut self, code: u16, modifiers: u64, chars: &str) -> Reply {
+        let now = Instant::now();
+        let reply = self.core.key(code, modifiers, chars, Keyboard::Other, now);
+        let typed = if modifiers & flags::COMMAND == 0 {
+            chars.chars().next().filter(|c| !c.is_control())
+        } else {
+            None
+        };
+        self.apply(&reply, typed);
+        let after = self.core.after_key(now);
+        self.apply(&after, None);
+        reply
+    }
+
+    /// Types `text` (lower-case letters and `-`) key by key.
+    fn type_keys(&mut self, text: &str) {
+        for c in text.chars() {
+            let code = letter_code(c);
+            self.press(code, 0, &c.to_string());
+        }
+    }
+
+    fn space(&mut self) -> Reply {
+        self.press(code::SPACE, 0, " ")
+    }
+
+    fn enter(&mut self) -> Reply {
+        self.press(code::RETURN, 0, "\r")
+    }
+}
+
+/// The key code of a letter on an ANSI keyboard.
+fn letter_code(c: char) -> u16 {
+    let keys = "asdfhgzxcv\u{0}bqweryt";
+    if let Some(at) = keys.find(c) {
+        return at as u16;
+    }
+    match c {
+        'o' => 0x1F,
+        'u' => 0x20,
+        'i' => 0x22,
+        'p' => 0x23,
+        'l' => 0x25,
+        'j' => 0x26,
+        'k' => 0x28,
+        'n' => 0x2D,
+        'm' => 0x2E,
+        '-' => 0x1B,
+        other => panic!("no key for {other:?}"),
+    }
+}
+
+fn build_dictionary(path: &Path) {
+    let mini =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tsubame-core/tests/fixtures/mozc-mini");
+    let data = MozcSource::new(mini).load().expect("the fixture loads");
+    build_to_file(data, path).expect("the fixture compiles");
+}
+
+#[test]
+fn typing_converting_and_committing() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.mode, modes::HIRAGANA);
+    rig.type_keys("nihongo");
+    assert_eq!(rig.marked, "にほんご");
+    assert_eq!(rig.document, "", "every key was eaten");
+
+    let reply = rig.space();
+    assert!(reply.eaten);
+    assert_eq!(rig.marked, "日本語");
+    let marked = reply.marked.expect("a composition");
+    assert_eq!(marked.spans, vec![(0, 3, SpanStyle::Focused)]);
+    assert_eq!(marked.focus, (0, 3));
+
+    let reply = rig.enter();
+    assert!(reply.eaten);
+    assert_eq!(rig.document, "日本語");
+    assert_eq!(rig.marked, "");
+    assert!(reply.marked.is_none() && reply.candidates.is_none());
+}
+
+#[test]
+fn space_again_opens_the_candidates_and_a_click_chooses_one() {
+    let mut rig = Rig::new();
+    rig.type_keys("neko");
+    rig.space();
+    assert_eq!(rig.marked, "猫");
+    let reply = rig.space();
+    let page = reply.candidates.expect("the candidate window opens");
+    assert_eq!(&page.items[..2], ["猫", "ネコ"]);
+    assert_eq!(page.selected, 1);
+    assert_eq!(rig.marked, "ネコ");
+
+    let reply = rig.core.choose(0, Instant::now());
+    rig.apply(&reply, None);
+    assert_eq!(rig.marked, "猫");
+    rig.enter();
+    assert_eq!(rig.document, "猫");
+}
+
+#[test]
+fn eisu_and_kana_choose_the_mode() {
+    let mut rig = Rig::new();
+    let reply = rig.press(code::JIS_EISU, 0, "");
+    assert!(reply.eaten);
+    assert_eq!(rig.mode, modes::DIRECT);
+    rig.type_keys("ne");
+    assert_eq!(rig.document, "ne", "direct input");
+    assert_eq!(rig.marked, "");
+
+    rig.press(code::JIS_KANA, 0, "");
+    assert_eq!(rig.mode, modes::HIRAGANA);
+    rig.type_keys("ne");
+    assert_eq!(rig.marked, "ね");
+}
+
+#[test]
+fn a_mode_chosen_in_the_menu_bar_is_used() {
+    let mut rig = Rig::new();
+    let reply = rig.core.select_mode(modes::KATAKANA, Instant::now());
+    rig.apply(&reply, None);
+    assert_eq!(rig.mode, modes::KATAKANA);
+    rig.type_keys("ne");
+    assert_eq!(rig.marked, "ネ");
+    let reply = rig.core.select_mode(modes::DIRECT, Instant::now());
+    rig.apply(&reply, None);
+    assert_eq!(rig.document, "ネ", "switching to direct input commits");
+    assert_eq!(rig.mode, modes::DIRECT);
+}
+
+#[test]
+fn a_shortcut_commits_and_goes_to_the_application() {
+    let mut rig = Rig::new();
+    rig.type_keys("ne");
+    let reply = rig.press(0x08, flags::COMMAND, "c");
+    assert!(!reply.eaten);
+    assert_eq!(rig.document, "ね");
+    assert_eq!(rig.marked, "");
+}
+
+#[test]
+fn leaving_the_client_commits_what_is_shown() {
+    let mut rig = Rig::new();
+    rig.type_keys("neko");
+    rig.space();
+    let reply = rig.core.finish(Instant::now());
+    rig.apply(&reply, None);
+    assert_eq!(rig.document, "猫");
+
+    // The next client starts with nothing composed.
+    let reply = rig
+        .core
+        .activate(Some(modes::HIRAGANA), Policy::Private, Instant::now());
+    assert!(reply.marked.is_none());
+    rig.type_keys("ne");
+    rig.enter();
+    assert_eq!(rig.document, "猫ね");
+}
+
+#[test]
+fn a_composition_the_client_ended_is_forgotten() {
+    let mut rig = Rig::new();
+    rig.type_keys("ne");
+    let reply = rig.core.terminated(Instant::now());
+    assert!(reply.changed && reply.marked.is_none() && reply.commit.is_none());
+    rig.apply(&reply, None);
+    rig.type_keys("ko");
+    assert_eq!(rig.marked, "こ");
+}
+
+#[test]
+fn without_a_host_keys_go_to_the_application() {
+    let mut rig = Rig::with_host(false);
+    rig.type_keys("ne");
+    assert_eq!(rig.document, "ne");
+    assert_eq!(rig.marked, "");
+}
+
+#[test]
+fn a_reply_says_when_to_look_again_and_polling_stops_by_itself() {
+    let mut rig = Rig::new();
+    rig.type_keys("neko");
+    // A conversion the host may still improve is looked at for a while.
+    let reply = rig.space();
+    assert_eq!(reply.poll, Some(tsubame_imk::core::POLL_INTERVAL_MS));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let reply = rig.core.poll(Instant::now() + Duration::from_secs(2));
+        if reply.poll.is_none() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "polling ends");
+    }
+    // Once committed there is nothing to look for.
+    let reply = rig.enter();
+    assert_eq!(reply.poll, None);
+}
+
+#[test]
+fn the_json_of_a_conversion_reads_back() {
+    let mut rig = Rig::new();
+    rig.type_keys("neko");
+    rig.space();
+    let reply = rig.space();
+    let json = reply.to_json();
+    assert!(json.starts_with("{\"eaten\":true,"), "{json}");
+    assert!(
+        json.contains("\"candidates\":{\"items\":[\"猫\",\"ネコ\""),
+        "{json}"
+    );
+    assert!(
+        json.contains("\"mode\":\"com.apple.inputmethod.Japanese\""),
+        "{json}"
+    );
+}

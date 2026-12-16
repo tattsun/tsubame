@@ -55,6 +55,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsubame-imk"
+version = "0.2.0"
+dependencies = [
+ "tsubame-core",
+ "tsubame-frontend",
+ "tsubame-host",
+ "tsubame-ipc",
+]
+
+[[package]]
 name = "tsubame-infer"
 version = "0.2.0"
 dependencies = [

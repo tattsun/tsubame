@@ -246,3 +246,32 @@ jobs:
             "/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame-host" > agent.plist
           plutil -lint agent.plist
           cat agent.plist
+      # The input method: the Swift layer over the Rust core, with the host
+      # and the test dictionary, signed ad hoc.
+      - name: The input method's bundle
+        id: bundle
+        if: success() || failure()
+        run: |
+          packaging/macos/build-bundle.sh target/bundle --dict target/mini.dic
+          packaging/macos/sign-bundle.sh target/bundle/tsubame.app
+          codesign --display --entitlements - target/bundle/tsubame.app
+          for program in target/bundle/tsubame.app/Contents/MacOS/*; do
+            otool -L "$program"
+          done
+          find target/bundle/tsubame.app -type f | sort
+          # As a tar file: an artifact keeps neither modes nor links.
+          mkdir -p target/evidence
+          tar -czf target/evidence/tsubame-app.tar.gz -C target/bundle tsubame.app
+      # How far the runner lets an input method be installed and typed
+      # with. Not yet a check: what it shows decides the end-to-end test.
+      - name: Installing it and typing through it (experimental)
+        if: steps.bundle.outcome == 'success'
+        continue-on-error: true
+        run: packaging/macos/ci-typing.sh target/bundle/tsubame.app target/evidence
+      - name: Keep the bundle and what the typing showed
+        if: steps.bundle.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-frontend-${{ matrix.runner }}
+          path: target/evidence
+          retention-days: 7
