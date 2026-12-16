@@ -169,7 +169,7 @@ final class CandidateWindow {
         _ = client.attributes(forCharacterIndex: index, lineHeightRectangle: &line)
         let took = Date().timeIntervalSince(asked)
         if took > slowAnswer {
-            NSLog("tsubame: the application took %ld ms to say where the text is", Int(took * 1000))
+            Log.note("the application took \(Int(took * 1000)) ms to say where the text is")
         }
         let screens = NSScreen.screens.map { $0.frame }
         if line != .zero && !ClientValues.usable(line, screens: screens) {
