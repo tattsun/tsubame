@@ -3,7 +3,7 @@
 `site/` is tsubame's official site, <https://tattsun.github.io/tsubame/>:
 one page, in Japanese only (tsubame is an input method for Japanese; the
 owner's decision, 2026-12-15), for people who might use tsubame: anyone
-who types Japanese on Windows, not engineers, who go to GitHub anyway (the
+who types Japanese on Windows or a Mac, not engineers, who go to GitHub anyway (the
 owner, 2026-12-15). Plain HTML and CSS, written by hand: there is no build
 step, no generator and no dependency.
 
@@ -29,9 +29,9 @@ README, each read from the code (2026-12-15):
 
 | On the site | Where it holds |
 | --- | --- |
-| The AI part runs in a state with no network, made with Windows' own means; when that cannot be set up, the AI is not used and conversion uses the dictionary alone | The inference process runs in an AppContainer without capabilities, where Windows does not start its sockets library, and checks that it is so; the host does not start it otherwise (`tsubame-ipc/src/worker`, [windows-testing.md](windows-testing.md)) |
+| The AI part runs in a state with no network, made with Windows' or macOS's own means; when that cannot be set up, the AI is not used and conversion uses the dictionary alone | On Windows, the inference process runs in an AppContainer without capabilities, where Windows does not start its sockets library, and checks that it is so; the host does not start it otherwise (`tsubame-ipc/src/worker`, [windows-testing.md](windows-testing.md)). On macOS it applies the pure-computation sandbox to itself, which allows no socket, and does not run if that fails ([macos-frontend.md](macos-frontend.md#the-inference-process)) |
 | The AI does not change back a conversion the user corrected or a word the user registered | `Lattice::taught` in `tsubame-neural/src/verify.rs`: a registered word, or a spelling the user taught, is not overruled, and a spelling corrected away from is not brought back ([learning.md](learning.md#with-the-neural-lane)). A lesson fades only after many thousands of conversions without use, and then the dictionary forgets it as well |
-| No account and no monthly fee; it works without a network connection | Nothing signs in anywhere; the only network use is the update check (README) |
+| No account and no monthly fee; it works without a network connection | Nothing signs in anywhere; the only network use is Windows' update check (README); the macOS programs have no network code (`check-macho-imports.py`) |
 
 **Wording** (the owner, 2026-12-15): plain, natural Japanese, as a person
 would write it. No metaphors in quotation marks (such as 「仕切り」), no
@@ -56,17 +56,21 @@ privacy line. The page, top to bottom:
    few sentences and a drawn icon: converting while typing; the AI
    correcting, without undoing the user's corrections or registered words;
    dictionaries brought along (Microsoft IME, Google 日本語入力, Mozc); the
-   usual keys (Microsoft IME; ATOK and ことえり styles); free and open
-   source, with no account or monthly fee, working offline; updating
-   itself; and, across the full width, typed text never leaving the
+   usual keys (Microsoft IME; ATOK and ことえり styles; on the Mac,
+   ことえり's); free and open source, with no account or monthly fee,
+   working offline; updating itself (Windows); and, across the full width, typed text never leaving the
    computer, with the AI part kept off the network.
-3. **「かんたん 3 ステップ」**: download and open; the SmartScreen warning,
+3. **「Windows へのインストール」**: download and open; the SmartScreen warning,
    drawn, with 「詳細情報」 and 「実行」 marked 1 and 2; choosing tsubame with
    Windows key + Space. Then the Smart App Control note in plain words.
-4. **「よくある質問」**: what a beta is? free? safe? the warning? going back
-   to the previous IME? removing it? what it runs on? not in the keyboard
-   list? where to ask?
-5. **The download button again**, and the footer.
+4. **「Mac へのインストール」**: which Macs; download and open the package;
+   log out and in, with a sketch of the Apple menu and ログアウト marked;
+   add tsubame in System Settings and choose it, with the 英数 and かな keys.
+5. **「よくある質問」**: what a beta is? free? safe? the Windows warning?
+   going back to the previous IME? removing it (both systems)? updating on
+   the Mac? what it runs on? not in Windows' keyboard list? not in the
+   Mac's input sources? where to ask?
+6. **The download button again**, and the footer.
 
 ## What the site promises
 
@@ -222,14 +226,15 @@ except for the links to `./`.
 ## On each release
 
 Both download buttons link to `releases/latest`, so they never point at
-an old release, but the version, size, date and file name under the first
-one (`.get-note`) are text, and so is the file name in installation step 1.
-After publishing a release ([release.md](release.md#publishing-a-release)),
-update them in `site/index.html` from the release itself:
+an old release, but the version, sizes, date and file names under the first
+one (`.get-note`) are text, and so are the file names in step 1 of both
+installation sections. After publishing a release
+([release.md](release.md#publishing-a-release)), update them in
+`site/index.html` from the release itself:
 
 ```
 gh release view --repo tattsun/tsubame --json tagName,publishedAt,assets \
-  --jq '.tagName, .publishedAt, (.assets[] | select(.name | endswith(".msi")) | .name, .size)'
+  --jq '.tagName, .publishedAt, (.assets[] | select(.name | endswith(".msi") or endswith("-macos-arm64.pkg")) | .name, .size)'
 ```
 
 (v0.1.0's installer is 94,101,504 bytes, written as 約 90 MB, as in the

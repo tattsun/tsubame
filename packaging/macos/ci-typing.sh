@@ -65,9 +65,25 @@ show() {
 }
 
 step "install"
-# The bundle CI built was not downloaded, so it has no quarantine mark;
-# --verified is for one that has.
-"$here/install.sh" --verified "$app" || exit 1
+# A copy with the mark a browser's download gets is refused (macOS would
+# not start a build signed ad hoc with it), before anything is copied.
+marked=$(mktemp -d)/tsubame.app
+ditto "$app" "$marked"
+xattr -w com.apple.quarantine "0083;00000000;Safari;" "$marked"
+if "$here/install.sh" "$marked" > "$evidence/install-marked.txt" 2>&1; then
+  echo "install.sh took a copy with the quarantine mark"
+  cat "$evidence/install-marked.txt"
+  exit 1
+fi
+grep -q "mark of a browser's download" "$evidence/install-marked.txt" || {
+  echo "install.sh refused the marked copy for another reason:"
+  cat "$evidence/install-marked.txt"
+  exit 1
+}
+rm -rf "$(dirname "$marked")"
+echo "  a copy with the quarantine mark is refused"
+# The bundle CI built was not downloaded, so it has no quarantine mark.
+"$here/install.sh" "$app" || exit 1
 stat -f '%Su:%Sg %Sp %N' "$installed" "$TSUBAME_LAUNCH_AGENTS/$TSUBAME_HOST_LABEL.plist"
 plutil -extract TsubameHostCodeHash raw -o - "$installed/Contents/Info.plist" |
   sed 's/^/the host'"'"'s code hash the input method requires: /'

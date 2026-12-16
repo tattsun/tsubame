@@ -282,9 +282,9 @@ before publishing. On the owner's own machine, never in CI.
    substitute: it does not know the sequence number the task remembered,
    so it cannot show a refusal of an older manifest, and it installs
    nothing.)
-7. Update the official site: the version, date, file name and size under
-   its first download button, and the file name in its first installation
-   step, in `site/index.html`, from the published release
+7. Update the official site: the version, date, file names and sizes
+   under its first download button, and the file names in step 1 of both
+   installation sections, in `site/index.html`, from the published release
    ([site.md](site.md#on-each-release)), in a pull request like any other;
    `pages.yml` publishes it when it merges.
 

@@ -7,6 +7,10 @@ written by an AI model that could not run macOS. Expect problems and
 please report them. What the input method is and how it is built:
 [macos-frontend.md](macos-frontend.md).
 
+To use tsubame, install the signed package of a release instead, as the
+[README](../README.en.md#mac) says. This page is for trying a change
+before it is released.
+
 ## Before you start
 
 What you need: a Mac with Apple silicon (M1 or later) and **macOS 15
@@ -35,13 +39,16 @@ they add it as an input source.
 
 ## Get the build
 
-1. Open the run of the *macOS* workflow on GitHub (Actions → macOS →
-   the run) → *Summary* → *Artifacts* → download **tsubame-macos**. With
-   the GitHub CLI: `gh run download <run id> -R tattsun/tsubame -n
-   tsubame-macos -D tsubame-download` (it puts the file in the folder
-   `tsubame-download`).
-2. Unzip the download if your browser has not. In Terminal, go to the
-   folder that holds `tsubame-macos.tar.gz` and unpack it:
+1. Find the run of the *macOS* workflow on GitHub (Actions → macOS →
+   the run; its number is in the address), and download its artifact
+   **tsubame-macos** with the GitHub CLI:
+   `gh run download <run id> -R tattsun/tsubame -n tsubame-macos -D
+   tsubame-download` (it puts the file in the folder `tsubame-download`).
+   Do not download it with a browser: a browser's download carries a
+   quarantine mark, macOS does not start a build signed ad hoc with it,
+   and `install.sh` refuses such a copy. The GitHub CLI adds no mark.
+2. In Terminal, go to the folder that holds `tsubame-macos.tar.gz` and
+   unpack it:
 
    ```sh
    tar -xzf tsubame-macos.tar.gz
@@ -77,26 +84,22 @@ they add it as an input source.
    for your password when it needs it):
 
    ```sh
-   ./install.sh --verified
+   ./install.sh
    ```
 
    It copies `tsubame.app` into `/Library/Input Methods`, owned by the
    system, and starts the engine host (`tsubame-host`, a background
    program without a window) as a launch agent, whose description it
    writes into `/Library/LaunchAgents`; macOS also starts it at every
-   login. A package you downloaded with a browser carries a quarantine
-   mark, and macOS does not start a program signed ad hoc with it:
-   `--verified` says that you checked the package (above), and removes the
-   mark from the installed copy. Without `--verified`, `install.sh` stops
-   and shows the check. A tsubame that an earlier version installed in
-   your own Library is removed.
+   login. A copy with the quarantine mark of a browser's download is
+   refused (above); `install.sh` does not remove the mark. A tsubame that
+   an earlier version installed in your own Library is removed.
 
    By hand, it is the same as:
 
    ```sh
    sudo cp -R tsubame.app "/Library/Input Methods/"
    sudo chown -R root:wheel "/Library/Input Methods/tsubame.app"
-   sudo xattr -dr com.apple.quarantine "/Library/Input Methods/tsubame.app"
    ./agent.sh install
    ```
 
@@ -177,7 +180,7 @@ Studio Code, Slack, Discord, ...):
   [If input stops working](#if-input-stops-working), move the model away
   with `sudo mv "/Library/Input Methods/tsubame.app/Contents/Resources/models"
   /tmp/`, and start the host again with `./agent.sh install`; run
-  `./install.sh --verified` again afterwards to put it back).
+  `./install.sh` again afterwards to put it back).
 * After a day of use, in Activity Monitor: the memory of `tsubame`,
   `tsubame-host` and `tsubame-infer`.
 

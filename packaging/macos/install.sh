@@ -3,7 +3,7 @@
 # (docs/macos-testing.md). Run it from the folder it came in, as yourself
 # (not with sudo):
 #
-#   ./install.sh [--verified] [<tsubame.app>]
+#   ./install.sh [<tsubame.app>]
 #
 # Copies tsubame.app into /Library/Input Methods and writes the engine
 # host's launchd agent into /Library/LaunchAgents, both owned by root:
@@ -15,21 +15,22 @@
 #
 # A development build (signed ad hoc, as CI's packages are) carries no
 # signature macOS can trace to anyone, and macOS does not start it while
-# it has the quarantine mark a download gets. Check where it came from
-# first (gh attestation verify, docs/macos-testing.md), then run this with
-# --verified, which removes the mark from the installed copy. A release,
-# signed with a Developer ID and notarized, keeps its mark, and macOS
-# checks it before it first starts it.
+# it has the quarantine mark a browser's download gets. This script does
+# not remove that mark: it refuses such a copy. Releases are signed with a
+# Developer ID and notarized, and are installed with their package. A
+# development build is fetched with the GitHub CLI, which adds no mark,
+# and checked with gh attestation verify (docs/macos-testing.md).
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ids.sh"
-verified=
 source="$here/tsubame.app"
 for arg in "$@"; do
   case "$arg" in
-    --verified) verified=1 ;;
-    -*) echo "usage: install.sh [--verified] [<tsubame.app>]" >&2; exit 2 ;;
+    --verified)
+      echo "install.sh: --verified is gone: it no longer removes the mark of a download (docs/macos-testing.md)" >&2
+      exit 2 ;;
+    -*) echo "usage: install.sh [<tsubame.app>]" >&2; exit 2 ;;
     *) source=$arg ;;
   esac
 done
@@ -58,17 +59,22 @@ if xattr -r "$source" 2> /dev/null | grep -q 'com.apple.quarantine'; then
 fi
 if [ -n "$adhoc" ]; then
   echo "install.sh: this is a development build, signed ad hoc: not a release."
-  if [ -n "$quarantined" ] && [ -z "$verified" ]; then
+  if [ -n "$quarantined" ]; then
     cat >&2 << VERIFY
-install.sh: it came from a download. Check first that GitHub Actions built
-it from tsubame's repository (docs/macos-testing.md, "Get the build"):
+install.sh: it carries the mark of a browser's download, and macOS does not
+start a build signed ad hoc with it. To use tsubame, install the signed
+package of a release:
 
-  gh attestation verify tsubame-macos.tar.gz --repo tattsun/tsubame \\
+  https://github.com/tattsun/tsubame/releases/latest
+
+To try this build, fetch it with the GitHub CLI, which adds no mark, and
+check that GitHub Actions built it from tsubame's repository
+(docs/macos-testing.md, "Get the build"):
+
+  gh run download <run id> -R tattsun/tsubame -n tsubame-macos -D tsubame-download
+  gh attestation verify tsubame-download/tsubame-macos.tar.gz --repo tattsun/tsubame \\
     --signer-workflow tattsun/tsubame/.github/workflows/macos.yml \\
     --source-ref refs/heads/main
-
-Then run ./install.sh --verified, which removes the mark of the download
-from the installed copy (macOS does not start a build signed ad hoc with it).
 VERIFY
     exit 1
   fi
@@ -98,9 +104,6 @@ fi
 sudo cp -R "$source" "$installed"
 sudo chown -R root:wheel "$installed"
 sudo chmod -R go-w "$installed"
-if [ -n "$adhoc" ]; then
-  sudo xattr -dr com.apple.quarantine "$installed" 2> /dev/null || true
-fi
 codesign --verify --strict "$installed" || fail "the installed copy's signature does not verify"
 "$here/agent.sh" install "$installed"
 if [ -n "$replacing" ]; then
