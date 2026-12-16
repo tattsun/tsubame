@@ -96,7 +96,9 @@ of Mozc's `id.def`). Read with a dictionary whose classes are others, the
 learned words stay and get the class of unknown words. A file with no class
 to keep is written in the format of builds before classes were kept
 (version 1); one with a class is version 2, which those builds set aside as
-damaged ([user-data.md](user-data.md#damaged-files)).
+damaged ([user-data.md](user-data.md#damaged-files)). A file that counts
+the user's choices ([How sure a lesson is](#how-sure-a-lesson-is)) is
+version 3, with the classes line only if some word has a class.
 
 The learning simulation below cannot show what the class changes. In its
 2,167 sentences, the dictionary lane makes six learned words: one katakana
@@ -669,8 +671,8 @@ against each other:
   connection's, so its starting point is the learned conversion, not the
   factory one.
 * **The model does not overrule the user.** Where the first candidate has a
-  word in a spelling the user taught for that reading, the model's
-  objection to it is passed over (`VerifyOptions::taught_margin`,
+  word in a spelling the user chose twice for that reading (below), the
+  model's objection to it is passed over (`VerifyOptions::taught_margin`,
   infinite by default), and a constraint that would bring in a spelling
   the user corrected *away from* is not applied
   (`VerifyOptions::refuse_corrected`). The model still has its say about
@@ -686,10 +688,44 @@ against each other:
   something else, the commit is compared with the verified conversion as
   well as with the dictionary's (`Session::commit_shown`): the word the
   model chose and the user replaced is recorded as corrected away from,
-  and the model will not bring it back for that reading. A commit of the
+  and once the user has done so twice the model will not bring it back for
+  that reading. A commit of the
   verified conversion itself, once the frontend was told it, is a commit
   of what was shown and teaches nothing (since TSU-94; before, it taught
   the dictionary lane the model's choice).
+
+### How sure a lesson is
+
+Since TSU-94 a lesson counts the choices the user made behind it. A
+frontend says which commits the user chose (`COMMIT_CHOSEN`, protocol 12,
+[ipc-protocol.md](ipc-protocol.md)): a text with a phrase taken from the
+candidates other than the first, or written out with a conversion key (F6
+to F10). An Enter on what was converted or displayed is a plain commit.
+
+* Every lesson puts its spelling first in the dictionary lane, as before,
+  whatever commit taught it.
+* Only a lesson that the user chose twice is held against the model by
+  the rules above (`LearningParams::protect_after`, 2; the lane asks
+  `UserData::taught`). A word the user registered always is.
+* A choice counts for the words where the commit differs from what was
+  on screen: the spellings it wrote there, and the ones it replaced.
+* A plain commit adds no choice. One that moves a lesson further the way it
+  points keeps its count; one that turns it around takes the count away,
+  and so does a correction the other way, which cancels the lesson ("A
+  correction is a full one", above). At most three choices are counted.
+  Undoing a commit puts the counts back.
+
+The reason is what one wrong commit did when every lesson was held against
+the model ([Wrong commits](#wrong-commits)). A sentence committed once in
+hiragana, by a slip or by a word left in kana, left lessons for the
+readings of the whole sentence. The model was then kept from correcting
+them, in that sentence and in every later one with those readings. Now the
+model goes on correcting what was learned from a single choice, and a user
+who means it chooses it again.
+
+Lessons in a file written before TSU-94 count one choice each: they still
+put their spellings first, and are held against the model again once the
+user chooses them once more.
 
 **Live conversion** ([live-conversion.md](live-conversion.md)) works the
 same way. There the display policy decides what the user sees, and part of
@@ -783,9 +819,11 @@ more changes. The cases:
   above. The control is the same sentence corrected at once.
 
 Each commit reaches the host as a frontend's does: a commit of what is
-displayed, or of something else. Nothing tells the host which case it is
-in. The benchmark also counts the (reading, spelling) pairs remembered
-after the first wrong commit.
+displayed is a plain one; a choice and a correction are marked as the
+user's choice (protocol 12, [How sure a lesson is](#how-sure-a-lesson-is)),
+with a conversion key for the hiragana and from the candidates otherwise.
+Nothing tells the host which case it is in. The benchmark also counts the
+(reading, spelling) pairs remembered after the first wrong commit.
 
 CI runs it in the job that measures through the host
 ([ci.md](ci.md#limits)) on three sets: the 38 sentences about software

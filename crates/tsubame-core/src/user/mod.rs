@@ -49,7 +49,8 @@ use dictionary::{
 use history::{Found, History, HistoryFileError, Recorded};
 use index::Overlay;
 use learning::{
-    Change, LESSON_SLACK, LearningFileError, LearningParams, Lesson, MAX_LESSON_BYTES, MAX_LESSONS,
+    Change, LESSON_SLACK, LearningFileError, LearningParams, Lesson, MAX_CHOICES, MAX_LESSON_BYTES,
+    MAX_LESSONS,
 };
 
 /// Nodes of the index looked after per commit: fading is applied, and spent
@@ -709,11 +710,15 @@ impl UserData {
         self.read().lessons
     }
 
-    /// What the user has taught about writing `reading` as `surface`: the
-    /// learned change to that spelling's cost. Negative means the user
-    /// prefers it, positive that the user has corrected away from it, zero
-    /// that nothing is known (or that learning is switched off, in which
-    /// case nothing learned is applied either).
+    /// What the user has taught about writing `reading` as `surface`, as
+    /// far as it is to hold against a second lane: the learned change to
+    /// that spelling's cost, if the user chose it (or chose against it) on
+    /// purpose often enough ([`LearningParams::protect_after`] commits
+    /// marked as their choice). Negative means the user prefers it,
+    /// positive that the user has corrected away from it, zero that nothing
+    /// is known that holds (a lesson of one choice only re-ranks the
+    /// candidates), or that learning is switched off, in which case nothing
+    /// learned is applied either.
     ///
     /// This is for a second lane that proposes changes to a conversion (the
     /// neural lane): it asks before it overrides a spelling the user chose.
@@ -733,6 +738,7 @@ impl UserData {
             .lessons
             .iter()
             .find(|lesson| lesson.surface == surface)
+            .filter(|lesson| lesson.choices >= self.params.protect_after)
             .map_or(0, |lesson| {
                 lesson.effective(inner.clock, self.params.half_life)
             })
@@ -1027,6 +1033,7 @@ impl UserData {
                         used: clock,
                         word: true,
                         class: *class,
+                        choices: 0,
                     });
                     inner.lessons += 1;
                 }
@@ -1036,6 +1043,7 @@ impl UserData {
                 surface: surface.clone(),
                 delta: 0,
                 word: true,
+                choices: None,
             });
             changed |= self.refresh(&mut inner, id);
         }
@@ -1044,6 +1052,88 @@ impl UserData {
         }
         self.changed(changed);
         changes
+    }
+
+    /// Counts one commit's choice into its lessons. `changes` is everything
+    /// the commit did so far; `chosen`, if the frontend marked the commit as
+    /// the user's choice, the words in which it differs from what was on
+    /// screen.
+    ///
+    /// * A pair of `chosen` whose lesson points the way the user chose
+    ///   counts one more choice, or one if the commit turned it around.
+    ///   Pointing the other way, it counts none.
+    /// * Any other lesson the commit moved counts none if the commit turned
+    ///   it around or moved it back, and keeps its count if the commit moved
+    ///   it further the way it points.
+    ///
+    /// Returns the changes, for [`UserData::revert`].
+    pub(crate) fn count_choices(
+        &self,
+        changes: &[Change],
+        chosen: Option<&[Feature]>,
+    ) -> Vec<Change> {
+        // What the commit did to each pair, in total, and the pairs chosen.
+        let mut pairs: Vec<(&str, &str, i32, i32)> = Vec::new();
+        for change in changes.iter().filter(|change| change.delta != 0) {
+            match pairs
+                .iter_mut()
+                .find(|(r, s, _, _)| *r == change.reading && *s == change.surface)
+            {
+                Some(pair) => pair.2 = pair.2.saturating_add(change.delta),
+                None => pairs.push((&change.reading, &change.surface, change.delta, 0)),
+            }
+        }
+        for feature in chosen.unwrap_or_default() {
+            match pairs
+                .iter_mut()
+                .find(|(r, s, _, _)| *r == feature.reading && *s == feature.surface)
+            {
+                Some(pair) => pair.3 = feature.sign.signum(),
+                None => pairs.push((&feature.reading, &feature.surface, 0, feature.sign.signum())),
+            }
+        }
+        let mut inner = self.write();
+        let mut counted = Vec::new();
+        for (reading, surface, delta, sign) in pairs {
+            let Some(id) = inner.overlay.find(reading) else {
+                continue;
+            };
+            let node = &mut inner.overlay.nodes[id as usize];
+            let Some(lesson) = node.lessons.iter_mut().find(|l| l.surface == surface) else {
+                continue;
+            };
+            let now = lesson.weight.signum();
+            let before = lesson.weight.saturating_sub(delta).signum();
+            let choices = if sign != 0 {
+                // A chosen spelling is made cheaper (a negative weight), a
+                // spelling passed over dearer.
+                match (now == -sign, before == now) {
+                    (true, true) => lesson.choices.saturating_add(1).min(MAX_CHOICES),
+                    (true, false) => 1,
+                    (false, _) => 0,
+                }
+            } else if delta.signum() == now && before == now {
+                lesson.choices
+            } else {
+                0
+            };
+            if choices != lesson.choices {
+                counted.push(Change {
+                    reading: reading.to_string(),
+                    surface: surface.to_string(),
+                    delta: 0,
+                    word: false,
+                    choices: Some(lesson.choices),
+                });
+                lesson.choices = choices;
+            }
+        }
+        // Nothing the conversion reads changed, only what the neural lane
+        // is told; the file has.
+        if !counted.is_empty() {
+            self.learning_revision.fetch_add(1, Ordering::AcqRel);
+        }
+        counted
     }
 
     /// Cancels the lessons that point against `features`: a pair the
@@ -1075,6 +1165,8 @@ impl UserData {
             if !contrary {
                 continue;
             }
+            let choices = lesson.choices;
+            lesson.choices = 0;
             // A learned word stays a word; any other lesson goes, and
             // undoing the commit puts it back.
             lesson.weight = 0;
@@ -1088,6 +1180,7 @@ impl UserData {
                 surface: feature.surface.clone(),
                 delta: -before,
                 word: false,
+                choices: Some(choices),
             });
             changed |= self.refresh(&mut inner, id);
         }
@@ -1134,6 +1227,7 @@ impl UserData {
                         used: clock,
                         word: false,
                         class: None,
+                        choices: 0,
                     });
                     inner.lessons += 1;
                     inner.overlay.nodes[id as usize].lessons.len() - 1
@@ -1156,6 +1250,7 @@ impl UserData {
                 surface,
                 delta: lesson.weight - before,
                 word: false,
+                choices: None,
             });
             changed |= self.refresh(&mut inner, id);
         }
@@ -1369,6 +1464,7 @@ impl UserData {
                         used: clock,
                         word: false,
                         class: None,
+                        choices: 0,
                     });
                     inner.lessons += 1;
                     inner.overlay.nodes[id as usize].lessons.len() - 1
@@ -1378,6 +1474,9 @@ impl UserData {
             let node = &mut inner.overlay.nodes[id as usize];
             let lesson = &mut node.lessons[at];
             lesson.weight = lesson.weight.saturating_sub(change.delta);
+            if let Some(choices) = change.choices {
+                lesson.choices = choices;
+            }
             if change.word {
                 lesson.word = false;
                 lesson.class = None;

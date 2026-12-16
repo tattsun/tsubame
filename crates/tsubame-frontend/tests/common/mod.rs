@@ -19,9 +19,9 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
-    Candidate, CandidateList, Composition, Display, Edit, EngineState, EnterMode, FixedPhrase,
-    PhraseList, PieceState, Reconversion, Segment, SettingValue, TextPage, Update, UpdateSource,
-    UserDataStatus, Want,
+    Candidate, CandidateList, Chosen, Composition, Display, Edit, EngineState, EnterMode,
+    FixedPhrase, PhraseList, PieceState, Reconversion, Segment, SettingValue, TextPage, Update,
+    UpdateSource, UserDataStatus, Want,
 };
 use tsubame_ipc::transport::{Endpoint, TransportError};
 
@@ -102,6 +102,9 @@ pub fn pin(chars: u16, text: &str) -> Pin {
 pub struct Spy {
     pub inner: HostEngine,
     pub calls: Vec<Call>,
+    /// The commits that said the user chose their text, and how; each is
+    /// also a [`Call::Commit`] in `calls`.
+    pub chosen: Vec<(String, Chosen)>,
     /// Pretend there is no host at all.
     pub down: bool,
     /// Fail the next request this way, once.
@@ -236,6 +239,13 @@ impl Engine for Spy {
 
     fn commit(&mut self, text: &str) -> Result<(), EngineError> {
         self.intercept(Call::Commit(text.to_string()), |e| e.commit(text))
+    }
+
+    fn commit_chosen(&mut self, text: &str, how: Chosen) -> Result<(), EngineError> {
+        self.chosen.push((text.to_string(), how));
+        self.intercept(Call::Commit(text.to_string()), |e| {
+            e.commit_chosen(text, how)
+        })
     }
 
     fn cancel(&mut self) -> Result<(), EngineError> {
@@ -558,6 +568,7 @@ impl Rig {
             engine: Spy {
                 inner: HostEngine::new(LinkOptions::new(endpoint)),
                 calls: Vec::new(),
+                chosen: Vec::new(),
                 down: false,
                 fail_next: None,
                 padding: 0,

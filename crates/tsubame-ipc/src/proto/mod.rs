@@ -17,7 +17,7 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 11;
+pub const PROTOCOL_VERSION: u16 = 12;
 /// The first protocol version whose [`DisplayPiece`] may be
 /// [`DisplayPiece::unsure`]: the host sets the flag only on a connection
 /// that agreed on this version or a later one.
@@ -25,6 +25,8 @@ pub const UNSURE_VERSION: u16 = 10;
 /// The first protocol version whose [`DisplayPiece`] may be
 /// [`DisplayPiece::model_changed`], as for [`UNSURE_VERSION`].
 pub const MODEL_CHANGED_VERSION: u16 = 11;
+/// The first protocol version with [`Request::CommitChosen`].
+pub const CHOSEN_VERSION: u16 = 12;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -182,6 +184,36 @@ impl fmt::Debug for Setting {
     }
 }
 
+/// How the user chose the text of a [`Request::CommitChosen`] (protocol 12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chosen {
+    /// From the candidate list, or from a phrase's candidates.
+    List,
+    /// With a key that converts the whole composition or a phrase: to
+    /// hiragana, katakana or Latin letters, full or half width (F6–F10 and
+    /// the like).
+    Key,
+}
+
+impl Chosen {
+    /// The byte on the wire.
+    pub fn code(self) -> u8 {
+        match self {
+            Chosen::List => 1,
+            Chosen::Key => 2,
+        }
+    }
+
+    /// The value of a byte from the wire, if it is one.
+    pub fn from_code(code: u8) -> Option<Chosen> {
+        match code {
+            1 => Some(Chosen::List),
+            2 => Some(Chosen::Key),
+            _ => None,
+        }
+    }
+}
+
 /// A message from a frontend to the host. Every request gets exactly one
 /// reply with the same sequence number.
 #[derive(Clone, PartialEq, Eq)]
@@ -228,6 +260,18 @@ pub enum Request {
     Commit {
         /// What was inserted into the application.
         text: String,
+    },
+    /// Protocol 12. [`Request::Commit`], for a text the user chose rather
+    /// than accepted: from the candidate list or a phrase's candidates, or
+    /// with a conversion key (F6–F10 and the like). The host learns from it
+    /// as from a commit, and counts it as a choice of the user's, which is
+    /// what lets a lesson hold against the neural lane once it has been made
+    /// twice. Replied to with [`Reply::Ack`].
+    CommitChosen {
+        /// What was inserted into the application.
+        text: String,
+        /// How the user chose it.
+        how: Chosen,
     },
     /// The composition was abandoned. Ends it; the left context is kept.
     Cancel,
@@ -698,6 +742,7 @@ impl Request {
                 | Request::Backspace { .. }
                 | Request::SetReading { .. }
                 | Request::Commit { .. }
+                | Request::CommitChosen { .. }
                 | Request::Cancel
                 | Request::Configure(Setting::RomajiTable(_))
                 | Request::Edit(_)
@@ -745,6 +790,7 @@ impl Request {
             Request::ListLessons { .. }
             | Request::ForgetLesson { .. }
             | Request::ListHistory { .. } => 9,
+            Request::CommitChosen { .. } => CHOSEN_VERSION,
         }
     }
 }
@@ -776,6 +822,11 @@ impl fmt::Debug for Request {
                 .debug_struct("Candidates")
                 .field("want", want)
                 .field("prefix", &Size(prefix))
+                .finish(),
+            Request::CommitChosen { text, how } => f
+                .debug_struct("CommitChosen")
+                .field("text", &Size(text))
+                .field("how", how)
                 .finish(),
             Request::Commit { text } => {
                 f.debug_struct("Commit").field("text", &Size(text)).finish()
@@ -1865,6 +1916,10 @@ mod tests {
             },
             Request::Commit {
                 text: SECRET.to_string(),
+            },
+            Request::CommitChosen {
+                text: SECRET.to_string(),
+                how: Chosen::List,
             },
             Request::SetLeftContext {
                 text: SECRET.to_string(),

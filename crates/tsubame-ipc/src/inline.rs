@@ -56,8 +56,8 @@ use crate::client::{
 use crate::proto::codec::{decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
-    CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase,
-    MIN_PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion, Reply, Request, Setting,
+    CHOSEN_VERSION, CandidateList, Chosen, Composition, Display, Edit, EngineState, ErrorCode,
+    FixedPhrase, MIN_PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion, Reply, Request, Setting,
     SettingValue, Status, TextList, TextPage, Update, UserDataStatus, Want,
 };
 use crate::transport::{Connection, Endpoint, TransportError};
@@ -71,8 +71,9 @@ use crate::transport::{Connection, Endpoint, TransportError};
 /// it is. Versions 3 and 9 added nothing a frontend sends (9: the lists of
 /// what was learned, for the settings program); version 10 lets the host
 /// mark the phrases the model was unsure of in a display, and version 11
-/// those it changed.
-const MAX_VERSION: u16 = 11;
+/// those it changed. Version 12 adds [`Request::CommitChosen`], for a
+/// commit the user chose.
+const MAX_VERSION: u16 = 12;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread
@@ -262,6 +263,21 @@ impl InlineClient {
     pub fn commit(&mut self, text: &str) -> Result<(), ClientError> {
         self.ack(&Request::Commit {
             text: text.to_string(),
+        })
+    }
+
+    /// Tells the host that `text` was committed, ending the composition,
+    /// and that the user chose it (`how`) rather than accepted what was
+    /// shown: protocol 12, [`Request::CommitChosen`]. On a connection that
+    /// agreed on an older version the host would refuse that, and this is
+    /// a plain [`Self::commit`].
+    pub fn commit_chosen(&mut self, text: &str, how: Chosen) -> Result<(), ClientError> {
+        if self.version < CHOSEN_VERSION {
+            return self.commit(text);
+        }
+        self.ack(&Request::CommitChosen {
+            text: text.to_string(),
+            how,
         })
     }
 

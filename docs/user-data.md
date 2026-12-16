@@ -56,7 +56,7 @@ The directory holds:
 | File | Contents |
 | --- | --- |
 | `user-dictionary.tsv` | The user dictionary, as text (format below). |
-| `learning.tsv` | The learning data, as text: one line per reading and spelling with a weight, and for a learned word its word class (as ids of the dictionary's classes, [learning.md](learning.md)). **It shows which words the user has corrected**, though not what they wrote with them. |
+| `learning.tsv` | The learning data, as text: one line per reading and spelling with a weight and how often the user chose it, and for a learned word its word class (as ids of the dictionary's classes, [learning.md](learning.md)). **It shows which words the user has corrected**, though not what they wrote with them. |
 | `learning.off` | Empty. Present while learning is switched off. |
 | `input-history.tsv` | The input history, as text: one line per reading and text with a weight, ending in a checksum. **This is what the user wrote**: whole commits and their phrases, up to 10,000 pairs. Never dates, calculated answers, addresses, or numbers of more than eight digits ([suggestions.md](suggestions.md#the-input-history)). Not there while it is empty. |
 | `settings.tsv` | The settings that are a choice or a line (live conversion's among them), one `name<TAB>value` line each, for those the user changed ([Settings](#settings)). Nothing typed. |
@@ -414,7 +414,12 @@ system dictionary.
   it aside the same way, so going back to such a build loses what was
   learned (the set-aside file still has it, until learning is cleared).
   A file with nothing to keep a
-  class for stays version 1.
+  class for stays version 1. Since TSU-94 a file also counts, for each
+  pair, how often the user chose it ([learning.md](learning.md#how-sure-a-lesson-is)):
+  that is version 3, which builds from before set aside in the same way.
+  A file of version 1 or 2 is read as it is, each of its pairs counted as
+  chosen once, and stays in its version until something learned after it
+  needs the count.
 * `input-history.tsv` is handled the same way: it is moved aside to
   `input-history.tsv.damaged` and the history starts empty.
 * `user-dictionary.tsv` is read line by line, and lines that are not an

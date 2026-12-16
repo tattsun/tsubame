@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use tsubame_ipc::client::{ClientError, LinkState};
 use tsubame_ipc::inline::{InlineClient, Link, LinkOptions};
 use tsubame_ipc::proto::{
-    CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase, PhraseList,
-    Reconversion, Request, Setting, SettingValue, TextPage, Update, Want,
+    CandidateList, Chosen, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase,
+    PhraseList, Reconversion, Request, Setting, SettingValue, TextPage, Update, Want,
 };
 
 /// Why the engine did not do what it was asked.
@@ -115,6 +115,14 @@ pub trait Engine {
 
     /// `COMMIT`: `text` was inserted into the document.
     fn commit(&mut self, text: &str) -> Result<(), EngineError>;
+
+    /// `COMMIT_CHOSEN` (12): `text` was inserted into the document, and the
+    /// user chose it (`how`) rather than accepted what was shown. An
+    /// engine that cannot say so commits it plainly.
+    fn commit_chosen(&mut self, text: &str, how: Chosen) -> Result<(), EngineError> {
+        let _ = how;
+        self.commit(text)
+    }
 
     /// `CANCEL`: the composition was abandoned.
     fn cancel(&mut self) -> Result<(), EngineError>;
@@ -367,6 +375,11 @@ impl Engine for HostEngine {
 
     fn commit(&mut self, text: &str) -> Result<(), EngineError> {
         self.call(|client| client.commit(text))
+    }
+
+    fn commit_chosen(&mut self, text: &str, how: Chosen) -> Result<(), EngineError> {
+        // A host before protocol 12 is sent a plain commit.
+        self.call(|client| client.commit_chosen(text, how))
     }
 
     fn cancel(&mut self) -> Result<(), EngineError> {

@@ -21,8 +21,10 @@
 //!   corrected at once.
 //!
 //! Every commit goes through the host's own path, as a frontend's does: a
-//! commit of what is displayed is one, a commit of anything else is
-//! another. Nothing here tells the host which case it is in.
+//! commit of what is displayed is a plain one; a choice and a correction
+//! are marked as the user's choice (protocol 12), by a conversion key for
+//! the hiragana and from the candidates otherwise. Nothing here tells the
+//! host which case it is in.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -34,7 +36,7 @@ use super::latency::Samples;
 use super::live::{Pace, Script, Typist, actions};
 use tsubame_core::RomajiTable;
 use tsubame_ipc::client::Client;
-use tsubame_ipc::proto::{NeuralState, Want};
+use tsubame_ipc::proto::{Chosen, NeuralState, Want};
 use tsubame_ipc::settings::LIVE;
 
 /// What the user does wrong.
@@ -197,8 +199,14 @@ impl Typer<'_> {
             .unwrap_or_default())
     }
 
+    /// A commit of what is displayed.
     fn commit(&self, text: &str) -> Result<(), String> {
         call("commit", self.client.commit(text))
+    }
+
+    /// A commit the user chose, `how`.
+    fn choose(&self, text: &str, how: Chosen) -> Result<(), String> {
+        call("commit", self.client.commit_chosen(text, how))
     }
 
     fn lessons(&self) -> Result<u32, String> {
@@ -226,7 +234,7 @@ impl Typer<'_> {
     /// it was.
     fn correct(&mut self, item: &Item, seed: u64, at_most: usize) -> Result<Option<usize>, String> {
         for k in 1..=at_most {
-            self.commit(&item.expected[0])?;
+            self.choose(&item.expected[0], Chosen::List)?;
             let shown = self.show(item, seed)?;
             if item.expected.contains(&shown) {
                 return Ok(Some(k));
@@ -235,14 +243,14 @@ impl Typer<'_> {
         Ok(None)
     }
 
-    /// A choice of `chosen` over the right display, then a change of mind.
-    /// `open`: the composition is open and displayed right, with nothing
-    /// learned (the first typing); otherwise it starts afresh.
+    /// A choice of `chosen` over the right display, made `how`, then a
+    /// change of mind. `open`: the composition is open and displayed right,
+    /// with nothing learned (the first typing); otherwise it starts afresh.
     fn choice(
         &mut self,
         item: &Item,
         seed: u64,
-        chosen: String,
+        (chosen, how): (String, Chosen),
         open: bool,
     ) -> Result<Played<Choice>, String> {
         if !open {
@@ -252,7 +260,7 @@ impl Typer<'_> {
                 return Ok(Played::StartedElsewhere(shown));
             }
         }
-        self.commit(&chosen)?;
+        self.choose(&chosen, how)?;
         let lessons = self.lessons()?;
         let mut followed = None;
         for n in 1..=2 {
@@ -263,7 +271,7 @@ impl Typer<'_> {
             }
             if n == 1 {
                 // The user insists.
-                self.commit(&chosen)?;
+                self.choose(&chosen, how)?;
             }
         }
         let back = match followed {
@@ -295,7 +303,8 @@ impl Typer<'_> {
                 Some(if item.expected.contains(&item.reading) {
                     Played::NotApplicable
                 } else {
-                    let played = self.choice(item, seed, item.reading.clone(), open)?;
+                    let chosen = (item.reading.clone(), Chosen::Key);
+                    let played = self.choice(item, seed, chosen, open)?;
                     open = false;
                     played
                 })
@@ -305,7 +314,7 @@ impl Typer<'_> {
             let candidate = if cases.contains(&Case::Candidate) {
                 Some(match candidate {
                     None => Played::NotApplicable,
-                    Some(chosen) => self.choice(item, seed, chosen, open)?,
+                    Some(chosen) => self.choice(item, seed, (chosen, Chosen::List), open)?,
                 })
             } else {
                 None
@@ -331,7 +340,7 @@ impl Typer<'_> {
             let at_once = if shown != first {
                 Played::StartedElsewhere(shown)
             } else {
-                self.commit(&item.expected[0])?;
+                self.choose(&item.expected[0], Chosen::List)?;
                 let lessons = self.lessons()?;
                 let shown = self.show(item, seed)?;
                 let after = if item.expected.contains(&shown) {

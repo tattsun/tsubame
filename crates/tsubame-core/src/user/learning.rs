@@ -78,6 +78,19 @@ pub(crate) const LESSON_SLACK: usize = MAX_LESSONS / 16;
 const HEADER: &str = "#tsubame-learning\t1";
 /// First line of a learning file with the classes of learned words.
 const HEADER_2: &str = "#tsubame-learning\t2";
+/// First line of a learning file with the number of choices behind each
+/// lesson (and the classes of learned words, if any).
+const HEADER_3: &str = "#tsubame-learning\t3";
+
+/// Most explicit choices counted for one lesson: enough to say "more than
+/// once".
+pub const MAX_CHOICES: u8 = 3;
+/// The choices a lesson from a file of version 1 or 2 counts as. Those
+/// files were written before the frontend said which commits were the
+/// user's own choices, and some of their lessons came from commits that
+/// only accepted what was shown: one choice re-ranks the conversion and
+/// does not hold against the neural lane.
+pub(crate) const CHOICES_OF_OLD_LESSONS: u8 = 1;
 
 /// The numbers of the learning model. The defaults are the ones tsubame
 /// ships with; the benchmark can vary them.
@@ -99,6 +112,14 @@ pub struct LearningParams {
     /// `です`) can carry a lesson. They are in nearly every sentence, so a
     /// lesson about one of them changes conversions everywhere.
     pub function_words: bool,
+    /// The explicit choices (a commit the frontend marked as chosen) after
+    /// which a lesson also holds against the neural lane: the model does
+    /// not change the spelling it prefers, nor bring back the one it
+    /// passed over ([`UserData::taught`](super::UserData::taught)). Before
+    /// that the lesson only re-ranks the converter's candidates. A word in
+    /// the user dictionary holds from the start. 0: every lesson holds, as
+    /// before TSU-94.
+    pub protect_after: u8,
     /// Whether a commit that differs from what was on screen first cancels
     /// the lessons that favoured what was on screen over the commit, on the
     /// pairs where the two differ, before it takes its step. Without it a
@@ -136,6 +157,7 @@ impl Default for LearningParams {
             identity: true,
             function_words: false,
             cancel_contrary: true,
+            protect_after: 2,
             max_step: 6000,
             max_weight: 8000,
             half_life: 20_000,
@@ -162,6 +184,10 @@ pub(crate) struct Lesson {
     /// in the text that taught it. `None`: the class the converter gives a
     /// word it does not know (or a number's, for a number).
     pub class: Option<(u16, u16)>,
+    /// How many commits marked as the user's choice taught the lesson in
+    /// the direction it points now, at most [`MAX_CHOICES`]; see
+    /// [`LearningParams::protect_after`].
+    pub choices: u8,
 }
 
 impl fmt::Debug for Lesson {
@@ -172,6 +198,7 @@ impl fmt::Debug for Lesson {
             .field("used", &self.used)
             .field("word", &self.word)
             .field("class", &self.class)
+            .field("choices", &self.choices)
             .finish()
     }
 }
@@ -209,6 +236,9 @@ pub(crate) struct Change {
     pub delta: i32,
     /// Whether the change created a learned word.
     pub word: bool,
+    /// The pair's count of choices before the change, if the change set
+    /// it (or removed the lesson).
+    pub choices: Option<u8>,
 }
 
 /// The size of one learning step: how much each differing word changes so
@@ -280,6 +310,14 @@ pub(crate) struct Parsed {
 /// written when there is no class to keep, so that a file only changes
 /// version when it has to.
 ///
+/// Version 3 (since TSU-94) adds a last field to every line, `<choices>`:
+/// how many commits marked as the user's choice taught the lesson
+/// ([`Lesson::choices`]), 0 to [`MAX_CHOICES`]. Every line has the class
+/// field, `-` where there is none, and the `#classes` line is there when
+/// some class is. A lesson read from version 1 or 2 counts
+/// [`CHOICES_OF_OLD_LESSONS`] choices, and a file whose every lesson
+/// counts that many is still written as version 1 or 2.
+///
 /// The last line makes a file that was cut short, or edited by hand without
 /// care, detectable: such a file is not used at all.
 pub(crate) fn write_file<'a>(
@@ -292,17 +330,22 @@ pub(crate) fn write_file<'a>(
     let classes = class_table
         .filter(|table| text_field(table).is_ok())
         .filter(|_| lessons.iter().any(|(_, lesson)| lesson.class.is_some()));
+    let choices = lessons
+        .iter()
+        .any(|(_, lesson)| lesson.choices != CHOICES_OF_OLD_LESSONS);
     let mut out = String::with_capacity(4096);
-    match classes {
-        Some(table) => {
-            let _ = writeln!(out, "{HEADER_2}");
-            let _ = writeln!(out, "#clock\t{clock}");
-            let _ = writeln!(out, "#classes\t{table}");
+    let _ = writeln!(
+        out,
+        "{}",
+        match (choices, classes) {
+            (true, _) => HEADER_3,
+            (false, Some(_)) => HEADER_2,
+            (false, None) => HEADER,
         }
-        None => {
-            let _ = writeln!(out, "{HEADER}");
-            let _ = writeln!(out, "#clock\t{clock}");
-        }
+    );
+    let _ = writeln!(out, "#clock\t{clock}");
+    if let Some(table) = classes {
+        let _ = writeln!(out, "#classes\t{table}");
     }
     for (reading, lesson) in &lessons {
         let _ = write!(
@@ -313,11 +356,14 @@ pub(crate) fn write_file<'a>(
             lesson.used,
             if lesson.word { 'w' } else { '-' }
         );
-        if classes.is_some() {
-            let _ = match lesson.class {
+        if classes.is_some() || choices {
+            let _ = match lesson.class.filter(|_| classes.is_some()) {
                 Some((left, right)) => write!(out, "\t{left},{right}"),
                 None => write!(out, "\t-"),
             };
+        }
+        if choices {
+            let _ = write!(out, "\t{}", lesson.choices);
         }
         out.push('\n');
     }
@@ -359,10 +405,12 @@ pub(crate) fn parse_file(
         1
     } else if text.starts_with(HEADER_2) {
         2
+    } else if text.starts_with(HEADER_3) {
+        3
     } else {
         return Err(LearningFileError::NotALearningFile);
     };
-    // Both headers have the same length.
+    // The headers have the same length.
     if !text[HEADER.len()..].starts_with('\n') {
         return Err(LearningFileError::NotALearningFile);
     }
@@ -395,17 +443,35 @@ pub(crate) fn parse_file(
     };
     // How many classes the file's ids may name, if they are this
     // dictionary's.
-    let usable = if version == 2 {
-        let table = lines
-            .next()
+    let mut lines = lines.peekable();
+    let table = match version {
+        2 => Some(
+            lines
+                .next()
+                .and_then(|line| line.strip_prefix("#classes\t"))
+                .ok_or(LearningFileError::InvalidLine)?,
+        ),
+        // Only where some lesson has a class.
+        3 => match lines
+            .peek()
             .and_then(|line| line.strip_prefix("#classes\t"))
-            .ok_or(LearningFileError::InvalidLine)?;
-        text_field(table)?;
-        classes
-            .filter(|classes| classes.table == table)
-            .map(|classes| classes.count)
-    } else {
-        None
+        {
+            Some(table) => {
+                lines.next();
+                Some(table)
+            }
+            None => None,
+        },
+        _ => None,
+    };
+    let usable = match table {
+        Some(table) => {
+            text_field(table)?;
+            classes
+                .filter(|classes| classes.table == table)
+                .map(|classes| classes.count)
+        }
+        None => None,
     };
     let mut lessons = Vec::with_capacity(count.min(MAX_LESSONS + LESSON_SLACK));
     for line in lines {
@@ -419,10 +485,18 @@ pub(crate) fn parse_file(
         ) else {
             return Err(LearningFileError::InvalidLine);
         };
-        let class = if version == 2 {
+        let class = if version >= 2 {
             fields.next().ok_or(LearningFileError::InvalidLine)?
         } else {
             "-"
+        };
+        let choices = if version >= 3 {
+            match fields.next().map(str::parse::<u8>) {
+                Some(Ok(choices)) if choices <= MAX_CHOICES => choices,
+                _ => return Err(LearningFileError::InvalidLine),
+            }
+        } else {
+            CHOICES_OF_OLD_LESSONS
         };
         if fields.next().is_some() {
             return Err(LearningFileError::InvalidLine);
@@ -462,6 +536,7 @@ pub(crate) fn parse_file(
                 used,
                 word,
                 class,
+                choices,
             },
         ));
     }
@@ -482,6 +557,7 @@ mod tests {
             used,
             word,
             class: None,
+            choices: CHOICES_OF_OLD_LESSONS,
         }
     }
 
@@ -639,7 +715,7 @@ mod tests {
             Some(LearningFileError::NotALearningFile)
         );
         assert_eq!(
-            parse_file("#tsubame-learning\t3\n", &params, None).err(),
+            parse_file("#tsubame-learning\t4\n", &params, None).err(),
             Some(LearningFileError::NotALearningFile)
         );
         // Lines that are well-formed text but not lessons, under a valid end

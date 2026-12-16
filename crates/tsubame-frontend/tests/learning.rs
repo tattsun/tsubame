@@ -5,6 +5,7 @@ mod common;
 
 use common::{Call, Rig};
 use tsubame_frontend::{Engine, Key, KeyEvent, Policy};
+use tsubame_ipc::proto::Chosen;
 
 fn ctrl_z() -> KeyEvent {
     KeyEvent {
@@ -32,6 +33,40 @@ fn choosing_a_candidate_teaches_the_host() {
     rig.type_keys("neko");
     rig.key(Key::Space);
     assert_eq!(rig.preedit(), "[ネコ]");
+}
+
+#[test]
+fn the_host_hears_which_commits_the_user_chose() {
+    let mut rig = Rig::new();
+    // From the list: another candidate than the engine's first.
+    commit_the_second_candidate(&mut rig);
+    assert_eq!(rig.engine.chosen, [("ネコ".to_string(), Chosen::List)]);
+    // Accepted as converted (the choice comes first now): a plain commit.
+    rig.type_keys("neko");
+    rig.key(Key::Space);
+    assert_eq!(rig.preedit(), "[ネコ]");
+    rig.key(Key::Enter);
+    // Written out by a conversion key, while typing or converting.
+    rig.type_keys("neko");
+    rig.key(Key::Katakana);
+    rig.key(Key::Enter);
+    rig.type_keys("neko");
+    rig.key(Key::Space);
+    rig.key(Key::Hiragana);
+    assert_eq!(rig.preedit(), "[ねこ]");
+    rig.key(Key::Enter);
+    // Committed as typed: a plain commit.
+    rig.type_keys("neko");
+    rig.key(Key::Enter);
+    assert_eq!(
+        rig.engine.chosen,
+        [
+            ("ネコ".to_string(), Chosen::List),
+            ("ネコ".to_string(), Chosen::Key),
+            ("ねこ".to_string(), Chosen::Key),
+        ]
+    );
+    assert_eq!(rig.document, "ネコネコネコねこねこ");
 }
 
 #[test]
