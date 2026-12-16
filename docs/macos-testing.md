@@ -100,7 +100,10 @@ they add it as an input source.
    ./agent.sh install
    ```
 
-2. **Log out and in.** macOS looks for new input methods at login.
+2. **Log out and in.** macOS looks for new input methods at login. (The
+   test machines cannot log out, and there macOS would not enable the copy
+   in `/Library` before it: please say if tsubame is missing from the
+   list in step 3 after you have logged in again.)
 3. *System Settings → Keyboard → Text Input → Input Sources → Edit…* →
    **+** → *Japanese* → **tsubame** (or its modes) → *Add*.
 4. macOS then asks whether to allow the input source, saying that it
