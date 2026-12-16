@@ -832,6 +832,12 @@ kbd {
   .mark-star {
     fill: CanvasText;
   }
+
+  /* On the selected row the star takes the row's text colour, as the
+     window draws it in high contrast. */
+  .mark-selected .mark-star {
+    fill: HighlightText;
+  }
 }
 
 /* Icons: navy lines, bright fills. */

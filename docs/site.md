@@ -155,10 +155,15 @@ inline SVG or CSS in the page, drawn for tsubame.
   the same on both pages). Below, the candidate window in its own colours
   (`#F9F9F9`, `#F0F0F0` and the accent `#005FB8`; in dark mode `#2C2C2C`,
   `#383838` and `#60CDFF`, from `tsubame-look`): 字ですね with the star,
-  drawn as the window draws it (an SVG of the same curve), and 地ですね
-  selected under it. With forced colours the line and the star take the
-  text's colour, as tsubame's do in high contrast. Screen readers get one
-  sentence for it, as for the typing illustration.
+  drawn as the window draws it (an SVG of the same curve), and selected,
+  so that the list and the text above agree. The text follows the
+  selection: in the probe's photo the Space that opens the list has
+  moved it to 地ですね, and the text says 地 there, without the line; moved
+  back to 字ですね, the text says 字 and the line comes back, which is what
+  the illustration shows. With forced colours the line and the star take
+  the text's colour, on the selected row its selected text's colour, as
+  tsubame's do in high contrast. Screen readers get one sentence for it,
+  as for the typing illustration.
 - **The download button** ends in a swallow's forked tail; under it, the
   latest version, its size and date, and the file to pick, since GitHub's
   release page lists several.
