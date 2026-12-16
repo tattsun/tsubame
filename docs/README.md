@@ -75,6 +75,9 @@ are in English.
   of the whole repository and the fixes that followed (by an AI model).
 - [security-review-2026-12-12-round2.md](security-review-2026-12-12-round2.md):
   a second, independent review and its fixes (by an AI model).
+- [security-review-2026-12-16-macos.md](security-review-2026-12-16-macos.md):
+  a review of the macOS input method before it was merged, and where each
+  finding was fixed (by an AI model).
 - [SECURITY.md](../SECURITY.md): how to report a vulnerability.
 
 ## Development and CI
