@@ -1332,10 +1332,12 @@ jobs:
           if [ "$event" = pull_request ]; then
             job="$(api "actions/runs/$run/jobs?per_page=100" \
               --jq '[.jobs[] | select(.name == "build, install, type through it (Windows)")][0].id')"
-            line="$(api "actions/jobs/$job/logs" | grep -m1 -o "Merge $head into [0-9a-f]\{40\}" || true)"
+            api "actions/jobs/$job/logs" > "$RUNNER_TEMP/build-job.log"
+            line="$(grep -a -m1 -o "Merge $head into [0-9a-f]\{40\}" "$RUNNER_TEMP/build-job.log" || true)"
             base="${line##* }"
             if [ -z "$base" ]; then
-              echo "error: the log of job $job does not say what $head was merged into" >&2
+              echo "error: the log of job $job ($(wc -c < "$RUNNER_TEMP/build-job.log") bytes) does not say what $head was merged into:" >&2
+              grep -a -m3 "HEAD is now at" "$RUNNER_TEMP/build-job.log" >&2 || true
               exit 1
             fi
           fi
