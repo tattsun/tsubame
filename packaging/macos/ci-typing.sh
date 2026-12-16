@@ -88,6 +88,15 @@ cat > "$probe/Contents/Info.plist" << PLIST
 </plist>
 PLIST
 codesign --force --sign - "$probe"
+# The secure input windows are applications of their own (see below).
+secure_app="$tools/text-probe-secure.app"
+secure_later_app="$tools/text-probe-secure-later.app"
+for copy in "$secure_app" "$secure_later_app"; do
+  cp -R "$probe" "$copy"
+  plutil -replace CFBundleIdentifier -string "$TSUBAME_BUNDLE_ID.$(basename "$copy" .app)" \
+    "$copy/Contents/Info.plist"
+  codesign --force --sign - "$copy"
+done
 
 step "register and enable"
 began=$(date -u '+%Y-%m-%d %H:%M:%S')
@@ -572,9 +581,9 @@ else
 fi
 
 # Two more text-probes, with secure input on as a password field has it.
-# The first has it on when its window opens; the second turns it on in the
-# middle of a composition, as when a password field takes the focus while
-# something is being typed. While it is on, the keys must reach the window
+# The first turns it on in the middle of a composition, as when a password
+# field takes the focus while something is being typed; the second has it
+# on when its window opens. While it is on, the keys must reach the window
 # as they were typed, nothing may be marked, and the host must learn
 # nothing: its counts of what it learned and of the input history (through
 # the command-line tool) stay as they were.
@@ -594,9 +603,11 @@ learned() {
 # menu, and says whether macOS let it: only then do the keys reach
 # tsubame's own check (it asks for every key, and composes, sends and
 # learns nothing while secure input is on). Once secure input is off again,
-# macOS does not give that window to the input method again even when
-# tsubame is selected (no activateServer in the log, seen on both
-# runners), so each case has a window of its own.
+# macOS did not give that window to the input method again even with
+# tsubame selected, nor a later window of the same application (no
+# activateServer in the log, seen on both runners; Terminal, Safari and
+# Chrome after it were given it). So each case is an application of its
+# own, and the one that needs the input method comes first.
 secure_source() { sed -n 's/^source=//p' "$secure_state"; }
 secure_matches() { grep -qxE "$1" "$secure_state" 2> /dev/null; }
 gone() { ! kill -0 "$1" 2> /dev/null; }
@@ -607,10 +618,10 @@ select_tsubame() {
   "$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese" > /dev/null 2>&1
   wait_for 20 secure_has "source=$TSUBAME_BUNDLE_ID.Japanese"
 }
-# secure_window <mode>: opens a text-probe that writes to $secure_state;
-# its pid.
+# secure_window <app> <mode>: opens a copy of text-probe that writes to
+# $secure_state; its pid.
 secure_window() {
-  open -n "$probe" --args "$secure_state" "$1"
+  open -n "$1" --args "$secure_state" "$2"
   if ! wait_for 100 secure_has "key=true"; then
     echo "    its window did not become the key window" >&2
     return 1
@@ -635,35 +646,9 @@ secure_probe() {
   local pid start failed=0 reached=no
   [ -n "$cli" ] || echo "    no TSUBAME_CLI: the host's counts are not compared"
 
-  echo "    on when the window opens"
-  secure_state=$secure_first
-  pid=$(secure_window secure) || return 1
-  sleep 0.5
-  start=$(learned)
-  echo "    secure input on: $(sed -n 's/^secure=//p' "$secure_state"); the input source macOS chose: $(secure_source); the host: $(echo $start)"
-  if select_tsubame; then
-    echo "    tsubame could be selected again while secure input was on"
-    reached=yes
-  else
-    echo "    macOS kept $(secure_source) while secure input was on"
-  fi
-  "$tools/type-keys" kasa
-  secure_typed kasa kasa 0 "$start" || failed=1
-  sed 's/^/      /' "$secure_state"
-  shot secure-probe
-  # Off before the window goes, and the window gone before the next one
-  # opens: when secure input ends (as when its process does), macOS took
-  # the input method away from the window that had the focus then (seen
-  # on macOS 26), which must not be the next one.
-  kill -USR1 "$pid"
-  wait_for 30 secure_has "secure=false" || echo "    secure input did not go off"
-  kill "$pid" 2> /dev/null
-  wait_for 50 gone "$pid" || echo "    its process did not end"
-  sleep 1
-
   echo "    on in the middle of a composition"
   secure_state=$secure_later
-  pid=$(secure_window secure-later) || return 1
+  pid=$(secure_window "$secure_later_app" secure-later) || return 1
   select_tsubame || echo "    tsubame is not the window's input source ($(secure_source))"
   "$tools/type-keys" nihongo space return
   if wait_for 30 secure_has "text=日本語" && secure_has "marked="; then
@@ -696,10 +681,29 @@ secure_probe() {
   fi
   "$tools/type-keys" kasa
   secure_typed kasa "日本語(ねこ|猫|ネコ)?akasa" "$before" "$start" || failed=1
-  echo "    tsubame was the input source with secure input on: $reached"
   sed 's/^/      /' "$secure_state"
   shot secure-later-probe
   kill "$pid" 2> /dev/null
+  wait_for 50 gone "$pid" || echo "    its process did not end"
+
+  echo "    on when the window opens"
+  secure_state=$secure_first
+  pid=$(secure_window "$secure_app" secure) || return 1
+  sleep 0.5
+  start=$(learned)
+  echo "    secure input on: $(sed -n 's/^secure=//p' "$secure_state"); the input source macOS chose: $(secure_source); the host: $(echo $start)"
+  if select_tsubame; then
+    echo "    tsubame could be selected again while secure input was on"
+    reached=yes
+  else
+    echo "    macOS kept $(secure_source) while secure input was on"
+  fi
+  "$tools/type-keys" kasa
+  secure_typed kasa kasa 0 "$start" || failed=1
+  sed 's/^/      /' "$secure_state"
+  shot secure-probe
+  kill "$pid" 2> /dev/null
+  echo "    tsubame was the input source with secure input on: $reached"
   return "$failed"
 }
 step "an application with secure input on"
