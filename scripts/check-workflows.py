@@ -195,7 +195,7 @@ def check(name, text):
                 )
         if "${{" in EXPRESSION.sub("", script.replace("\n", " ")):
             problems.append(f"{name}:{number + 1}: an expression this check cannot read in a run script")
-        if re.search(r"\bgh\s+run\s+download\b|/actions/artifacts/\S*/zip\b", script):
+        if re.search(r"\bgh\s+run\s+download\b|\bactions/artifacts/\S*/zip\b", script):
             start, end = step_bounds(lines, number)
             if "head_repository" not in "\n".join(lines[start:end]):
                 problems.append(f"{name}:{number + 1}: another run's artifact, without checking that run's head_repository")
@@ -300,6 +300,7 @@ jobs:
             "workflow_run": good.replace("permissions:", "on: [push, workflow_run]\npermissions:"),
             "another run's artifact": good.replace(script, '        run: gh run download "$RUN" --name x\n'),
             "another run's artifact by the API": good.replace(script, '        run: gh api "repos/$R/actions/artifacts/$ID/zip" > a.zip\n'),
+            "another run's artifact by curl": good.replace(script, '        run: curl -o a.zip "$API/actions/artifacts/$ID/zip"\n'),
             "another run's artifact by action": good.replace(script, "        uses: actions/download-artifact@0123456789abcdef0123456789abcdef01234567\n        with:\n          run-id: ${{ inputs.run }}\n"),
         }
     )

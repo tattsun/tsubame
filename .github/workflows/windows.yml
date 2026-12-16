@@ -1303,6 +1303,14 @@ jobs:
             '' | *[!0-9]*) echo "error: read-dump takes an artifact's number, not '$ARTIFACT'" >&2; exit 1 ;;
           esac
           api() { gh api "repos/$REPOSITORY/$1" "${@:2}"; }
+          # Logs and archives as they are: gh refuses a response with
+          # terminal escape sequences in it (a log's colours). curl does not
+          # send the token on to the address it is redirected to.
+          fetch() {
+            curl --fail --silent --show-error --location --retry 3 --output "$2" \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPOSITORY/$1"
+          }
           name="$(api "actions/artifacts/$ARTIFACT" --jq .name)"
           created="$(api "actions/artifacts/$ARTIFACT" --jq .created_at)"
           run="$(api "actions/artifacts/$ARTIFACT" --jq .workflow_run.id)"
@@ -1332,7 +1340,7 @@ jobs:
           if [ "$event" = pull_request ]; then
             job="$(api "actions/runs/$run/jobs?per_page=100" \
               --jq '[.jobs[] | select(.name == "build, install, type through it (Windows)")][0].id')"
-            api "actions/jobs/$job/logs" > "$RUNNER_TEMP/build-job.log"
+            fetch "actions/jobs/$job/logs" "$RUNNER_TEMP/build-job.log"
             line="$(grep -a -m1 -o "Merge $head into [0-9a-f]\{40\}" "$RUNNER_TEMP/build-job.log" || true)"
             base="${line##* }"
             if [ -z "$base" ]; then
@@ -1352,8 +1360,8 @@ jobs:
           echo "run $run ($event), commit $head${base:+ merged into $base}; evidence $ARTIFACT, package $package"
           temp="$(cygpath -u "$RUNNER_TEMP")"
           mkdir -p "$temp/dump"
-          api "actions/artifacts/$ARTIFACT/zip" > "$temp/dump/evidence.zip"
-          api "actions/artifacts/$package/zip" > "$temp/dump/package.zip"
+          fetch "actions/artifacts/$ARTIFACT/zip" "$temp/dump/evidence.zip"
+          fetch "actions/artifacts/$package/zip" "$temp/dump/package.zip"
           {
             echo "head=$head"
             echo "base=$base"
