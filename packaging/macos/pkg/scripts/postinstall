@@ -1,0 +1,29 @@
+#!/bin/sh
+# The installer package, after its files are in place (as root): in every
+# graphical session, removes what an earlier tsubame put into the user's own
+# Library, loads the engine host's agent from /Library/LaunchAgents, and
+# ends the input method, which macOS then starts again from the new bundle
+# when it is next needed. Users who are not logged in get the agent at
+# their next login. A failure here is logged (/var/log/install.log) and
+# does not fail the installation: the files are in place, and the next
+# login loads the agent.
+set -u
+here=$(dirname "$0")
+. "$here/ids.sh"
+. "$here/sessions.sh"
+on_this_mac "${3:-/}"
+list="$TSUBAME_LAUNCH_AGENTS/$TSUBAME_HOST_LABEL.plist"
+for uid in $(gui_users); do
+  remove_old_for "$uid"
+  stop_for "$uid"
+  # As root into the user's session; failing that, from inside the
+  # user's own bootstrap namespace.
+  if launchctl bootstrap "gui/$uid" "$list" ||
+    launchctl asuser "$uid" launchctl bootstrap "gui/$uid" "$list"; then
+    echo "tsubame postinstall: loaded $TSUBAME_HOST_LABEL for user $uid"
+  else
+    echo "tsubame postinstall: could not load $TSUBAME_HOST_LABEL for user $uid; it is loaded at the next login"
+  fi
+  pkill -U "$uid" -f "$TSUBAME_IM_PROCESS" 2> /dev/null || true
+done
+exit 0

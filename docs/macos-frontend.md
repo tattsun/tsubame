@@ -485,8 +485,9 @@ tsubame.app/Contents/
   [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) `<app> [identity]`
   signs every program with its own entitlements file and the hardened
   runtime, inside out, then the bundle: ad hoc by default, with a
-  Developer ID when one is named ([Signing](#signing)). An installer
-  (TSU-85) wraps the two.
+  Developer ID when one is named ([Signing](#signing)). The installer
+  package ([macos-installer.md](macos-installer.md)) puts the signed
+  bundle into `/Library/Input Methods`.
 * **Trying it by hand**: [`install.sh`](../packaging/macos/install.sh) and
   [`uninstall.sh`](../packaging/macos/uninstall.sh) put the bundle into
   `/Library/Input Methods` and the agent into `/Library/LaunchAgents`,
@@ -616,6 +617,7 @@ and on demand (`-f only=frontend`):
 | `ci-typing.sh`, applications that type into the input method themselves | M2's guard ([above](#applications-in-app-sandbox)): a test window outside App Sandbox and a copy signed with App Sandbox each make key events of their own (`s a k a n a w o`, Tab) and hand them on in four ways: to their input context (`NSTextInputContext.handleEvent`), to their own event queue (`NSApp.postEvent`), to their window (`NSWindow.sendEvent`), and as Quartz events posted to their own process (`CGEventPostToPid`). In both, in every way, those keys must not reach the input method: nothing may be composed, and only the letters as made may go into the text; if they do, the step fails and says that the decision on applications in App Sandbox rests on it. Outside App Sandbox, a phrase typed first with key events must be learned (the host's counts rise), so that the window's own keys would find it among the suggestions. In App Sandbox, typed keys must be converted and learned, `sakanawota`, Tab must select that phrase from the suggestions, and the copy's App Sandbox container must exist |
 | [`check-inference.sh`](../packaging/macos/check-inference.sh) | after the typing test, the installed bundle's inference process: started by the host from the bundle, in a sandbox of its own, and denied every operation in the table [above](#the-inference-process) by the kernel, where the host and the input method get the answers their own confinement gives; its memory and processor time |
 | `tsubame bench typing --through-host` with the bundle's programs | what the neural lane costs: start-up, memory, key to verified result, and the keystroke path with the lane idle and verifying ([above](#the-inference-process)) |
+| [`ci-pkg.sh`](../packaging/macos/ci-pkg.sh), at the end | the installer package and the uninstaller package, made from the bundle typed through and installed by macOS's `installer`: over `install.sh`'s copy and a per-user one, then where only a per-user copy is, each time removed again; the bundle lands in `/Library/Input Methods` and nowhere else, owned by root, the agent runs the installed host and the host answers, and the uninstaller leaves nothing ([macos-installer.md](macos-installer.md#what-ci-checks)) |
 
 Found on the way:
 

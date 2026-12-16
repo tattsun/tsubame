@@ -1,5 +1,6 @@
 #!/bin/sh
-# Removes what install.sh installed (docs/macos-testing.md). Run it as
+# Removes what install.sh or the installer package installed
+# (docs/macos-testing.md, docs/macos-installer.md). Run it as
 # yourself (not with sudo); it asks for an administrator's password:
 #
 #   ./uninstall.sh
@@ -22,6 +23,11 @@ if [ -e "$TSUBAME_INPUT_METHODS/tsubame.app" ]; then
   sudo rm -rf "$TSUBAME_INPUT_METHODS/tsubame.app"
 fi
 rm -rf "$HOME/Library/Input Methods/tsubame.app"
+# The installer package's receipt, if the copy came from it
+# (docs/macos-installer.md).
+if pkgutil --pkg-info "$TSUBAME_PKG_ID" > /dev/null 2>&1; then
+  sudo pkgutil --forget "$TSUBAME_PKG_ID" > /dev/null
+fi
 # The program in the bundle, not the command-line tool of the same name.
 pkill -f "$TSUBAME_IM_PROCESS" 2> /dev/null || true
 
