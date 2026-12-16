@@ -127,17 +127,47 @@ began=$(date -u '+%Y-%m-%d %H:%M:%S')
 # it: macOS asks the user first, in a dialog of System Settings ("Allow
 # "tis" to enable "tsubame"?"), which is answered here.
 enabled() { "$tools/tis" list "$TSUBAME_BUNDLE_ID" | grep -q "^$TSUBAME_BUNDLE_ID mode=- enabled=true"; }
-# For a copy in /Library the question came later than a second after the
-# request (on both runners), so it is looked for again, and asked for again.
+# For the copy in /Library, System Settings opened its Keyboard pane and
+# showed no question in three minutes, on both runners. So it is asked
+# again once System Settings is quit, and if that fails too, the same
+# signed bundle is typed through from ~/Library/Input Methods, where the
+# question comes: the rest of the test still runs, and the result says
+# so. A person logs out and in after installing and adds tsubame in
+# System Settings by hand, which this cannot do (macos-testing.md).
 allow() { "$tools/ax" press com.apple.systempreferences Allow 2> /dev/null; }
-for try in 1 2 3; do
+# ask_to_enable <try>: asks, and presses Allow if the question comes
+# within ten seconds.
+ask_to_enable() {
   "$tools/tis" enable "$TSUBAME_BUNDLE_ID"
   sleep 1
-  shot "enable-dialog-$try"
-  wait_for 100 allow && break
-  echo "try $try: no question to allow, or no Allow button in it: $("$tools/ax" press com.apple.systempreferences Allow 2>&1)"
-done
-wait_for 100 enabled || echo "the input method is still not enabled"
+  shot "enable-dialog-$1"
+  wait_for 100 allow && wait_for 100 enabled
+}
+from_library=1
+if ! ask_to_enable 1; then
+  echo "try 1: no question to allow, or no Allow button in it"
+  killall "System Settings" 2> /dev/null
+  sleep 2
+  if ! ask_to_enable 2; then
+    echo "try 2, with System Settings quit first: the same"
+    # What the system said about tsubame meanwhile, for whoever looks
+    # into it.
+    log show --start "$began" --style compact \
+      --predicate 'eventMessage CONTAINS[c] "tsubame" AND NOT (process BEGINSWITH "tsubame")' \
+      > "$evidence/enable-log.txt" 2> /dev/null || true
+    echo "    what the system logged about tsubame ($(grep -c . "$evidence/enable-log.txt") lines, the last ones):"
+    tail -n 25 "$evidence/enable-log.txt" | cut -c1-220 | sed 's/^/      /'
+    from_library=0
+    installed="$HOME/Library/Input Methods/tsubame.app"
+    echo "the copy in /Library could not be enabled; typing through the same bundle from $installed"
+    mkdir -p "$HOME/Library/Input Methods"
+    ditto "$TSUBAME_INPUT_METHODS/tsubame.app" "$installed"
+    "$tools/tis" register "$installed"
+    killall "System Settings" 2> /dev/null
+    sleep 2
+    ask_to_enable 3 || echo "the input method is still not enabled"
+  fi
+fi
 for mode in Japanese Roman; do
   "$tools/tis" enable "$TSUBAME_BUNDLE_ID.$mode"
 done
@@ -164,7 +194,9 @@ if wait_for 450 running; then
   echo "the input method is running, $(($(date +%s) - opened)) s after TextEdit was opened: $(pgrep -lx tsubame)"
   # What install.sh and uninstall.sh end it by: the program in the bundle,
   # not any process named tsubame.
-  if [ "$(pgrep -f "$TSUBAME_IM_PROCESS")" = "$(pgrep -x tsubame)" ]; then
+  if [ "$from_library" -eq 0 ]; then
+    echo "it runs from $(ps -o args= -p "$(pgrep -x tsubame)"): install.sh's pattern, for /Library, is not checked"
+  elif [ "$(pgrep -f "$TSUBAME_IM_PROCESS")" = "$(pgrep -x tsubame)" ]; then
     echo "pgrep -f '$TSUBAME_IM_PROCESS' finds it"
   else
     echo "pgrep -f '$TSUBAME_IM_PROCESS' finds '$(pgrep -f "$TSUBAME_IM_PROCESS")', not it: $(ps -o args= -p "$(pgrep -x tsubame)")"
@@ -900,6 +932,8 @@ step "result"
   echo "with secure input on, something was composed or learned, or keys did not arrive as typed"
 [ "$in_fed" -eq 0 ] && echo "in App Sandbox nothing was learned, and nothing typed elsewhere was suggested; outside it the host learned" ||
   echo "in App Sandbox something was learned or suggested, or outside it nothing was learned"
+[ "$from_library" -eq 0 ] &&
+  echo "not checked: the copy in /Library (System Settings asked nothing when it was enabled; typed through from ~/Library)"
 [ "$in_process_name" -eq 0 ] && echo "install.sh's pattern finds the input method's process" ||
   echo "install.sh's pattern does not find the input method's process"
 for app in terminal safari chrome; do
