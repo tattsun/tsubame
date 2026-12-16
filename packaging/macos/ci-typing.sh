@@ -14,7 +14,8 @@
 # minutes, error -1712).
 #
 # Changes the user's input methods and launch agents: for CI runners only.
-# Exit status 0 only if both end up with the converted text.
+# Exit status 0 only if both end up with the converted text, and the
+# candidate window opens under the phrase in text-probe.
 set -uo pipefail
 
 app=$1
@@ -156,6 +157,40 @@ shot probe-committed
 probe_has "text=日本語" && probe_has "marked="
 in_probe=$?
 
+step "the candidate window: neko, Space, Space, Return"
+# The second Space opens the candidate window with the second candidate
+# selected (猫, ネコ in the test dictionary); Return commits it.
+candidate_shown() { grep -q '^candidate=[0-9-]' "$state"; }
+"$tools/type-keys" neko space
+wait_for 30 probe_has "marked=猫"
+"$tools/type-keys" space
+wait_for 30 candidate_shown
+wait_for 30 probe_has "marked=ネコ"
+show
+shot candidate-window
+# Under the phrase (AppKit's coordinates: y grows upwards): the window's
+# top at most a few points above the phrase's bottom, and its left edge
+# near the phrase's.
+placed=1
+if candidate_shown; then
+  read -r cx cy cw ch <<< "$(sed -n 's/^candidate=//p' "$state")"
+  read -r px py pw ph <<< "$(sed -n 's/^caret=//p' "$state")"
+  echo "    the window: x $cx, y $cy, $cw x $ch; the phrase: x $px, y $py, $pw x $ph"
+  if [ -n "${py:-}" ] && [ $((cy + ch)) -le $((py + 2)) ] && [ "$cx" -ge $((px - 20)) ] && [ "$cx" -le $((px + 40)) ]; then
+    echo "    it is under the phrase"
+    placed=0
+  else
+    echo "    it is not under the phrase"
+  fi
+else
+  echo "    no window of the input method is on screen"
+fi
+"$tools/type-keys" return
+wait_for 30 probe_has "candidate="
+show
+probe_has "text=日本語ネコ" && probe_has "candidate=" && [ "$placed" -eq 0 ]
+in_window=$?
+
 step "the host"
 "$here/agent.sh" status || true
 
@@ -173,4 +208,6 @@ step "result"
   echo "TextEdit does not hold 日本語"
 [ "$in_probe" -eq 0 ] && echo "text-probe: typed nihongo, Space, Return; it holds 日本語" ||
   echo "text-probe does not hold 日本語"
-[ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ]
+[ "$in_window" -eq 0 ] && echo "the candidate window opened under the phrase, and Return chose ネコ from it" ||
+  echo "the candidate window was not as expected"
+[ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ]

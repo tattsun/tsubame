@@ -14,8 +14,8 @@ checks. It grows with the work (TSU-8).
 > reach and link; a package to try it by hand
 > ([macos-testing.md](macos-testing.md)). On GitHub's macOS 15 and 26
 > runners (Apple silicon), CI installs it, enables it, and types `nihongo`,
-> Space, Return into TextEdit, which ends up with 日本語. Not yet: its candidate
-> window, an installer, a signature. Everything below was exercised by
+> Space, Return into TextEdit, which ends up with 日本語, and the candidate
+> window opens under the phrase. Not yet: an installer, a signature. Everything below was exercised by
 > the `frontend` job of [`macos.yml`](../.github/workflows/macos.yml);
 > no person has run any of it on a Mac.
 
@@ -79,7 +79,8 @@ Two layers, so that what decides can be tested without a Mac:
   controller passes key events, activation, the end of a composition and
   the mode menu to the core, and does what the reply says to the
   application (`insertText`, `setMarkedText`, `selectMode`) and to the
-  candidate window. It decides nothing that the core's tests cannot see.
+  candidate window ([below](#the-candidate-window)). It decides nothing
+  that the core's tests cannot see.
 
 A key, step by step:
 
@@ -129,6 +130,35 @@ Their names in the input menu are in `ja.lproj` and `en.lproj`
 (`InfoPlist.strings`); their icons are drawn by
 [`make-icons.swift`](../packaging/macos/make-icons.swift) when the bundle
 is built.
+
+### The candidate window
+
+tsubame draws its own candidate window
+([`CandidateWindow.swift`](../crates/tsubame-imk/swift/CandidateWindow.swift)),
+in the input method's process, rather than InputMethodKit's
+`IMKCandidates`:
+
+* **Where**: under the phrase being converted, at the line rectangle the
+  application reports for its first character
+  (`attributes(forCharacterIndex:lineHeightRectangle:)`); above it if
+  there is no room below; inside the visible part of the screen that
+  rectangle is on, so that with two displays it opens on the one the text
+  is on. An application that reports no rectangle gets it under the
+  mouse.
+* **What**: the page of candidates the core sends, numbered 1 to 9, the
+  selected one highlighted, and "position/total" under them; while
+  typing, the suggestions, numbered only once one is selected. A click on
+  an entry chooses it.
+* **Look**: one panel for both, which never takes the keyboard focus from
+  the application. It has the material of a menu, and the system's
+  colours for text, secondary text and the selection, so that it follows
+  light and dark mode and the accent colour.
+* **VoiceOver**: the panel is a list labelled 変換候補, and each change of
+  the selected candidate is announced ("ネコ、2番目").
+
+CI checks on both runners that the window appears under the phrase in
+the test window, and that Return commits the candidate selected in it.
+Dark mode, two displays and VoiceOver have not been tried.
 
 ## How the input method reaches the host
 
@@ -287,7 +317,7 @@ and on demand (`-f only=frontend`):
 | [`check-sandbox.sh`](../packaging/macos/check-sandbox.sh) | a program in a bundle signed ad hoc with the input method's entitlements runs in App Sandbox, reaches the host through the Mach service, and is refused the host's socket and a TCP listener on the loopback interface, both of which are reached from outside the sandbox; whether the inference sandbox can be applied inside App Sandbox (it cannot) |
 | The bundle: [`build-bundle.sh`](../packaging/macos/build-bundle.sh), [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) | the input method compiles with the runner's Xcode (warnings are errors), the bundle is signed and its signature verifies |
 | [`check-macho-imports.py`](../scripts/check-macho-imports.py) `--cross-check --minos 15.0` | the counterpart of the Windows import check: each program links only the libraries on its list (exact names; the Swift runtime by pattern, since Xcode 16.4 and 26 link ten different overlays), imports no networking function or class (getaddrinfo, NSURLSession, Network.framework, CFSocket, ... ), names none in its bytes, and needs no macOS newer than 15.0; what the script reads agrees with `otool -L` and `nm -u`. Its examples run on Linux with the other self-tests |
-| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) (not yet a failing check) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; screenshots of each step |
+| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) (not yet a failing check) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; screenshots of each step |
 
 Found on the way:
 
