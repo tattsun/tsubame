@@ -56,6 +56,18 @@ have put first for the same reading.
   smallest change that would have made the converter right. The step is
   repeated against the new first choice, at most four times, until the
   committed text comes first.
+* A correction is a full one (since TSU-94). Before the step, the lessons
+  that favoured what was on screen over the committed text, on the pairs
+  where the two differ, are cancelled (`LearningParams::cancel_contrary`):
+  the spelling the user just wrote is no longer marked as passed over, and
+  the one they replaced no longer as preferred. What was on screen is the
+  text that was shown (above), or else the converter's first choice. The
+  step then makes the committed text win as above. Without the
+  cancelling, the smallest step that puts the committed text first could
+  leave a strong lesson for the replaced spelling standing: one made
+  cheaper with nothing against its rival survives a correction, and shows
+  again in the next sentence with that reading. Undoing the commit
+  (**Undo**, below) puts the cancelled lessons back.
 * A text that is not a conversion of the reading at all (the frontend
   committed raw keys, say) teaches nothing.
 
@@ -553,12 +565,17 @@ that learning turned from wrong to right and from right to wrong.
 | | Top-1 | Fixed | Broken | Net | Sign test |
 | --- | --- | --- | --- | --- | --- |
 | No learning | 46.5% (1007) | | | | |
-| Learning | 49.8% (1080) | 107 | 34 | **+3.4 points** | p < 0.0001 |
-| Learning, and the class of the committed word as context | 49.6% (1075) | 107 | 39 | +3.1 points | p < 0.0001 |
+| Learning | 49.8% (1080) | 105 | 32 | **+3.4 points** | p < 0.0001 |
+| Learning, and the class of the committed word as context | 49.6% (1075) | 105 | 37 | +3.1 points | p < 0.0001 |
 | The class of the committed word alone | 46.3% (1004) | 2 | 5 | −0.1 points | p = 0.45 |
 
 The third row is what the product does (the host both learns and remembers
-the class; see below for the class).
+the class; see below for the class). The figures are from the CI run of
+TSU-94's change that a correction is a full one ([run
+49863302157](https://github.com/tattsun/tsubame/actions/runs/49863302157),
+on a Xeon Platinum 8573C). The totals are the same as under the rule
+before it, which fixed two sentences more and broke two more
+(`--keep-contrary` below).
 
 **How fast.** The same run, by how many sentences the author had committed
 before the one being scored:
@@ -566,9 +583,9 @@ before the one being scored:
 | Sentences committed before | Sentences | Authors | No learning | With learning | Fixed | Broken | Net | Sign test |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 0–9 | 388 | 39 | 44.8% | 46.4% | 8 | 2 | +1.5 points | p = 0.11 |
-| 10–49 | 1,021 | 38 | 43.7% | 46.7% | 43 | 12 | +3.0 points | p < 0.0001 |
+| 10–49 | 1,021 | 38 | 43.7% | 46.8% | 43 | 11 | +3.1 points | p < 0.0001 |
 | 50–199 | 398 | 7 | 49.0% | 53.8% | 27 | 8 | +4.8 points | p = 0.002 |
-| 200 and more | 360 | 1 | 53.3% | 56.7% | 29 | 17 | +3.3 points | p = 0.10 |
+| 200 and more | 360 | 1 | 53.3% | 56.4% | 27 | 16 | +3.1 points | p = 0.13 |
 
 So: about a point and a half within the first ten sentences, three points
 by fifty, close to five between fifty and two hundred. Beyond two hundred
@@ -576,9 +593,9 @@ there is one author, and that row says nothing about users in general. The
 gain keeps growing over the range the data covers and the data ends before
 it levels off.
 
-**How much of the possible.** Of 2,167 commits, 2,142 were texts the
-dictionaries can spell and 1,065 taught something. Learning recovers about
-9% of the failures (107 of 1,160). It cannot recover a failure whose
+**How much of the possible.** Of 2,167 commits, 2,154 were texts the
+dictionaries can spell and 1,078 taught something. Learning recovers about
+9% of the failures (105 of 1,160). It cannot recover a failure whose
 correction the author has not made before. A count made during development,
 at the level of characters, found that of the roughly 1,090 sentences still
 wrong after learning about 50 consist entirely of corrections the same
@@ -594,13 +611,16 @@ user and is not something to ship pre-trained from a corpus.
 ### Variations
 
 Each row changes one thing against the defaults; "learning" row of the
-table above, without the class. With about 140 sentences changing either
+table above, without the class. The rows after the second were measured
+before TSU-94, against the defaults of then, which the second row
+restores. With about 140 sentences changing either
 way, differences of a few tenths of a point between rows are noise; the
 defaults were not tuned to them.
 
 | Variation | Fixed | Broken | Net |
 | --- | --- | --- | --- |
-| Defaults | 107 | 34 | +3.37 |
+| Defaults | 105 | 32 | +3.37 |
+| A correction leaves the lessons it contradicts (`--keep-contrary`, the rule before TSU-94) | 107 | 34 | +3.37 |
 | Only make the committed words cheaper (`--no-penalize`) | 109 | 69 | +1.85 |
 | Words written as read carry no lesson (`--no-identity`) | 104 | 34 | +3.23 |
 | Particles carry lessons too (`--function-words`) | 116 | 40 | +3.51 |
@@ -752,6 +772,12 @@ What this says, and does not:
   fixed and 54 broken against verification, where 1271 (82 and 55) was
   recorded before: those lessons were worth about one sentence. The rows
   without verification are unchanged.
+* With a correction a full one (TSU-94, [run
+  49863302157](https://github.com/tattsun/tsubame/actions/runs/49863302157),
+  on a Xeon 6973P-C), verification and learning gave 1267: 76 sentences
+  fixed and 53 broken against verification, three fewer than the 1270 of
+  the run before on the same processor. Without verification learning is
+  unchanged (1075).
 
 ## Wrong commits
 
@@ -852,6 +878,11 @@ What this says:
   choices, from 31 of 38 and 41 of 51): what the user taught is kept where
   the model objects to it, but no longer holds the rest of the sentence
   as the reading grows.
+
+* **A correction made a full one** (TSU-94, [run
+  49863302157](https://github.com/tattsun/tsubame/actions/runs/49863302157))
+  changes none of these figures: after the carry stop, one correction was
+  already enough wherever the display had followed the choice.
 
 CI has limits on both choices and on a wrong display, corrected at once
 or committed as shown ([ci.md](ci.md#limits)).

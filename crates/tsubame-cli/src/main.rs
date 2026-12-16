@@ -214,7 +214,7 @@ bench learning: what learning from commits recovers. Each author's items are
                           points of top-1 accuracy
         --margin <N>, --max-steps <N>, --max-step <N>, --max-weight <N>,
         --half-life <N>, --learned-word-cost <N>, --no-penalize,
-        --no-identity, --function-words
+        --no-identity, --function-words, --keep-contrary
                           Parameters of the model, for experiments
                           (docs/learning.md)
         --through-host    Learning and neural verification together, through
@@ -1119,6 +1119,9 @@ fn learning_params(args: &Args) -> Result<tsubame_core::LearningParams, String> 
     if args.flag("function-words") {
         params.function_words = true;
     }
+    if args.flag("keep-contrary") {
+        params.cancel_contrary = false;
+    }
     Ok(params)
 }
 
@@ -1140,6 +1143,7 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
             flag("no-penalize"),
             flag("no-identity"),
             flag("function-words"),
+            flag("keep-contrary"),
             flag("through-host"),
             value("host", None),
             value("infer", None),

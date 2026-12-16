@@ -1271,6 +1271,26 @@ impl Session {
             self.user_generation = user.generation();
             self.build(&reading, 0, kept);
         }
+        // A correction: what was on screen (`shown`, or else this session's
+        // first choice) lost. The lessons that favoured it over the commit
+        // go first, then the steps below make the commit win by the margin
+        // (`LearningParams::cancel_contrary`).
+        if user.params().cancel_contrary
+            && let Some((_, words)) = self.path_of(text)
+        {
+            let screen = match shown {
+                Some(shown) => self.path_of(shown).map(|(_, words)| words),
+                None => self.best_words().map(|(_, words)| words),
+            };
+            if let Some(screen) = screen.filter(|screen| self.text_of(screen) != text) {
+                let features = self.differing_words(user, &words, &screen, &special);
+                let cancelled = user.cancel(&features);
+                if !cancelled.is_empty() {
+                    changes.extend(cancelled);
+                    self.refresh();
+                }
+            }
+        }
         let mut chosen = None;
         for _ in 0..=user.params().max_steps {
             let Some((cost, words)) = self.path_of(text) else {
@@ -1308,13 +1328,17 @@ impl Session {
         // they replaced were wrong for them and the words they put there
         // right, whatever this session would have put first by itself. One
         // step, so that the pairs are on record (`UserData::taught`) for
-        // whoever proposed `shown` and will propose it again.
+        // whoever proposed `shown` and will propose it again, and so that
+        // the committed text wins over `shown` too.
         if let (Some(shown), Some(words)) = (shown.filter(|shown| *shown != text), &chosen) {
             let words = words.clone();
-            if let Some((_, rejected)) = self.path_of(shown) {
+            if let Some((rejected_cost, rejected)) = self.path_of(shown) {
                 let features = self.differing_words(user, &words, &rejected, &special);
                 if !features.is_empty() && changes.len() <= 4 * MAX_READING_CHARS {
-                    let step = user.teach(&features, 0);
+                    let gap = self
+                        .path_of(text)
+                        .map_or(0, |(cost, _)| cost.saturating_sub(rejected_cost));
+                    let step = user.teach(&features, gap);
                     if !step.is_empty() {
                         changes.extend(step);
                         self.refresh();
