@@ -16,8 +16,9 @@
 #
 # Changes the user's input methods and launch agents: for CI runners only.
 # Exit status 0 only if every application ends up with the converted
-# text, the candidate window opens under the phrase in text-probe, and
-# 英数 and かな switch Japanese input off and on there.
+# text, the candidate window opens under the phrase in text-probe, 英数
+# and かな switch Japanese input off and on there, and a window that is
+# slow to say where the text is while it handles a key gets every key.
 set -uo pipefail
 
 app=$1
@@ -321,6 +322,54 @@ bounded() {
   return "$status"
 }
 
+# A second text-probe, in a window of its own, that answers the question
+# of where the text is after a second when it comes while the window is
+# handling a key, and at once otherwise: what Terminal seemed to do when
+# it lost keys (docs/macos-frontend.md). The input method must never ask
+# while a key is handled, so all the keys arrive, and soon: nihongo,
+# Space, Return with keys 50 ms apart, then 150 ms apart (a person's
+# pace, slow enough for the input method's question to come between keys).
+now() { perl -MTime::HiRes=time -e 'printf "%.2f\n", time'; }
+slow_state="$tools/slow-probe.txt"
+slow_has() { grep -qxF "$1" "$slow_state" 2> /dev/null; }
+slow_done() { slow_has "text=$1" && slow_has "marked="; }
+slow_probe() {
+  local gap expected="" typed after in_key otherwise failed=0
+  open -n "$probe" --args "$slow_state" slow
+  if ! wait_for 100 slow_has "key=true"; then
+    echo "    its window did not become the key window"
+    return 1
+  fi
+  sleep 0.5
+  for gap in 50 150; do
+    expected="${expected}日本語"
+    TYPE_KEYS_GAP_MS=$gap "$tools/type-keys" nihongo space return
+    typed=$(now)
+    if wait_for 300 slow_done "$expected"; then
+      after=$(awk -v a="$typed" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }')
+      echo "    keys $gap ms apart: it holds $expected, $after s after the last key"
+      awk -v t="$after" 'BEGIN { exit !(t <= 3) }' || {
+        echo "    that is more than 3 s"
+        failed=1
+      }
+    else
+      echo "    keys $gap ms apart: it does not hold $expected after 30 s:"
+      sed 's/^/      /' "$slow_state"
+      failed=1
+    fi
+  done
+  shot slow-probe
+  read -r in_key otherwise others <<< "$(sed -n 's/^asked=//p' "$slow_state")"
+  echo "    the input method asked where the text is ${in_key:-?} times while the window handled a key, ${otherwise:-?} times otherwise; something else asked ${others:-?} times while it handled a key"
+  cp "$slow_state.stacks" "$evidence/slow-probe-stacks.txt" 2> /dev/null || true
+  [ "${in_key:-1}" -eq 0 ] || failed=1
+  return "$failed"
+}
+step "an application that answers slowly while it handles a key"
+bounded 120 slow_probe
+in_slow=$?
+pkill -f "$slow_state" || true
+
 terminal() {
   open -a Terminal
   type_into Terminal com.apple.Terminal terminal focus text || return 1
@@ -344,15 +393,19 @@ in_terminal=$?
 # default): TextEdit to the front and back, a pause, then nihongo, Space,
 # Return, Return, as above. Terminal once lost keys typed quickly
 # (docs/macos-frontend.md, "Known gaps"); each round is a fresh start, as
-# that was. A round is intact if the shell ran 日本語 as a command.
+# that was. A round is intact if the shell ran 日本語 as a command. Every
+# other round types at a person's pace, 150 ms from key to key, so that
+# the input method's question of where the text is (asked once the keys
+# pause for 50 ms) falls between keys; the others at type-keys' 50 ms.
 rounds=${TSUBAME_TERMINAL_ROUNDS:-0}
 commands() {
   "$tools/ax" text com.apple.Terminal 2>/dev/null |
     grep -cE '日本語: command not found|command not found: 日本語'
 }
 terminal_rounds() {
-  local round before after lost=0
+  local round before after gap lost=0 lost_slow=0
   for ((round = 1; round <= rounds; round++)); do
+    gap=$((round % 2 == 0 ? 150 : 50))
     before=$(commands)
     open -a TextEdit
     wait_for 50 front_is com.apple.TextEdit
@@ -360,20 +413,22 @@ terminal_rounds() {
     wait_for 50 front_is com.apple.Terminal
     wait_for 50 text_focused com.apple.Terminal
     sleep 2
-    "$tools/type-keys" nihongo space return return
+    TYPE_KEYS_GAP_MS=$gap "$tools/type-keys" nihongo space return return
     sleep 1
     after=$(commands)
     if [ "$after" -le "$before" ]; then
       lost=$((lost + 1))
-      echo "    round $round: the shell did not run 日本語: $(held com.apple.Terminal)"
+      [ "$gap" -eq 150 ] && lost_slow=$((lost_slow + 1))
+      echo "    round $round (keys $gap ms apart): the shell did not run 日本語: $(held com.apple.Terminal)"
     fi
   done
-  echo "    $rounds rounds, $((rounds - lost)) intact"
+  local slow=$((rounds / 2))
+  echo "    $rounds rounds, $((rounds - lost)) intact: $((rounds - slow - lost + lost_slow)) of $((rounds - slow)) with keys 50 ms apart, $((slow - lost_slow)) of $slow with keys 150 ms apart"
   [ "$lost" -eq 0 ]
 }
 if [ "$rounds" -gt 0 ]; then
   step "Terminal, $rounds rounds more"
-  bounded $((30 + 8 * rounds)) terminal_rounds || in_terminal=1
+  bounded $((30 + 9 * rounds)) terminal_rounds || in_terminal=1
 fi
 
 safari() {
@@ -438,6 +493,8 @@ log show --start "$began" --style compact \
   --predicate 'process == "tsubame" OR process == "tsubame-host"' \
   > "$evidence/log.txt" 2> /dev/null || true
 grep -v 'tsubame-host\[' "$evidence/log.txt" | tail -n 40
+# Who asked text-probe where its text is, one call stack of each kind.
+cp "$state.stacks" "$evidence/probe-stacks.txt" 2> /dev/null || true
 find "$HOME/Library/Logs/DiagnosticReports" -name 'tsubame*' -newer "$app" 2> /dev/null | head
 # The input method logs each time an application took more than 20 ms to
 # say where the text is (CandidateWindow.swift).
@@ -454,10 +511,12 @@ step "result"
   echo "the candidate window was not as expected"
 [ "$in_modes" -eq 0 ] && echo "英数 and かな switched Japanese input off and on" ||
   echo "英数 and かな did not do what they should"
+[ "$in_slow" -eq 0 ] && echo "an application slow to answer while it handles a key got every key, soon" ||
+  echo "an application slow to answer while it handles a key did not get every key soon"
 for app in terminal safari chrome; do
   status_var="in_$app"
   [ "${!status_var}" -eq 0 ] && echo "$app: 日本語 typed and committed" || echo "$app: 日本語 not found"
 done
 [ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ] &&
-  [ "$in_modes" -eq 0 ] && [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&
+  [ "$in_modes" -eq 0 ] && [ "$in_slow" -eq 0 ] && [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&
   [ "$in_chrome" -eq 0 ]
