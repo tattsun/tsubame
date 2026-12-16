@@ -14,8 +14,10 @@ checks. It grows with the work (TSU-8).
 > reach and link; a package to try it by hand
 > ([macos-testing.md](macos-testing.md)). On GitHub's macOS 15 and 26
 > runners (Apple silicon), CI installs it, enables it, and types `nihongo`,
-> Space, Return into TextEdit, which ends up with 日本語, and the candidate
-> window opens under the phrase. Not yet: an installer, a signature. Everything below was exercised by
+> Space, Return into TextEdit, Terminal and Safari, which end up with
+> 日本語, and the candidate window opens under the phrase. Not yet: Google
+> Chrome (and so Electron applications), an installer, a signature.
+> Everything below was exercised by
 > the `frontend` job of [`macos.yml`](../.github/workflows/macos.yml);
 > no person has run any of it on a Mac.
 
@@ -317,7 +319,7 @@ and on demand (`-f only=frontend`):
 | [`check-sandbox.sh`](../packaging/macos/check-sandbox.sh) | a program in a bundle signed ad hoc with the input method's entitlements runs in App Sandbox, reaches the host through the Mach service, and is refused the host's socket and a TCP listener on the loopback interface, both of which are reached from outside the sandbox; whether the inference sandbox can be applied inside App Sandbox (it cannot) |
 | The bundle: [`build-bundle.sh`](../packaging/macos/build-bundle.sh), [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) | the input method compiles with the runner's Xcode (warnings are errors), the bundle is signed and its signature verifies |
 | [`check-macho-imports.py`](../scripts/check-macho-imports.py) `--cross-check --minos 15.0` | the counterpart of the Windows import check: each program links only the libraries on its list (exact names; the Swift runtime by pattern, since Xcode 16.4 and 26 link ten different overlays), imports no networking function or class (getaddrinfo, NSURLSession, Network.framework, CFSocket, ... ), names none in its bytes, and needs no macOS newer than 15.0; what the script reads agrees with `otool -L` and `nm -u`. Its examples run on Linux with the other self-tests |
-| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) (not yet a failing check) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; screenshots of each step |
+| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell and into a text area of a page in Safari, each read back; the same in Google Chrome where the runner has it (not passing yet: the runner's `open` of Chrome has not returned); screenshots of each step. Each application's part stops after 90 s (Chrome's after 120 s) |
 
 Found on the way:
 
@@ -352,14 +354,50 @@ Found on the way:
 * **Apple events need a consent nobody gives on a runner**: `osascript`
   telling TextEdit to make a document waited two minutes and failed
   (-1712). CI sends none.
+* **Keys typed one second after an application came to the front** were
+  partly lost: Safari's text area got `go ` (unconverted) on macOS 15 and
+  `ng` on macOS 26, and Terminal kept お on macOS 26, from `nihongo`,
+  Space, Return. Not explained ([Known gaps](#known-gaps)). Waiting until
+  a text field has the focus and two seconds more, every application got
+  日本語 on both runners.
+* **Screenshots of Safari on macOS 26 show no page**: the text area is
+  missing from them while the Accessibility API reads 日本語 from it and
+  tsubame's window shows above it. On macOS 15 the page is in them.
 
 The runners' shells are in the user's graphical login session (`launchctl
 managername` says `Aqua`), which is what the launchd test and the sandbox
 check need. The runner images at the time of writing: macOS 15.8.3 with
 Xcode 16.4 (Swift 6.1), macOS 26.7.3 with Xcode 26.6 (Swift 6.3).
 
+### What CI cannot check
+
+For a person, on a Mac ([macos-testing.md](macos-testing.md) asks for
+all but the time from a key to the screen):
+
+* **A real keyboard.** CI posts key events with virtual key codes from a
+  program, 英数 and かな included. A JIS keyboard's own events, and Caps
+  Lock, are not tried there.
+* **Logging in.** The engine host starting at login (`RunAtLoad`), and the
+  input method found at login after `install.sh`: a runner cannot log
+  out and in.
+* **Adding tsubame in System Settings** by hand, and whether macOS asks
+  the same question there as it does of a program.
+* **Electron applications** (Visual Studio Code, Slack, ...). CI types into
+  Google Chrome where the runner has it: both are built on Chromium and
+  share its text input.
+* **Dark mode, a second display, VoiceOver**, the candidate window near a
+  screen's edges, and password fields.
+* **Memory and the time from a key to the screen** on a Mac (TSU-8's
+  checklist); the runners are virtual machines shared with other jobs.
+* **Days of use**: controllers that InputMethodKit keeps
+  ([Known gaps](#known-gaps)), sleep and wake.
+
 ## Known gaps
 
+* **Keys typed right after an application comes to the front** may be
+  lost, or reach it unconverted (seen on CI, above). Whether a person
+  typing at once sees it, and whether macOS or tsubame drops them, is not
+  known yet.
 * **InputMethodKit keeps every controller it has made.** It is reported
   to make a new controller each time it gets a new connection object for
   an application, which happens when Caps Lock is toggled, and never to

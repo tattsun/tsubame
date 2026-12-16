@@ -224,7 +224,7 @@ PAGE
 front_is() { [ "$("$tools/ax" front)" = "$1" ]; }
 # A text field or text area has the keyboard focus in the application.
 text_focused() { "$tools/ax" focus "$1" 2> /dev/null | grep -q '^AXText'; }
-held() { "$tools/ax" text "$1" 2>&1 | tail -n 1; }
+held() { "$tools/ax" text "$1" 2>&1 | awk 'NF { last = $0 } END { print last }'; }
 # type_into <name> <bundle id> <shot>: types and says whether 日本語 is
 # in the application's focused field afterwards.
 type_into() {
@@ -277,7 +277,10 @@ bounded() {
   status=$?
   kill_tree "$guard"
   wait "$guard" 2> /dev/null
-  [ "$status" -ge 128 ] && echo "    stopped after $limit s"
+  if [ "$status" -ge 128 ]; then
+    echo "    stopped after $limit s; the active application: $("$tools/ax" front)"
+    shot "stopped-$1"
+  fi
   return "$status"
 }
 
@@ -298,11 +301,27 @@ bounded 90 safari
 in_safari=$?
 
 chrome() {
-  echo "    opening it"
+  local front opener status
+  # The last run's `open` did not return in 120 s: it is not waited for.
+  echo "    its extended attributes: $(xattr "/Applications/Google Chrome.app" | tr '\n' ' ')"
   open -na "Google Chrome" --args --no-first-run --no-default-browser-check \
-    --user-data-dir="$tools/chrome" "$page"
-  echo "    opened"
+    --user-data-dir="$tools/chrome" "$page" > "$evidence/open-chrome.txt" 2>&1 &
+  opener=$!
+  if ! wait_for 200 front_is com.google.Chrome; then
+    front=$("$tools/ax" front)
+    echo "    after 20 s, the active application is $front"
+    shot chrome-opening
+    # A question before it opens (an application from the internet, say):
+    # what it says, and Open if it has that button.
+    "$tools/ax" press "$front" Open || true
+  fi
   type_into Chrome com.google.Chrome chrome
+  status=$?
+  if kill -0 "$opener" 2> /dev/null; then
+    echo "    open has not returned"
+    kill "$opener"
+  fi
+  return "$status"
 }
 step "Google Chrome (built on Chromium, as Electron applications are)"
 if [ -d "/Applications/Google Chrome.app" ]; then
