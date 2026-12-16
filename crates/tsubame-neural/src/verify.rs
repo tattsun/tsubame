@@ -1324,6 +1324,7 @@ fn failure(error: ScoreError, passes: u32) -> Status {
 #[cfg(test)]
 mod stretch_tests {
     use super::changed_stretches;
+    use std::ops::Range;
     use tsubame_core::{Candidate, Segment};
 
     /// A candidate of "reading/surface" words.
@@ -1367,13 +1368,15 @@ mod stretch_tests {
         // Nothing past what was read, nothing that ends in the locked text.
         let result = candidate(&["きしゃ/汽車", "の/の", "きしゃ/汽車", "が/が"]);
         let base = candidate(&["きしゃ/記者", "の/の", "きしゃ/記者", "が/が"]);
+        // (One stretch, as words 0 to 1: not a list of the words in it.)
+        let one = |start, end| [Range { start, end }];
         assert_eq!(
             changed_stretches(&base, &result, 0, "汽車の汽".len()),
-            [0..1]
+            one(0, 1)
         );
         assert_eq!(
             changed_stretches(&base, &result, "汽車".len(), usize::MAX),
-            [2..3]
+            one(2, 3)
         );
         // Not one reading: nothing.
         let short = candidate(&["きしゃ/汽車"]);

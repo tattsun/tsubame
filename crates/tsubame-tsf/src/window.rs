@@ -1243,11 +1243,15 @@ unsafe fn draw(window: HWND, paint: &Paint) {
             }
             // The star of the model's candidate: in the accent colour, or
             // in high contrast in the colour of its row's text.
-            if let (Some(l), Some(index)) = (
-                laid_out,
-                paint.listing.as_ref().and_then(|listing| listing.model),
-            ) && index < l.measured.rows
-            {
+            let starred = laid_out.and_then(|l| {
+                paint
+                    .listing
+                    .as_ref()
+                    .and_then(|listing| listing.model)
+                    .filter(|&index| index < l.measured.rows)
+            });
+            trace::star(starred);
+            if let (Some(l), Some(index)) = (laid_out, starred) {
                 let color = match (contrast, selected == Some(index)) {
                     (false, _) => p.accent,
                     (true, true) => p.list_selected_text,
@@ -1274,6 +1278,7 @@ unsafe fn draw(window: HWND, paint: &Paint) {
             // No memory for the picture: plain rectangles, on screen, and
             // no star (screen readers still hear which entry is the
             // model's, from access.rs).
+            trace::star(None);
             let fill = |rect: RECT, color: tsubame_look::Rgb| {
                 let brush = CreateSolidBrush(color.colorref());
                 if !brush.is_null() {

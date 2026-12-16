@@ -466,6 +466,14 @@ static INDICATOR: AtomicU8 = AtomicU8::new(0);
 static STALLS: AtomicU64 = AtomicU64::new(0);
 static THEME: AtomicU8 = AtomicU8::new(0);
 static THEME_CHOICE: AtomicU8 = AtomicU8::new(0);
+static STAR: AtomicU8 = AtomicU8::new(0);
+
+/// Records beside which entry of its page the candidate window last drew
+/// the language model's star (`None`: beside none).
+pub fn star(entry: Option<usize>) {
+    let value = entry.map_or(0, |entry| u8::try_from(entry + 1).unwrap_or(u8::MAX));
+    STAR.store(value, Ordering::Relaxed);
+}
 
 /// Records the theme the candidate window last drew with.
 pub fn theme(theme: &crate::theme::Theme) {
@@ -614,6 +622,14 @@ pub fn report() -> String {
         "theme_choice={}",
         pick(&THEME_CHOICE, &["unknown", "read", "unset", "unreadable"])
     );
+    match STAR.load(Ordering::Relaxed) {
+        0 => {
+            let _ = writeln!(out, "star=none");
+        }
+        entry => {
+            let _ = writeln!(out, "star={}", entry - 1);
+        }
+    }
     for (name, value) in COUNTER_NAMES.iter().zip(&COUNTS) {
         let _ = writeln!(out, "count.{name}={}", value.load(Ordering::Relaxed));
     }

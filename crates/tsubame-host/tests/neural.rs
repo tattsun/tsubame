@@ -1881,6 +1881,34 @@ fn a_phrase_the_model_changed_is_marked_for_a_frontend_that_reads_the_flag() {
     assert!(!changed(&found.unwrap()));
     drop(old);
 
+    // The client the Windows text service uses speaks 11 and gets it.
+    let mut inline = tsubame_ipc::inline::InlineClient::connect(
+        &fixture.endpoint,
+        InlineOptions {
+            call_timeout: WAIT,
+            connect_timeout: WAIT,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        inline.protocol_version(),
+        tsubame_ipc::proto::MODEL_CHANGED_VERSION
+    );
+    for key in "neko".chars() {
+        inline.edit(Edit::Insert(key.to_string())).unwrap();
+    }
+    let mut found = None;
+    assert!(wait_for(WAIT, || {
+        while let Some(display) = inline.poll_display() {
+            if verified("ネコ")(&display) {
+                found = Some(display);
+            }
+        }
+        found.is_some()
+    }));
+    assert!(changed(&found.unwrap()));
+    drop(inline);
+
     // In secure input the model is asked nothing: the dictionary's draft,
     // and nothing is the model's.
     client.configure(Setting::SecureInput(true)).unwrap();

@@ -1023,12 +1023,16 @@ jobs:
           foreach ($expected in 'as an ordinary program', 'without: files, sockets, new processes, normal priority') {
             if (-not $output.Contains($expected)) { Write-Host "not in the output: $expected"; exit 1 }
           }
-      # How the mark under a phrase the model was unsure of looks (TSU-77):
-      # with the model installed, the probe types a sentence the model
-      # hesitates over into its own controls, Edge and Notepad, and
-      # photographs each (evidence/marks-*.bmp). In its own controls it
-      # checks that the mark was drawn and that Ctrl+. opened the list.
-      - name: "Type through it with the model: marks under unsure phrases"
+      # How the mark under a phrase the model was unsure of looks (TSU-77),
+      # and the line under a phrase it changed (TSU-86): with the model
+      # installed, the probe types a sentence with one of each into its own
+      # controls, Edge and Notepad, and photographs each
+      # (evidence/marks-*.bmp). In its own controls it checks that both
+      # were drawn, that Ctrl+. opened the list, and that the list of the
+      # changed phrase has the model's star in light, dark and high
+      # contrast; in every program it counts the pixels of the line's
+      # colour, to say which programs draw it.
+      - name: "Type through it with the model: marks under unsure and changed phrases"
         if: ${{ !cancelled() && steps.model.outcome == 'success' }}
         shell: powershell
         run: |
