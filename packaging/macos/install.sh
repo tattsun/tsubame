@@ -27,9 +27,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 source="$here/tsubame.app"
 for arg in "$@"; do
   case "$arg" in
-    --verified)
-      echo "install.sh: --verified is gone: it no longer removes the mark of a download (docs/macos-testing.md)" >&2
-      exit 2 ;;
+    # Kept so that older instructions and scripts still work; it used to
+    # remove the mark of a download, and now changes nothing.
+    --verified) echo "install.sh: --verified is no longer needed, and changes nothing" ;;
     -*) echo "usage: install.sh [<tsubame.app>]" >&2; exit 2 ;;
     *) source=$arg ;;
   esac
