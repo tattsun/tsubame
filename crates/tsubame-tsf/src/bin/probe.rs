@@ -69,8 +69,14 @@
 //! to the marked phrase with Ctrl+. and photographs its candidates. In its
 //! own controls it checks, from the text service's counters, that the mark
 //! was drawn and the key opened the list; in the other programs it can
-//! only take the pictures. Learning is off while it types, and the live
-//! conversion settings are put back after.
+//! only take the pictures. The same sentence has a phrase the model
+//! changed (字, which the dictionary writes 地): in its own controls the
+//! probe checks that its line was drawn, then opens that phrase's list
+//! and checks, on the screen, that the model's candidate has its star, in
+//! light, dark and high contrast. In every program it counts the pixels of
+//! the line's colour, to say which programs draw it. Learning is off while
+//! it types, and the live conversion and theme settings are put back
+//! after.
 //!
 //! `ordinary` runs another program the way an ordinary program runs when
 //! the user is an administrator but has not chosen "Run as administrator":
@@ -132,7 +138,7 @@ mod probe {
         LIVE_UNSURE, PRIVATE, ROMAJI_TABLE, SUGGEST_SHOW, Suggest,
     };
     use tsubame_ipc::transport::{Endpoint, children_stay_in_job, pipe_name, spawn_host};
-    use tsubame_look::{Palette, Rgb, SystemColors};
+    use tsubame_look::{MODEL_LINE, Palette, Rgb, SystemColors};
     use tsubame_tsf::com::{
         BOOL, ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
         ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSessionVtbl,
@@ -8076,6 +8082,170 @@ mod probe {
         }
     }
 
+    /// The pixels of `area` of the screen, row after row, each as
+    /// 0x00RRGGBB; `None` if the screen could not be read.
+    fn screen_pixels(area: RECT) -> Option<Vec<u32>> {
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        // SAFETY: plain GDI calls with objects created and released here;
+        // the buffer has the size the header announces.
+        unsafe {
+            let screen = GetDC(null_mut());
+            let memory = CreateCompatibleDC(screen);
+            let bitmap = CreateCompatibleBitmap(screen, width, height);
+            let previous = SelectObject(memory, bitmap);
+            BitBlt(
+                memory, 0, 0, width, height, screen, area.left, area.top, SRCCOPY,
+            );
+            SelectObject(memory, previous);
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    // Negative: the first row is the top one.
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut pixels = vec![0u32; (width * height) as usize];
+            let lines = GetDIBits(
+                memory,
+                bitmap,
+                0,
+                height as u32,
+                pixels.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            DeleteObject(bitmap);
+            DeleteDC(memory);
+            ReleaseDC(null_mut(), screen);
+            (lines == height).then_some(pixels)
+        }
+    }
+
+    /// Whether `pixel` (0x00RRGGBB) is `color`, give or take what smoothing
+    /// and a screen's depth do to a colour.
+    fn near(pixel: u32, color: Rgb) -> bool {
+        let channel = |shift: u32, value: u8| {
+            (((pixel >> shift) & 0xFF) as i32 - i32::from(value)).abs() <= 40
+        };
+        channel(16, color.0) && channel(8, color.1) && channel(0, color.2)
+    }
+
+    /// How many pixels inside `window` belong to a line in the colour of
+    /// the one under what the language model changed
+    /// (`tsubame_look::MODEL_LINE`): runs of four or more such pixels side
+    /// by side. (The coloured edges ClearType gives black letters are
+    /// never that long.) What the candidate window covers of `window` is
+    /// left out.
+    fn model_line_pixels(window: HWND) -> usize {
+        let mut inside = RECT::default();
+        let mut origin = POINT::default();
+        // SAFETY: plain window queries; a window that has gone leaves the
+        // rectangle empty.
+        unsafe {
+            GetClientRect(window, &mut inside);
+            ClientToScreen(window, &mut origin);
+        }
+        let area = RECT {
+            left: origin.x,
+            top: origin.y,
+            right: origin.x + inside.right,
+            bottom: origin.y + inside.bottom,
+        };
+        let Some(pixels) = screen_pixels(area) else {
+            return 0;
+        };
+        let list = if list_visible() {
+            list_rect()
+        } else {
+            RECT::default()
+        };
+        let width = (area.right - area.left) as usize;
+        let mut count = 0;
+        for (y, row) in pixels.chunks(width).enumerate() {
+            let y = area.top + y as i32;
+            let mut run = 0;
+            for (x, &pixel) in row.iter().enumerate() {
+                let x = area.left + x as i32;
+                let covered = x >= list.left && x < list.right && y >= list.top && y < list.bottom;
+                if !covered && near(pixel, MODEL_LINE) {
+                    run += 1;
+                } else {
+                    if run >= 4 {
+                        count += run;
+                    }
+                    run = 0;
+                }
+            }
+            if run >= 4 {
+                count += run;
+            }
+        }
+        count
+    }
+
+    /// Beside which entry the candidate window says it drew the language
+    /// model's star, and how many pixels of the star's square there differ
+    /// from the entry's own colour, read off the screen; with the same
+    /// count for a neighbouring entry, which has no star. `None` if the
+    /// window is not up or drew no star.
+    fn star_on_screen() -> Option<(usize, usize, usize)> {
+        let entry: usize = diagnostic("star")?.parse().ok()?;
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        let mut frame = RECT::default();
+        // SAFETY: plain window queries.
+        let dpi = unsafe {
+            let window = FindWindowW(class.as_ptr(), null());
+            if window.is_null() || IsWindowVisible(window) == 0 {
+                return None;
+            }
+            GetWindowRect(window, &mut frame);
+            GetDpiForWindow(window)
+        };
+        let mut laid_out = Layout::new(
+            layout::metrics(dpi),
+            Measured {
+                rows: 9,
+                star: true,
+                ..Measured::default()
+            },
+        );
+        laid_out.width = frame.right - frame.left;
+        let pixels = screen_pixels(frame)?;
+        let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
+        let differing = |index: usize| -> usize {
+            let [left, top, right, bottom] = laid_out.star(index);
+            if left < 3 || bottom > height {
+                return 0;
+            }
+            let at = |x: i32, y: i32| pixels[(y * width + x) as usize];
+            // The entry's own colour: in the room before the star.
+            let own = at(left - 2, (top + bottom) / 2);
+            let distance = |pixel: u32| {
+                (0..3)
+                    .map(|byte| {
+                        let shift = byte * 8;
+                        (((pixel >> shift) & 0xFF) as i32 - ((own >> shift) & 0xFF) as i32).abs()
+                    })
+                    .sum::<i32>()
+            };
+            (top..bottom)
+                .flat_map(|y| (left..right).map(move |x| (x, y)))
+                .filter(|&(x, y)| distance(at(x, y)) > 96)
+                .count()
+        };
+        let neighbour = entry.checked_sub(1).unwrap_or(entry + 1);
+        Some((entry, differing(entry), differing(neighbour)))
+    }
+
     /// The candidate window's rectangle on screen and its layout at its
     /// DPI, for `rows` entries, with page buttons; `None` if it is not up.
     /// (Entries are where they are whatever the number; the buttons are
@@ -9626,20 +9796,176 @@ mod probe {
         // The model's answer, and the display it changes.
         pump(Duration::from_secs(8));
         marks_picture(probe, window, name);
+        let line = model_line_pixels(window);
         chord(VK_CONTROL, VK_OEM_PERIOD);
         pump(Duration::from_secs(1));
         let listed = list_visible();
         marks_picture(probe, window, &format!("{name}-jump"));
+        press(VK_ESCAPE);
+        press(VK_ESCAPE);
+        press(VK_ESCAPE);
+        pump(Duration::from_millis(500));
+        let without = model_line_pixels(window);
         probe.note(
             &format!("marks/{name}"),
             format!(
                 "in the foreground: {foreground}; after Ctrl+. a candidate list is on \
-                 screen: {listed}; see the pictures"
+                 screen: {listed}; {}; see the pictures",
+                line_drawn(line, without)
             ),
         );
-        press(VK_ESCAPE);
-        press(VK_ESCAPE);
-        press(VK_ESCAPE);
+    }
+
+    /// What `model_line_pixels` found with the composition on screen
+    /// (`with`) and after it (`without`), and whether that says the program
+    /// drew the colour of the line under what the model changed (crLine).
+    fn line_drawn(with: usize, without: usize) -> String {
+        let drawn = with >= without + 8;
+        format!(
+            "pixels in lines of the colour of the model's underline: {with} with the \
+             composition, {without} after it; the program draws that colour: {drawn}"
+        )
+    }
+
+    /// Types `text` into `control`, waits until a phrase the model changed
+    /// is drawn with its line, converts (Space) and opens the list of one
+    /// phrase after another (Space, then Right and Space) until the list
+    /// has the model's candidate in it, with its star. Whether it got
+    /// there; the list is left open.
+    fn open_model_list(probe: &mut Probe, control: HWND, other: HWND, text: &str) -> bool {
+        probe.focus(other);
+        probe.focus(control);
+        probe.japanese();
+        probe.clear(control);
+        let changed = counter("model_drawn");
+        type_text(text);
+        if !wait_for(Duration::from_secs(20), || counter("model_drawn") > changed) {
+            return false;
+        }
+        pump(Duration::from_millis(300));
+        let listed = counter("model_listed");
+        press(VK_SPACE);
+        for _ in 0..6 {
+            press(VK_SPACE);
+            if wait_for(Duration::from_secs(2), || {
+                counter("model_listed") > listed && list_visible()
+            }) {
+                pump(Duration::from_millis(300));
+                return true;
+            }
+            press(VK_RIGHT);
+        }
+        false
+    }
+
+    /// Whether `star_on_screen` found the star drawn: its square holds a
+    /// few pixels unlike its entry, and the same square of the entry
+    /// beside it far fewer.
+    fn star_drawn(star: Option<(usize, usize, usize)>) -> bool {
+        star.is_some_and(|(_, at, beside)| at >= 8 && beside * 2 < at)
+    }
+
+    /// The language model's candidate in the list, with its star, in the
+    /// rich edit control: in the theme the runner has, in the other of
+    /// light and dark (switched while the list is open, as the Settings
+    /// app switches it) and in high contrast (switched as Windows does,
+    /// with the list typed again if that ended the composition). Each is
+    /// photographed; everything is put back.
+    fn model_lists(probe: &mut Probe, control: HWND, other: HWND, text: &str) {
+        let found = open_model_list(probe, control, other, text);
+        let star = star_on_screen();
+        probe.check(
+            "marks/model-listed",
+            found && star_drawn(star),
+            format!(
+                "the list of a phrase the model changed is open: {found}; the star (entry, \
+                 pixels unlike the entry in its square, in the same square of the entry \
+                 beside it): {star:?}"
+            ),
+        );
+        let theme = diagnostic("theme").unwrap_or_default();
+        marks_picture(probe, probe.frame, &format!("model-list-{theme}"));
+        let leave = |probe: &mut Probe| {
+            press(VK_ESCAPE);
+            press(VK_ESCAPE);
+            press(VK_ESCAPE);
+            probe.clear(control);
+        };
+        if !found {
+            return leave(probe);
+        }
+        if theme == "high-contrast" {
+            probe.note(
+                "marks/model-themes",
+                "high contrast is on already; not switched".into(),
+            );
+            return leave(probe);
+        }
+
+        // The other of light and dark, while the list is open.
+        let was = apps_theme();
+        let (value, switched_to) = if theme == "dark" {
+            (Some(1), "light")
+        } else {
+            (Some(0), "dark")
+        };
+        let set = set_apps_theme(value);
+        let shown = set
+            && wait_for(Duration::from_secs(5), || {
+                window_look().is_some_and(|look| look.matches(switched_to))
+            });
+        pump(Duration::from_millis(300));
+        let star = star_on_screen();
+        probe.check(
+            &format!("marks/model-listed-{switched_to}"),
+            shown && star_drawn(star),
+            format!(
+                "switched: {set}; the window shows {}; the star: {star:?}",
+                describe_look()
+            ),
+        );
+        marks_picture(probe, probe.frame, &format!("model-list-{switched_to}"));
+        let back = set_apps_theme(was);
+        wait_for(Duration::from_secs(5), || {
+            window_look().is_some_and(|look| look.matches(&theme))
+        });
+
+        // High contrast. Windows runs its accessibility helper for that,
+        // which loads the text service (see `themes`).
+        let on = set_high_contrast(true);
+        wait_for(Duration::from_secs(15), || {
+            window_look().is_some_and(|look| look.matches("high-contrast")) || !list_visible()
+        });
+        let mut how = "the list stayed open";
+        if !list_visible() {
+            how = "the switch ended the composition: typed again";
+            let _ = take_foreground(probe.frame);
+            if open_model_list(probe, control, other, text) {
+                wait_for(Duration::from_secs(5), || {
+                    window_look().is_some_and(|look| look.matches("high-contrast"))
+                });
+            }
+        }
+        pump(Duration::from_millis(300));
+        let star = star_on_screen();
+        let line = model_line_pixels(control);
+        probe.check(
+            "marks/model-listed-high-contrast",
+            on && list_visible() && star_drawn(star),
+            format!(
+                "switched on: {on}; {how}; the window shows {}; the star: {star:?}; pixels in \
+                 lines of the colour of the model's underline (none in high contrast): {line}",
+                describe_look()
+            ),
+        );
+        marks_picture(probe, probe.frame, "model-list-high-contrast");
+        leave(probe);
+        let off = set_high_contrast(false);
+        probe.check(
+            "cleanup/marks-theme",
+            off && back,
+            format!("high contrast off: {off}; AppsUseLightTheme back to {was:?}: {back}"),
+        );
     }
 
     /// See the module's documentation.
@@ -9737,6 +10063,7 @@ mod probe {
                 None => MARKS_TEXTS.to_vec(),
             };
             let mut marked = false;
+            let mut changed = false;
             let mut seen = Vec::new();
             for text in texts {
                 probe.focus(other);
@@ -9744,13 +10071,21 @@ mod probe {
                 probe.japanese();
                 probe.clear(control);
                 let drawn = counter("unsure_drawn");
+                let drawn_changed = counter("model_drawn");
                 type_text(text);
                 marked = wait_for(Duration::from_secs(20), || counter("unsure_drawn") > drawn);
+                // What the model changed is marked in the same display as
+                // the doubt, or before.
+                changed = wait_for(Duration::from_secs(3), || {
+                    counter("model_drawn") > drawn_changed
+                });
                 pump(Duration::from_millis(300));
                 seen.push(format!(
-                    "{text}: {} (drawn with the mark {} times)",
+                    "{text}: {} (drawn with the mark {} times, with the line under what the \
+                     model changed {} times)",
                     code_points(&text_of(control)),
-                    counter("unsure_drawn") - drawn
+                    counter("unsure_drawn") - drawn,
+                    counter("model_drawn") - drawn_changed
                 ));
                 if marked {
                     chosen = Some(text);
@@ -9764,7 +10099,13 @@ mod probe {
                 marked,
                 format!("the composition showed {}", seen.join("; ")),
             );
+            probe.check(
+                &format!("marks/{kind}-changed"),
+                changed,
+                format!("a phrase the model changed was drawn with its line: {changed}"),
+            );
             marks_picture(&probe, frame, kind);
+            let line = model_line_pixels(control);
             let jumps = counter("unsure_jumps");
             chord(VK_CONTROL, VK_OEM_PERIOD);
             let jumped = wait_for(Duration::from_secs(3), || {
@@ -9777,6 +10118,14 @@ mod probe {
             );
             marks_picture(&probe, frame, &format!("{kind}-jump"));
             probe.clear(control);
+            pump(Duration::from_millis(300));
+            let without = model_line_pixels(control);
+            probe.note(&format!("marks/{kind}-line"), line_drawn(line, without));
+        }
+
+        // The model's candidate in the list, with its star, in each theme.
+        if let Some(text) = chosen {
+            model_lists(&mut probe, rich, plain, text);
         }
 
         // Other programs: the session's input method is tsubame while they
