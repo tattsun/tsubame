@@ -1,0 +1,18 @@
+/* The names macOS shows for the input method and its modes, in the input
+   menu and in System Settings. Keyed both by the input source ids and by
+   the mode ids: Apple does not document which of the two it looks up
+   (ci-typing.sh shows the names it found). build-bundle.sh fills in
+   @BUNDLE_ID@. */
+CFBundleName = "tsubame";
+CFBundleDisplayName = "tsubame";
+"@BUNDLE_ID@" = "tsubame";
+"@BUNDLE_ID@.Japanese" = "ひらがな (tsubame)";
+"@BUNDLE_ID@.Katakana" = "カタカナ (tsubame)";
+"@BUNDLE_ID@.HalfWidthKana" = "半角カナ (tsubame)";
+"@BUNDLE_ID@.FullWidthRoman" = "全角英数 (tsubame)";
+"@BUNDLE_ID@.Roman" = "英数 (tsubame)";
+"com.apple.inputmethod.Japanese" = "ひらがな (tsubame)";
+"com.apple.inputmethod.Japanese.Katakana" = "カタカナ (tsubame)";
+"com.apple.inputmethod.Japanese.HalfWidthKana" = "半角カナ (tsubame)";
+"com.apple.inputmethod.Japanese.FullWidthRoman" = "全角英数 (tsubame)";
+"com.apple.inputmethod.Roman" = "英数 (tsubame)";

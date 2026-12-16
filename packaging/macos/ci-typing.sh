@@ -6,10 +6,11 @@
 #   ci-typing.sh <tsubame.app> <evidence folder>
 #
 # Posting keys needs the permission to post events (type-keys says if it
-# lacks it); reading TextEdit's text, the Accessibility permission (ax-text
-# says if it lacks it). Nothing here sends Apple events: for a program
-# without the permission to, the system asks the user, and on a runner
-# nobody answers (osascript gives up after two minutes, error -1712).
+# lacks it); answering System Settings and reading TextEdit's text, the
+# Accessibility permission (ax says if it lacks it). Nothing here sends
+# Apple events: for a program without the permission to, the system asks
+# the user, and on a runner nobody answers (osascript gives up after two
+# minutes, error -1712).
 #
 # Changes the user's input methods and launch agents: for CI runners only.
 # Exit status 0 only if text-probe ends up with the converted text.
@@ -50,7 +51,7 @@ cp -R "$app" "$installed"
 "$here/agent.sh" install "$installed"
 
 step "tools"
-for tool in tis type-keys ax-text; do
+for tool in tis type-keys ax; do
   swiftc -O -swift-version 5 "$here/$tool.swift" -o "$tools/$tool"
 done
 probe="$tools/text-probe.app"
@@ -72,10 +73,19 @@ codesign --force --sign - "$probe"
 
 step "register and enable"
 "$tools/tis" register "$installed"
-# The input method itself first: its modes cannot be selected while it is
-# disabled (TISSelectInputSource says -50).
-for source in "$TSUBAME_BUNDLE_ID" "$TSUBAME_BUNDLE_ID.Japanese" "$TSUBAME_BUNDLE_ID.Roman"; do
-  "$tools/tis" enable "$source"
+"$tools/tis" list "$TSUBAME_BUNDLE_ID"
+# The input method itself: its modes cannot be selected while it is
+# disabled (TISSelectInputSource says -50). Enabling it does not enable
+# it: macOS asks the user first, in a dialog of System Settings, which
+# is answered here.
+"$tools/tis" enable "$TSUBAME_BUNDLE_ID"
+sleep 1
+"$tools/ax" dump com.apple.systempreferences || true
+shot enable-dialog
+"$tools/ax" press com.apple.systempreferences Allow
+sleep 1
+for mode in Japanese Roman; do
+  "$tools/tis" enable "$TSUBAME_BUNDLE_ID.$mode"
 done
 "$tools/tis" list "$TSUBAME_BUNDLE_ID"
 
@@ -120,7 +130,7 @@ sleep 3
 "$tools/type-keys" nihongo space return
 sleep 1
 shot textedit
-if text=$("$tools/ax-text"); then
+if text=$("$tools/ax" text com.apple.TextEdit); then
   echo "TextEdit has: $text"
 else
   echo "TextEdit's text could not be read"

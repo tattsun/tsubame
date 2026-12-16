@@ -276,3 +276,62 @@ jobs:
           name: macos-frontend-${{ matrix.runner }}
           path: target/evidence
           retention-days: 7
+      # What a person installs by hand (docs/macos-testing.md): the bundle
+      # tested above, with the real dictionary in place of the test one,
+      # and the scripts that install and remove it. From one runner, the
+      # one with the newest Xcode, as a release would be built. The data is
+      # pinned by commit and checksum inside fetch-data.sh, which checks a
+      # restored cache again.
+      - name: Cache dictionary data
+        if: matrix.runner == 'macos-26' && steps.bundle.outcome == 'success'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            data/mozc
+            data/postal
+            data/ajimee
+            data/knbc
+          key: data-macos-${{ hashFiles('scripts/fetch-data.sh') }}
+      - name: The package for trying it by hand
+        id: package
+        if: matrix.runner == 'macos-26' && steps.bundle.outcome == 'success'
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          scripts/fetch-data.sh data
+          target/release/tsubame dict build --mozc data/mozc \
+            --postal data/postal/utf_ken_all.csv --output data/tsubame.dic
+          target/release/tsubame dict info data/tsubame.dic --verify
+          out=target/package/tsubame-macos
+          rm -rf target/package
+          mkdir -p "$out/licenses" "$out/docs"
+          cp -R target/bundle/tsubame.app "$out/"
+          cp data/tsubame.dic "$out/tsubame.app/Contents/Resources/tsubame.dic"
+          packaging/macos/sign-bundle.sh "$out/tsubame.app"
+          cp packaging/macos/install.sh packaging/macos/uninstall.sh \
+            packaging/macos/agent.sh packaging/macos/ids.sh "$out/"
+          # The dictionary is compiled from Mozc's data and Japan Post's
+          # postal codes: their notices travel with it, as in the Windows
+          # package.
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES "$out/licenses/"
+          cp data/mozc/LICENSE "$out/licenses/MOZC-LICENSE.txt"
+          cp data/mozc/README.txt "$out/licenses/MOZC-DICTIONARY-README.txt"
+          cp docs/macos-testing.md docs/macos-frontend.md "$out/docs/"
+          {
+            echo "commit $COMMIT"
+            echo "workflow run $GITHUB_RUN_ID"
+            echo "built by GitHub Actions on a hosted runner ($(sw_vers -productName) $(sw_vers -productVersion), Xcode $(xcodebuild -version | head -n 1 | cut -d' ' -f2)); signed ad hoc"
+            echo "postal codes: Japan Post's edition of $(cat data/postal/edition.txt)"
+          } > "$out/BUILD-INFO.txt"
+          python3 -I scripts/check-macho-imports.py --minos 15.0 "$out"
+          # As a tar file: an artifact keeps neither modes nor links.
+          tar -czf target/package/tsubame-macos.tar.gz -C target/package tsubame-macos
+          ls -l target/package/tsubame-macos.tar.gz
+      - name: Keep the package
+        if: steps.package.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tsubame-macos
+          path: target/package/tsubame-macos.tar.gz
+          if-no-files-found: error
+          retention-days: 30

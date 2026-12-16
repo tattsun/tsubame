@@ -56,6 +56,77 @@ others on what is typed, with more rights than it has now. The host
 stays outside App Sandbox, and the process that is most exposed stays
 the most confined.
 
+## The input method
+
+Two layers, so that what decides can be tested without a Mac:
+
+* **The core, in Rust**: [`crates/tsubame-imk`](../crates/tsubame-imk).
+  It holds the same state machine as the Windows text service
+  (`tsubame-frontend`), the link to the host, the translation of macOS key
+  events, and the rules for asking the host again while a conversion is
+  still being finished. For each event it returns a reply that says what
+  to do: the text to commit, the marked text and its parts, the candidate
+  page, the input mode, whether to ask again. It is a static library with
+  a C interface ([`tsubame_imk.h`](../crates/tsubame-imk/include/tsubame_imk.h));
+  each call returns its reply as JSON. Its tests
+  ([`tests/core.rs`](../crates/tsubame-imk/tests/core.rs)) type through it
+  into an engine host in the same process, on every system CI runs.
+* **The InputMethodKit layer, in Swift**:
+  [`crates/tsubame-imk/swift/`](../crates/tsubame-imk/swift). The
+  controller passes key events, activation, the end of a composition and
+  the mode menu to the core, and does what the reply says to the
+  application (`insertText`, `setMarkedText`, `selectMode`) and to the
+  candidate window. It decides nothing that the core's tests cannot see.
+
+A key, step by step:
+
+1. InputMethodKit hands the controller a key-down event. It hands an input
+   method no key releases, so what the Windows text service does when a
+   key is released is done right after the key, once the application has
+   had the reply.
+2. The Swift layer passes the virtual key code (the key's place), the
+   modifier flags, the characters the key types with Shift and Caps Lock
+   alone, and whether the keyboard is a JIS keyboard.
+3. The core translates it ([`keys.rs`](../crates/tsubame-imk/src/keys.rs)):
+   英数 and かな switch Japanese input off and on; F6 to F10 convert to
+   hiragana, katakana, half-width katakana, full-width and half-width
+   alphanumerics; with kana input, the key's place on a JIS or a US
+   keyboard decides the kana, as the scan code does on Windows. A key with
+   Command is a shortcut: the composition is committed and the key goes on
+   to the application.
+4. The reply says whether the application gets the key, and what to show.
+   The marked text carries InputMethodKit's marks for typed text,
+   converted text and the phrase being converted. While the host is still
+   finishing a conversion, the reply asks to be asked again in 25 ms, for
+   at most 1.5 s: the rule of the Windows text service.
+
+| Event | What the core does |
+|---|---|
+| The input method becomes active in an application | starts a new composition in the mode the menu shows; if the application has secure input on (a password field), the composition is private: nothing typed there is learned or kept |
+| It stops being active, or the application ends the composition | commits what is shown |
+| The user chooses a mode in the menu | switches to it; switching to 英数 commits what is shown |
+| A candidate in the candidate window is clicked | chooses it |
+| The host has stopped, or does not answer | as on Windows ([no unbounded wait](windows-frontend.md#no-unbounded-wait-and-no-thread)): the composition stays, keys typed meanwhile are added to it unconverted, and it is sent again to the next host, which the next lookup of the Mach service starts. With no host at all, keys go to the application unconverted |
+
+### Input modes
+
+The bundle's `Info.plist` declares five modes, with the mode ids Apple's
+own Japanese input uses, so that the system and applications treat them as
+Japanese input:
+
+| Mode | Input source | Mode id |
+|---|---|---|
+| ひらがな | `io.github.tattsun.inputmethod.tsubame.Japanese` | `com.apple.inputmethod.Japanese` |
+| カタカナ | `….Katakana` | `com.apple.inputmethod.Japanese.Katakana` |
+| 半角カナ | `….HalfWidthKana` | `com.apple.inputmethod.Japanese.HalfWidthKana` |
+| 全角英数 | `….FullWidthRoman` | `com.apple.inputmethod.Japanese.FullWidthRoman` |
+| 英数 | `….Roman` | `com.apple.inputmethod.Roman` |
+
+Their names in the input menu are in `ja.lproj` and `en.lproj`
+(`InfoPlist.strings`); their icons are drawn by
+[`make-icons.swift`](../packaging/macos/make-icons.swift) when the bundle
+is built.
+
 ## How the input method reaches the host
 
 App Sandbox lets a process connect to a Unix socket only inside its own

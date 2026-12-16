@@ -35,7 +35,9 @@ func describe(_ source: TISInputSource) -> String {
     let enabled: Bool = property(source, kTISPropertyInputSourceIsEnabled) ?? false
     let selectable: Bool = property(source, kTISPropertyInputSourceIsSelectCapable) ?? false
     let selected: Bool = property(source, kTISPropertyInputSourceIsSelected) ?? false
+    let name: String = property(source, kTISPropertyLocalizedName) ?? "-"
     return "\(id) mode=\(mode) enabled=\(enabled) selectable=\(selectable) selected=\(selected)"
+        + " name=\(name)"
 }
 
 func one(_ id: String) -> TISInputSource {
