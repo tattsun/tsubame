@@ -909,5 +909,6 @@ right again after three corrections in 27 of the 31 IT sentences whose
 display followed it (30 of 41 on AJIMEE-Bench); another candidate was
 undone by one correction in 30 of 36 (43 of 47). A wrong display committed
 as shown was right after one correction in 16 of 29 KNB dev sentences,
-against 19 of 28 corrected at once. The tables and what they say are in
+against 19 of 28 corrected at once; since a commit of what was shown
+teaches nothing (TSU-94), in 19 of 29. The tables and what they say are in
 [`docs/learning.md`](learning.md#what-it-found).

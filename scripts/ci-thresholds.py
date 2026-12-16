@@ -336,6 +336,33 @@ CHECKS = {
             "unit": "%",
             "recorded": "67.9% (19 of 28)",
         },
+        {
+            "file": "host-recovery-ajimee.txt",
+            "what": "Recovery from wrong commits, AJIMEE-Bench: a wrong display committed as shown, right within one correction",
+            "pattern": r"^committed as shown: right within one correction in \d+ of \d+ \(([\d.]+)%\)",
+            "kind": "min",
+            "limit": 88,
+            "unit": "%",
+            "recorded": "100% (9 of 9)",
+        },
+        {
+            "file": "host-recovery-dev.txt",
+            "what": "Recovery from wrong commits, KNB corpus dev: a wrong display committed as shown, right within one correction",
+            "pattern": r"^committed as shown: right within one correction in \d+ of \d+ \(([\d.]+)%\)",
+            "kind": "min",
+            "limit": 55,
+            "unit": "%",
+            "recorded": "65.5% (19 of 29)",
+        },
+        {
+            "file": "host-recovery-dev.txt",
+            "what": "Recovery from wrong commits, KNB corpus dev: pairs learned from a wrong display committed as shown",
+            "pattern": r"^committed as shown, then corrected\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+([\d.]+)",
+            "kind": "equal",
+            "limit": 0,
+            "unit": "",
+            "recorded": "0",
+        },
     ],
 }
 

@@ -1224,6 +1224,16 @@ impl Session {
         let Some((_, words)) = self.path_of(text) else {
             return (None, changes);
         };
+        // What was shown, committed as it was: the user accepted it, which
+        // says nothing about the spellings it passed over (they may not
+        // have looked). Nothing is learned: no spelling made dearer or
+        // cheaper, and no word the dictionaries lack (a kana stretch the
+        // model left in kana would become one). The lessons of its
+        // readings are renewed, as by any commit.
+        if shown == Some(text) {
+            self.confirm_words(user, &words);
+            return (Some(words), changes);
+        }
         let special: Vec<(usize, usize)> = words
             .iter()
             .filter(|word| self.is_special(word))
@@ -1316,14 +1326,19 @@ impl Session {
             changes.extend(user.teach(&preferred, 0));
         }
         if let Some(words) = &chosen {
-            let readings: Vec<String> = words
-                .iter()
-                .filter(|word| !is_fallback(word.id))
-                .map(|word| self.reading_of(word))
-                .collect();
-            user.confirm(readings.iter().map(String::as_str));
+            self.confirm_words(user, words);
         }
         (chosen, changes)
+    }
+
+    /// Renews what was learned about the readings of `words`.
+    fn confirm_words(&self, user: &UserData, words: &[Word]) {
+        let readings: Vec<String> = words
+            .iter()
+            .filter(|word| !is_fallback(word.id))
+            .map(|word| self.reading_of(word))
+            .collect();
+        user.confirm(readings.iter().map(String::as_str));
     }
 
     fn text_of(&self, words: &[Word]) -> String {
@@ -1350,15 +1365,22 @@ impl Session {
 
     /// [`Session::commit`], for a commit made while the user was looking at
     /// `shown`: a conversion of the same reading that somebody other than
-    /// this session put first (the neural lane's verified result).
+    /// this session put first (the neural lane's verified result, or what
+    /// live conversion displayed).
     ///
     /// If the user committed something else, they corrected `shown`, and
     /// that is learned too: the words only `shown` has become dearer and the
     /// words only `text` has cheaper, by one step. Without this a user whose
     /// spelling the dictionary lane already agrees with could correct the
     /// same change of the other lane for ever: comparing with this session's
-    /// own first choice, there would be nothing to learn. `shown` equal to
-    /// `text`, or not a conversion of the reading, teaches nothing more than
+    /// own first choice, there would be nothing to learn.
+    ///
+    /// `shown` equal to `text` is a commit of what was shown: nothing is
+    /// learned, not even against this session's own first choice. The user
+    /// accepted what they were shown; that says nothing about the spellings
+    /// it passed over. The commit is recorded in the input history, and
+    /// the lessons of its readings are renewed, as by any commit. `shown`
+    /// that is not a conversion of the reading teaches nothing more than
     /// [`Session::commit`] does.
     pub fn commit_shown(&mut self, text: &str, shown: Option<&str>) -> CommitReport {
         self.commit_with(text, shown, true)

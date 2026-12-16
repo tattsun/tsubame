@@ -37,6 +37,17 @@ have put first for the same reading.
 
 * Same text: nothing is learned. Agreeing with the converter teaches it
   nothing, so ordinary typing does not move any number.
+* The text that was *shown*, committed unchanged: nothing is learned
+  either, also where what was shown is not the converter's own first
+  choice (the neural lane's verified conversion, or what live conversion
+  displayed). The user accepted what they saw; that says nothing about
+  the spellings it passed over, and they may not have looked. The commit
+  still goes into the input history, and renews the lessons of its
+  readings (below). Until TSU-94 such a commit was compared with the
+  converter's first choice like any other, so an Enter on the model's
+  rewrite, or on a word left in kana, taught the converter to avoid its
+  own choice and each of its runners-up in turn
+  ([Wrong commits](#wrong-commits)).
 * Different text: the two are compared as paths through the lattice. The
   words only the committed text has are made cheaper, the words only the
   converter's choice has are made dearer, by one step sized so that the
@@ -53,9 +64,10 @@ dictionaries can only spell character by character in kana (a katakana word
 they do not have) is first added as a *learned word*, so that the lesson is
 about that word and not about single kana. The same happens to a word that
 was added to the reading by the neural lane (`Session::add_word`) and then
-committed. Learned words have a fixed cost. They are stored with the
-lessons, and dropped when they have not been used for four half-lives
-(below).
+committed, where the commit teaches at all: a commit of what was shown adds
+no word either (a stretch the model left in kana would become one).
+Learned words have a fixed cost. They are stored with the lessons, and
+dropped when they have not been used for four half-lives (below).
 
 **The class of a learned word** is the one it had in the text that taught
 it, where it had one of its own. A word the neural lane added has the class
@@ -656,17 +668,25 @@ against each other:
   something else, the commit is compared with the verified conversion as
   well as with the dictionary's (`Session::commit_shown`): the word the
   model chose and the user replaced is recorded as corrected away from,
-  and the model will not bring it back for that reading.
+  and the model will not bring it back for that reading. A commit of the
+  verified conversion itself, once the frontend was told it, is a commit
+  of what was shown and teaches nothing (since TSU-94; before, it taught
+  the dictionary lane the model's choice).
 
-**Live conversion** ([live-conversion.md](live-conversion.md)) adds one
-case. There the display policy decides what the user sees, and part of it
-may still be kana, held back until the next word begins. A commit of
-exactly what was displayed, while part of it was kana the policy would
-have converted, teaches nothing: the user accepted what was on screen,
-they did not prefer those words in kana (`Session::commit_unlearned`). Any
-other commit in a live composition is compared with what the policy had
-planned, as with a verified conversion above. Text the user chose from
-the candidates reaches the commit, and learning, as before.
+**Live conversion** ([live-conversion.md](live-conversion.md)) works the
+same way. There the display policy decides what the user sees, and part of
+it may still be kana, held back until the next word begins. A commit of
+exactly what was displayed teaches nothing: the user accepted what was on
+screen. That includes the model's rewrites and a reading too short to
+convert, which stays kana (shorter than the policy's `min`, two kana by
+default). While part of it was kana the policy would have converted, not
+even the input history records it (`Session::commit_unlearned`). "What was
+displayed" includes, for half a second after a push, the display that push
+replaced: the frontend looks for pushes every so often, and its commit may
+leave before it has drawn the last one. Any other commit in a live
+composition is compared with what the policy had planned, as with a
+verified conversion above. Text the user chose from the candidates reaches
+the commit, and learning, as before.
 
 Measured through the host on the dev set (`tsubame bench learning
 --through-host`: every author's sentences in order, each converted,
@@ -718,6 +738,14 @@ What this says, and does not:
   the moment each update arrives. The two runs since, on two different
   processors, agree in every figure of the table: evidence that the
   figures now repeat, from two runs.
+* Since TSU-94 a commit of what was shown teaches nothing. Here that is
+  every sentence the model got right: before, each taught the dictionary
+  lane the model's choice. In the run of that change ([run
+  49855369915](https://github.com/tattsun/tsubame/actions/runs/49855369915),
+  on a Xeon 6973P-C) verification and learning gave 1270, 80 sentences
+  fixed and 54 broken against verification, where 1271 (82 and 55) was
+  recorded before: those lessons were worth about one sentence. The rows
+  without verification are unchanged.
 
 ## Wrong commits
 
@@ -798,13 +826,18 @@ What this says:
   overrule the user"](#with-the-neural-lane)).
 * **Another candidate is undone by one correction** in five sentences of
   six on the IT set and eleven of twelve on AJIMEE-Bench.
-* **A wrong display committed as shown costs a later correction** on KNB
+* **A wrong display committed as shown cost a later correction** on KNB
   dev: 16 of 29 right after one correction, against 19 of 28 corrected at
-  once. Committing what was shown teaches it, so the correction has more to
-  undo. On AJIMEE-Bench the sets are too small to tell.
+  once. Committing what was shown taught it, so the correction had more to
+  undo. On AJIMEE-Bench the sets are too small to tell. Since a commit of
+  what was shown teaches nothing (TSU-94, [run
+  49855369915](https://github.com/tattsun/tsubame/actions/runs/49855369915)
+  on a Xeon 6973P-C), it costs nothing: 19 of 29 on KNB dev and 9 of 9 on
+  AJIMEE-Bench, and no pair is left behind by the commit as shown.
 
-CI has limits on another candidate and on a wrong display corrected at
-once ([ci.md](ci.md#limits)). The hiragana case has none yet.
+CI has limits on another candidate, on a wrong display corrected at once,
+and on one committed as shown ([ci.md](ci.md#limits)). The hiragana case
+has none yet.
 
 ## Limits, and what is wrong with this design
 

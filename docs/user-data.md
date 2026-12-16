@@ -152,7 +152,9 @@ host each time; the settings program keeps no copy:
 
 * 「変換で覚えたこと」: the spellings the user chose in a conversion,
   marked 「よく使う」, and those they passed over for another, marked
-  「使わない」;
+  「使わない」. Only a commit that differs from what was on screen adds to
+  it: one of exactly what was shown, an Enter on live conversion
+  included, adds nothing (since TSU-94, [learning.md](learning.md#the-model));
 * 「覚えた言葉」: the words learned from commits that are in no
   dictionary;
 * 「入力履歴」: the input history.
