@@ -3,7 +3,7 @@
 // without Apple events or the Accessibility permission (which a runner may
 // not grant).
 //
-//     text-probe <output file> [slow | hostile | secure]
+//     text-probe <output file> [slow | hostile | secure | secure-later]
 //
 // Built into a small app bundle by ci-typing.sh and started with open(1),
 // so that it becomes the active app as a person's app would. The file has
@@ -42,7 +42,10 @@
 // reconversion key, Control-Shift-R).
 //
 // With `secure`, secure input is turned on before the window opens, as a
-// password field does, and SIGUSR1 turns it off and on again.
+// password field does, and SIGUSR1 turns it off and on again. With
+// `secure-later`, it is off when the window opens, and SIGUSR1 turns it on
+// and off: as when a password field takes the focus while something is
+// being typed.
 //
 // The window is placed at a known place, so that a screenshot shows it.
 
@@ -188,7 +191,7 @@ final class Probe: NSObject, NSApplicationDelegate {
     /// Times the view had marked text, and whether it had at the last look.
     var marks = 0
     var marked = false
-    /// SIGUSR1, in `secure` mode.
+    /// SIGUSR1, in the `secure` modes.
     var toggle: DispatchSourceSignal?
 
     init(output: URL, mode: String) {
@@ -197,10 +200,12 @@ final class Probe: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if mode == "secure" {
-            // Before the window opens, as a password field that has the
-            // focus when its window does.
-            EnableSecureEventInput()
+        if mode.hasPrefix("secure") {
+            if mode == "secure" {
+                // Before the window opens, as a password field that has
+                // the focus when its window does.
+                EnableSecureEventInput()
+            }
             signal(SIGUSR1, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
             source.setEventHandler {
@@ -300,10 +305,10 @@ final class Probe: NSObject, NSApplicationDelegate {
 }
 
 let arguments = CommandLine.arguments
-let modes = ["slow", "hostile", "secure"]
+let modes = ["slow", "hostile", "secure", "secure-later"]
 guard arguments.count == 2 || (arguments.count == 3 && modes.contains(arguments[2])) else {
     FileHandle.standardError.write(
-        "usage: text-probe <output file> [slow | hostile | secure]\n".data(using: .utf8)!)
+        "usage: text-probe <output file> [slow | hostile | secure | secure-later]\n".data(using: .utf8)!)
     exit(2)
 }
 let probe = Probe(output: URL(fileURLWithPath: arguments[1]), mode: arguments.count == 3 ? arguments[2] : "")
