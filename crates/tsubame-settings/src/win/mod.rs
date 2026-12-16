@@ -19,6 +19,7 @@ mod dictionary;
 mod import;
 mod learned;
 mod look;
+mod question;
 mod settings;
 mod table;
 mod theme;
@@ -68,9 +69,7 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 };
 use windows_sys::Win32::UI::Controls::{
     BST_CHECKED, ICC_LISTVIEW_CLASSES, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES,
-    INITCOMMONCONTROLSEX, InitCommonControlsEx, TASKDIALOG_BUTTON, TASKDIALOGCONFIG,
-    TASKDIALOGCONFIG_0, TD_INFORMATION_ICON, TD_WARNING_ICON, TDF_ALLOW_DIALOG_CANCELLATION,
-    TDF_POSITION_RELATIVE_TO_WINDOW, TaskDialogIndirect,
+    INITCOMMONCONTROLSEX, InitCommonControlsEx,
 };
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetSystemMetricsForDpi,
@@ -86,6 +85,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use self::dialog::Metrics;
+pub use self::question::{ask, tell};
 use self::theme::Theme;
 
 /// What the program was asked to show.
@@ -604,80 +604,6 @@ pub fn frame_size(window: HWND) -> (i32, i32) {
         (outer.right - outer.left) - (inner.right - inner.left),
         (outer.bottom - outer.top) - (inner.bottom - inner.top),
     )
-}
-
-/// Asks a question with two answers; true for `yes`. Escape is `no`.
-pub fn ask(ui: &Ui, owner: HWND, title: &str, question: &str, yes: &str, no: &str) -> bool {
-    task_dialog(
-        ui,
-        owner,
-        title,
-        question,
-        &[(100, yes), (101, no)],
-        101,
-        true,
-    ) == 100
-}
-
-/// Tells the user something.
-pub fn tell(ui: &Ui, owner: HWND, title: &str, message: &str) {
-    task_dialog(
-        ui,
-        owner,
-        title,
-        message,
-        &[(100, ui.t(T::Close))],
-        100,
-        false,
-    );
-}
-
-fn task_dialog(
-    _ui: &Ui,
-    owner: HWND,
-    title: &str,
-    content: &str,
-    buttons: &[(i32, &str)],
-    default: i32,
-    warning: bool,
-) -> i32 {
-    let title = wide(title);
-    let content = wide(content);
-    let texts: Vec<Vec<u16>> = buttons.iter().map(|(_, text)| wide(text)).collect();
-    let list: Vec<TASKDIALOG_BUTTON> = buttons
-        .iter()
-        .zip(&texts)
-        .map(|((id, _), text)| TASKDIALOG_BUTTON {
-            nButtonID: *id,
-            pszButtonText: text.as_ptr(),
-        })
-        .collect();
-    let config = TASKDIALOGCONFIG {
-        cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
-        hwndParent: owner,
-        // SAFETY: GetModuleHandleW(null) is this program.
-        hInstance: unsafe { GetModuleHandleW(null()) },
-        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
-        pszWindowTitle: title.as_ptr(),
-        Anonymous1: TASKDIALOGCONFIG_0 {
-            pszMainIcon: if warning {
-                TD_WARNING_ICON
-            } else {
-                TD_INFORMATION_ICON
-            },
-        },
-        pszContent: content.as_ptr(),
-        cButtons: list.len() as u32,
-        pButtons: list.as_ptr(),
-        nDefaultButton: default,
-        ..Default::default()
-    };
-    let mut pressed = 0;
-    // SAFETY: every string and the button list outlive the call; the
-    // structure is complete. Version 6 of the common controls is there
-    // (the manifest asks for it).
-    let hr = unsafe { TaskDialogIndirect(&config, &mut pressed, null_mut(), null_mut()) };
-    if hr < 0 { 0 } else { pressed }
 }
 
 /// The standard dialog for choosing a file to open.
