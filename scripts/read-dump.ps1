@@ -166,14 +166,90 @@ Say "debugger: $cdb $((Get-Item $cdb).VersionInfo.FileVersion)"
 $symbolPath = "srv*$(Join-Path $Symbols 'microsoft')*$server;$mine"
 $imagePath = "$Package;$(Join-Path $Package 'x64');srv*$(Join-Path $Symbols 'microsoft')*$server"
 
+# Runs the debugger on `$dump` with `$commands` (a `q` is added) and
+# returns what it wrote, or $null.
+function Invoke-Cdb($dump, [string[]] $commands, [string] $name) {
+    $commandFile = Join-Path $Symbols "$name-commands.txt"
+    [IO.File]::WriteAllLines($commandFile, [string[]]($commands + 'q'), (New-Object System.Text.ASCIIEncoding))
+    $log = Join-Path $Symbols "$name-cdb.log"
+    $arguments = @('-z', $dump.FullName, '-y', $symbolPath, '-i', $imagePath, '-lines', '-logo', $log, '-cf', $commandFile) |
+        ForEach-Object { '"' + $_ + '"' }
+    $process = Start-Process -FilePath $cdb -ArgumentList $arguments -NoNewWindow -PassThru `
+        -RedirectStandardOutput (Join-Path $Symbols "$name-stdout.txt") -RedirectStandardError (Join-Path $Symbols "$name-stderr.txt")
+    if (-not $process.WaitForExit(20 * 60 * 1000)) {
+        $process.Kill()
+        Say "  the debugger did not finish within 20 minutes"
+        return $null
+    }
+    if (-not (Test-Path $log)) { Say '  the debugger wrote no log'; return $null }
+    return [IO.File]::ReadAllText($log, [Text.Encoding]::Default)
+}
+
+# A PE image's exports: name (or OrdinalN, as dbghelp names an export
+# without a name) to the address relative to the image's start.
+function Read-Exports([string] $path) {
+    $file = Read-Pe $path
+    $bytes = $file.Bytes
+    $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+    $optional = $pe + 24
+    $directory = if ([BitConverter]::ToUInt16($bytes, $optional) -eq 0x20b) { $optional + 112 } else { $optional + 96 }
+    $exportRva = [int64][BitConverter]::ToUInt32($bytes, $directory)
+    $exports = @{}
+    if ($exportRva -eq 0) { return $exports }
+    $at = { param([int64] $rva)
+        foreach ($section in $file.Sections) {
+            if ($rva -ge $section.Rva -and $rva -lt $section.Rva + $section.Held) { return [int]($section.Raw + $rva - $section.Rva) }
+        }
+        throw "address $rva is in no section of $path"
+    }
+    $table = & $at $exportRva
+    $base = [BitConverter]::ToUInt32($bytes, $table + 16)
+    $functions = [BitConverter]::ToUInt32($bytes, $table + 20)
+    $names = [BitConverter]::ToUInt32($bytes, $table + 24)
+    $functionTable = & $at ([BitConverter]::ToUInt32($bytes, $table + 28))
+    $nameTable = & $at ([BitConverter]::ToUInt32($bytes, $table + 32))
+    $ordinalTable = & $at ([BitConverter]::ToUInt32($bytes, $table + 36))
+    for ($i = 0; $i -lt $functions; $i++) {
+        $exports["Ordinal$($base + $i)"] = [int64][BitConverter]::ToUInt32($bytes, $functionTable + 4 * $i)
+    }
+    for ($i = 0; $i -lt $names; $i++) {
+        $nameAt = & $at ([BitConverter]::ToUInt32($bytes, $nameTable + 4 * $i))
+        $end = [Array]::IndexOf($bytes, [byte]0, $nameAt)
+        $name = [Text.Encoding]::ASCII.GetString($bytes, $nameAt, $end - $nameAt)
+        $index = [BitConverter]::ToUInt16($bytes, $ordinalTable + 2 * $i)
+        $exports[$name] = [int64][BitConverter]::ToUInt32($bytes, $functionTable + 4 * $index)
+    }
+    return $exports
+}
+
+# The frames of the window's thread in a checker's stacks file: module,
+# export (or none) and offset, as `hang.rs` writes them.
+function Read-Frames([string] $path) {
+    $frames = @()
+    $inFirst = $false
+    foreach ($line in [IO.File]::ReadAllLines($path)) {
+        if ($line -match '^thread \d+ \(the window''s thread\)') { $inFirst = $true; continue }
+        if ($inFirst -and $line -match '^thread ') { break }
+        if ($inFirst -and $line -match '^\s+(\d+) ([^!+\s]+)(?:!([^+\s]+))?\+0x([0-9a-f]+)') {
+            $frames += New-Object PSObject -Property @{
+                Number = [int]$Matches[1]; Text = $line.Trim(); Module = $Matches[2]; Export = $Matches[3]
+                Offset = [Convert]::ToInt64($Matches[4], 16)
+            }
+        }
+    }
+    return $frames
+}
+
 $failed = $false
 foreach ($dump in $dumps) {
     $base = [IO.Path]::GetFileNameWithoutExtension($dump.Name)
     $stack = Join-Path $dump.DirectoryName "$base-stacks.txt"
     $thread = $null
+    $frames = @()
     if (Test-Path $stack) {
         $first = Select-String -Path $stack -Pattern '^thread (\d+) \(the window''s thread\)' | Select-Object -First 1
         if ($first) { $thread = $first.Matches[0].Groups[1].Value }
+        $frames = @(Read-Frames $stack)
     }
     $commands = New-Object System.Collections.Generic.List[string]
     $commands.Add('.symopt+ 0x40')
@@ -182,7 +258,9 @@ foreach ($dump in $dumps) {
     $commands.Add('.time')
     $commands.Add('vertarget')
     $commands.Add('.echo ==== modules')
-    foreach ($module in 'tsubame*', 'comctl32*', 'msvcrt', 'user32', 'uxtheme', 'ntdll', 'win32u') { $commands.Add("lmv m $module") }
+    $modules = @('tsubame*', 'comctl32*', 'msvcrt', 'user32', 'uxtheme', 'ntdll', 'win32u') +
+        @($frames | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_.Module).ToLowerInvariant() -replace '-', '_' })
+    foreach ($module in @($modules | Select-Object -Unique)) { $commands.Add("lmv m $module") }
     $commands.Add('.echo ==== the threads'' times (user, kernel, since each started)')
     $commands.Add('!runaway 7')
     $commands.Add('.echo ==== every thread')
@@ -213,36 +291,67 @@ foreach ($dump in $dumps) {
     $commands.Add('!handle 0 0')
     $commands.Add('.echo ==== the debugger''s own analysis')
     $commands.Add('!analyze -v -hang')
-    $commands.Add('q')
-    $commandFile = Join-Path $Symbols "$base-commands.txt"
-    [IO.File]::WriteAllLines($commandFile, $commands, (New-Object System.Text.ASCIIEncoding))
-
-    $log = Join-Path $Symbols "$base-cdb.log"
-    $arguments = @('-z', $dump.FullName, '-y', $symbolPath, '-i', $imagePath, '-lines', '-logo', $log, '-cf', $commandFile) |
-        ForEach-Object { '"' + $_ + '"' }
     Say ''
     Say "reading $($dump.Name) (the window's thread: $(if ($thread) { $thread } else { 'not named' }))"
-    $process = Start-Process -FilePath $cdb -ArgumentList $arguments -NoNewWindow -PassThru `
-        -RedirectStandardOutput (Join-Path $Symbols "$base-stdout.txt") -RedirectStandardError (Join-Path $Symbols "$base-stderr.txt")
-    if (-not $process.WaitForExit(20 * 60 * 1000)) {
-        $process.Kill()
-        Say "  the debugger did not finish within 20 minutes"
-        $failed = $true
-    }
-    if (Test-Path $log) {
-        # As UTF-8, like the rest of the job's text.
-        $output = [IO.File]::ReadAllText($log, [Text.Encoding]::Default)
-        [IO.File]::WriteAllText((Join-Path $Out "$base-cdb.txt"), $output, $utf8)
-        Write-Host $output
-        $summary = $env:GITHUB_STEP_SUMMARY
-        if ($summary) {
-            $parts = [regex]::Matches($output, '(?s)(==== the threads'' times.*?)(?=\n[^\n]*==== every thread)|(==== the window''s thread.*?)(?=\n[^\n]*---- its registers)')
-            $body = "### $($dump.Name)`n`n``````n" + (@($parts | ForEach-Object { $_.Value.Trim() }) -join "`n`n") + "`n``````n"
-            [IO.File]::AppendAllText($summary, $body, $utf8)
+    $output = Invoke-Cdb $dump $commands.ToArray() $base
+    if ($null -eq $output) { $failed = $true; continue }
+
+    # The checker's own stack of the window's thread, taken when the question
+    # did not come (before the dump), named: each export-relative address
+    # made exact with the export table of the image the debugger used.
+    $named = ''
+    if ($frames.Count -gt 0) {
+        $images = @{}
+        $starts = @{}
+        $block = $null
+        $mapped = $null
+        foreach ($line in ($output -split "`r?`n")) {
+            if ($line -match '^([0-9a-f]{8}`[0-9a-f]{8}) [0-9a-f]{8}`[0-9a-f]{8}\s+\S+') { $block = [Convert]::ToInt64(($Matches[1] -replace '`', ''), 16) }
+            if ($line -match '^\s+Mapped memory image file: (.+)$') { $mapped = $Matches[1].Trim() }
+            if ($null -ne $block -and $line -match '^\s+Image name: (\S+)') {
+                $key = $Matches[1].ToLowerInvariant()
+                $starts[$key] = $block
+                if ($mapped) { $images[$key] = $mapped }
+                $block = $null
+                $mapped = $null
+            }
         }
-    } else {
-        Say '  the debugger wrote no log'
-        $failed = $true
+        $exportsOf = @{}
+        $lines = New-Object System.Collections.Generic.List[string]
+        $lines.Add('.echo ==== the checker''s stack of the window''s thread, named (taken before the dump)')
+        foreach ($frame in $frames) {
+            $key = $frame.Module.ToLowerInvariant()
+            $lines.Add(".echo $($frame.Number): $($frame.Text -replace ';', ',')")
+            if (-not $starts.ContainsKey($key)) { $lines.Add('.echo   (module not in the dump''s list)'); continue }
+            $rva = $frame.Offset
+            if ($frame.Export) {
+                if (-not $images.ContainsKey($key)) { $lines.Add('.echo   (no image to read the exports from)'); continue }
+                if (-not $exportsOf.ContainsKey($key)) { $exportsOf[$key] = Read-Exports $images[$key] }
+                $exports = $exportsOf[$key]
+                $export = $frame.Export
+                if (-not $exports.ContainsKey($export) -and $exports.ContainsKey("_$export")) { $export = "_$export" }
+                if (-not $exports.ContainsKey($export)) { $lines.Add(".echo   (no export $($frame.Export))"); continue }
+                $rva = $exports[$export] + $frame.Offset
+            }
+            $lines.Add(('ln 0x{0:x}' -f ($starts[$key] + $rva)))
+        }
+        $named = Invoke-Cdb $dump $lines.ToArray() "$base-named"
+        if ($null -eq $named) { $failed = $true; $named = '' }
+    }
+
+    # As UTF-8, like the rest of the job's text.
+    [IO.File]::WriteAllText((Join-Path $Out "$base-cdb.txt"), $output, $utf8)
+    if ($named) { [IO.File]::WriteAllText((Join-Path $Out "$base-checker-stack.txt"), $named, $utf8) }
+    Write-Host $output
+    Write-Host $named
+    $summary = $env:GITHUB_STEP_SUMMARY
+    if ($summary) {
+        $parts = @([regex]::Matches($output, '(?s)(==== the threads'' times.*?)(?=\n[^\n]*==== every thread)|(==== the window''s thread.*?)(?=\n[^\n]*---- its registers)') |
+            ForEach-Object { $_.Value.Trim() })
+        $checker = [regex]::Match($named, '(?s)==== the checker.*?(?=\n[^\n]*> q\b|$)')
+        if ($checker.Success) { $parts += $checker.Value.Trim() }
+        $body = "### $($dump.Name)`n`n``````n" + ($parts -join "`n`n") + "`n``````n"
+        [IO.File]::AppendAllText($summary, $body, $utf8)
     }
 }
 
