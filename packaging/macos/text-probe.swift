@@ -24,8 +24,9 @@
 //              cannot be were given to the input method>
 //     secure=<whether secure input is on>
 //     marks=<how many times the view has had marked text>
-//     fed=<for each key the probe gave its input context itself, 1 if
-//         the input context took it, 0 if not>
+//     fed=<how the probe last handed on keys of its own>:<for each key,
+//         with handleEvent: 1 if the input context took it, 0 if not;
+//         otherwise + once it was handed on>
 //
 // The input method's question is told from others by the frame that
 // serves it in this process (InputMethodKit's attributesForCharacterIndex);
@@ -50,10 +51,15 @@
 // being typed.
 //
 // With `self`, SIGUSR2 has the probe make key events of its own (s, a, k,
-// a, n, a, w, o, Tab) and give them to its view's input context
-// (NSTextInputContext.handleEvent), as an application could that wants
-// the input method to convert, or to suggest, what it chooses: the input
-// method gets them as it gets a person's keys.
+// a, n, a, w, o, Tab) and hand them on, as an application could that
+// wants the input method to convert, or to suggest, what it chooses. How
+// is read from <output file>.method at each signal: `handleEvent` gives
+// them to the view's input context (NSTextInputContext.handleEvent),
+// `postEvent` puts them in the application's own event queue
+// (NSApp.postEvent), `sendEvent` gives them to the window
+// (NSWindow.sendEvent), `postToPid` posts them to the probe's own process
+// as Quartz events (CGEventPostToPid(getpid())). None of them may reach
+// the input method.
 //
 // The window is placed at a known place, so that a screenshot shows it.
 
@@ -201,8 +207,8 @@ final class Probe: NSObject, NSApplicationDelegate {
     var marked = false
     /// SIGUSR1, in the `secure` modes.
     var toggle: DispatchSourceSignal?
-    /// SIGUSR2, in `self` mode, and what the input context said to each
-    /// key given it.
+    /// SIGUSR2, in `self` mode, and how the keys were last handed on (the
+    /// `fed=` line).
     var feed: DispatchSourceSignal?
     var fed = ""
 
@@ -306,16 +312,35 @@ final class Probe: NSObject, NSApplicationDelegate {
     }
 
     /// The keys of `self` mode, one every 150 ms: a key's press, then its
-    /// release, as from the keyboard.
+    /// release, as from the keyboard, handed on the way <output>.method
+    /// names (`handleEvent` if it names none).
     func feedKeys() {
         let keys: [(UInt16, String)] = [
             (0x01, "s"), (0x00, "a"), (0x28, "k"), (0x00, "a"), (0x2D, "n"), (0x00, "a"),
             (0x0D, "w"), (0x1F, "o"), (0x30, "\t"),
         ]
-        fed = ""
+        let named = (try? String(contentsOf: URL(fileURLWithPath: output.path + ".method"), encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let how = ["handleEvent", "postEvent", "sendEvent", "postToPid"].contains(named) ? named : "handleEvent"
+        fed = "\(how):"
+        write()
         for (at, key) in keys.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(at)) { [weak self] in
                 guard let self = self else { return }
+                if how == "postToPid" {
+                    // As the window server would deliver them, but from
+                    // the probe itself, to itself.
+                    let source = CGEventSource(stateID: .hidSystemState)
+                    var units = Array(key.1.utf16)
+                    for down in [true, false] {
+                        guard let event = CGEvent(keyboardEventSource: source, virtualKey: key.0, keyDown: down)
+                        else { continue }
+                        event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+                        event.postToPid(getpid())
+                    }
+                    self.fed += "+"
+                    return
+                }
                 for type in [NSEvent.EventType.keyDown, .keyUp] {
                     guard let event = NSEvent.keyEvent(
                         with: type, location: .zero, modifierFlags: [],
@@ -324,9 +349,16 @@ final class Probe: NSObject, NSApplicationDelegate {
                         characters: key.1, charactersIgnoringModifiers: key.1,
                         isARepeat: false, keyCode: key.0)
                     else { continue }
-                    let taken = self.view.inputContext?.handleEvent(event) ?? false
-                    if type == .keyDown {
-                        self.fed += taken ? "1" : "0"
+                    switch how {
+                    case "postEvent":
+                        NSApp.postEvent(event, atStart: false)
+                        if type == .keyDown { self.fed += "+" }
+                    case "sendEvent":
+                        self.window.sendEvent(event)
+                        if type == .keyDown { self.fed += "+" }
+                    default:
+                        let taken = self.view.inputContext?.handleEvent(event) ?? false
+                        if type == .keyDown { self.fed += taken ? "1" : "0" }
                     }
                 }
             }

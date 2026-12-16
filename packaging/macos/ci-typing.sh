@@ -772,8 +772,10 @@ pkill -f "$secure_first" || true
 pkill -f "$secure_later" || true
 
 # Two text-probes that also type into the input method themselves: key
-# events they make and give their own input context (security review of
-# 2026-12-16, M2). The input method must never get them. If it did, an
+# events they make and hand on in each of the ways an application has
+# (security review of 2026-12-16, M2): to their own input context, to
+# their own event queue, to their own window, and as Quartz events posted
+# to their own process. The input method must never get them. If it did, an
 # application could have tsubame suggest what was typed in other
 # applications and read it back, or teach the host what to offer
 # everywhere. macOS does not hand them on (seen here on both runners),
@@ -802,32 +804,45 @@ fed_window() {
   fed_select || echo "    tsubame is not the window's input source ($(fed_value source))" >&2
   pgrep -f "$fed_state" | head -n 1
 }
-# fed_guard <pid>: has the window make s a k a n a w o Tab itself and give
-# them to its input context, then checks that the input method did not
-# get them: nothing was composed (no marked text since), and what went
-# into the text is the letters as they were made, nothing converted.
+# fed_guard <pid>: has the window make s a k a n a w o Tab itself and hand
+# them on in each of the four ways (text-probe.swift, `self`), and checks
+# each time that the input method did not get them: nothing was composed
+# (no marked text since), and what went into the text, if anything did,
+# is the letters as they were made, nothing converted.
 fed_guard() {
-  local marks text added
-  marks=$(fed_value marks)
-  text=$(fed_value text)
-  kill -USR2 "$1"
-  if ! wait_for 50 fed_matches "fed=[01]{9}"; then
-    echo "    its own keys were not all given: '$(fed_value fed)'"
-    return 1
-  fi
-  sleep 0.5
-  added=$(fed_value text)
-  added=${added#"$text"}
-  echo "    its own keys s a k a n a w o Tab: taken $(fed_value fed); in the text: '$added'; marked: '$(fed_value marked)'"
-  if [ "$(fed_value marks)" = "$marks" ] && [ -z "$(fed_value marked)" ] &&
-    [ -z "$(printf '%s' "$added" | LC_ALL=C tr -d ' -~\t')" ]; then
-    echo "    M2: the input method did not get the keys the application made itself"
-    return 0
-  fi
-  echo "    M2 GUARD FAILED: the input method got key events the application made itself and gave its own input context."
-  echo "    An application could so read what was typed in other applications through the suggestions, and teach the host what to offer everywhere."
-  echo "    Applications in App Sandbox learn and get suggestions on macOS only because this did not happen (docs/macos-frontend.md, Applications in App Sandbox): that decision has to be made again."
-  return 1
+  local how marks text added failed=0
+  for how in handleEvent postEvent sendEvent postToPid; do
+    marks=$(fed_value marks)
+    text=$(fed_value text)
+    printf '%s\n' "$how" > "$fed_state.method"
+    kill -USR2 "$1"
+    if ! wait_for 50 fed_matches "fed=$how:.{9}"; then
+      echo "    $how: its own keys were not all handed on: '$(fed_value fed)'"
+      failed=1
+      continue
+    fi
+    sleep 1
+    added=$(fed_value text)
+    added=${added#"$text"}
+    if [ -n "$added" ]; then
+      echo "    $how: s a k a n a w o Tab ($(fed_value fed)) went into the text as '$added'; marked: '$(fed_value marked)'"
+    else
+      echo "    $how: s a k a n a w o Tab ($(fed_value fed)) did not reach the text at all; marked: '$(fed_value marked)'"
+    fi
+    if [ "$(fed_value marks)" = "$marks" ] && [ -z "$(fed_value marked)" ] &&
+      [ -z "$(printf '%s' "$added" | LC_ALL=C tr -d ' -~\t')" ]; then
+      echo "    M2: the input method did not get them"
+      continue
+    fi
+    echo "    M2 GUARD FAILED: the input method got key events the application made itself ($how)."
+    echo "    An application could so read what was typed in other applications through the suggestions, and teach the host what to offer everywhere."
+    echo "    Applications in App Sandbox learn and get suggestions on macOS only because this did not happen (docs/macos-frontend.md, Applications in App Sandbox): that decision has to be made again."
+    failed=1
+    # Nothing left marked for the next way.
+    "$tools/type-keys" escape escape
+    wait_for 30 fed_has "marked=" || true
+  done
+  return "$failed"
 }
 fed_probe() {
   local pid before after phrase failed=0
@@ -902,7 +917,7 @@ fed_probe() {
   return "$failed"
 }
 step "applications that type into the input method themselves"
-bounded 120 fed_probe
+bounded 180 fed_probe
 in_fed=$?
 pkill -f "$tools/self-probe.txt" || true
 pkill -f "$tools/boxed-probe.txt" || true
