@@ -8,8 +8,10 @@
 //! (`3/12`) or a hint. The selected entry has a rounded fill and, except
 //! in high contrast, a short mark in the accent colour at its left, as
 //! Windows 11's lists have. A list of more than one page has two buttons
-//! at the left of that line, for the previous and the next page. Every
-//! size is given at 96 DPI and scaled to the window's DPI.
+//! at the left of that line, for the previous and the next page. The
+//! language model's candidate has a small star at the right end of its
+//! row, for which a list that has it is a little wider. Every size is
+//! given at 96 DPI and scaled to the window's DPI.
 //!
 //! [`Layout::hit`] says what a point of the window is: an entry, one of
 //! the buttons, or nothing. [`place`] says where on screen the window
@@ -44,6 +46,8 @@ pub struct Metrics {
     pub gap: i32,
     /// The font's height (its em) in pixels.
     pub font: i32,
+    /// The star of the language model's candidate: its width and height.
+    pub star: i32,
 }
 
 /// Scales a size given at 96 DPI, rounding to the nearest pixel.
@@ -66,6 +70,7 @@ pub fn metrics(dpi: u32) -> Metrics {
         padding: s(10),
         gap: s(2),
         font: (FONT_POINTS * dpi + 36) / 72,
+        star: s(10),
     }
 }
 
@@ -85,6 +90,8 @@ pub struct Measured {
     pub pages: bool,
     /// The height of a line of text in the font.
     pub line: i32,
+    /// Whether an entry has the star of the language model's candidate.
+    pub star: bool,
 }
 
 /// Where everything goes, for one list at one DPI.
@@ -115,7 +122,8 @@ impl Layout {
         } else {
             0
         };
-        let width = (2 * edge + 2 * m.padding + number + measured.widest)
+        let star = if measured.star { m.gap * 4 + m.star } else { 0 };
+        let width = (2 * edge + 2 * m.padding + number + measured.widest + star)
             .max(2 * edge + 2 * m.padding + buttons + measured.footer.unwrap_or(0))
             .max(m.slot * 4);
         let slots = measured.rows as i32 + i32::from(measured.footer.is_some() || measured.pages);
@@ -151,6 +159,16 @@ impl Layout {
         let height = height.min(bottom - top);
         let top = top + (bottom - top - height) / 2;
         [left, top, left + width, top + height]
+    }
+
+    /// The star beside entry `index`: at the right end of its slot, inside
+    /// the fill's padding, centred on the slot.
+    pub fn star(&self, index: usize) -> Rect {
+        let [_, top, right, bottom] = self.slot(index);
+        let size = self.metrics.star;
+        let right = right - self.metrics.padding;
+        let top = top + (bottom - top - size) / 2;
+        [right - size, top, right, top + size]
     }
 
     /// Where the numbers start.
@@ -264,6 +282,42 @@ pub fn place(anchor: Rect, work: Rect, width: i32, height: i32, gap: i32) -> (i3
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_models_star_has_room_at_the_end_of_its_row() {
+        for dpi in [96, 144, 192] {
+            let m = metrics(dpi);
+            let measured = Measured {
+                rows: 3,
+                number: scale(8, dpi),
+                widest: scale(120, dpi),
+                footer: Some(scale(30, dpi)),
+                line: scale(18, dpi),
+                ..Measured::default()
+            };
+            let plain = Layout::new(m, measured);
+            let starred = Layout::new(
+                m,
+                Measured {
+                    star: true,
+                    ..measured
+                },
+            );
+            assert_eq!(starred.width, plain.width + m.gap * 4 + m.star);
+            for index in 0..3 {
+                let [left, top, right, bottom] = starred.star(index);
+                let slot = starred.slot(index);
+                // Inside its slot, after the widest text, centred.
+                assert!(
+                    left >= starred.text_x() + measured.widest + m.gap * 4,
+                    "{dpi}"
+                );
+                assert!(right <= slot[2] - m.padding && top >= slot[1] && bottom <= slot[3]);
+                assert!(((top - slot[1]) - (slot[3] - bottom)).abs() <= 1);
+                assert_eq!((right - left, bottom - top), (m.star, m.star));
+            }
+        }
+    }
+
     /// A monitor of 1920 by 1080 with the taskbar (48) at the bottom.
     const WORK: Rect = [0, 0, 1920, 1032];
 
@@ -340,6 +394,7 @@ mod tests {
             footer: Some(30),
             pages: false,
             line: 20,
+            star: false,
         }
     }
 
@@ -397,6 +452,7 @@ mod tests {
                 footer: Some(200),
                 pages: false,
                 line: 20,
+                star: false,
             },
         );
         let m = layout.metrics;

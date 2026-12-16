@@ -245,9 +245,15 @@ pub enum Counter {
     /// An edit session drew part of a live composition with the attribute
     /// of what the model was unsure of.
     UnsureDrawn,
+    /// An edit session drew part of a composition with an attribute of
+    /// what the model changed (protocol 11).
+    ModelDrawn,
+    /// The candidate window showed a page with the mark of the model's
+    /// candidate.
+    ModelListed,
 }
 
-const COUNTERS: usize = Counter::UnsureDrawn as usize + 1;
+const COUNTERS: usize = Counter::ModelListed as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -329,6 +335,8 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "edits_queued_ran",
     "unsure_jumps",
     "unsure_drawn",
+    "model_drawn",
+    "model_listed",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];

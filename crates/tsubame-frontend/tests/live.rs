@@ -1200,7 +1200,10 @@ fn what_the_model_changed_is_marked_in_the_text_and_in_the_list() {
     // another one now, and the list says which was the model's.
     rig.key(Key::Space);
     let page = rig.machine.candidates().expect("the list is open");
-    let model = rig.machine.model_candidate().expect("the model's is listed");
+    let model = rig
+        .machine
+        .model_candidate()
+        .expect("the model's is listed");
     assert_eq!(page.items[model], "猫が");
     assert_ne!(page.selected, model);
     assert_eq!(rig.machine.model_changed(), Some(vec![false, false]));
@@ -1223,10 +1226,16 @@ fn what_the_model_changed_is_marked_in_the_text_and_in_the_list() {
     rig.key(Key::Left);
     rig.press(shift(Key::Left));
     assert_eq!(rig.preedit(), "[猫]|が|魚");
-    assert_eq!(rig.machine.model_changed().map(|marks| marks[0]), Some(true));
+    assert_eq!(
+        rig.machine.model_changed().map(|marks| marks[0]),
+        Some(true)
+    );
     rig.press(shift(Key::Right));
     rig.press(shift(Key::Right));
-    assert_eq!(rig.machine.model_changed().map(|marks| marks[0]), Some(false));
+    assert_eq!(
+        rig.machine.model_changed().map(|marks| marks[0]),
+        Some(false)
+    );
     rig.key(Key::Enter);
     assert!(rig.machine.model_changed().is_none());
 }

@@ -1359,12 +1359,24 @@ impl Live {
                     text.chars().skip(split).collect(),
                 );
                 push(&mut spans, &mut marks, before, style, changed);
-                push(&mut spans, &mut marks, pending.clone(), SpanStyle::Input, false);
+                push(
+                    &mut spans,
+                    &mut marks,
+                    pending.clone(),
+                    SpanStyle::Input,
+                    false,
+                );
                 caret_at = Some(shown + split + count(pending));
                 push(&mut spans, &mut marks, after, style, changed);
             } else {
                 if caret_at.is_none() && at == caret {
-                    push(&mut spans, &mut marks, pending.clone(), SpanStyle::Input, false);
+                    push(
+                        &mut spans,
+                        &mut marks,
+                        pending.clone(),
+                        SpanStyle::Input,
+                        false,
+                    );
                     caret_at = Some(shown + count(pending));
                 }
                 push(&mut spans, &mut marks, text, style, changed);
@@ -1375,7 +1387,13 @@ impl Live {
         let caret_at = match caret_at {
             Some(caret_at) => caret_at,
             None => {
-                push(&mut spans, &mut marks, pending.clone(), SpanStyle::Input, false);
+                push(
+                    &mut spans,
+                    &mut marks,
+                    pending.clone(),
+                    SpanStyle::Input,
+                    false,
+                );
                 spans.iter().map(|span| count(&span.text)).sum()
             }
         };
@@ -2090,7 +2108,10 @@ impl Machine {
             return None;
         };
         conversion.listing?;
-        let model = conversion.model_texts().into_iter().nth(conversion.focus)??;
+        let model = conversion
+            .model_texts()
+            .into_iter()
+            .nth(conversion.focus)??;
         let segment = conversion.segments.get(conversion.focus)?;
         let first = segment.selected / PAGE_SIZE * PAGE_SIZE;
         let last = (first + PAGE_SIZE).min(segment.candidates.len());

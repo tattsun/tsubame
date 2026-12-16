@@ -202,12 +202,15 @@ struct Listing {
     /// number of entries in it (for screen readers: "3 of 64").
     first: usize,
     total: usize,
+    /// Which item is the language model's candidate: it has a star.
+    model: Option<usize>,
 }
 
 impl Listing {
-    fn of_page(page: &CandidatePage) -> Listing {
+    fn of_page(page: &CandidatePage, model: Option<usize>) -> Listing {
         Listing {
             items: page.items.clone(),
+            model: model.filter(|&index| index < page.items.len()),
             selected: Some(page.selected),
             numbered: true,
             // "12/64+": the list goes on after the 64 there are, and
@@ -238,6 +241,7 @@ impl Listing {
             pages: None,
             first: 0,
             total: list.items.len(),
+            model: None,
         }
     }
 }
@@ -522,10 +526,16 @@ impl CandidateWindow {
 
     /// Shows `page` next to `anchor`, the rectangle of the text the
     /// candidates are for, in screen coordinates, over `owner`, the
-    /// application's window (null if it has none).
-    pub fn show(&self, page: &CandidatePage, anchor: RECT, owner: HWND) {
-        self.show_listing(Listing::of_page(page), anchor, owner);
+    /// application's window (null if it has none). Entry `model` of the
+    /// page, if any, is the language model's candidate and has a star.
+    pub fn show(&self, page: &CandidatePage, model: Option<usize>, anchor: RECT, owner: HWND) {
+        let listing = Listing::of_page(page, model);
+        let starred = listing.model.is_some();
+        self.show_listing(listing, anchor, owner);
         trace::count(Counter::WindowShown);
+        if starred {
+            trace::count(Counter::ModelListed);
+        }
     }
 
     /// Shows the suggestions `list` under `anchor`, the rectangle of the
@@ -686,6 +696,7 @@ unsafe fn place_listing(window: HWND, cell: &RefCell<Paint>, page: Listing, anch
                 footer,
                 pages: page.pages.is_some(),
                 line: paint.line,
+                star: page.model.is_some(),
             },
         );
         let width = laid_out.width;
@@ -843,6 +854,7 @@ pub unsafe fn view(window: HWND) -> Option<View> {
     Some(View {
         items: listing.items.clone(),
         selected: listing.selected,
+        model: listing.model,
         suggestions: listing.suggestions,
         first: listing.first,
         total: listing.total.max(listing.first + listing.items.len()),
@@ -1229,6 +1241,26 @@ unsafe fn draw(window: HWND, paint: &Paint) {
                     }
                 }
             }
+            // The star of the model's candidate: in the accent colour, or
+            // in high contrast in the colour of its row's text.
+            if let (Some(l), Some(index)) = (
+                laid_out,
+                paint.listing.as_ref().and_then(|listing| listing.model),
+            ) && index < l.measured.rows
+            {
+                let color = match (contrast, selected == Some(index)) {
+                    (false, _) => p.accent,
+                    (true, true) => p.list_selected_text,
+                    (true, false) => p.text,
+                };
+                let [left, top, right, bottom] = float(l.star(index));
+                canvas.sparkle(
+                    (left + right) / 2.0,
+                    (top + bottom) / 2.0,
+                    (right - left) / 2.0,
+                    color,
+                );
+            }
             let frame = laid_out.map_or(1, |l| l.metrics.frame) as f32;
             canvas.round_rect_stroke(
                 [0.0, 0.0, width as f32, height as f32],
@@ -1239,7 +1271,9 @@ unsafe fn draw(window: HWND, paint: &Paint) {
             // The pixels are written; GDI draws over them next.
             GdiFlush();
         } else {
-            // No memory for the picture: plain rectangles, on screen.
+            // No memory for the picture: plain rectangles, on screen, and
+            // no star (screen readers still hear which entry is the
+            // model's, from access.rs).
             let fill = |rect: RECT, color: tsubame_look::Rgb| {
                 let brush = CreateSolidBrush(color.colorref());
                 if !brush.is_null() {
