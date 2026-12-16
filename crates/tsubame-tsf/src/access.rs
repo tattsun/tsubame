@@ -64,11 +64,12 @@ use windows_sys::Win32::UI::Accessibility::{
     ProviderOptions, ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
     UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId, UIA_E_ELEMENTNOTAVAILABLE,
     UIA_E_INVALIDOPERATION, UIA_HasKeyboardFocusPropertyId, UIA_InvokePatternId,
-    UIA_IsKeyboardFocusablePropertyId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
-    UIA_MenuClosedEventId, UIA_MenuOpenedEventId, UIA_NamePropertyId, UIA_PATTERN_ID,
-    UIA_PROPERTY_ID, UIA_PositionInSetPropertyId, UIA_SelectionItem_ElementSelectedEventId,
-    UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_SelectionPatternId,
-    UIA_SizeOfSetPropertyId, UiaAppendRuntimeId, UiaRect, UiaRootObjectId,
+    UIA_IsKeyboardFocusablePropertyId, UIA_ItemStatusPropertyId, UIA_ListControlTypeId,
+    UIA_ListItemControlTypeId, UIA_MenuClosedEventId, UIA_MenuOpenedEventId, UIA_NamePropertyId,
+    UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PositionInSetPropertyId,
+    UIA_SelectionItem_ElementSelectedEventId, UIA_SelectionItemIsSelectedPropertyId,
+    UIA_SelectionItemPatternId, UIA_SelectionPatternId, UIA_SizeOfSetPropertyId,
+    UiaAppendRuntimeId, UiaRect, UiaRootObjectId,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     PostMessageW, SPI_GETSCREENREADER, SystemParametersInfoW, WM_APP,
@@ -94,6 +95,10 @@ pub const WM_INVOKE: u32 = WM_APP + 0x22;
 const CANDIDATES_ID: &str = "IME_Candidate_Window";
 const PREDICTIONS_ID: &str = "IME_Prediction_Window";
 
+/// What a screen reader is told of the language model's candidate, after
+/// its text.
+pub(crate) const MODEL_STATUS: &str = "言語モデルが選んだ候補";
+
 /// The lists' names, as the settings program calls them.
 pub(crate) const CANDIDATES_NAME: &str = "変換候補";
 pub(crate) const PREDICTIONS_NAME: &str = "サジェスト";
@@ -105,6 +110,9 @@ pub struct View {
     pub items: Vec<String>,
     /// Which of them is selected.
     pub selected: Option<usize>,
+    /// Which of them is the language model's candidate (protocol 11): its
+    /// `ItemStatus` says so, as its star does on screen.
+    pub model: Option<usize>,
     /// Whether this is the list of suggestions.
     pub suggestions: bool,
     /// The place of the first entry in the whole list, from 0.
@@ -760,6 +768,9 @@ unsafe extern "system" fn property_value(
                         }
                         UIA_SelectionItemIsSelectedPropertyId => {
                             Value::Bool(view.selected == Some(index))
+                        }
+                        UIA_ItemStatusPropertyId if view.model == Some(index) => {
+                            Value::Text(MODEL_STATUS)
                         }
                         UIA_IsKeyboardFocusablePropertyId | UIA_HasKeyboardFocusPropertyId => {
                             Value::Bool(false)

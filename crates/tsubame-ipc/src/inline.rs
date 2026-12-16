@@ -70,8 +70,9 @@ use crate::transport::{Connection, Endpoint, TransportError};
 /// connection stays usable; [`InlineClient::protocol_version`] says which
 /// it is. Versions 3 and 9 added nothing a frontend sends (9: the lists of
 /// what was learned, for the settings program); version 10 lets the host
-/// mark the phrases the model was unsure of in a display.
-const MAX_VERSION: u16 = 10;
+/// mark the phrases the model was unsure of in a display, and version 11
+/// those it changed.
+const MAX_VERSION: u16 = 11;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread

@@ -1,23 +1,32 @@
 //! Display attributes: how applications should draw the composition.
 //!
-//! tsubame marks the text of a composition with one of four attributes
+//! tsubame marks the text of a composition with one of seven attributes
 //! and applications ask this provider what each means. The answers follow
 //! the customary look: a dotted underline for what is typed, a solid one
 //! for what is converted, a bold one for the segment whose candidates are
-//! being chosen. The fourth is tsubame's own: a dashed underline for
-//! converted text the language model was unsure of in a live conversion,
-//! fainter than the solid line and unlike the dots of typed text (a wavy
-//! line would read as a spelling error). No colours are set, so the
-//! application's own text and background colours (and any high-contrast
-//! theme) are kept.
+//! being chosen. The others are tsubame's own:
+//!
+//! * a dashed underline for converted text the language model was unsure
+//!   of in a live conversion, fainter than the solid line and unlike the
+//!   dots of typed text (a wavy line would read as a spelling error);
+//! * the same lines in blue (`crLine`, [`tsubame_look::MODEL_LINE`]) for
+//!   text the language model changed: solid, dashed where the model was
+//!   also unsure, bold where the segment is focused.
+//!
+//! No text or background colour is ever set, so the application's own are
+//! kept. The blue is the only colour, and in high contrast it is left out
+//! too: the attribute then asks for the application's line colour, and
+//! the text looks as it would without the model. Which applications draw
+//! `crLine` is in `docs/windows-frontend.md`; one that does not draws its
+//! usual line.
 
 use core::ffi::c_void;
 use std::cell::Cell;
 
 use windows_sys::Win32::Foundation::SysAllocString;
 use windows_sys::Win32::UI::TextServices::{
-    TF_ATTR_CONVERTED, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED, TF_DISPLAYATTRIBUTE, TF_LS_DASH,
-    TF_LS_DOT, TF_LS_SOLID,
+    TF_ATTR_CONVERTED, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED, TF_CT_COLORREF, TF_DA_COLOR,
+    TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE, TF_LS_DASH, TF_LS_DOT, TF_LS_SOLID,
 };
 
 use crate::com::{
@@ -27,37 +36,60 @@ use crate::com::{
     object_add_ref, object_data, object_query_interface, object_release, same_guid, wide,
 };
 use crate::guard;
-use crate::guids::{DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, DISPLAY_UNSURE};
+use crate::guids::{
+    DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_FOCUSED_MODEL, DISPLAY_INPUT, DISPLAY_MODEL,
+    DISPLAY_MODEL_UNSURE, DISPLAY_UNSURE,
+};
+use crate::theme;
 
-/// The four attributes, in the order they are enumerated.
-const ATTRIBUTES: [(GUID, &str); 4] = [
+/// The seven attributes, in the order they are enumerated.
+const ATTRIBUTES: [(GUID, &str); 7] = [
     (DISPLAY_INPUT, "tsubame: input"),
     (DISPLAY_CONVERTED, "tsubame: converted"),
     (DISPLAY_FOCUSED, "tsubame: focused segment"),
     (DISPLAY_UNSURE, "tsubame: converted, the model was unsure"),
+    (DISPLAY_MODEL, "tsubame: converted, changed by the model"),
+    (
+        DISPLAY_MODEL_UNSURE,
+        "tsubame: converted, changed by the model, which was unsure",
+    ),
+    (
+        DISPLAY_FOCUSED_MODEL,
+        "tsubame: focused segment, changed by the model",
+    ),
 ];
 
 fn appearance(index: usize) -> TF_DISPLAYATTRIBUTE {
+    look(index, theme::high_contrast())
+}
+
+/// What attribute `index` of [`ATTRIBUTES`] asks for, with high contrast
+/// on or off.
+fn look(index: usize, high_contrast: bool) -> TF_DISPLAYATTRIBUTE {
+    // Line style, bold, what it is, and whether it is the model's.
+    let (style, bold, info, model) = match index {
+        0 => (TF_LS_DOT, false, TF_ATTR_INPUT, false),
+        1 => (TF_LS_SOLID, false, TF_ATTR_CONVERTED, false),
+        3 => (TF_LS_DASH, false, TF_ATTR_CONVERTED, false),
+        4 => (TF_LS_SOLID, false, TF_ATTR_CONVERTED, true),
+        5 => (TF_LS_DASH, false, TF_ATTR_CONVERTED, true),
+        6 => (TF_LS_SOLID, true, TF_ATTR_TARGET_CONVERTED, true),
+        _ => (TF_LS_SOLID, true, TF_ATTR_TARGET_CONVERTED, false),
+    };
     // Zeroed colours are TF_CT_NONE: "use the application's".
-    let mut attribute = TF_DISPLAYATTRIBUTE::default();
-    match index {
-        0 => {
-            attribute.lsStyle = TF_LS_DOT;
-            attribute.bAttr = TF_ATTR_INPUT;
-        }
-        1 => {
-            attribute.lsStyle = TF_LS_SOLID;
-            attribute.bAttr = TF_ATTR_CONVERTED;
-        }
-        3 => {
-            attribute.lsStyle = TF_LS_DASH;
-            attribute.bAttr = TF_ATTR_CONVERTED;
-        }
-        _ => {
-            attribute.lsStyle = TF_LS_SOLID;
-            attribute.fBoldLine = 1;
-            attribute.bAttr = TF_ATTR_TARGET_CONVERTED;
-        }
+    let mut attribute = TF_DISPLAYATTRIBUTE {
+        lsStyle: style,
+        fBoldLine: i32::from(bold),
+        bAttr: info,
+        ..TF_DISPLAYATTRIBUTE::default()
+    };
+    if model && !high_contrast {
+        attribute.crLine = TF_DA_COLOR {
+            r#type: TF_CT_COLORREF,
+            Anonymous: TF_DA_COLOR_0 {
+                cr: tsubame_look::MODEL_LINE.colorref(),
+            },
+        };
     }
     attribute
 }
@@ -274,6 +306,44 @@ pub unsafe fn info(guid: *const GUID, out: *mut *mut c_void) -> HRESULT {
                 S_OK
             }
             None => E_INVALIDARG,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::TextServices::TF_CT_NONE;
+
+    #[test]
+    fn only_the_models_lines_have_a_colour_and_not_in_high_contrast() {
+        for (index, (_, name)) in ATTRIBUTES.iter().enumerate() {
+            let model = name.contains("changed by the model");
+            for high_contrast in [false, true] {
+                let attribute = look(index, high_contrast);
+                assert_eq!(attribute.crText.r#type, TF_CT_NONE, "{name}");
+                assert_eq!(attribute.crBk.r#type, TF_CT_NONE, "{name}");
+                let coloured = model && !high_contrast;
+                let expected = if coloured { TF_CT_COLORREF } else { TF_CT_NONE };
+                assert_eq!(attribute.crLine.r#type, expected, "{name}");
+                if coloured {
+                    // SAFETY: the type says which field of the union is set.
+                    let cr = unsafe { attribute.crLine.Anonymous.cr };
+                    assert_eq!(cr, tsubame_look::MODEL_LINE.colorref(), "{name}");
+                }
+            }
+        }
+        // The same lines as without the model: solid, dashed, bold.
+        let pairs = [(1, 4), (3, 5), (2, 6)];
+        for (plain, model) in pairs {
+            let (a, b) = (look(plain, false), look(model, false));
+            assert_eq!(
+                (a.lsStyle, a.fBoldLine, a.bAttr),
+                (b.lsStyle, b.fBoldLine, b.bAttr),
+                "{} / {}",
+                ATTRIBUTES[plain].1,
+                ATTRIBUTES[model].1
+            );
         }
     }
 }
