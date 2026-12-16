@@ -1284,8 +1284,11 @@ impl UserData {
             }
             for lesson in &mut node.lessons {
                 // Renewing stops the fading; it does not give back what has
-                // faded already.
-                lesson.weight = lesson.effective(clock, half_life);
+                // faded already, beyond the commits a lesson in use waits
+                // for its renewal. Until TSU-94 that wait faded too, at
+                // every renewal, so a lesson in daily use faded as fast as
+                // one never used.
+                lesson.weight = lesson.effective(clock.saturating_sub(RENEW_AFTER), half_life);
                 lesson.used = clock;
             }
             self.learning_revision.fetch_add(1, Ordering::AcqRel);

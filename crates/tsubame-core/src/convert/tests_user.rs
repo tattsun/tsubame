@@ -1351,3 +1351,33 @@ fn correcting_what_another_lane_showed_is_a_lesson() {
     assert_eq!(private.commit_shown("橋", Some("箸")).learned, 0);
     assert_eq!(other.lesson_count(), 0);
 }
+
+#[test]
+fn a_lesson_in_use_does_not_fade() {
+    let dict = mini_dict();
+    let params = LearningParams {
+        half_life: 100,
+        ..LearningParams::default()
+    };
+    let user = UserData::with_params(Arc::clone(&dict), params);
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    session.set_reading("はし");
+    session.commit("箸");
+    let learned = weight(&user, "はし", "箸");
+    assert!(learned < 0 && weight(&user, "はし", "橋") > 0);
+    // The user goes on writing 箸 as it is shown (and other things), for
+    // twenty half-lives. Until TSU-94 every renewal kept what had faded
+    // since the last one, and the lesson was gone.
+    for _ in 0..1000 {
+        session.set_reading("はし");
+        session.commit_shown("箸", Some("箸"));
+        session.set_reading("わたしのなまえ");
+        session.commit("私の名前");
+    }
+    // Nearly all of it is kept (a commit or so of fading before the first
+    // renewal).
+    let kept = weight(&user, "はし", "箸");
+    assert!(kept.abs() * 10 >= learned.abs() * 9, "{kept} of {learned}");
+    assert!(weight(&user, "はし", "橋") > 0);
+    assert_eq!(best(&mut session, "はし"), "箸");
+}

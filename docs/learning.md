@@ -135,7 +135,9 @@ through (digits, symbols) carry none either.
 its weight every 20,000 commits *since it was last used*; committing any
 word with that reading renews every lesson about the reading. A preference
 in daily use never fades; a one-off choice does, and is dropped when it no
-longer matters.
+longer matters. Until TSU-94 a lesson in use faded all the same: a renewal
+comes once a lesson is 64 commits behind, so that ordinary typing does not
+rewrite the file, and each renewal kept what had faded in those 64.
 
 **Size.** At most 20,000 pairs. Beyond that the weakest (after decay) are
 dropped. A lesson is two short strings and two numbers, so the file is
