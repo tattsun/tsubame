@@ -64,20 +64,21 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CBS_OWNERDRAWFIXED, CallWindowProcW, CreateDialogIndirectParamW, DLGTEMPLATE, DS_SETFONT,
     DWLP_MSGRESULT, DefWindowProcW, DestroyWindow, DialogBoxIndirectParamW, DispatchMessageW,
     EC_LEFTMARGIN, EC_RIGHTMARGIN, ES_MULTILINE, EndDialog, FLASHW_TIMERNOFG, FLASHW_TRAY,
-    FLASHWINFO, FlashWindowEx, GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA,
-    GWLP_WNDPROC, GetClientRect, GetDlgCtrlID, GetMessageW, GetParent, GetScrollInfo, GetWindow,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IDCANCEL, IsChild, IsDialogMessageW,
-    IsWindow, KillTimer, LB_SETITEMHEIGHT, MINMAXINFO, MSG, NONCLIENTMETRICSW, SB_BOTTOM,
-    SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP,
-    SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS, SPI_GETNONCLIENTMETRICS,
-    SPI_GETWHEELSCROLLLINES, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOZORDER,
-    SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
-    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_DRAWITEM, WM_ENABLE,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_INITDIALOG, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MEASUREITEM,
-    WM_MOUSEWHEEL, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT,
-    WM_SETTEXT, WM_SIZE, WM_TIMER, WM_UPDATEUISTATE, WM_VSCROLL, WNDPROC, WS_CHILD,
-    WS_CLIPCHILDREN, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE,
+    FLASHWINFO, FlashWindowEx, GW_CHILD, GW_HWNDNEXT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
+    GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetDlgCtrlID, GetMessageW, GetParent,
+    GetScrollInfo, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, IDCANCEL, IsChild, IsDialogMessageW, IsWindow, KillTimer, LB_SETITEMHEIGHT,
+    MINMAXINFO, MSG, NONCLIENTMETRICSW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
+    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE,
+    SIF_TRACKPOS, SPI_GETNONCLIENTMETRICS, SPI_GETWHEELSCROLLLINES, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOZORDER, SendMessageW, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WA_INACTIVE, WM_ACTIVATE,
+    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+    WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_DRAWITEM, WM_ENABLE, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_INITDIALOG, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MEASUREITEM, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_TIMER,
+    WM_UPDATEUISTATE, WM_VSCROLL, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_TABSTOP, WS_THICKFRAME,
+    WS_VISIBLE,
 };
 
 use super::Ui;
@@ -168,6 +169,9 @@ pub struct Template {
     pub footer: Option<i32>,
     /// The content scrolls if the screen is too small for it.
     pub scrolls: bool,
+    /// Opened over the middle of its owner, not of the display (a
+    /// question about what the owner shows).
+    pub over_owner: bool,
 }
 
 impl Template {
@@ -182,6 +186,7 @@ impl Template {
             cards: Vec::new(),
             footer: None,
             scrolls: false,
+            over_owner: false,
         }
     }
 
@@ -1280,7 +1285,8 @@ fn redraw(dialog: HWND) {
 }
 
 /// Sizes the dialog for its template at `dpi`: at `at` (the rectangle
-/// Windows suggests after a change of DPI), or centred on its display.
+/// Windows suggests after a change of DPI), or centred on its owner
+/// (`over_owner`) or display.
 fn fit_window(context: &Context<'_>, dialog: HWND, dpi: u32, at: Option<RECT>) {
     let template = context.template;
     let style = get_window_long(dialog, GWL_STYLE) as u32;
@@ -1291,9 +1297,18 @@ fn fit_window(context: &Context<'_>, dialog: HWND, dpi: u32, at: Option<RECT>) {
         right: scale(template.cx, dpi),
         bottom: scale(template.cy, dpi),
     };
-    // SAFETY: plain queries on the dialog's display.
+    // SAFETY: a query on the dialog.
+    let owner = if template.over_owner {
+        unsafe { GetWindow(dialog, GW_OWNER) }
+    } else {
+        null_mut()
+    };
+    // SAFETY: plain queries on the display of the dialog, or of its owner.
     let work = unsafe {
-        let monitor = MonitorFromWindow(dialog, MONITOR_DEFAULTTONEAREST);
+        let monitor = MonitorFromWindow(
+            if owner.is_null() { dialog } else { owner },
+            MONITOR_DEFAULTTONEAREST,
+        );
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -1317,6 +1332,20 @@ fn fit_window(context: &Context<'_>, dialog: HWND, dpi: u32, at: Option<RECT>) {
     let (x, y, width, height) = match at {
         Some(at) if resizable => (at.left, at.top, at.right - at.left, at.bottom - at.top),
         Some(at) => (at.left, at.top, width, height),
+        None if !owner.is_null() => {
+            let mut over = RECT::default();
+            // SAFETY: the rectangle is valid for writing.
+            unsafe { GetWindowRect(owner, &mut over) };
+            let x = over.left + ((over.right - over.left) - width) / 2;
+            let y = over.top + ((over.bottom - over.top) - height) / 2;
+            // On the display, whole if it fits.
+            (
+                x.min(work.right - width).max(work.left),
+                y.min(work.bottom - height).max(work.top),
+                width,
+                height,
+            )
+        }
         None => (
             (work.left + ((work.right - work.left) - width) / 2).max(work.left),
             (work.top + ((work.bottom - work.top) - height) / 2).max(work.top),

@@ -10,7 +10,7 @@ from, and what they cannot see.
 | Workflow | Pull request | Push to `main` | Every night (UTC) | By hand |
 | --- | --- | --- | --- | --- |
 | `CI` (`ci.yml`) | checks every change needs (below) | everything, with the held-out half of the evaluation set | 17:41, everything except the held-out half | `-f measure=in-process`, `through-host` or `both`; `-f measure=contention`, optionally with `-f compare=<ref>`: only typing beside busy threads ([below](#the-lane-beside-busy-threads)) |
-| `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)); `-f compare-live=true`: the same through this one with live conversion off and on; `-f repeat-delete=N`: everything, then the Delete key in the settings' list of spellings N times with tsubame and N times with the US keyboard ([below](#a-program-that-stops-answering)) |
+| `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)); `-f compare-live=true`: the same through this one with live conversion off and on; `-f repeat-delete=N`: everything, then the Delete key in the settings' list of spellings N times with tsubame and N times with the US keyboard ([below](#a-program-that-stops-answering)); `-f read-dump=<artifact number>`: instead of everything, the dumps in an earlier run's evidence read with Microsoft's debugger (same place) |
 | `Live conversion study` (`live-study.yml`) | | when the display policy, the verifier or the simulation changes | 17:53 | yes |
 | `Fuzz` (`fuzz.yml`) | 60 s per target, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
 | `macOS` (`macos.yml`) | | | 17:17 | yes |
@@ -494,11 +494,11 @@ which in Windows PowerShell 5.1 writes UTF-16. In the summary:
 
 ### A program that stops answering
 
-Twice in about 50 runs (2026-12-15, TSU-81), the settings program stopped
-answering after the checker pressed Delete in the list of spellings: no
-question came, and for the next 40 s the program read no message. The
-checker now writes down what such a program was doing, in the run itself
-and with Windows' own functions only:
+Five times in about 55 runs (2026-12-15 and 16, TSU-81), the settings
+program stopped answering after the checker pressed Delete in the list of
+spellings: no question came within 10 s, and for the next 40 s the program
+read no message. The checker writes down what such a program was doing, in
+the run itself and with Windows' own functions only:
 - the keyboard layout and focus of the window's thread, and whether
   tsubame's text service was loaded in the program;
 - every thread's stack and what Windows says it waits for (its wait chain),
@@ -510,12 +510,38 @@ and with Windows' own functions only:
   in the run's evidence (`windows-probe-evidence`), kept for 30 days like
   the rest, which anyone can download.
 
+The first of these with a dump (run 49710932753, attempt 1, read with
+`-f read-dump`, below) showed the cause. The question was then Windows'
+task dialog (`TaskDialogIndirect`), and the first task dialog of a process
+starts a part of the common controls, DirectUI, once for the whole process
+on the thread that asks. About 10 s after Delete the window thread was in
+`comctl32!DirectUI::RegisterStandardControls`, called from
+`InitProcessWorker`, `CCDuiInitProcess` and `CTaskDialog::Show`; at the
+dump, 43 s after Delete, still in the same start-up, at the first
+instruction of a constructor called from `DirectUI::BehaviorEngine::Create`.
+It had used 0.7 s of processor time in the program's 46 s, so it was
+waiting, most likely for code to be read from the disk: Windows Update's
+installer (`TiWorker`) was using a processor core of the runner two minutes
+later. Below the task
+dialog the stack was the list's key notification and tsubame's handler of
+it; no other thread of the program was doing anything. Every later task
+dialog of a process skips that start-up, which is why `-f repeat-delete`,
+whose questions came after the first one, never saw it. The questions are
+now windows of the program's own (`crates/tsubame-settings/src/win/question.rs`),
+which need nothing the program's other windows have not loaded. Its unit
+tests answer a question with each button, Escape and Enter, and check that
+it has only the program's controls (no `DirectUIHWND`);
+`learned-spellings/question-window` checks the same of the installed
+program, with the question's text, and the look passes photograph the
+question in each look (`settings-learned-confirm*`).
+
 Every run also notes, in `learned-spellings/question`, how long the question
 took after Delete and how many times Home was pressed before the list said
-a row was chosen. It is the first task dialog of the run. Before this was
-measured, the logs showed that in 5 of 50 passing runs, Home and the
-question together took 3.5 to 10.2 s instead of under 1.3 s. The later
-questions of `-f repeat-delete` came within 120 ms (TSU-81).
+a row was chosen. Until the questions were the program's own windows, this
+was the run's first task dialog: in 9 passing runs it took 71 to 756 ms.
+Before this was measured, the logs showed that in 5 of 50 passing runs,
+Home and the question together took 3.5 to 10.2 s instead of under 1.3 s.
+The later questions of `-f repeat-delete` came within 120 ms (TSU-81).
 
 The settings program the checker drives gets only a few named variables of
 the checker's environment, which on CI is the workflow step's
@@ -537,6 +563,20 @@ may then take up to 150 minutes. Every attempt's line says how long the
 question took and which keyboard layout the thread had. The files of an
 attempt without a question are in `evidence/repeat-tsubame/` or
 `evidence/repeat-us/`, with a dump for the first two of each.
+
+`-f read-dump=<artifact number>` (`windows.yml`, by hand only) runs nothing
+else. It reads the dumps in that `windows-probe-evidence` artifact of an
+earlier run of the same workflow, from a branch of this repository, with
+Microsoft's debugger (`cdb` of the Windows SDK on the runner) and symbol
+server (`scripts/read-dump.ps1`). It builds tsubame again from the commit
+that run built: for a pull request, its head merged into the same base
+commit, as GitHub did. It compares the new programs with that run's package
+section by section and uses their PDBs only for code that is the same. What
+it reads is in the run's artifact `dump-reading` and summary: the modules,
+the threads' times (`!runaway`), every thread's stack, the window thread's
+registers, stack memory and code around each frame, the handles, Windows'
+own analysis of a hang, and the checker's stack of the window thread named
+with the symbols. The symbols themselves stay on the runner.
 
 ### Without limits
 
