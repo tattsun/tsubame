@@ -1196,7 +1196,8 @@ ends (Windows, Linux), or the host ends it (macOS); the host notices and
 starts another, as for any crash. The test asks for twice the limit and
 must be refused (Windows, Linux: macOS counts only memory written to), and
 on macOS and Linux a worker that takes 64 MiB more every 50 ms, and writes
-to it, must be ended before it holds twice the limit. The host holds the
+to it, must be ended before it holds twice the limit (on the macOS
+runners it was ended holding 1024 MiB). The host holds the
 list of the workers it has not reaped while it looks, so the process id it
 ends cannot be another process's.
 

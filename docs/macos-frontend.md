@@ -339,7 +339,8 @@ gigabyte, the limit on the other systems ([ipc-security.md](ipc-security.md)).
 The footprint is the memory the process has written to, compressed or
 not; the model, a mapped file, does not count. `tests/worker.rs` has a
 worker take 64 MiB more every 50 ms and write to it: it must be ended
-before it holds twice the limit.
+before it holds twice the limit. On both runners it was ended holding
+1024 MiB, at the limit.
 
 **What it costs**, on CI's runners (Apple M1, virtual, three cores; the
 model on the processor, one thread), measured with `tsubame bench typing
