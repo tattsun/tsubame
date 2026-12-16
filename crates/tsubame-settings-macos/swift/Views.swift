@@ -28,9 +28,15 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var model = model
         NavigationSplitView {
+            // No `.tag(_:)`: ForEach tags each row with its id, which is
+            // the selection's type. With the macOS 26 SDK, `tag` is a
+            // function whose result depends on the OS version, and the
+            // check of the version the linker then takes is the Rust
+            // standard library's, which calls dlopen (refused by the
+            // import check; docs/macos-frontend.md, "Why SwiftUI").
             List(selection: $model.page) {
-                ForEach(Array(model.screen.pages.enumerated()), id: \.offset) { index, page in
-                    Label(page.title, systemImage: symbol(page.key)).tag(index)
+                ForEach(Array(model.screen.pages.enumerated()), id: \.offset) { _, page in
+                    Label(page.title, systemImage: symbol(page.key))
                 }
             }
             .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 260)
@@ -157,9 +163,11 @@ struct ItemRow: View {
             .disabled(!item.enabled)
             .accessibilityIdentifier(item.id)
         case "choice":
+            // Tagged by ForEach with each choice's place (no `.tag(_:)`,
+            // see SettingsView).
             Picker(selection: chosen()) {
-                ForEach(Array(item.choices.enumerated()), id: \.offset) { index, name in
-                    Text(name).tag(index)
+                ForEach(Array(item.choices.enumerated()), id: \.offset) { _, name in
+                    Text(name)
                 }
             } label: {
                 Text(item.label)
