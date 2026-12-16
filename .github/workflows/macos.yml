@@ -255,10 +255,11 @@ jobs:
           packaging/macos/build-bundle.sh target/bundle --dict target/mini.dic
           packaging/macos/sign-bundle.sh target/bundle/tsubame.app
           codesign --display --entitlements - target/bundle/tsubame.app
-          for program in target/bundle/tsubame.app/Contents/MacOS/*; do
-            otool -L "$program"
-          done
           find target/bundle/tsubame.app -type f | sort
+          # The contract's counterpart of the PE import check: what each
+          # program links and imports, compared with otool and nm.
+          python3 -I scripts/check-macho-imports.py --cross-check --minos 15.0 \
+            target/bundle/tsubame.app
           # As a tar file: an artifact keeps neither modes nor links.
           mkdir -p target/evidence
           tar -czf target/evidence/tsubame-app.tar.gz -C target/bundle tsubame.app

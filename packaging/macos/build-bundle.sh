@@ -47,12 +47,17 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # The input method: the Swift layer over the Rust core's static library.
+# -dead_strip, which rustc passes for its own programs: without it the
+# linker keeps all of Rust's standard library that the static library
+# holds, getaddrinfo and process spawning included, which
+# scripts/check-macho-imports.py refuses.
 swiftc -O -swift-version 5 -warnings-as-errors \
   -target "arm64-apple-macos$minimum" -module-name tsubame \
   -import-objc-header "$root/crates/tsubame-imk/include/tsubame_imk.h" \
   "$root"/crates/tsubame-imk/swift/*.swift \
   -L "$release" -ltsubame_imk \
   -framework Cocoa -framework InputMethodKit -framework Carbon \
+  -Xlinker -dead_strip \
   -o "$app/Contents/MacOS/tsubame"
 
 cp "$release/tsubame-host" "$app/Contents/MacOS/tsubame-host"
