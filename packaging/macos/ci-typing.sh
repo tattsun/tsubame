@@ -98,10 +98,16 @@ began=$(date -u '+%Y-%m-%d %H:%M:%S')
 # it: macOS asks the user first, in a dialog of System Settings ("Allow
 # "tis" to enable "tsubame"?"), which is answered here.
 enabled() { "$tools/tis" list "$TSUBAME_BUNDLE_ID" | grep -q "^$TSUBAME_BUNDLE_ID mode=- enabled=true"; }
-"$tools/tis" enable "$TSUBAME_BUNDLE_ID"
-sleep 1
-shot enable-dialog
-"$tools/ax" press com.apple.systempreferences Allow
+# For a copy in /Library the question came later than a second after the
+# request (on both runners), so it is looked for again, and asked for again.
+allow() { "$tools/ax" press com.apple.systempreferences Allow 2> /dev/null; }
+for try in 1 2 3; do
+  "$tools/tis" enable "$TSUBAME_BUNDLE_ID"
+  sleep 1
+  shot "enable-dialog-$try"
+  wait_for 100 allow && break
+  echo "try $try: no question to allow, or no Allow button in it: $("$tools/ax" press com.apple.systempreferences Allow 2>&1)"
+done
 wait_for 100 enabled || echo "the input method is still not enabled"
 for mode in Japanese Roman; do
   "$tools/tis" enable "$TSUBAME_BUNDLE_ID.$mode"
