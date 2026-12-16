@@ -471,17 +471,23 @@ Windows settings program does (TSU-84).
   be wrong on a Mac, `text.rs` has the Mac's own (the `*_on` functions):
   no access keys or Windows programs, the safety page about App Sandbox
   and password fields (and not the Windows line about sandboxed apps),
-  the 更新 page saying how to install a new version. Its tests check
-  that what the Mac shows names nothing of Windows and follows the
-  wording rule. What the Windows program has and this one has not yet:
+  the 更新 page saying how to install a new version. Its buttons open the
+  Windows program's other windows that apply: 単語の登録, the 辞書ツール
+  (search, change, delete) and the lists of 覚えたこと (search, forget),
+  each a window of its own. Its tests check that what the Mac shows
+  names nothing of Windows and follows the wording rule. What the Windows
+  program has and this one has not yet:
   [parity.md](parity.md#8-environments-on-macos).
 * **Its shape**: a SwiftUI window
   (`crates/tsubame-settings-macos/swift/`) over a Rust core
   (`crates/tsubame-settings-macos`), the input method's pattern. The core
   holds the connection to the host and the Windows program's model of the
-  settings (`tsubame_settings::Settings`), and gives the window each page
-  as JSON; the window sends back what the user switched or chose, by the
-  item's id. Calls to the core run one at a time, off the main thread
+  settings (`tsubame_settings::Settings`; for the other windows
+  `DictionaryTool`, `WordForm` and `LearnedList`), and gives the window
+  each page as JSON; the window sends back what the user switched or
+  chose, by the item's id, and the rows it means by their place. A list
+  of what was learned is read only while its window is open, and the core
+  forgets it when the window closes. Calls to the core run one at a time, off the main thread
   (each may wait up to 10 s for the host). Its tests run against a host
   in the test's process (`tests/through_host.rs`, on Linux too).
 * **Where it is.** Inside the input method's bundle, in `Contents/Helpers`,
@@ -705,7 +711,7 @@ and on demand (`-f only=settings`):
 |---|---|
 | `cargo test -p tsubame-settings -p tsubame-settings-macos` | the Mac's pages are the Windows program's without what the Mac lacks, and their texts name nothing of Windows; the core shows what a host has, changes it, says when a change was refused, and finds a host again after it went away |
 | The bundle | the settings app compiles with the runner's Xcode (warnings are errors), is signed with its entitlements under its identifier, with the host's code hash in its `Info.plist`; what it links (`otool -L`, in the log) passes the import check |
-| [`ci-settings.sh`](../packaging/macos/ci-settings.sh) | the bundle installed by `install.sh`, a word added to the user dictionary through the host, then the settings app opened by `open` on each page in the light and the dark appearance (`-TsubamePage`, `-TsubameAppearance`): its window must have the page's title, the host's values, and no error, and is photographed (`screencapture -l`) with what the Accessibility API reads from it beside each photo; the switch for live conversion, pressed through the Accessibility API, changes the host's setting and changes it back (read with `tsubame settings get live`); the kernel says the running app is in a sandbox, refuses it the network and the user's files, and lets it look up the host's service |
+| [`ci-settings.sh`](../packaging/macos/ci-settings.sh) | the bundle installed by `install.sh`, a word added to the user dictionary through the host, then the settings app opened by `open` on each page in the light and the dark appearance (`-TsubamePage`, `-TsubameAppearance`): its window must have the page's title, the host's values, and no error, and is photographed (`screencapture -l`) with what the Accessibility API reads from it beside each photo; the buttons of 辞書と学習 and 覚えたこと, pressed through the Accessibility API, open the dictionary tool (which must show the word added), the word form and the input history, each photographed; the switch for live conversion, pressed through the Accessibility API, changes the host's setting and changes it back (read with `tsubame settings get live`); the kernel says the running app is in a sandbox, refuses it the network and the user's files, and lets it look up the host's service |
 
 Found on the way:
 

@@ -52,14 +52,14 @@ struct PageItem: Decodable, Sendable, Identifiable {
 
 enum Core {
     /// Decodes and frees a window.
-    private static func take(_ raw: UnsafeMutablePointer<CChar>?) -> Screen? {
+    static func take<T: Decodable>(_ raw: UnsafeMutablePointer<CChar>?) -> T? {
         guard let raw = raw else { return nil }
         defer { tsubame_settings_free(raw) }
         let data = Data(bytes: raw, count: strlen(raw))
-        return try? JSONDecoder().decode(Screen.self, from: data)
+        return try? JSONDecoder().decode(T.self, from: data)
     }
 
-    private static func withText<R>(_ text: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
+    static func withText<R>(_ text: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
         guard let text = text else { return body(nil) }
         return text.withCString { body($0) }
     }

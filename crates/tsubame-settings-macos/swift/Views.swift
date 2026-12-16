@@ -100,7 +100,28 @@ struct StateSection: View {
 
 struct ItemRow: View {
     @Environment(Model.self) private var model
+    @Environment(\.openWindow) private var openWindow
     let item: PageItem
+
+    /// The window a button opens, and the list it shows if it is one.
+    private var window: (id: String, list: Int?)? {
+        switch item.id {
+        case "action:add-word": return ("word", nil)
+        case "action:dictionary": return ("dictionary", nil)
+        case "action:show-spellings": return ("learned", 0)
+        case "action:show-words": return ("learned", 1)
+        case "action:show-history": return ("learned", 2)
+        default: return nil
+        }
+    }
+
+    private func open() {
+        guard let window else { return }
+        if let list = window.list {
+            model.openLearned(list)
+        }
+        openWindow(id: window.id)
+    }
 
     /// What the user switched on or off. SwiftUI calls a binding's setter
     /// on the main thread; the closure may not say so in its type (SDKs
@@ -148,9 +169,12 @@ struct ItemRow: View {
             .disabled(!item.enabled)
             .accessibilityIdentifier(item.id)
         case "button":
-            // None of the Mac's pages has one yet.
-            Button(item.label) {}
-                .disabled(true)
+            HStack {
+                Button(item.label, action: open)
+                    .disabled(!item.enabled || window == nil)
+                    .accessibilityIdentifier(item.id)
+                Spacer()
+            }
         case "card":
             VStack(alignment: .leading, spacing: 4) {
                 if !item.label.isEmpty {

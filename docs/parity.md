@@ -662,15 +662,15 @@ app, 「tsubame の設定」, in App Sandbox inside the input method's bundle
 program's pages that apply and their texts: romaji or kana input; the key
 preset; live conversion (on and off, the preset, what Enter does);
 suggestions (on and off, how many, from which character, the sources) and
-the size of the input history; the size of the user dictionary and
-learning on and off; how much was learned and where the data is kept; what
-keeps the data safe; the language model's state; the version, and how to
-install a new one. Seen by automation only: CI opens and photographs every
-page on its runners. Not yet: a menu that opens it (it is opened by its
-path); the dictionary windows (adding a word, the dictionary tool,
-importing a file, macOS's own user dictionary included, exporting); the
-lists of what was learned, with forgetting; the romaji table and the
-user's own key table; private mode, and clearing the input history and
+the size of the input history; the user dictionary (adding a word, and the
+dictionary tool: searching, changing and deleting words) and learning on
+and off; how much was learned, the lists of it with forgetting, and where
+the data is kept; what keeps the data safe; the language model's state;
+the version, and how to install a new one. Seen by automation only: CI
+opens and photographs every page and those windows on its runners. Not
+yet: a menu that opens it (it is opened by its path); importing a
+dictionary file (macOS's own user dictionary included) and exporting one;
+the romaji table and the user's own key table; private mode, and clearing the input history and
 what was learned (TSU-89, after the beta); opening the data folder;
 looking for updates (tsubame on macOS makes no connection: a new version
 is installed by hand)

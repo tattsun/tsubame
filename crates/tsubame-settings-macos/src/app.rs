@@ -33,10 +33,11 @@ use tsubame_settings::settings::{
 use tsubame_settings::text::{self, Lang, T};
 
 use crate::json::Object;
+use crate::lists::{Dictionary, Learned};
 
 /// The app's system and language.
-const SYSTEM: System = System::MacOs;
-const LANG: Lang = Lang::Ja;
+pub(crate) const SYSTEM: System = System::MacOs;
+pub(crate) const LANG: Lang = Lang::Ja;
 
 /// The version of tsubame this app belongs to: it is built with the
 /// bundle's other programs.
@@ -48,13 +49,17 @@ pub struct App {
     /// How the host is reached; `None` if the app was not told (its
     /// Info.plist names no service, or a development build has no hash of
     /// the host's code): nothing is then asked.
-    endpoint: Option<Endpoint>,
-    client: Option<Client>,
-    settings: Settings,
+    pub(crate) endpoint: Option<Endpoint>,
+    pub(crate) client: Option<Client>,
+    pub(crate) settings: Settings,
     /// Whether the host has been asked yet.
     asked: bool,
     /// What the last change came to, if it failed.
     message: Option<String>,
+    /// The dictionary tool's window ([`crate::lists`]).
+    pub(crate) dictionary: Dictionary,
+    /// The window of a list of what was learned, while it is open.
+    pub(crate) learned: Option<Learned>,
 }
 
 impl App {
@@ -71,6 +76,8 @@ impl App {
             settings,
             asked: false,
             message: None,
+            dictionary: Dictionary::default(),
+            learned: None,
         }
     }
 
@@ -136,7 +143,7 @@ impl App {
 
     /// Forgets a connection that no longer answers: the next request
     /// connects again (a host that launchd started again, say).
-    fn drop_broken(&mut self, error: Option<HostError>) {
+    pub(crate) fn drop_broken(&mut self, error: Option<HostError>) {
         if matches!(error, Some(HostError::NotRunning | HostError::Lost)) {
             self.client = None;
         }
@@ -235,7 +242,7 @@ impl App {
 
 /// The connection, made if there is none. A window waits for it, with the
 /// deadlines of `tsubame_settings::host::connect`.
-fn connected<'a>(
+pub(crate) fn connected<'a>(
     slot: &'a mut Option<Client>,
     endpoint: Option<&Endpoint>,
 ) -> Result<&'a Client, HostError> {

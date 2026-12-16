@@ -13,6 +13,8 @@
 //!
 //! * [`app`]: the pages with what the engine host reports, as JSON, and
 //!   the changes the user makes;
+//! * [`lists`]: the windows the pages open, the dictionary tool and the
+//!   lists of what was learned;
 //! * [`json`]: the JSON writing.
 //!
 //! The app reaches the host through the launchd agent's Mach service, as
@@ -25,3 +27,4 @@
 pub mod app;
 pub mod ffi;
 pub mod json;
+pub mod lists;

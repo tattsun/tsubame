@@ -184,7 +184,9 @@ Studio Code, Slack, Discord, ...):
   with `open "/Library/Input Methods/tsubame.app/Contents/Helpers/tsubame Settings.app"`.
   Each page should show tsubame's current settings, and a change should
   apply the next time you type (in an application that is already open
-  too). Please note anything that reads wrong, looks wrong in dark mode,
+  too). On 辞書と学習, add a word with 単語の登録 and find it in the
+  辞書ツール; on 覚えたこと, the lists should show what you typed, and
+  a row you delete there should not come back in conversions. Please note anything that reads wrong, looks wrong in dark mode,
   or cannot be reached with the keyboard or VoiceOver, and whether you
   would look for it somewhere else.
 
