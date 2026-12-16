@@ -97,8 +97,16 @@ jobs:
       # Signed releases' updaters require this name of the installers they
       # install, whatever a manifest signed by the main key says.
       publisher: ${{ needs.on-main.outputs.signing != 'off' && vars.PUBLISHER_NAME || '' }}
+    # At least what any job of windows.yml asks for. GitHub does not start
+    # a run in which a called job asks for more than this, even a job its
+    # `if:` skips (the first tag run of v0.3.0 did not start). windows.yml's
+    # `read-dump` job, by hand only and skipped here, asks for
+    # `actions: read`. Read only: its other jobs keep windows.yml's own
+    # `contents: read`, because a called workflow can only lower what is
+    # granted here. scripts/check-workflows.py checks this.
     permissions:
       contents: read
+      actions: read
 
   release:
     name: installer, checksums, SBOM, provenance

@@ -285,6 +285,31 @@ InputMethodKit name before tsubame started (`io.github.tattsun.inputmethod.tsuba
 would get the keys (the review's N4; probably not something to try
 without a way to do it safely).
 
+### Terminal's Secure Keyboard Entry
+
+While secure input is on, tsubame composes nothing and sends nothing to
+the host ([macos-frontend.md](macos-frontend.md#the-input-method)). CI
+tried it only with test windows. Terminal's Secure Keyboard Entry keeps
+secure input on for as long as Terminal is in front, so with it on,
+this rule may mean that no Japanese can be typed in Terminal at all.
+With tsubame installed in `/Library` (`./install.sh`) and working:
+
+1. In Terminal, with tsubame selected: `nihongo`, Space, Return gives
+   日本語.
+2. Turn on Secure Keyboard Entry (in the Terminal menu).
+3. Note the input source in the menu bar: whether tsubame stays
+   selected, or macOS switches to another one by itself. If it switched,
+   choose tsubame again in the input menu, and note whether it can be
+   chosen.
+4. Type `nihongo`, Space, Return. Note whether any Japanese can be typed
+   in Terminal now. Under the rule above, the keys go in as typed
+   (`nihongo`), nothing is underlined, and nothing is learned.
+5. Turn Secure Keyboard Entry off. Note whether tsubame converts again
+   in Terminal without being chosen again.
+
+If no Japanese can be typed while it is on, whether that stays so is
+decided after trying it.
+
 ### A release signed with the Developer ID
 
 The steps are in [macos-frontend.md](macos-frontend.md#signing). With the

@@ -945,9 +945,13 @@ suggestions or teach the host what to offer everywhere. The answer is
 recorded here with its reasons:
 
 - **Its own keys do not reach the input method.** On CI, key events a
-  test window made and gave its own input context
-  (`NSTextInputContext.handleEvent`) went into its text unconverted, in
-  App Sandbox and outside it, on macOS 15 and 26. `ci-typing.sh` keeps
+  test window made itself went into its text unconverted when it gave
+  them to its input context, put them in its own event queue or gave
+  them to its window (`NSTextInputContext.handleEvent`,
+  `NSApp.postEvent`, `NSWindow.sendEvent`), and did not arrive at all
+  when it posted them to its own process as Quartz events
+  (`CGEventPostToPid`), in App Sandbox and outside it, on macOS 15 and
+  26. `ci-typing.sh` keeps
   that test as a guard: it fails if such keys ever reach the input
   method, and says that this decision rests on it.
 - **The other known ways need a permission that reads every key.**
@@ -964,9 +968,13 @@ recorded here with its reasons:
 
 What is left open: a way for an application without such a permission
 to give the input method keys is not known, and not proven impossible.
-The input method could not tell it from a person: every key it gets
-names its own process, since InputMethodKit makes the event again inside
-it. Secure input is unchanged: while it is on (a password field, a
+One cannot be ruled out by a test that uses only the public APIs: the
+connection to the input method lives in the application's process (its
+text input context sends the keys on it), and code in the application
+could send messages on it itself, through interfaces Apple does not
+publish. The input method could not tell such keys from a person's:
+every key it gets names its own process, since InputMethodKit makes the
+event again inside it. Secure input is unchanged: while it is on (a password field, a
 terminal's secure keyboard entry), nothing is composed, learned or sent
 to the host.
 
@@ -1572,9 +1580,11 @@ outlives it:
 * **Sandboxed applications can test guesses about the user's data** one
   reading at a time, and see coarse timing of the host's other work. See
   [The contract of a sandboxed connection](#the-contract-of-a-sandboxed-connection).
-* **Corrections made in sandboxed applications are not learned**, unlike in
-  Microsoft's and Google's input methods, and the model does not check
-  conversions there. Both are decisions, described in the same place.
+* **Corrections made in sandboxed applications on Windows are not
+  learned**, unlike in Microsoft's and Google's input methods, and the
+  model does not check conversions there. Both are decisions, described
+  in the same place. On macOS, applications in App Sandbox learn like any
+  other ([On macOS](#on-macos)).
 * **The elevated host trusts its install location.** Nothing checks that
   the host program and dictionary are not writable by unelevated code.
 * **A dictionary file changed while mapped.** `verify` runs once. A process

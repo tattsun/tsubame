@@ -154,7 +154,7 @@ converts as the dictionaries have it. The change applies from the next
 conversion of every connection, the neural lane's included, and is saved
 as any lesson is.
 
-**Sandboxed applications teach nothing.** On Windows, a commit from a
+**Sandboxed applications teach nothing on Windows.** There, a commit from a
 sandboxed application (a Store application, the Start menu's search box,
 Settings, a low-integrity process; they reach the host through an endpoint
 of their own) changes nothing that is kept: no lesson, no learned word, no
@@ -170,7 +170,10 @@ conversions in every application and could crowd real lessons out. The
 price is that corrections made there are not remembered, which Microsoft's
 input method and Google Japanese Input do remember. The reasoning is in
 [ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection);
-in the code it is `Session::set_teaching(false)`.
+in the code it is `Session::set_teaching(false)`. On macOS, applications
+in App Sandbox teach like any other: the input method is a process of
+its own there, and keys an application makes itself do not reach it
+([macos-frontend.md](macos-frontend.md#applications-in-app-sandbox)).
 
 **Cost.** Lessons live in a small trie of readings next to the system
 dictionary's; building the lattice walks both. A commit that agrees with
@@ -386,7 +389,7 @@ development machine and in CI), and it is not adopted. How it worked:
 * **Nothing stored.** The habits were worked out in memory from the lessons
   whenever a lesson changed, so undo, clearing and the learning switch took
   them with the lessons. Private sessions, secure input and sandboxed
-  applications teach nothing, so they made no habits.
+  applications on Windows teach nothing, so they made no habits.
 
 In the dictionary lane (`tsubame bench learning`; learning and the class
 of the committed word, against no learning, and the habits against none):

@@ -199,11 +199,16 @@ suggestions and teaches nothing
 ([windows-frontend.md](windows-frontend.md#sandboxed-applications)):
 there the text service runs inside the program.
 
-**What CI found.** A test window gave its input context its own key
-events (`s a k a n a w o`, Tab), once outside App Sandbox and once in a
-copy signed with App Sandbox. The input context took them, and they went
-into the text unconverted, with nothing marked, in windows where typed
-keys were converted, on both runners. Every key the input method was
+**What CI found.** A test window made key events of its own
+(`s a k a n a w o`, Tab), once outside App Sandbox and once in a copy
+signed with App Sandbox, and handed them on in four ways. Given to its
+input context (`NSTextInputContext.handleEvent`), put in its own event
+queue (`NSApp.postEvent`) or given to its window (`NSWindow.sendEvent`),
+they went into the text unconverted, with nothing marked, in windows
+where typed keys were converted. Posted to its own process as Quartz
+events (`CGEventPostToPid` with its own process id), they did not arrive
+at all; the window has no permission to post events, which is likely
+why. That was so on both runners. Every key the input method was
 given named the input method's own process as the one that made it:
 InputMethodKit makes the event again inside the input method. So the
 input method could not tell an application's own keys from a person's by
@@ -213,8 +218,8 @@ the event, if they reached it.
 get history suggestions like any other application. The owner first
 chose the Windows rule, and changed it on 2026-12-16 after the result
 above, for three reasons:
-- Keys an application makes itself and gives its own input context do
-  not reach the input method (above).
+- Keys an application makes itself do not reach the input method, in
+  any of the four ways CI tries (above).
 - The other known ways to make keys that reach the input method need a
   permission the user gives, such as Accessibility, which lets a program
   post key events (CI's `type-keys` has it on the runners). That
@@ -230,12 +235,22 @@ whether one is sandboxed. Secure input is not affected: while it is on,
 nothing is composed, learned or sent to the host
 ([above](#the-input-method)).
 
+**What a test cannot rule out.** The part of InputMethodKit that talks
+to the input method runs inside the application's process: the
+application's text input context holds the connection to the input
+method's process and sends the keys on it. Code in the application could
+send messages on that connection itself, past the text input context,
+through interfaces Apple does not publish. A test that uses only the
+public APIs cannot show that this is impossible, and CI's does not try.
+If it worked, the input method could not tell those keys from a
+person's (above).
+
 **The guard.** CI keeps the test, in `ci-typing.sh`'s step "applications
 that type into the input method themselves". It fails if an
-application's own keys reach the input method, in App Sandbox or outside
-it: if anything is composed, or anything but the letters as they were
-made goes into the text. It then says why that matters: the decision
-above rests on it and has to be made again. The same step checks that
+application's own keys reach the input method in any of the four ways,
+in App Sandbox or outside it: if anything is composed, or anything but
+the letters as they were made goes into the text. It then says why that
+matters: the decision above rests on it and has to be made again. The same step checks that
 the host learns in the sandboxed window and suggests there the phrase
 committed in the other one.
 
@@ -282,9 +297,9 @@ input method is tsubame's own program, not an application's. (The
 sandboxed endpoint exists for Windows, where the text service runs inside
 every application, sandboxed ones included. On macOS the input method is
 a process of its own, which no application's sandbox reaches.
-Applications give it keys only through the text input system, and keys
-an application makes itself do not get there, which CI checks
-([above](#applications-in-app-sandbox)).)
+Applications give it keys through the text input system, and keys an
+application makes itself did not get there in any of the four ways CI
+tries ([above](#applications-in-app-sandbox)).)
 
 The request is made in a thread of its own. Connecting waits only as long
 as the caller allows (the link's connect deadline, a few milliseconds to
@@ -598,7 +613,7 @@ and on demand (`-f only=frontend`):
 | The host with IP networking refused | the bundle's host, run under a Seatbelt profile (`sandbox-exec`) that refuses IP networking, is typed through by the benchmark, and macOS logs no refusal of it; the same profile refuses a connection to a listener on the loopback interface, which is made without it. Without the lane: a sandboxed process cannot put the inference program's sandbox on it |
 | [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed by `install.sh` into `/Library/Input Methods`, owned by root, with the agent in `/Library/LaunchAgents`, then registered, enabled and selected through the Text Input Sources API, for the runner's user (the input method then reaches the host through the service, both ends checking signatures). Asked to enable the copy in `/Library`, macOS opened System Settings and asked nothing, on both runners, so the test then registers the same signed bundle copied to `~/Library/Input Methods`, where macOS asks and the test allows, and the result says so (macOS then started the input method from `/Library` on both runners); `install.sh`'s pattern for the input method's process (in `/Library`) finds it, and not the command-line tool of the same name; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell, which then runs 日本語 as a command (so it was committed), and into a text area of a page in Safari and in Google Chrome (where the runner has it), read back from the window's title, which the page keeps equal to the text area and marks while it is being composed; a second test window, which answers the question of where the text is after a second when it comes while the window handles a key (as Terminal did when it lost keys), gets `nihongo`, Space, Return within 3 s, typed 50 ms and then 150 ms from key to key, and is never asked that while it handles a key; with `-f terminal_rounds=N`, N more rounds of typing into Terminal, each after TextEdit came to the front, half of them at 50 ms and half at 150 ms from key to key; a third test window, which answers every question of where the text is with a rectangle that cannot be one and the questions of the selection during Ctrl+Shift+R (reconversion) with selections that cannot be one: the input method must stay the same process and convert what is typed next; a fourth, which turns two more with secure input on, one with it on before its window opens and one that turns it on in the middle of a composition (with `SIGUSR1`), each selecting tsubame again while it is on and saying whether macOS let it: while it is on, keys must reach the window as typed, nothing may be marked, and the host's counts of what it learned and of the input history must not change; a screenshot of each window. Each application's part stops after 90 s (Chrome's after 150 s) |
 | `tsubame-ipc/tests/worker.rs`, after the typing test (with `TSUBAME_TEST_HOST_SERVICE`) | the inference program's lockdown, tried from inside a worker: files, sockets, processes, becoming another program and Mach lookups (the installed host's service included) refused, all five restrictions reported; without it, all allowed, and the host's service found; a worker that takes ever more memory is ended before twice the limit ([above](#the-inference-process)) |
-| `ci-typing.sh`, applications that type into the input method themselves | M2's guard ([above](#applications-in-app-sandbox)): a test window outside App Sandbox and a copy signed with App Sandbox each give their input context key events of their own (`s a k a n a w o`, Tab). In both, those keys must not reach the input method: nothing may be composed, and only the letters as made may go into the text; if they do, the step fails and says that the decision on applications in App Sandbox rests on it. Outside App Sandbox, a phrase typed first with key events must be learned (the host's counts rise), so that the window's own keys would find it among the suggestions. In App Sandbox, typed keys must be converted and learned, `sakanawota`, Tab must select that phrase from the suggestions, and the copy's App Sandbox container must exist |
+| `ci-typing.sh`, applications that type into the input method themselves | M2's guard ([above](#applications-in-app-sandbox)): a test window outside App Sandbox and a copy signed with App Sandbox each make key events of their own (`s a k a n a w o`, Tab) and hand them on in four ways: to their input context (`NSTextInputContext.handleEvent`), to their own event queue (`NSApp.postEvent`), to their window (`NSWindow.sendEvent`), and as Quartz events posted to their own process (`CGEventPostToPid`). In both, in every way, those keys must not reach the input method: nothing may be composed, and only the letters as made may go into the text; if they do, the step fails and says that the decision on applications in App Sandbox rests on it. Outside App Sandbox, a phrase typed first with key events must be learned (the host's counts rise), so that the window's own keys would find it among the suggestions. In App Sandbox, typed keys must be converted and learned, `sakanawota`, Tab must select that phrase from the suggestions, and the copy's App Sandbox container must exist |
 | [`check-inference.sh`](../packaging/macos/check-inference.sh) | after the typing test, the installed bundle's inference process: started by the host from the bundle, in a sandbox of its own, and denied every operation in the table [above](#the-inference-process) by the kernel, where the host and the input method get the answers their own confinement gives; its memory and processor time |
 | `tsubame bench typing --through-host` with the bundle's programs | what the neural lane costs: start-up, memory, key to verified result, and the keystroke path with the lane idle and verifying ([above](#the-inference-process)) |
 
@@ -765,10 +780,14 @@ all but the time from a key to the screen):
   in use. An installer could leave it to the first lookup in accounts
   that have not added tsubame.
 * **Keys an application makes itself** did not reach the input method
-  through `NSTextInputContext.handleEvent` on CI, and CI fails if they
-  do. The other ways known to make keys need a permission that already
-  reads every key; a way that needs none is not known
-  ([above](#applications-in-app-sandbox)). An application outside App
+  on CI in any of the four ways tried (its input context, its event
+  queue, its window, Quartz events posted to its own process), and CI
+  fails if they do. The other ways known to make keys need a permission
+  that already reads every key; a way that needs none is not known
+  ([above](#applications-in-app-sandbox)). One way cannot be ruled out
+  by a test that uses only the public APIs: code in the application
+  that sends messages itself on the connection to the input method,
+  which lives in the application's process. An application outside App
   Sandbox is a program of the user, which can read the user's data files
   anyway.
 * **What else App Sandbox refuses the input method** is Apple's default
