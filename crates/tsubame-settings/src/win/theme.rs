@@ -15,7 +15,8 @@
 //!   `DarkMode_Explorer`, `DarkMode_CFD` and `DarkMode_ItemsView`; they are
 //!   asked for with `SetWindowTheme`, which keeps the ordinary look where
 //!   they do not exist;
-//! * task dialogs (the questions) and the file dialogs.
+//! * the file dialogs. The questions are the program's own windows
+//!   (`question`).
 //!
 //! Dark is used when the user has chosen dark for applications (the
 //! documented setting `AppsUseLightTheme`, 0) and high contrast is off. The

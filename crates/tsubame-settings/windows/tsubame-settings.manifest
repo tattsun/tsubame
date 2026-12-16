@@ -2,8 +2,8 @@
 <!--
   The application manifest of tsubame-settings.exe, embedded by the linker
   (see build.rs). It asks for:
-  * version 6 of the common controls: themed controls, the list view and
-    progress bar as Windows draws them today, and task dialogs;
+  * version 6 of the common controls: themed controls, and the list view
+    and progress bar as Windows draws them today;
   * per-monitor DPI awareness (version 2): Windows tells the program the
     DPI of each monitor, scales dialogs when they move between monitors,
     and does not stretch a bitmap of them;
