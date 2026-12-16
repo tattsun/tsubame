@@ -907,11 +907,6 @@ echo "    answers slower than 20 ms to where the text is: $(printf '%s\n' "$slow
 # in App Sandbox (ClientSandbox.swift).
 echo "    the applications typed into, and whether they are in App Sandbox:"
 sed -n 's/.*tsubame: \(.* (process .*): .*\)$/\1/p' "$evidence/log.txt" | sort -u | sed 's/^/      /'
-# And, once for each application and kind, which process made the keys it
-# was given: CI's keys come from type-keys, the self-mode probes' own from
-# the probe.
-echo "    who made the keys:"
-sed -n 's/.*tsubame: \(keys for .*\)$/\1/p' "$evidence/log.txt" | sort -u | sed 's/^/      /'
 
 step "result"
 [ "$in_textedit" -eq 0 ] && echo "TextEdit: typed nihongo, Space, Return; it holds 日本語" ||

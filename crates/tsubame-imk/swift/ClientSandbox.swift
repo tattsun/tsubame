@@ -2,8 +2,9 @@
 // kernel for its process (tsubame_sandboxed, which calls sandbox_check).
 // Such an application gets what a program in an AppContainer gets on
 // Windows: nothing typed in it is kept, and nothing typed elsewhere is
-// suggested in it (docs/macos-frontend.md, "Sandboxed applications").
-// When the answer cannot be had, the application counts as sandboxed.
+// suggested in it (docs/macos-frontend.md, "Applications in App
+// Sandbox"). When the answer cannot be had, the application counts as
+// sandboxed.
 
 import Cocoa
 import InputMethodKit
@@ -11,7 +12,7 @@ import InputMethodKit
 enum ClientSandbox {
     /// Answers by process: a process does not leave its sandbox, nor
     /// enter one, while it runs.
-    private static var known: [pid_t: Bool] = [:]
+    private static var answers: [pid_t: Bool] = [:]
     /// The bundle identifiers already written to the log, with what was
     /// found for them.
     private static var logged: Set<String> = []
@@ -21,54 +22,32 @@ enum ClientSandbox {
     static func sandboxed(_ client: IMKTextInput) -> Bool {
         let id = client.bundleIdentifier() ?? ""
         let processes = candidates(id)
-        var answer = processes.isEmpty
+        var sandboxed = false
+        var unknown = processes.isEmpty
         for pid in processes {
-            if let sandboxed = known[pid] {
-                answer = answer || sandboxed
+            if let answer = answers[pid] {
+                sandboxed = sandboxed || answer
                 continue
             }
             switch tsubame_sandboxed(pid) {
             case 0:
-                known[pid] = false
+                answers[pid] = false
             case 1:
-                known[pid] = true
-                answer = true
+                answers[pid] = true
+                sandboxed = true
             default:
                 // Not kept: the next activation asks again.
-                answer = true
+                unknown = true
             }
         }
-        if logged.insert("\(id) \(answer)").inserted {
+        let found = sandboxed ? "sandboxed" : unknown ? "not known" : "not sandboxed"
+        if logged.insert("\(id) \(found)").inserted {
             let pids = processes.map { String($0) }.joined(separator: " ")
-            NSLog("tsubame: %@ (process %@): %@", id.isEmpty ? "(no bundle identifier)" : id,
-                  pids.isEmpty ? "not found" : pids,
-                  answer ? "sandboxed, or not known: nothing kept, nothing suggested" : "not sandboxed")
+            NSLog("tsubame: %@ (process %@): %@%@", id.isEmpty ? "(no bundle identifier)" : id,
+                  pids.isEmpty ? "not found" : pids, found,
+                  sandboxed || unknown ? ", so nothing is kept and nothing suggested" : "")
         }
-        return answer
-    }
-
-    /// Kinds of key origin already written to the log.
-    private static var origins: Set<String> = []
-
-    /// Writes to the log, once for each application and kind, which
-    /// process made a key it was given, as the event says: the client
-    /// itself (a key it made and gave its own input context), no process,
-    /// or another one. Only for the record: whether an application's own
-    /// keys could be told from a person's (docs/macos-frontend.md).
-    static func noteOrigin(_ event: NSEvent, client id: String) {
-        guard origins.count < 64 else { return }
-        let source = event.cgEvent.map { pid_t(truncatingIfNeeded: $0.getIntegerValueField(.eventSourceUnixProcessID)) }
-        let kind: String
-        switch source {
-        case nil: kind = "no window-server event"
-        case 0?: kind = "no process"
-        case let pid? where candidates(id).contains(pid): kind = "the application itself"
-        case _?: kind = "another process"
-        }
-        if origins.insert("\(id) \(kind)").inserted {
-            NSLog("tsubame: keys for %@ made by %@ (process %@)", id.isEmpty ? "(no bundle identifier)" : id,
-                  kind, source.map { String($0) } ?? "none")
-        }
+        return sandboxed || unknown
     }
 
     /// The processes the client may be: of the running applications with
