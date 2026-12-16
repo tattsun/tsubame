@@ -109,6 +109,8 @@ swiftc -O -swift-version 5 -warnings-as-errors -parse-as-library \
   -L "$release" -ltsubame_settings_macos \
   -framework SwiftUI -framework AppKit \
   -Xlinker -dead_strip \
+  -Xlinker -why_live -Xlinker _dlopen \
+  -Xlinker -map -Xlinker "$root/target/settings-link.map" \
   -o "$settings/Contents/MacOS/tsubame-settings"
 sed -e "s/@VERSION@/$version/g" -e "s/@SETTINGS_ID@/$TSUBAME_SETTINGS_ID/g" \
   -e "s/@HOST_LABEL@/$TSUBAME_HOST_LABEL/g" \

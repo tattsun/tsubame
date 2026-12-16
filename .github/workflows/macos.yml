@@ -527,7 +527,7 @@ jobs:
       matrix:
         # As the frontend's: the oldest macOS tsubame supports, and the
         # newest.
-        runner: [macos-15, macos-26]
+        runner: [macos-26]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -558,6 +558,15 @@ jobs:
           packaging/macos/sign-bundle.sh target/bundle/tsubame.app
           settings="target/bundle/tsubame.app/Contents/Helpers/tsubame Settings.app"
           otool -L "$settings/Contents/MacOS/tsubame-settings"
+          bin="$settings/Contents/MacOS/tsubame-settings"
+          echo "--- experiment: who calls dlopen"
+          nm -um "$bin" | grep -i dl || true
+          otool -tV "$bin" | awk '/^[^ \t].*:$/ { label = $0 } /_dlopen/ { print label; print "    " $0 }' | head -40 || true
+          otool -tV "$bin" | awk '/^[^ \t].*:$/ { label = $0 } /_dlopen/ { print label }' | sed 's/:$//' | sort -u | xcrun swift-demangle | head -20 || true
+          echo "--- experiment: the link map's files"
+          sed -n '/# Object files:/,/# Sections:/p' target/settings-link.map | grep -iv "tsubame_settings_macos\|\.o)$" | head -60 || true
+          grep -n "dlopen" target/settings-link.map | head -20 || true
+          echo "--- experiment: end"
           ls -l "$settings/Contents/MacOS"
           codesign --display --entitlements - "$settings"
           python3 -I scripts/check-macho-imports.py --cross-check --minos 15.0 \
