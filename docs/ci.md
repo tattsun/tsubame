@@ -576,15 +576,20 @@ attempt without a question are in `evidence/repeat-tsubame/` or
 else. It reads the dumps in that `windows-probe-evidence` artifact of an
 earlier run of the same workflow, from a branch of this repository, with
 Microsoft's debugger (`cdb` of the Windows SDK on the runner) and symbol
-server (`scripts/read-dump.ps1`). It builds tsubame again from the commit
-that run built: for a pull request, its head merged into the same base
-commit, as GitHub did. It compares the new programs with that run's package
-section by section and uses their PDBs only for code that is the same. What
-it reads is in the run's artifact `dump-reading` and summary: the modules,
-the threads' times (`!runaway`), every thread's stack, the window thread's
-registers, stack memory and code around each frame, the handles, Windows'
-own analysis of a hang, and the checker's stack of the window thread named
-with the symbols. The symbols themselves stay on the runner.
+server (`scripts/read-dump.ps1`). tsubame's own frames are named with the
+symbols of the same build: every Windows run uploads the PDBs of its x64
+programs as `tsubame-windows-symbols`, beside the package and not in it,
+and the debugger takes them only where they match the files that ran. A
+run of a commit from before that upload (PR #106) has none, and its
+tsubame frames stay module and offset. Nothing of the run that is read is built or run: the job
+checks out only its own script, so code from another branch never runs in
+the cache scope of the branch it was started from (CodeQL's cache
+poisoning check). What it reads is in the run's artifact `dump-reading`
+and summary: the modules, the threads' times (`!runaway`), every thread's
+stack, the window thread's registers, stack memory and code around each
+frame, the handles, Windows' own analysis of a hang, and the checker's
+stack of the window thread named with the symbols. The dumps and the
+symbols themselves stay on the runner.
 
 ### Without limits
 

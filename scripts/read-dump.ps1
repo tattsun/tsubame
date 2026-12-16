@@ -2,19 +2,18 @@
 # the Windows SDK) and Microsoft's symbol server. Run by windows.yml's job
 # `read-dump` (docs/ci.md, "A program that stops answering"):
 #
-#   read-dump.ps1 -Evidence <dir> -Package <dir> -Built <dir> -Symbols <dir> -Out <dir>
+#   read-dump.ps1 -Evidence <dir> -Package <dir> [-Pdbs <dir>] -Symbols <dir> -Out <dir>
 #
 # -Evidence is an unpacked `windows-probe-evidence` artifact: each
 # `<name>.dmp` in it (crates/tsubame-settings/src/bin/check/hang.rs) has a
 # `<name>-stacks.txt` beside it, whose first thread is the window's thread.
 # -Package is the unpacked `tsubame-windows` artifact of the same run: the
-# files that were running. -Built is the release directory of the same
-# code built again on this runner, for its symbols (the package has none).
-# A rebuilt file's symbols are used only if its code is the package's: the
-# section `.text` the same byte for byte, or at least the bytes around
-# every address of it in the stacks. -Symbols is where symbols are kept
-# while the job runs; -Out gets the debugger's text, one file per dump,
-# and what was compared.
+# files that were running. -Pdbs is its `tsubame-windows-symbols`, the
+# symbols of the same build (none for a run from before they were
+# uploaded: tsubame's frames are then module and offset). The debugger
+# takes a file's symbols only if their identity is the one the file
+# records. -Symbols is where symbols are kept while the job runs; -Out gets
+# the debugger's text, one file per dump.
 #
 # Windows' own frames are named from the symbol server: the exact symbols
 # of the very DLLs in the dump, found by the identity the dump records for
@@ -23,7 +22,7 @@
 param(
     [Parameter(Mandatory = $true)] [string] $Evidence,
     [Parameter(Mandatory = $true)] [string] $Package,
-    [Parameter(Mandatory = $true)] [string] $Built,
+    [string] $Pdbs = '',
     [Parameter(Mandatory = $true)] [string] $Symbols,
     [Parameter(Mandatory = $true)] [string] $Out
 )
@@ -33,7 +32,7 @@ $ErrorActionPreference = 'Stop'
 
 $server = 'https://msdl.microsoft.com/download/symbols'
 # tsubame's x64 files: the name a stack gives, where the package has it,
-# and the symbols' name in the build.
+# and the name of its symbols.
 $ours = @(
     @{ Module = 'tsubame-settings.exe'; File = 'tsubame-settings.exe'; Pdb = 'tsubame_settings.pdb' },
     @{ Module = 'tsubame_tsf.dll'; File = 'x64\tsubame_tsf.dll'; Pdb = 'tsubame_tsf.pdb' },
@@ -78,73 +77,22 @@ function Read-Pe([string] $path) {
     New-Object PSObject -Property @{ Bytes = $bytes; Sections = $sections }
 }
 
-# The bytes of `$file` from `$before` before the address `$rva` to `$after`
-# after it, as far as they lie in one section the file holds; $null if
-# the address is in none.
-function Bytes-Around($file, [int64] $rva, [int] $before, [int] $after) {
-    foreach ($section in $file.Sections) {
-        if ($rva -ge $section.Rva -and $rva -lt $section.Rva + $section.Held) {
-            $from = [Math]::Max($section.Rva, $rva - $before)
-            $to = [Math]::Min($section.Rva + $section.Held, $rva + $after)
-            $start = $section.Raw + ($from - $section.Rva)
-            $length = [int]($to - $from)
-            $slice = New-Object byte[] $length
-            [Array]::Copy($file.Bytes, [int]$start, $slice, [int]0, [int]$length)
-            return [BitConverter]::ToString($slice)
-        }
-    }
-    return $null
-}
-
-$stacks = @(Get-ChildItem -Path $Evidence -Recurse -Filter '*-stacks.txt')
 $dumps = @(Get-ChildItem -Path $Evidence -Recurse -Filter '*.dmp')
 Say "dumps: $($dumps.Count) ($(@($dumps | ForEach-Object { $_.Name }) -join ', '))"
 if ($dumps.Count -eq 0) { Say 'error: no dump in the evidence'; exit 1 }
 
-# Every address the stacks name in a file of ours.
-$addresses = @{}
-foreach ($stackFile in $stacks) {
-    foreach ($match in [regex]::Matches([IO.File]::ReadAllText($stackFile.FullName), '(?m)\s(tsubame[\w.-]*\.(?:exe|dll))\+0x([0-9a-f]+)')) {
-        $module = $match.Groups[1].Value
-        if (-not $addresses.ContainsKey($module)) { $addresses[$module] = New-Object System.Collections.Generic.List[int64] }
-        $addresses[$module].Add([Convert]::ToInt64($match.Groups[2].Value, 16))
-    }
-}
-
-# Which rebuilt symbols describe the package's code.
+# The symbols of that build, for the debugger to take where they match.
 $mine = Join-Path $Symbols 'tsubame'
 New-Item -ItemType Directory -Force -Path $mine | Out-Null
 Say ''
-Say 'tsubame''s files, as that run built them and as built here:'
+Say 'tsubame''s symbols, from that run:'
 foreach ($file in $ours) {
-    $shipped = Join-Path $Package $file.File
-    $rebuilt = Join-Path $Built (Split-Path $file.File -Leaf)
-    $pdb = Join-Path $Built $file.Pdb
-    if (-not (Test-Path $shipped) -or -not (Test-Path $rebuilt) -or -not (Test-Path $pdb)) {
-        Say "  $($file.Module): not compared (package: $(Test-Path $shipped), build: $(Test-Path $rebuilt), symbols: $(Test-Path $pdb))"
-        continue
-    }
-    $a = Read-Pe $shipped
-    $b = Read-Pe $rebuilt
-    $differ = @()
-    foreach ($section in $a.Sections) {
-        $other = @($b.Sections | Where-Object { $_.Name -eq $section.Name })
-        if ($other.Count -ne 1 -or $other[0].Hash -ne $section.Hash -or $other[0].Rva -ne $section.Rva) { $differ += $section.Name }
-    }
-    $codeSame = -not ($differ -contains '.text')
-    $frames = @()
-    if ($addresses.ContainsKey($file.Module)) { $frames = @($addresses[$file.Module] | Sort-Object -Unique) }
-    $same = @($frames | Where-Object {
-        $here = Bytes-Around $a $_ 48 16
-        $here -and $here -eq (Bytes-Around $b $_ 48 16)
-    })
-    $sectionNote = if ($differ.Count) { "sections that differ: $($differ -join ', ')" } else { 'every section the same' }
-    Say "  $($file.Module): $sectionNote; the bytes around $($same.Count) of the $($frames.Count) address(es) in the stacks are the same"
-    if ($codeSame -or ($frames.Count -gt 0 -and $same.Count -eq $frames.Count)) {
+    $pdb = if ($Pdbs) { Join-Path $Pdbs $file.Pdb } else { '' }
+    if ($pdb -and (Test-Path $pdb)) {
         Copy-Item -Path $pdb -Destination $mine
-        Say "    its symbols are used$(if (-not $codeSame) { ' (checked at the stacks'' addresses only)' })"
+        Say "  $($file.Module): $($file.Pdb), $((Get-Item $pdb).Length) bytes"
     } else {
-        Say '    its symbols are not used: they would name code that was not running'
+        Say "  $($file.Module): none"
     }
 }
 
@@ -159,10 +107,8 @@ if (-not $cdb) {
 }
 Say ''
 Say "debugger: $cdb $((Get-Item $cdb).VersionInfo.FileVersion)"
-# The symbols of tsubame's files built here are not those of the files that
-# ran (another build, so another identity), however equal the code:
-# SYMOPT_LOAD_ANYTHING (0x40) lets the debugger take them. Microsoft's come
-# from the server by the identity in the dump, so they always match.
+# Microsoft's symbols come from the server by the identity in the dump;
+# tsubame's are those of the same build. `lmv` says which were loaded.
 $symbolPath = "srv*$(Join-Path $Symbols 'microsoft')*$server;$mine"
 $imagePath = "$Package;$(Join-Path $Package 'x64');srv*$(Join-Path $Symbols 'microsoft')*$server"
 
@@ -252,7 +198,6 @@ foreach ($dump in $dumps) {
         $frames = @(Read-Frames $stack)
     }
     $commands = New-Object System.Collections.Generic.List[string]
-    $commands.Add('.symopt+ 0x40')
     $commands.Add('.reload')
     $commands.Add('.echo ==== the dump')
     $commands.Add('.time')
@@ -318,9 +263,6 @@ foreach ($dump in $dumps) {
         }
         $exportsOf = @{}
         $lines = New-Object System.Collections.Generic.List[string]
-        # As in the first pass: the PDBs built again are taken for the
-        # package's images where their code is the same.
-        $lines.Add('.symopt+ 0x40')
         $lines.Add('.reload')
         $lines.Add('.echo ==== the checker''s stack of the window''s thread, named (taken before the dump)')
         foreach ($frame in $frames) {
