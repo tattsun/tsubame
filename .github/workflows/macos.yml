@@ -327,7 +327,7 @@ jobs:
           {
             echo "commit $COMMIT"
             echo "workflow run $GITHUB_RUN_ID"
-            echo "built by GitHub Actions on a hosted runner ($(sw_vers -productName) $(sw_vers -productVersion), Xcode $(xcodebuild -version | head -n 1 | cut -d' ' -f2)); signed ad hoc"
+            echo "built by GitHub Actions on a hosted runner ($(sw_vers -productName) $(sw_vers -productVersion), Xcode $(xcodebuild -version | sed -n '1s/^Xcode //p')); signed ad hoc"
             echo "postal codes: Japan Post's edition of $(cat data/postal/edition.txt)"
           } > "$out/BUILD-INFO.txt"
           python3 -I scripts/check-macho-imports.py --minos 15.0 "$out"
