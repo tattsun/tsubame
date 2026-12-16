@@ -1206,3 +1206,62 @@ fn an_objection_the_lattice_cannot_follow_is_a_doubt_only_when_asked() {
     assert_eq!(doubt.mark.words, 0..1);
     assert_eq!(doubt.mark.alternative, None);
 }
+
+#[test]
+fn what_the_model_changed_is_reported_word_by_word() {
+    let words = |result: &Verified| -> Vec<String> {
+        let candidate = result.candidate.as_ref().unwrap();
+        result
+            .changes
+            .iter()
+            .map(|range| {
+                candidate.segments[range.clone()]
+                    .iter()
+                    .map(|segment| segment.surface.as_str())
+                    .collect()
+            })
+            .collect()
+    };
+    // The dictionary writes 今日はいい天気; the model 今日は良い転機.
+    let oracle = || OracleScorer::new().with("きょうはいいてんき", "今日は良い転機");
+    let result = verify(oracle(), "きょうはいいてんき");
+    assert_eq!(result.text(), "今日は良い転機");
+    assert_eq!(words(&result), ["良い", "転機"]);
+    let verification = result.verification().unwrap();
+    assert_eq!(verification.changes, &result.changes[..]);
+
+    // Agreement changes nothing.
+    let result = verify(
+        OracleScorer::new().with("きょうはいいてんき", "今日はいい天気"),
+        "きょうはいいてんき",
+    );
+    assert!(result.changes.is_empty(), "{:?}", result.changes);
+
+    // Only what the model has read: out of passes after the first
+    // correction, 良い is written but not read yet. The next request
+    // carries on from there, and 良い, which it started from, is still the
+    // model's change; 転機 is not read to its end yet.
+    let mut verifier = Verifier::new(
+        dictionary(),
+        oracle(),
+        VerifyOptions {
+            inference_limit: 1,
+            ..VerifyOptions::default()
+        },
+    );
+    let result = verifier.verify(&request(1, "きょうはいいてんき"));
+    assert_eq!(result.text(), "今日は良い天気");
+    assert!(result.changes.is_empty(), "{:?}", result.changes);
+    let result = verifier.verify(&request(2, "きょうはいいてんき"));
+    assert_eq!(result.text(), "今日は良い転機");
+    assert_eq!(words(&result), ["良い"]);
+
+    // Locked text is not reported, and what follows it is compared with
+    // the dictionary's conversion under it.
+    let result = self::verifier(oracle()).verify(&VerifyRequest {
+        locked: "今日は良い".to_string(),
+        ..request(1, "きょうはいいてんき")
+    });
+    assert_eq!(result.text(), "今日は良い転機");
+    assert_eq!(words(&result), ["転機"]);
+}
