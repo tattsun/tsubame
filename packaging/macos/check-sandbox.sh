@@ -135,12 +135,122 @@ if [ -z "$port" ]; then
 fi
 echo "--- outside the sandbox: socket $socket and 127.0.0.1:$port are reached"
 
-# Inside: a copy of the probe, signed with the input method's entitlements
-# under an identifier of its own (its container is named after it).
+# Why a program died at launch: the reason App Sandbox gives is in the
+# crash report the system writes (its "asi" field), and in the log.
+# Reports older than the file $work/started are not this run's.
+explain() {
+  local name=$1 since=$2 report=
+  for _ in $(seq 20); do
+    report=$(find "$HOME/Library/Logs/DiagnosticReports" -name "$name*.ips" \
+      -newer "$work/started" 2>/dev/null | head -n 1 || true)
+    if [ -n "$report" ]; then break; fi
+    sleep 0.5
+  done
+  echo "--- why $name stopped"
+  if [ -n "$report" ]; then
+    python3 -I - "$report" <<'PY'
+import json, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+report = json.loads(text.partition("\n")[2])
+for key in ("exception", "termination", "asi"):
+    if key in report:
+        print(key + ":", json.dumps(report[key], ensure_ascii=False))
+images = report.get("usedImages", [])
+for thread in report.get("threads", []):
+    if thread.get("triggered"):
+        for frame in thread.get("frames", [])[:12]:
+            index = frame.get("imageIndex")
+            image = images[index].get("name", "?") if index is not None and index < len(images) else "?"
+            print("  frame:", image, frame.get("symbol", "?"))
+PY
+  else
+    echo "no crash report"
+  fi
+  log show --style compact --start "$since" \
+    --predicate "process == \"$name\" OR eventMessage CONTAINS \"$name\"" 2>/dev/null | tail -n 40 || true
+}
+
+# Inside: the probe in an application bundle, as the input method is,
+# signed ad hoc with the input method's entitlements under an identifier of
+# its own (its container is named after it).
+app="$work/sandbox-probe.app"
+mkdir -p "$app/Contents/MacOS"
+cp "$probe" "$app/Contents/MacOS/sandbox-probe"
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>$TSUBAME_BUNDLE_ID.sandbox-probe</string>
+  <key>CFBundleExecutable</key>
+  <string>sandbox-probe</string>
+  <key>CFBundleName</key>
+  <string>sandbox-probe</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1</string>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+plutil -lint "$app/Contents/Info.plist"
+codesign --force --sign - --entitlements "$entitlements" "$app"
+codesign --display --verbose=2 "$app" 2>&1 | grep -E '^(Identifier|Format|Signature|TeamIdentifier)='
+codesign --display --entitlements - "$app"
+
+# For comparison, not checked: the same program on its own, outside a
+# bundle.
 cp "$probe" "$work/sandbox-probe"
-codesign --force --sign - --identifier "$TSUBAME_BUNDLE_ID.sandbox-probe" \
+codesign --force --sign - --identifier "$TSUBAME_BUNDLE_ID.sandbox-probe-alone" \
   --entitlements "$entitlements" "$work/sandbox-probe"
-codesign --display --entitlements - "$work/sandbox-probe"
-echo "--- inside the sandbox"
-"$work/sandbox-probe" --service "$TSUBAME_HOST_LABEL" --socket "$socket" --tcp "$port"
+echo "--- inside the sandbox, the program on its own (not checked)"
+since=$(date '+%Y-%m-%d %H:%M:%S')
+touch "$work/started"
+if ! "$work/sandbox-probe" --service "$TSUBAME_HOST_LABEL" --socket "$socket" --tcp "$port"; then
+  explain sandbox-probe "$since"
+fi
+
+echo "--- inside the sandbox, in a bundle"
+since=$(date '+%Y-%m-%d %H:%M:%S')
+sleep 1
+touch "$work/started"
+status=0
+"$app/Contents/MacOS/sandbox-probe" --service "$TSUBAME_HOST_LABEL" --socket "$socket" --tcp "$port" || status=$?
+if [ "$status" -ne 0 ]; then
+  explain sandbox-probe "$since"
+  # What else stops it, for the record: App Sandbox alone, without the
+  # two exceptions; and the input method's entitlements with the hardened
+  # runtime that a Developer ID signature needs.
+  cat > "$work/sandbox-only.entitlements" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+  for variant in "sandbox-only:$work/sandbox-only.entitlements:" "runtime:$entitlements:runtime"; do
+    IFS=: read -r label file options <<< "$variant"
+    codesign --force --sign - --entitlements "$file" ${options:+--options "$options"} "$app"
+    echo "--- for comparison ($label)"
+    since=$(date '+%Y-%m-%d %H:%M:%S')
+    sleep 1
+    touch "$work/started"
+    if "$app/Contents/MacOS/sandbox-probe" --service "$TSUBAME_HOST_LABEL" --socket "$socket" --tcp "$port"; then
+      echo "($label: all checks as required)"
+    else
+      explain sandbox-probe "$since"
+    fi
+  done
+  echo "check-sandbox: FAILED (status $status)" >&2
+  exit 1
+fi
+ls -d "$HOME/Library/Containers/$TSUBAME_BUNDLE_ID.sandbox-probe"
 echo "check-sandbox: passed"

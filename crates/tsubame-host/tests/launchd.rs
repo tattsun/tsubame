@@ -206,15 +206,22 @@ fn a_launchd_job_serves_its_mach_service_and_is_started_again_on_demand() {
     ));
     drop(plain);
 
-    // Killed, it is started again for the next request.
+    // Killed, it is started again for the next request: by launchd, which
+    // starts a job at most once in ten seconds (its ThrottleInterval), so
+    // here, a moment after the first start, about ten seconds later.
     job.kill();
     let deadline = Instant::now() + Duration::from_secs(10);
     while client.is_connected() && client.status().is_ok() {
         assert!(Instant::now() < deadline, "the killed host still answers");
         std::thread::sleep(Duration::from_millis(20));
     }
+    let killed = Instant::now();
     let mut again = connect(&endpoint, Duration::from_secs(20));
     wait_until_ready(&mut again);
+    eprintln!(
+        "started again and ready {:?} after the kill",
+        killed.elapsed()
+    );
     let second = again.host_pid().expect("the host's process id");
     assert_ne!(second, first, "a new host was started");
     assert_eq!(again.input("ne", Want::BEST).unwrap().kana, "ね");

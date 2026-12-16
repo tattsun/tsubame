@@ -208,6 +208,9 @@ jobs:
           uname -m
           id
           echo "launchd manager of this process: $(launchctl managername)"
+          xcodebuild -version
+          xcrun --show-sdk-version
+          swift --version
           # Only these lines: the domain's description also holds its
           # environment, which has no place in a public log.
           launchctl print "gui/$(id -u)" \
