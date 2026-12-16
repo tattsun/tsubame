@@ -68,6 +68,7 @@ fn pieces_of(display: &Display) -> Vec<Piece> {
                 },
                 settled: piece.settled,
                 unsure: piece.unsure,
+                model_changed: piece.model_changed,
             }
         })
         .collect()

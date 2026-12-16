@@ -880,6 +880,13 @@ fn ctrl(key: Key) -> KeyEvent {
     }
 }
 
+fn shift(key: Key) -> KeyEvent {
+    KeyEvent {
+        shift: true,
+        ..KeyEvent::plain(key)
+    }
+}
+
 /// While live conversion shows converted text, the list of suggestions
 /// works as it does without it: the same list, the same keys, Escape back
 /// to the live composition as it was, a commit learned for the
@@ -1149,4 +1156,86 @@ fn the_jump_key_opens_the_list_of_the_phrase_the_model_was_unsure_of() {
     rig.key(Key::Down);
     rig.key(Key::Enter);
     assert_eq!(rig.document, "猫が肴");
+}
+
+/// A phrase the model changed is drawn with a mark of its own while the
+/// user types and after Space, as long as it shows what the model wrote;
+/// in its list the model's candidate is known, also while the user looks
+/// at the others. (Changes come from the model, which this host does not
+/// have: the spy marks 猫 in what the host sends.)
+#[test]
+fn what_the_model_changed_is_marked_in_the_text_and_in_the_list() {
+    use tsubame_frontend::SpanStyle;
+
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nekogasakana");
+    assert_eq!(rig.machine.model_changed(), Some(vec![false, false, false]));
+    rig.key(Key::Escape);
+
+    rig.engine.model_changed = Some("猫".to_string());
+    rig.type_keys("nekogasakana");
+    assert_eq!(rig.preedit(), "猫|が|魚");
+    assert_eq!(rig.machine.model_changed(), Some(vec![true, false, false]));
+    // Its style is a converted phrase's.
+    let styles: Vec<SpanStyle> = rig
+        .machine
+        .preedit()
+        .unwrap()
+        .spans
+        .iter()
+        .map(|span| span.style)
+        .collect();
+    assert_eq!(
+        styles,
+        [SpanStyle::Converted, SpanStyle::Input, SpanStyle::Converted]
+    );
+
+    // After Space: the phrase that holds it, focused or not.
+    rig.key(Key::Space);
+    assert_eq!(rig.machine.phase(), Phase::Converting);
+    assert_eq!(rig.preedit(), "[猫が]|魚");
+    assert_eq!(rig.machine.model_changed(), Some(vec![true, false]));
+    assert_eq!(rig.machine.model_candidate(), None, "no list is open");
+    // Space again opens the list on the next candidate: the text is
+    // another one now, and the list says which was the model's.
+    rig.key(Key::Space);
+    let page = rig.machine.candidates().expect("the list is open");
+    let model = rig
+        .machine
+        .model_candidate()
+        .expect("the model's is listed");
+    assert_eq!(page.items[model], "猫が");
+    assert_ne!(page.selected, model);
+    assert_eq!(rig.machine.model_changed(), Some(vec![false, false]));
+    // Back to it.
+    rig.key(Key::Up);
+    let page = rig.machine.candidates().unwrap();
+    assert_eq!(page.selected, model);
+    assert_eq!(rig.machine.model_changed(), Some(vec![true, false]));
+    assert_eq!(rig.machine.model_candidate(), Some(model));
+    // The next phrase, which the model did not change, has none.
+    rig.key(Key::Escape);
+    rig.key(Key::Right);
+    assert_eq!(rig.preedit(), "猫が|[魚]");
+    assert_eq!(rig.machine.model_changed(), Some(vec![true, false]));
+    rig.key(Key::Space);
+    assert!(rig.machine.candidates().is_some());
+    assert_eq!(rig.machine.model_candidate(), None);
+    rig.key(Key::Escape);
+    // Edges of the pieces the model wrote keep its text; others do not.
+    rig.key(Key::Left);
+    rig.press(shift(Key::Left));
+    assert_eq!(rig.preedit(), "[猫]|が|魚");
+    assert_eq!(
+        rig.machine.model_changed().map(|marks| marks[0]),
+        Some(true)
+    );
+    rig.press(shift(Key::Right));
+    rig.press(shift(Key::Right));
+    assert_eq!(
+        rig.machine.model_changed().map(|marks| marks[0]),
+        Some(false)
+    );
+    rig.key(Key::Enter);
+    assert!(rig.machine.model_changed().is_none());
 }

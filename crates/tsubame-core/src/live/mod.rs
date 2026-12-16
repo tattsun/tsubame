@@ -146,6 +146,11 @@ pub struct Piece {
     /// wrote it, and that verification had a [`Doubt`] about it. Never
     /// for a word in kana or decided by hand.
     pub unsure: bool,
+    /// True if the model changed it: it is shown as a verification wrote
+    /// it, and the dictionary's own conversion wrote that part of the
+    /// reading otherwise ([`Verification::changes`]). Never for a word in
+    /// kana or decided by hand.
+    pub model_changed: bool,
 }
 
 /// A stretch of the display that the model was unsure of, as
@@ -184,6 +189,13 @@ pub struct Verification<'a> {
     /// those of a complete verification of the reading as it is, once the
     /// user pauses.
     pub doubts: &'a [Doubt],
+    /// Where the model changed the conversion, in order: stretches of
+    /// `words`, as ranges of indices, that the dictionary's own conversion
+    /// of the reading writes otherwise. The display marks them
+    /// ([`Piece::model_changed`]) for as long as it shows them as the
+    /// verification wrote them. Unlike the doubts they are put in place
+    /// with the words: the text changes at the same moment.
+    pub changes: &'a [std::ops::Range<usize>],
 }
 
 /// A stretch of a verified conversion that the model was unsure of.
@@ -266,7 +278,7 @@ struct Word {
     ready: Option<Duration>,
 }
 
-/// A doubt of a verification, laid over the reading.
+/// A doubt or a change of a verification, laid over the reading.
 #[derive(Clone, PartialEq, Eq)]
 struct Mark {
     /// It covers characters `start..end` of the reading.
@@ -274,6 +286,7 @@ struct Mark {
     end: usize,
     /// As the verification wrote them.
     text: String,
+    /// How the model would write them, for a doubt; `None` for a change.
     alternative: Option<String>,
 }
 
@@ -333,6 +346,10 @@ pub struct Live {
     /// not read locked text again: that was its last word on it, and it
     /// is shown at the next pause.
     settled: Option<(usize, Vec<Mark>)>,
+    /// What the model changed, from the verifications behind `verified`
+    /// and `frozen`, in order. One counts only while the display has its
+    /// words as the verification wrote them, as for `marks`.
+    changes: Vec<Mark>,
     /// The display: covers the whole reading.
     shown: Vec<Word>,
     selecting: bool,
@@ -403,6 +420,7 @@ impl Live {
             marks: Vec::new(),
             waiting: None,
             settled: None,
+            changes: Vec::new(),
         }
     }
 
@@ -455,6 +473,12 @@ impl Live {
                 *flag = true;
             }
         }
+        let mut changed = vec![false; self.shown.len()];
+        for (words, _) in self.covered(&self.changes) {
+            for flag in &mut changed[words] {
+                *flag = true;
+            }
+        }
         self.shown
             .iter()
             .enumerate()
@@ -463,6 +487,7 @@ impl Live {
                 let shown = self.displays(word);
                 Piece {
                     unsure: unsure[index],
+                    model_changed: changed[index],
                     start: word.start,
                     end: word.end,
                     text: if shown {
@@ -487,8 +512,15 @@ impl Live {
     /// covers: those whose words are displayed, converted, exactly as the
     /// verification wrote them, and not decided by hand.
     fn marked(&self) -> Vec<(std::ops::Range<usize>, &Mark)> {
+        self.covered(&self.marks)
+    }
+
+    /// Those of `marks` whose words are displayed, converted, exactly as
+    /// the verification wrote them, and not decided by hand, each with the
+    /// words of the display it covers.
+    fn covered<'m>(&self, marks: &'m [Mark]) -> Vec<(std::ops::Range<usize>, &'m Mark)> {
         let mut out = Vec::new();
-        for mark in &self.marks {
+        for mark in marks {
             let Some(first) = self.shown.iter().position(|word| word.start == mark.start) else {
                 continue;
             };
@@ -794,6 +826,11 @@ impl Live {
                     self.config.keep_last_word && word.start == end_of(&words).max(lock_end)
                 });
                 self.verified = words;
+                // What the model changed is shown with the words it wrote,
+                // at once: the text changes now, and so does its mark.
+                self.changes.retain(|mark| mark.end <= lock_end);
+                self.changes
+                    .extend(changes_of(result, common).filter(|mark| mark.start >= lock_end));
                 // The doubts go with the words: those of a complete result
                 // for the reading as it is, for what it decides, and the
                 // earlier ones for what is locked. They wait for a pause.
@@ -921,6 +958,7 @@ impl Live {
         self.tentative = None;
         let decided = end_of(&self.manual);
         self.marks.retain(|mark| mark.start >= decided);
+        self.changes.retain(|mark| mark.start >= decided);
         if let Some(waiting) = &mut self.waiting {
             waiting.marks.retain(|mark| mark.start >= decided);
         }
@@ -1098,6 +1136,7 @@ impl Live {
         self.shown.retain(|word| word.end <= common);
         self.converted.truncate(common);
         self.marks.retain(|mark| mark.end <= common);
+        self.changes.retain(|mark| mark.end <= common);
         // What the model said was about the reading before the change: only
         // its marks over text that freezes before the next pause still
         // count.
@@ -1394,28 +1433,49 @@ impl Live {
 /// changed since (`common`).
 fn marks_of<'a>(result: &'a Verification<'_>, common: usize) -> impl Iterator<Item = Mark> + 'a {
     result.doubts.iter().filter_map(move |doubt| {
-        let words = result.words.get(doubt.words.clone())?;
-        if words.is_empty() {
-            return None;
-        }
-        let chars = |words: &[Segment]| -> usize {
-            words.iter().map(|word| word.reading.chars().count()).sum()
-        };
-        let start = chars(&result.words[..doubt.words.start]);
-        let end = start + chars(words);
-        let bytes: usize = result.words[..doubt.words.end]
-            .iter()
-            .map(|word| word.surface.len())
-            .sum();
-        if bytes > result.confirmed || end > common {
-            return None;
-        }
-        Some(Mark {
-            start,
-            end,
-            text: words.iter().map(|word| word.surface.as_str()).collect(),
-            alternative: doubt.alternative.clone(),
-        })
+        let mut mark = mark_of(result, doubt.words.clone(), common)?;
+        mark.alternative.clone_from(&doubt.alternative);
+        Some(mark)
+    })
+}
+
+/// The changes of a verification as marks over the reading, as
+/// [`marks_of`] gives its doubts.
+fn changes_of<'a>(result: &'a Verification<'_>, common: usize) -> impl Iterator<Item = Mark> + 'a {
+    result
+        .changes
+        .iter()
+        .filter_map(move |words| mark_of(result, words.clone(), common))
+}
+
+/// Words `range` of a verification as a mark over the reading, if the
+/// model read them (`confirmed`) and they lie before `common`.
+fn mark_of(
+    result: &Verification<'_>,
+    range: std::ops::Range<usize>,
+    common: usize,
+) -> Option<Mark> {
+    let words = result.words.get(range.clone())?;
+    if words.is_empty() {
+        return None;
+    }
+    let chars = |words: &[Segment]| -> usize {
+        words.iter().map(|word| word.reading.chars().count()).sum()
+    };
+    let start = chars(&result.words[..range.start]);
+    let end = start + chars(words);
+    let bytes: usize = result.words[..range.end]
+        .iter()
+        .map(|word| word.surface.len())
+        .sum();
+    if bytes > result.confirmed || end > common {
+        return None;
+    }
+    Some(Mark {
+        start,
+        end,
+        text: words.iter().map(|word| word.surface.as_str()).collect(),
+        alternative: None,
     })
 }
 
