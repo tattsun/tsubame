@@ -2463,6 +2463,32 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   second, in all four. Nobody has looked at the mark in Word or in a
   Store application.
 
+* *The line under what the model changed, and its star* (the same
+  `marks` step, TSU-86): in that sentence the model writes 字 where the
+  dictionary writes 地. In its rich edit and plain edit controls the probe
+  checks that the text service drew the line (`model_drawn`). In the rich
+  edit control it then converts and opens the list of one phrase after
+  another until one has the star (`model_listed`). It checks on the
+  screen that the square beside the entry the window names (`star` in the
+  diagnostics) differs from its row, and the same square of the entry
+  beside it does not: in light, in dark (switched while the list is open)
+  and in high contrast (switched as Windows does; on the runner that ends
+  the composition, and the probe types it again). In every program it
+  counts the pixels of the line's blue (`#0078D4`, give or take 40 per
+  channel) that lie in runs of four or more side by side, with the
+  composition on screen and after it. CI run 49767204295 counted 13 and 0
+  in the rich edit control, 15 and 0 in the plain edit control, 22 and 0
+  in Edge and 12 and 0 in Notepad: all four draw `crLine` in its colour,
+  the plain edit control through the compatibility layer. In the pictures
+  (an AI model read them, enlarged; no person has looked) the blue line
+  is under 字 alone, solid, in each; the other lines keep their colour.
+  The list of 字ですね has the star at the end of its row in all three
+  themes, with 地ですね selected under it (the probe's Space moved the
+  selection). In high contrast the rich edit control drew its text white
+  on a white box after the switch, so that picture shows nothing of the
+  line. That high contrast sets no colour is checked by the attributes'
+  own test (`attrs.rs`), and the probe counted none of the blue there.
+
 **Sandboxed processes**, in two more runs of the installed probe. As an
 ordinary program it adds a made-up word to the user dictionary, teaches
 the user's host one conversion and switches live conversion on (`eager`;

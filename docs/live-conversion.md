@@ -1368,7 +1368,25 @@ star stays on the model's text wherever it stands on the page while the
 selection moves. Moving the selection away takes the line off the
 phrase; moving it back to the model's text puts it back.
 
-**How often.** FIGURES-PENDING
+**How often.** `bench typing` counts the lines left when a sentence ends,
+the sentences that have one, and how many of those settle right. In the
+live study (`live-study.yml`) on this work's branch (run 49767228192,
+Intel Xeon Platinum 8370C, four logical cores), `steady`, one key every
+120 ms, 60 sentences of each corpus:
+
+| Corpus | Lines per 100 sentences at the end | Sentences with a line | Of those, right at the end | All sentences right at the end |
+| --- | ---: | ---: | ---: | ---: |
+| AJIMEE-Bench | 76.7 | 32 | 25 | 50 |
+| KNB dev | 65.0 | 26 | 9 | 35 |
+
+The line is common: about every second sentence has one, where the doubts
+leave 1.7 marks per 100 sentences of AJIMEE-Bench. A slower model (×4,
+×10) and other paces (60 and 250 ms a key) give the same number of lines
+within two. A line is no sign that the sentence is right: on KNB, 9 of the
+26 sentences with a line settle right and 26 of the 34 without one. The
+line says where the model acted, not whether it was right, and which
+phrases are harder cannot be told from these counts. Whether the line
+helps anybody is not known: nobody has typed with it.
 
 ## In the engine host
 

@@ -70,7 +70,9 @@ pub fn metrics(dpi: u32) -> Metrics {
         padding: s(10),
         gap: s(2),
         font: (FONT_POINTS * dpi + 36) / 72,
-        star: s(10),
+        // Odd: its centre is a pixel's, so each point ends in one pixel
+        // (an even square gives it blunt tips two pixels wide).
+        star: s(13) | 1,
     }
 }
 
@@ -284,8 +286,10 @@ mod tests {
 
     #[test]
     fn the_models_star_has_room_at_the_end_of_its_row() {
-        for dpi in [96, 144, 192] {
+        for dpi in [96, 120, 144, 168, 192] {
             let m = metrics(dpi);
+            // Centred on a pixel, so that its points are sharp.
+            assert_eq!(m.star % 2, 1, "{dpi}");
             let measured = Measured {
                 rows: 3,
                 number: scale(8, dpi),
