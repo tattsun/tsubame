@@ -115,7 +115,9 @@ fn a_socket_path_longer_than_a_socket_address_holds_is_refused_at_once() {
     let longest = endpoint(LONGEST_SOCKET_PATH);
     let listener = Listener::bind(&longest).unwrap();
     let accepting = std::thread::spawn(move || listener.accept().map(|c| c.peer()));
-    Connection::connect(&longest, TIMEOUT).unwrap();
+    // Open until the host has taken it: macOS cannot say who a client that
+    // has left was, so the host would skip it and wait for the next one.
+    let _client = Connection::connect(&longest, TIMEOUT).unwrap();
     accepting.join().unwrap().unwrap();
 
     // One byte longer: both ends say so before anything is created, where
