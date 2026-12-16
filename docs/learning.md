@@ -65,9 +65,9 @@ they do not have) is first added as a *learned word*, so that the lesson is
 about that word and not about single kana. The same happens to a word that
 was added to the reading by the neural lane (`Session::add_word`) and then
 committed, where the commit teaches at all: a commit of what was shown adds
-no word either (a stretch the model left in kana would become one). Learned words have a fixed cost. They are stored with the
-lessons, and dropped when they have not been used for four half-lives
-(below).
+no word either (a stretch the model left in kana would become one).
+Learned words have a fixed cost. They are stored with the lessons, and
+dropped when they have not been used for four half-lives (below).
 
 **The class of a learned word** is the one it had in the text that taught
 it, where it had one of its own. A word the neural lane added has the class
@@ -738,6 +738,14 @@ What this says, and does not:
   the moment each update arrives. The two runs since, on two different
   processors, agree in every figure of the table: evidence that the
   figures now repeat, from two runs.
+* Since TSU-94 a commit of what was shown teaches nothing. Here that is
+  every sentence the model got right: before, each taught the dictionary
+  lane the model's choice. In the run of that change ([run
+  49855369915](https://github.com/tattsun/tsubame/actions/runs/49855369915),
+  on a Xeon 6973P-C) verification and learning gave 1270, 80 sentences
+  fixed and 54 broken against verification, where 1271 (82 and 55) was
+  recorded before: those lessons were worth about one sentence. The rows
+  without verification are unchanged.
 
 ## Wrong commits
 
@@ -818,13 +826,18 @@ What this says:
   overrule the user"](#with-the-neural-lane)).
 * **Another candidate is undone by one correction** in five sentences of
   six on the IT set and eleven of twelve on AJIMEE-Bench.
-* **A wrong display committed as shown costs a later correction** on KNB
+* **A wrong display committed as shown cost a later correction** on KNB
   dev: 16 of 29 right after one correction, against 19 of 28 corrected at
-  once. Committing what was shown teaches it, so the correction has more to
-  undo. On AJIMEE-Bench the sets are too small to tell.
+  once. Committing what was shown taught it, so the correction had more to
+  undo. On AJIMEE-Bench the sets are too small to tell. Since a commit of
+  what was shown teaches nothing (TSU-94, [run
+  49855369915](https://github.com/tattsun/tsubame/actions/runs/49855369915)
+  on a Xeon 6973P-C), it costs nothing: 19 of 29 on KNB dev and 9 of 9 on
+  AJIMEE-Bench, and no pair is left behind by the commit as shown.
 
-CI has limits on another candidate and on a wrong display corrected at
-once ([ci.md](ci.md#limits)). The hiragana case has none yet.
+CI has limits on another candidate, on a wrong display corrected at once,
+and on one committed as shown ([ci.md](ci.md#limits)). The hiragana case
+has none yet.
 
 ## Limits, and what is wrong with this design
 
