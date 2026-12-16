@@ -528,7 +528,8 @@ or looked at for any of this.
 What the simulation cannot show: the authors wrote these sentences without
 tsubame, so nobody ever *accepted* a wrong-but-tolerable conversion, picked
 from a candidate list, or changed their mind. A real user teaches less
-cleanly than a reference text does. The authors are also few (39), their
+cleanly than a reference text does. [Wrong commits](#wrong-commits), below,
+plays such users. The authors are also few (39), their
 histories short (a median of 36 sentences; seven authors have more than 50
 and one has more than 200), and blog text is one register.
 
@@ -717,6 +718,44 @@ What this says, and does not:
   the moment each update arrives. The two runs since, on two different
   processors, agree in every figure of the table: evidence that the
   figures now repeat, from two runs.
+
+## Wrong commits
+
+The simulations above play authors who always commit what they meant.
+Users also commit what they did not mean, and change their minds.
+`tsubame bench learning --recover --through-host` measures what one such
+commit leaves behind. Every sentence and case is played by a user of its
+own, who types the sentence through a real engine host with its neural
+lane and live conversion on, in real time (one key every 120 ms, in
+romaji), presses Enter once and looks at what is displayed when nothing
+more changes. The cases:
+
+* **A choice over a right display, then a change of mind.** For the
+  sentences displayed right with nothing learned. The user commits another
+  spelling over the right display: the reading in hiragana (what F6
+  writes), or the dictionary's best candidate that is not right. Typed
+  again, does the display follow the choice? If not, the user makes the
+  same choice once more and types the sentence again. Then the user
+  changes their mind: commits the right text over what is displayed, and
+  types the sentence again, up to three times. Is it displayed right
+  again?
+* **A wrong display, committed as shown.** For the sentences displayed
+  wrong with nothing learned: the user commits what was shown (did not
+  notice, or let it be), types the sentence again, then corrects it as
+  above. The control is the same sentence corrected at once.
+
+Each commit reaches the host as a frontend's does: a commit of what is
+displayed, or of something else. Nothing tells the host which case it is
+in. The benchmark also counts the (reading, spelling) pairs remembered
+after the first wrong commit.
+
+CI runs it in the job that measures through the host
+([ci.md](ci.md#limits)) on three sets: the 38 sentences about software
+work in [`it-loanwords.json`](../crates/tsubame-cli/benchdata/it-loanwords.json)
+(loanwords in katakana next to ordinary words; written for tsubame, the
+sentences and their references by an AI model and not checked by a
+person), the first 60 sentences of AJIMEE-Bench, and, for wrong displays
+only, the first 80 of the KNB dev set.
 
 ## Limits, and what is wrong with this design
 

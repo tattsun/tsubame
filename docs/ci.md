@@ -37,8 +37,10 @@ requests are, in one process: accuracy with verification on AJIMEE-Bench and
 KNB dev, the oracle (what the lattice allows), the held-out half (on `main`
 only) and the typing simulation; through the host: typing (start-up, memory,
 key to verified result, contention, one and four inference threads),
-accuracy and special conversions against one process, and learning with
-verification. They are run, unchanged, on the other events.
+accuracy and special conversions against one process, learning with
+verification, and recovery from wrong commits
+([learning.md](learning.md#wrong-commits)). They are run, unchanged, on the
+other events.
 
 The Linux job `fmt, clippy, tests (Linux)` also checks the links between
 the Markdown files on every event ([`scripts/check-links.py`](../scripts/check-links.py),

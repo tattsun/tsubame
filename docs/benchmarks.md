@@ -898,3 +898,10 @@ correction of it. That is fixed, and
 [`docs/learning.md`](learning.md#with-the-neural-lane) has the
 details. The host's answers without the lane were compared with the
 in-process simulation of the same commits: 0 of 2,167 differ.
+
+**Recovery from wrong commits** (`bench learning --recover
+--through-host`): a user of its own for every sentence and case types it
+with live conversion on, in real time, commits something wrong once
+(another spelling chosen over a right display, or a wrong display
+committed as shown) and then what they meant. What it measures and finds
+is in [`docs/learning.md`](learning.md#wrong-commits).
