@@ -565,8 +565,23 @@ learned() {
   [ -n "$cli" ] || return 0
   { "$cli" learning status; "$cli" suggest status; } 2>&1 | grep -E '^(learned|history entries)'
 }
+# What the window holds while secure input is on depends on more than
+# tsubame: macOS takes a Japanese input source away when secure input comes
+# on, and selects an ASCII one (seen on both runners). So the test selects
+# tsubame again while secure input is on, as a person could from the
+# input menu, and says whether macOS let it: only then do the keys reach
+# tsubame's own check (it asks for every key, and composes, sends and
+# learns nothing while secure input is on).
+secure_source() { sed -n 's/^source=//p' "$secure_state"; }
+secure_matches() { grep -qxE "$1" "$secure_state" 2> /dev/null; }
+# select_tsubame: asks for tsubame's Japanese mode; whether it is the
+# window's input source a moment later.
+select_tsubame() {
+  "$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese" > /dev/null 2>&1
+  wait_for 20 secure_has "source=$TSUBAME_BUNDLE_ID.Japanese"
+}
 secure_probe() {
-  local pid start after_off marks_on failed=0
+  local pid start on_start failed=0 reached=no
   open -n "$probe" --args "$secure_state" secure
   if ! wait_for 100 secure_has "key=true"; then
     echo "    its window did not become the key window"
@@ -576,53 +591,56 @@ secure_probe() {
   sleep 0.5
   [ -n "$cli" ] || echo "    no TSUBAME_CLI: the host's counts are not compared"
   start=$(learned)
-  echo "    secure input on: $(sed -n 's/^secure=//p' "$secure_state"); the host: $(echo $start)"
+  echo "    secure input on: $(sed -n 's/^secure=//p' "$secure_state"); the input source macOS chose: $(secure_source); the host: $(echo $start)"
+  if select_tsubame; then
+    echo "    tsubame could be selected again while secure input was on"
+    reached=yes
+  else
+    echo "    macOS kept $(secure_source) while secure input was on: tsubame's own check is not reached"
+  fi
   "$tools/type-keys" kasa
   if wait_for 30 secure_has "text=kasa" && [ "$(marks)" = 0 ] && [ "$(learned)" = "$start" ]; then
-    echo "    on when the window opened: kasa reached it as typed, nothing marked or learned"
+    echo "    on, typed through $(secure_source): kasa reached the window as typed, nothing marked or learned"
   else
-    echo "    on when the window opened: not as typed, or something was marked or learned"
+    echo "    on, typed through $(secure_source): not as typed, or something was marked or learned"
     failed=1
   fi
   kill -USR1 "$pid"
   wait_for 30 secure_has "secure=false" || echo "    secure input did not go off"
+  select_tsubame || echo "    off: tsubame could not be selected again ($(secure_source))"
   "$tools/type-keys" nihongo space return
   if wait_for 30 secure_has "text=kasa日本語" && secure_has "marked="; then
-    echo "    off: nihongo, Space, Return gave 日本語"
+    echo "    off, tsubame selected again: nihongo, Space, Return gave 日本語"
   else
-    echo "    off: nihongo, Space, Return did not give 日本語"
+    echo "    off, tsubame selected again: nihongo, Space, Return did not give 日本語"
     failed=1
   fi
-  after_off=$(learned)
-  marks_on=$(marks)
-  kill -USR1 "$pid"
-  wait_for 30 secure_has "secure=true" || echo "    secure input did not come on"
-  "$tools/type-keys" neko space
-  if wait_for 30 secure_has "text=kasa日本語neko " && [ "$(marks)" = "$marks_on" ]; then
-    echo "    on again: neko and Space reached the window as typed"
-  else
-    echo "    on again: neko and Space did not reach the window as typed, or were marked"
-    failed=1
-  fi
-  kill -USR1 "$pid"
-  wait_for 30 secure_has "secure=false" || echo "    secure input did not go off"
   "$tools/type-keys" neko
   wait_for 30 secure_has "marked=ねこ" || echo "    off: neko is not marked as ねこ"
   kill -USR1 "$pid"
   wait_for 30 secure_has "secure=true" || echo "    secure input did not come on"
+  sleep 0.5
+  # Whatever became of ねこ, typed while secure input was off: dropped by
+  # tsubame at the next key if it is still the input source, or committed
+  # when macOS took the input source away (the usual end of a composition
+  # when the input method is switched).
+  echo "    on in the middle of a composition: the input source is $(secure_source), $(grep -E '^(text|marked)=' "$secure_state" | tr '\n' ' ')"
+  [ "$(secure_source)" = "$TSUBAME_BUNDLE_ID.Japanese" ] && reached=yes
+  on_start=$(learned)
   "$tools/type-keys" a
-  if wait_for 30 secure_has "text=kasa日本語neko a" && secure_has "marked="; then
-    echo "    on in the middle of a composition: ねこ was dropped, a reached the window as typed"
+  if wait_for 30 secure_matches "text=kasa日本語(ねこ|猫|ネコ)?a" && secure_has "marked="; then
+    echo "    on in the middle of a composition: a reached the window as typed, nothing left marked"
   else
     echo "    on in the middle of a composition: not as expected"
     failed=1
   fi
-  if [ "$(learned)" = "$after_off" ]; then
-    echo "    the host learned nothing while it was on: $(echo $after_off)"
+  if [ "$(learned)" = "$on_start" ]; then
+    echo "    the host learned nothing typed while it was on: $(echo $on_start)"
   else
-    echo "    the host's counts changed while it was on: $(echo $after_off) before, $(echo $(learned)) after"
+    echo "    the host's counts changed while it was on: $(echo $on_start) before, $(echo $(learned)) after"
     failed=1
   fi
+  echo "    tsubame was the input source with secure input on: $reached"
   sed 's/^/      /' "$secure_state"
   shot secure-probe
   return "$failed"
