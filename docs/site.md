@@ -60,10 +60,15 @@ privacy line. The page, top to bottom:
    source, with no account or monthly fee, working offline; updating
    itself; and, across the full width, typed text never leaving the
    computer, with the AI part kept off the network.
-3. **「AI が直したところがわかる」** (TSU-86): the blue line under a
+3. **「AI が手を入れたところがわかる」** (TSU-86): the blue line under a
    phrase the AI changed while typing, and the ✦ beside the AI's
-   candidate in the list, in three short paragraphs and an illustration
-   (below). It went up with the first release that has the feature.
+   candidate in the list, in four short paragraphs and an illustration
+   (below). The heading is the owner's (2026-12-16). The line marks where
+   the AI acted, not that it was right (on KNB dev, sentences with a line
+   settled right less often than those without:
+   [live-conversion.md](live-conversion.md#changed-phrases)), so nothing
+   in the section says the AI made the text correct, and it says the AI
+   can be wrong. It went up with the first release that has the feature.
 4. **「かんたん 3 ステップ」**: download and open; the SmartScreen warning,
    drawn, with 「詳細情報」 and 「実行」 marked 1 and 2; choosing tsubame with
    Windows key + Space. Then the Smart App Control note in plain words.
