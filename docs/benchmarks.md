@@ -910,5 +910,8 @@ display followed it (30 of 41 on AJIMEE-Bench); another candidate was
 undone by one correction in 30 of 36 (43 of 47). A wrong display committed
 as shown was right after one correction in 16 of 29 KNB dev sentences,
 against 19 of 28 corrected at once; since a commit of what was shown
-teaches nothing (TSU-94), in 19 of 29. The tables and what they say are in
-[`docs/learning.md`](learning.md#what-it-found).
+teaches nothing (TSU-94), in 19 of 29. Since the carry of the neural lane
+stops before a word kept from the model (TSU-94), one correction undoes
+the hiragana in 28 of 28 IT sentences and 35 of 38 on AJIMEE-Bench, and
+another candidate in 37 of 37 and 46 of 48. The tables and what they say
+are in [`docs/learning.md`](learning.md#what-it-found).

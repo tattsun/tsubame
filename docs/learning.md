@@ -662,7 +662,13 @@ against each other:
   infinite by default), and a constraint that would bring in a spelling
   the user corrected *away from* is not applied
   (`VerifyOptions::refuse_corrected`). The model still has its say about
-  everything else in the sentence.
+  everything else in the sentence. A word kept from the model that way is
+  not carried to the next keystroke (`VerifyOptions::carry_stop`, since
+  TSU-94): the user's spelling for a short reading (`字` for `じ`) holds
+  while that is all there is, and does not stop the dictionary from
+  writing a longer word over it once more is typed (`辞書` for `じしょ`).
+  Before, each keystroke started from the words the one before had kept,
+  so the short word stayed however long the reading grew.
 * **A correction of the model's choice is a correction.** If the frontend
   has had a verified conversion for a moment and the user then commits
   something else, the commit is compared with the verified conversion as
@@ -835,9 +841,20 @@ What this says:
   on a Xeon 6973P-C), it costs nothing: 19 of 29 on KNB dev and 9 of 9 on
   AJIMEE-Bench, and no pair is left behind by the commit as shown.
 
-CI has limits on another candidate, on a wrong display corrected at once,
-and on one committed as shown ([ci.md](ci.md#limits)). The hiragana case
-has none yet.
+* **Since the carry stops before a word kept from the model** (TSU-94,
+  ["The model does not overrule the user"](#with-the-neural-lane); [run
+  49858755898](https://github.com/tattsun/tsubame/actions/runs/49858755898)
+  on an EPYC 9V74), one correction undoes the hiragana: in 28 of 28 IT
+  sentences and 35 of 38 on AJIMEE-Bench, and three corrections fail in 0
+  and 3, where they failed in 27 and 30. Another candidate is undone by one
+  correction in 37 of 37 and 46 of 48. The display follows the hiragana
+  in fewer sentences than before (28 of 38 and 38 of 50 within two
+  choices, from 31 of 38 and 41 of 51): what the user taught is kept where
+  the model objects to it, but no longer holds the rest of the sentence
+  as the reading grows.
+
+CI has limits on both choices and on a wrong display, corrected at once
+or committed as shown ([ci.md](ci.md#limits)).
 
 ## Limits, and what is wrong with this design
 
