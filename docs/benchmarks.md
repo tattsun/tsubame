@@ -898,3 +898,16 @@ correction of it. That is fixed, and
 [`docs/learning.md`](learning.md#with-the-neural-lane) has the
 details. The host's answers without the lane were compared with the
 in-process simulation of the same commits: 0 of 2,167 differ.
+
+**Recovery from wrong commits** (`bench learning --recover
+--through-host`): a user of its own for every sentence and case types it
+with live conversion on, in real time, commits something wrong once
+(another spelling chosen over a right display, or a wrong display
+committed as shown) and then what they meant. In the first run (CI, EPYC
+7763), the reading committed once in hiragana over a right display was not
+right again after three corrections in 27 of the 31 IT sentences whose
+display followed it (30 of 41 on AJIMEE-Bench); another candidate was
+undone by one correction in 30 of 36 (43 of 47). A wrong display committed
+as shown was right after one correction in 16 of 29 KNB dev sentences,
+against 19 of 28 corrected at once. The tables and what they say are in
+[`docs/learning.md`](learning.md#what-it-found).
