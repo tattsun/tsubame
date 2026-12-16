@@ -187,7 +187,51 @@ CI checks on both runners that the window appears under the phrase in
 the test window, and that Return commits the candidate selected in it.
 Dark mode, two displays and VoiceOver have not been tried.
 
-## How the input method reaches the host
+### Applications in App Sandbox
+
+The security review of 2026-12-16 (M2) asked whether an application could
+drive the input method with key events it makes itself and hands to its
+own text input context (`NSTextInputContext.handleEvent`). Through the
+suggestions it could then read what the user typed in other
+applications, and through what it commits it could teach the host what
+to offer everywhere. On Windows a program in an AppContainer gets no
+suggestions and teaches nothing
+([windows-frontend.md](windows-frontend.md#sandboxed-applications)). The
+owner decided that applications in App Sandbox get the same on macOS,
+whether or not such keys reach the input method.
+
+**What CI found.** A test window gave its input context its own key
+events (`s a k a n a w o`, Tab). The input context took them, and they
+went into the text unconverted, with nothing marked, in a window where
+typed keys were converted. This was so before this change and after it,
+on both runners: the review's way in was not seen. Every key the input method was given named the input
+method's own process as the one that made it: InputMethodKit makes the
+event again inside the input method. So the input method cannot tell an
+application's own keys from a person's by the event.
+
+**What the input method does.**
+- At each activation, and for a key of a client it was not activated
+  for, it asks the kernel whether the client's process runs in a sandbox
+  (`sandbox_check`, through `tsubame_sandboxed`;
+  [`ClientSandbox.swift`](../crates/tsubame-imk/swift/ClientSandbox.swift)).
+  The process is found among the running applications with the client's
+  bundle identifier: the active one, and otherwise all of them.
+- If any is sandboxed, or the kernel gives no answer, the core uses
+  `Policy::Private`. Conversion works as usual, with the user's
+  dictionary and lessons. The host is told to keep nothing of the
+  connection's commits (the protocol's secure input), and it then
+  suggests nothing.
+- The input method logs once per application what it found, in the
+  system log.
+
+**What it costs.** Many of Apple's own applications and every application
+from the App Store run in App Sandbox. On the runners, TextEdit, Safari and
+the keyboard pane of System Settings (an extension of its own) were found
+sandboxed; Terminal, Finder and Google Chrome were not. In the sandboxed
+ones tsubame learns nothing and shows no suggestions. Other applications
+were not tried; the system log says what the input method found for each
+([macos-testing.md](macos-testing.md)).
+
 
 App Sandbox lets a process connect to a Unix socket only inside its own
 container or an app group container. The host's socket is in the user's
@@ -228,8 +272,10 @@ other is needed.
 The connection is on the ordinary endpoint, with the ordinary rules: the
 input method is tsubame's own program, not an application's. (The
 sandboxed endpoint exists for Windows, where the text service runs inside
-every application, sandboxed ones included. On macOS no application's
-sandbox reaches the input method, which is a process of its own.)
+every application, sandboxed ones included. On macOS the input method is
+a process of its own, which no application's sandbox reaches; what is
+typed in an application in App Sandbox is kept to the same promises by
+the input method itself, [above](#applications-in-app-sandbox).)
 
 The request is made in a thread of its own. Connecting waits only as long
 as the caller allows (the link's connect deadline, a few milliseconds to
@@ -537,6 +583,7 @@ and on demand (`-f only=frontend`):
 | The host with IP networking refused | the bundle's host, run under a Seatbelt profile (`sandbox-exec`) that refuses IP networking, is typed through by the benchmark, and macOS logs no refusal of it; the same profile refuses a connection to a listener on the loopback interface, which is made without it. Without the lane: a sandboxed process cannot put the inference program's sandbox on it |
 | [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed by `install.sh` into `/Library/Input Methods`, owned by root, with the agent in `/Library/LaunchAgents`, then registered, enabled and selected through the Text Input Sources API, for the runner's user (the input method then reaches the host through the service, both ends checking signatures). Asked to enable the copy in `/Library`, macOS opened System Settings and asked nothing, on both runners, so the test then types through the same signed bundle copied to `~/Library/Input Methods`, where macOS asks and the test allows, and the result says so; `install.sh`'s pattern for the input method's process (in `/Library`) finds it when the copy there runs, and not the command-line tool of the same name; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell, which then runs 日本語 as a command (so it was committed), and into a text area of a page in Safari and in Google Chrome (where the runner has it), read back from the window's title, which the page keeps equal to the text area and marks while it is being composed; a second test window, which answers the question of where the text is after a second when it comes while the window handles a key (as Terminal did when it lost keys), gets `nihongo`, Space, Return within 3 s, typed 50 ms and then 150 ms from key to key, and is never asked that while it handles a key; with `-f terminal_rounds=N`, N more rounds of typing into Terminal, each after TextEdit came to the front, half of them at 50 ms and half at 150 ms from key to key; a third test window, which answers every question of where the text is with a rectangle that cannot be one and the questions of the selection during Ctrl+Shift+R (reconversion) with selections that cannot be one: the input method must stay the same process and convert what is typed next; a fourth, which turns two more with secure input on, one with it on before its window opens and one that turns it on in the middle of a composition (with `SIGUSR1`), each selecting tsubame again while it is on and saying whether macOS let it: while it is on, keys must reach the window as typed, nothing may be marked, and the host's counts of what it learned and of the input history must not change; a screenshot of each window. Each application's part stops after 90 s (Chrome's after 150 s) |
 | `tsubame-ipc/tests/worker.rs`, after the typing test (with `TSUBAME_TEST_HOST_SERVICE`) | the inference program's lockdown, tried from inside a worker: files, sockets, processes, becoming another program and Mach lookups (the installed host's service included) refused, all five restrictions reported; without it, all allowed, and the host's service found; a worker that takes ever more memory is ended before twice the limit ([above](#the-inference-process)) |
+| `ci-typing.sh`, applications that type into the input method themselves | a test window outside App Sandbox and a copy signed with App Sandbox each give their input context key events of their own (`s a k a n a w o`, Tab). Outside App Sandbox, a phrase typed with key events must be learned (the host's counts rise), and whether its own keys were converted is reported. In App Sandbox, conversion must work, the host's counts must not change, and that phrase must not be offered. The log step lists what the input method found for each application. Before this change the sandboxed copy's commit was learned on both runners (branch `macos-sandboxed-clients-baseline`) |
 | [`check-inference.sh`](../packaging/macos/check-inference.sh) | after the typing test, the installed bundle's inference process: started by the host from the bundle, in a sandbox of its own, and denied every operation in the table [above](#the-inference-process) by the kernel, where the host and the input method get the answers their own confinement gives; its memory and processor time |
 | `tsubame bench typing --through-host` with the bundle's programs | what the neural lane costs: start-up, memory, key to verified result, and the keystroke path with the lane idle and verifying ([above](#the-inference-process)) |
 
@@ -683,5 +730,12 @@ all but the time from a key to the screen):
   (`RunAtLoad`): its memory, for nothing, on a Mac with several accounts
   in use. An installer could leave it to the first lookup in accounts
   that have not added tsubame.
+* **No learning and no suggestions in applications in App Sandbox**
+  ([above](#applications-in-app-sandbox)): TextEdit and Safari among
+  them. This is the owner's choice, made to match Windows.
+* **Keys an application makes itself** did not reach the input method
+  through `NSTextInputContext.handleEvent` on CI. Whether another way
+  does is not known. An application outside App Sandbox is a program of
+  the user, which can read the user's data files anyway.
 * **What else App Sandbox refuses the input method** is Apple's default
   profile; the check probes the socket, the network and the container.

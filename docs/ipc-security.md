@@ -934,7 +934,11 @@ sense. tsubame's own input method is the only frontend there, and an
 ordinary one: it should use the ordinary endpoint, with learning and
 settings, even if it runs in App Sandbox itself. Putting it behind the
 sandboxed endpoint would take learning away from every application on the
-Mac.
+Mac. What an application in App Sandbox types still gets that endpoint's
+promises where they matter to the user: the input method asks the kernel
+whether the application typed into is sandboxed, and there it keeps
+nothing and suggests nothing, as the private policy does (security review
+of 2026-12-16, M2; [macos-frontend.md](macos-frontend.md#applications-in-app-sandbox)).
 
 **What App Sandbox on the input method changes** (TSU-8). The input
 method does run in App Sandbox, and the sandbox refuses it the host's
