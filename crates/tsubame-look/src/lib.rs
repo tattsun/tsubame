@@ -47,6 +47,19 @@ impl Rgb {
     }
 }
 
+/// The underline of text the language model changed, in a composition:
+/// Windows' default accent blue. The text service cannot know the colour
+/// of the application's page, so one colour serves light and dark pages
+/// alike; this one stands out from white and from Windows' dark
+/// background (`#202020`) by more than 3 to 1, the contrast WCAG asks of
+/// a mark that means something. Never used in high contrast, where the
+/// application's own colours are kept.
+pub const MODEL_LINE: Rgb = Rgb::hex(0x0078D4);
+
+/// How far the sides of [`Canvas::sparkle`] curve in: the exponent of
+/// `|x|^p + |y|^p = r^p` (1 is a diamond, smaller is thinner points).
+const SPARKLE: f32 = 0.6;
+
 /// A rectangle in pixels: left, top, right, bottom. Pixel `x` covers
 /// `x..x + 1`, so a rectangle from 0 to 10 covers ten pixels exactly.
 pub type Rect = [f32; 4];
@@ -154,6 +167,32 @@ impl Canvas<'_> {
         ];
         self.shape(area, color, |x, y| {
             coverage(segment_distance(x, y, from, to) - half)
+        });
+    }
+
+    /// A four-pointed star, its points `radius` from the centre and its
+    /// sides curved in (✦): the mark of the language model's candidate.
+    /// Drawn as a shape, so it looks the same in every font and at every
+    /// size.
+    pub fn sparkle(&mut self, cx: f32, cy: f32, radius: f32, color: Rgb) {
+        if radius <= 0.0 {
+            return;
+        }
+        // Four by four samples a pixel: the edges are curves.
+        const OFFSETS: [f32; 4] = [-0.375, -0.125, 0.125, 0.375];
+        let area = [cx - radius, cy - radius, cx + radius, cy + radius];
+        self.shape(area, color, |x, y| {
+            let mut inside = 0u8;
+            for dy in OFFSETS {
+                for dx in OFFSETS {
+                    let u = ((x + dx - cx) / radius).abs();
+                    let v = ((y + dy - cy) / radius).abs();
+                    if u.powf(SPARKLE) + v.powf(SPARKLE) <= 1.0 {
+                        inside += 1;
+                    }
+                }
+            }
+            f32::from(inside) / 16.0
         });
     }
 
@@ -550,6 +589,60 @@ mod tests {
                 p.high_contrast || ratio(p.accent, p.list_selected) >= 3.0,
                 "{p:?}"
             );
+            // The mark of the model's candidate, on its row selected or
+            // not (high contrast draws it in the text's colour).
+            assert!(p.high_contrast || ratio(p.accent, p.flyout) >= 3.0, "{p:?}");
         }
+        // The underline of what the model changed, on a light page and on
+        // a dark one, and on the candidate window's own backgrounds.
+        for page in [
+            Rgb::hex(0xFFFFFF),
+            Rgb::hex(0x000000),
+            Palette::dark().background,
+            Palette::light().flyout,
+            Palette::dark().flyout,
+        ] {
+            assert!(ratio(MODEL_LINE, page) >= 3.0, "{page:?}");
+        }
+    }
+
+    #[test]
+    fn a_sparkle_has_four_points_and_curved_sides() {
+        let mut pixels = vec![0u32; 21 * 21];
+        let mut c = Canvas {
+            pixels: &mut pixels,
+            width: 21,
+            height: 21,
+            origin: (0.0, 0.0),
+        };
+        let blue = Rgb(0, 0, 255);
+        c.sparkle(10.5, 10.5, 10.0, blue);
+        // The middle is full; the points reach out along both axes.
+        assert_eq!(c.get(10, 10), blue);
+        for (x, y) in [(10, 2), (10, 18), (2, 10), (18, 10)] {
+            assert_ne!(c.get(x, y), Rgb(0, 0, 0), "({x}, {y})");
+        }
+        // The corners, and halfway to them, are empty: the sides curve in.
+        for (x, y) in [(0, 0), (20, 20), (14, 14), (6, 6), (14, 6)] {
+            assert_eq!(c.get(x, y), Rgb(0, 0, 0), "({x}, {y})");
+        }
+        // Nothing for no size.
+        let before = c.pixels.to_vec();
+        c.sparkle(10.5, 10.5, 0.0, Rgb(255, 0, 0));
+        assert_eq!(c.pixels, &before[..]);
+        // What it looks like, for a person reading the test.
+        let art: String = (0..21)
+            .map(|y| {
+                (0..21)
+                    .map(|x| match c.get(x, y).2 {
+                        0 => ' ',
+                        255 => '#',
+                        _ => '+',
+                    })
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        println!("{art}");
     }
 }
