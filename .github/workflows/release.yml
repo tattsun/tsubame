@@ -1,20 +1,27 @@
-name: Release (Windows)
+name: Release
 
-# Builds a release of tsubame for Windows: the installer with the language
-# model, its checksums, a software bill of materials, and build provenance.
+# Builds a release of tsubame for Windows and macOS: for Windows the
+# installer with the language model; for macOS the bundle built for the
+# owner's team and its installer and uninstaller packages, unsigned, which
+# the owner signs and notarizes on their own Mac (scripts/sign-macos.sh);
+# for both, checksums, software bills of materials and build provenance.
 # Started only by a tag `v<version>` (the version in Cargo.toml) or by hand
 # (`gh workflow run release.yml --ref <main or a tag>`); never by a pull
 # request or a push to a branch. Either way the commit must be on main: the
-# first job stops anything else (docs/release.md).
+# first job stops anything else, and every other job needs it
+# (docs/release.md).
 #
-# What is released is what was tested: the next job is windows.yml itself,
-# on the same commit, and the installer is built from the package that job
-# built and tested. No job of a release restores a cache: windows.yml runs
-# here with `without-caches`, so llama.cpp, the dictionary data and the
-# model are fetched, checked and built afresh (docs/release.md).
+# What is released is what was tested: windows.yml and macos.yml run whole,
+# on the same commit, and the Windows installer is built from the package
+# windows.yml built and tested. The macOS bundle is built again from the
+# same commit and scripts, with the Team ID compiled in, which CI cannot
+# run: the owner tries the signed package before publishing. No job of a
+# release restores a cache: both workflows run here with `without-caches`,
+# so llama.cpp, the dictionary data and the model are fetched, checked and
+# built afresh (docs/release.md).
 #
-# Nothing is published by a run started by hand: its files stay a workflow
-# artifact. A tag's run makes a draft release, which a person publishes.
+# Nothing is published by a run started by hand: its files stay workflow
+# artifacts. A tag's run makes a draft release, which a person publishes.
 on:
   push:
     tags: ["v*"]
@@ -107,6 +114,21 @@ jobs:
     permissions:
       contents: read
       actions: read
+
+  test-macos:
+    name: build and test (macos.yml)
+    needs: on-main
+    uses: ./.github/workflows/macos.yml
+    with:
+      without-caches: true
+    # At least what any job of macos.yml asks for (as above): its `attest`
+    # job, for the nightly runs only and skipped here, asks for `id-token:
+    # write` and `attestations: write`. Its other jobs keep macos.yml's own
+    # `contents: read`.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
 
   release:
     name: installer, checksums, SBOM, provenance
@@ -363,11 +385,153 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # A tag only: a draft release with the files above. A person reads it
-  # and publishes it; nothing here publishes.
+  # The macOS release files (docs/release.md, "macOS"), from the commit
+  # macos.yml tested: the bundle built for the owner's team, unsigned, as
+  # a tar file, in the installer package, and the uninstaller package. The
+  # Team ID is the repository variable APPLE_TEAM_ID: it is compiled into
+  # the programs, so that the signed ones accept only each other, and is
+  # never in the repository. It is no credential (every signed program
+  # shows it), and nothing here can sign: the owner signs, notarizes and
+  # staples on their own Mac. A release fails here until the variable is
+  # set.
+  release-macos:
+    name: macOS bundle and packages, checksums, SBOM, provenance
+    needs: [on-main, test-macos]
+    # The newest Xcode, as macos.yml's testers' package is built; macOS 15
+    # is the deployment target either way.
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The version and the Team ID
+        id: version
+        env:
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
+          if [ -z "$version" ]; then echo "::error::no version in Cargo.toml"; exit 1; fi
+          if [[ "$GITHUB_REF" == refs/tags/* ]] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag $GITHUB_REF_NAME is not v$version, the version in Cargo.toml"
+            exit 1
+          fi
+          if ! [[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
+            echo "::error::the repository variable APPLE_TEAM_ID is not set to a Team ID (ten upper-case letters and digits); see docs/release.md, macOS"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tsubame $version for macOS from $GITHUB_SHA ($GITHUB_REF)"
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      # Each checked against its SHA-256 by the script that fetches it.
+      - name: Fetch llama.cpp, the model and the dictionary data
+        run: |
+          set -euo pipefail
+          scripts/fetch-llama.sh
+          scripts/fetch-model.sh
+          scripts/fetch-data.sh data
+      - name: The dictionary
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p tsubame-cli
+          target/release/tsubame dict build --mozc data/mozc \
+            --postal data/postal/utf_ken_all.csv --output data/tsubame.dic
+          target/release/tsubame dict info data/tsubame.dic --verify
+      # The bundle for the team, its licences and BUILD-INFO.txt, the import
+      # check, the tar file and both packages (packaging/macos/build-release.sh).
+      - name: The bundle and the packages, unsigned
+        env:
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+        run: packaging/macos/build-release.sh release --team "$TEAM" --data data
+      # As for Windows: the Rust dependencies of every crate build-bundle.sh
+      # builds into the bundle, and what Cargo does not know about.
+      - name: Software bill of materials
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tool_version=0.5.10
+          tool_sha256=705522d9b1837be5dfdd3829791140a85cbba18f64b9af577c932bbbe5dbdba7
+          crate="$RUNNER_TEMP/cargo-cyclonedx-$tool_version.crate"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$crate" \
+            "https://static.crates.io/crates/cargo-cyclonedx/cargo-cyclonedx-$tool_version.crate"
+          echo "$tool_sha256  $crate" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/cyclonedx-src"
+          tar -xzf "$crate" -C "$RUNNER_TEMP/cyclonedx-src"
+          cargo install --locked --quiet --path "$RUNNER_TEMP/cyclonedx-src/cargo-cyclonedx-$tool_version" --root "$RUNNER_TEMP/cyclonedx"
+          PATH="$RUNNER_TEMP/cyclonedx/bin:$PATH" cargo cyclonedx --format json --all --spec-version 1.5 \
+            --target aarch64-apple-darwin --features tsubame-infer/llama
+          # The crates the bundle is built from, as build-bundle.sh names them.
+          crates=$(grep -o -- '-p tsubame-[a-z0-9-]*' packaging/macos/build-bundle.sh | cut -c 4- | sort -u)
+          [ -n "$crates" ] || { echo "::error::build-bundle.sh names no crate"; exit 1; }
+          boms=()
+          for crate_name in $crates; do
+            bom="crates/$crate_name/$crate_name.cdx.json"
+            [ -f "$bom" ] || { echo "::error::no SBOM for $crate_name"; exit 1; }
+            boms+=("$bom")
+          done
+          echo "the bundle's crates: $(echo $crates)"
+          edition="$(cat data/postal/edition.txt)"
+          xcode="$(xcodebuild -version | sed -n '1s/^Xcode //p')"
+          python3 -I scripts/release-sbom.py --platform macos --xcode "$xcode" --version "$VERSION" \
+            --sbom-tool "$tool_version" "$tool_sha256" \
+            --installer "release/out/tsubame-$VERSION-macos-arm64-unsigned.pkg" --postal-edition "${edition:-unknown}" \
+            --output "release/out/tsubame-$VERSION-macos-arm64.cdx.json" "${boms[@]}"
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd release/out
+          shasum -a 256 -- *.tar.gz *.pkg *.cdx.json > SHA256SUMS
+          cat SHA256SUMS
+          {
+            echo '### macOS release files (unsigned: the owner signs them, scripts/sign-macos.sh)'
+            echo '```'
+            ls -l
+            echo
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Provenance of the three files the owner signs from (the tar file and
+      # both packages), and the SBOM bound to the installer package: the
+      # signing script verifies them before it signs anything.
+      - name: Build provenance
+        if: ${{ startsWith(github.ref, 'refs/tags/') || inputs.attest }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release/out/*.tar.gz
+            release/out/*.pkg
+      - name: The SBOM, attested
+        if: ${{ startsWith(github.ref, 'refs/tags/') || inputs.attest }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/out/tsubame-${{ steps.version.outputs.version }}-macos-arm64-unsigned.pkg
+          sbom-path: release/out/tsubame-${{ steps.version.outputs.version }}-macos-arm64.cdx.json
+      - name: Upload the release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tsubame-${{ steps.version.outputs.version }}-macos-release
+          path: release/out
+          if-no-files-found: error
+          retention-days: 14
+
+  # A tag only: a draft release with the files above, Windows' and macOS',
+  # and one SHA256SUMS for both. A person reads it, signs what is theirs to
+  # sign, and publishes it; nothing here publishes.
   draft:
     name: draft release (tags only)
-    needs: release
+    needs: [release, release-macos]
     if: ${{ startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -377,13 +541,34 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tsubame-${{ needs.release.outputs.version }}-windows-release
-          path: release
+          path: release/windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tsubame-${{ needs.release-macos.outputs.version }}-macos-release
+          path: release/macos
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          WINDOWS_VERSION: ${{ needs.release.outputs.version }}
+          MACOS_VERSION: ${{ needs.release-macos.outputs.version }}
         run: |
           set -euo pipefail
+          if [ "$WINDOWS_VERSION" != "$MACOS_VERSION" ]; then
+            echo "::error::Windows built $WINDOWS_VERSION, macOS $MACOS_VERSION"
+            exit 1
+          fi
+          mkdir release/all
+          for side in windows macos; do
+            for file in release/$side/*; do
+              name=$(basename "$file")
+              [ "$name" = SHA256SUMS ] && continue
+              if [ -e "release/all/$name" ]; then echo "::error::$name is in both"; exit 1; fi
+              cp "$file" release/all/
+            done
+          done
+          cat release/windows/SHA256SUMS release/macos/SHA256SUMS > release/all/SHA256SUMS
+          (cd release/all && sha256sum -c SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
             --title "tsubame $GITHUB_REF_NAME" --notes "Draft made by the release workflow; see docs/release.md." \
-            release/*
+            release/all/*
