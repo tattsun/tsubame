@@ -874,9 +874,9 @@ timing signal.
 
 ### On macOS
 
-*Added with TSU-71, for the macOS frontend (TSU-8). Written by an AI model
-from the code, the CI runs and Apple's documentation. Nothing about App
-Sandbox below has been tried.*
+*Added with TSU-71, for the macOS frontend (TSU-8), and revised with TSU-8
+once CI had tried App Sandbox. Written by an AI model from the code, the
+CI runs and Apple's documentation.*
 
 **What there is.** The sandboxed endpoint is a second socket beside the
 ordinary one (`sandboxed-host.sock`), with the same directory, modes and
@@ -903,32 +903,28 @@ settings, even if it runs in App Sandbox itself. Putting it behind the
 sandboxed endpoint would take learning away from every application on the
 Mac.
 
-**What App Sandbox on the input method changes** (TSU-8; from Apple's
-documentation):
+**What App Sandbox on the input method changes** (TSU-8). The input
+method does run in App Sandbox, and the sandbox refuses it the host's
+socket (`connect` fails with EPERM; checked on CI's macOS 15 and 26
+runners by `packaging/macos/check-sandbox.sh`). An app group container
+was the documented way to share a socket: Apple's page on the
+`com.apple.security.application-groups` entitlement lists Unix domain
+sockets, with the requirement that "the path to the socket needs to be in
+your app group container", `~/Library/Group Containers/<group id>/`. It
+was not chosen. The group id begins with the Team ID of the account that
+signs tsubame, which this public repository does not hold. And the path
+begins with the user's home directory, so its length differs from user
+to user: for a home of `/Users/` plus 8 characters and a group id of 30
+characters, the present names bring it to 100 bytes, and to 110 for the
+sandboxed name, against the 103 a socket address holds here.
 
-* A sandboxed process has a temporary directory inside its container
-  (Foundation's `temporaryDirectory`). It would not find the host's
-  directory where the host makes it now.
-* Apple's page on the `com.apple.security.application-groups` entitlement
-  lists Unix domain sockets among the ways members of an app group talk to
-  each other, with the requirement that "the path to the socket needs to
-  be in your app group container". Host and input method would then share
-  a group, and `<base>` would be that container,
-  `~/Library/Group Containers/<group id>/`.
-* That path begins with the user's home directory, so its length differs
-  from user to user. For a home `/Users/` plus 8 characters and a group id
-  of 30 characters it is 72 bytes. The present names below it
-  (`tsubame-501-100005/host.sock`) bring that to 100, and to 110 for the
-  sandboxed name. Either the names inside the container get shorter (the
-  user is implied by the home directory; the session is not, and must
-  stay), or bind and connect pass a longer address. The same page allows
-  the socket's name up to `SOCK_MAXADDRLEN` (255 bytes, two of them the
-  address's header), which is more than `sockaddr_un` holds, so that
-  would mean a larger buffer of the transport's own on macOS.
-* The checks of this document stay as they are inside the container.
-  Being in the group is what lets the input method reach the socket. Who
-  is on the other end is still decided by the directory's owner and mode
-  and by the peer's audit token.
+Instead the input method gets its connection from the host's **Mach
+service** (above, in the Unix section): one end of a socket pair, on the
+ordinary endpoint, after the same peer checks as on the socket plus the
+XPC peer's user and audit session
+([macos-frontend.md](macos-frontend.md#how-the-input-method-reaches-the-host)).
+Nothing on the socket path changes for it, and the command-line tools
+keep using the socket.
 
 ## Messages
 
