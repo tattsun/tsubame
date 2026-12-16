@@ -34,6 +34,18 @@ pub const DISPLAY_FOCUSED: GUID = GUID::from_u128(0x47f745e6_258b_4c80_868a_b6c5
 /// in a live conversion: `{C9D58345-57A9-435A-96EB-96E349E7113F}`.
 pub const DISPLAY_UNSURE: GUID = GUID::from_u128(0xc9d58345_57a9_435a_96eb_96e349e7113f);
 
+/// Display attribute of converted text the language model changed:
+/// `{6C210F0F-EA36-4517-8717-E1BAA1EAEF12}`.
+pub const DISPLAY_MODEL: GUID = GUID::from_u128(0x6c210f0f_ea36_4517_8717_e1baa1eaef12);
+
+/// Display attribute of converted text the language model changed and was
+/// unsure of: `{BB8DE285-FD52-48D8-A159-85AD7BFC847C}`.
+pub const DISPLAY_MODEL_UNSURE: GUID = GUID::from_u128(0xbb8de285_fd52_48d8_a159_85ad7bfc847c);
+
+/// Display attribute of the focused segment, where it shows what the
+/// language model changed: `{E89ABB4D-4007-408E-A352-EA39C1B90804}`.
+pub const DISPLAY_FOCUSED_MODEL: GUID = GUID::from_u128(0xe89abb4d_4007_408e_a352_ea39c1b90804);
+
 /// What the candidate window is to an application that draws it itself
 /// (`ITfUIElement::GetGUID`): `{4C218512-6FDF-45C5-82AD-E4DC75368D21}`.
 pub const ELEMENT_CANDIDATES: GUID = GUID::from_u128(0x4c218512_6fdf_45c5_82ad_e4dc75368d21);
