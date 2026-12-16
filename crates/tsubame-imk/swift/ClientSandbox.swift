@@ -47,6 +47,30 @@ enum ClientSandbox {
         return answer
     }
 
+    /// Kinds of key origin already written to the log.
+    private static var origins: Set<String> = []
+
+    /// Writes to the log, once for each application and kind, which
+    /// process made a key it was given, as the event says: the client
+    /// itself (a key it made and gave its own input context), no process,
+    /// or another one. Only for the record: whether an application's own
+    /// keys could be told from a person's (docs/macos-frontend.md).
+    static func noteOrigin(_ event: NSEvent, client id: String) {
+        guard origins.count < 64 else { return }
+        let source = event.cgEvent.map { pid_t(truncatingIfNeeded: $0.getIntegerValueField(.eventSourceUnixProcessID)) }
+        let kind: String
+        switch source {
+        case nil: kind = "no window-server event"
+        case 0?: kind = "no process"
+        case let pid? where candidates(id).contains(pid): kind = "the application itself"
+        case _?: kind = "another process"
+        }
+        if origins.insert("\(id) \(kind)").inserted {
+            NSLog("tsubame: keys for %@ made by %@ (process %@)", id.isEmpty ? "(no bundle identifier)" : id,
+                  kind, source.map { String($0) } ?? "none")
+        }
+    }
+
     /// The processes the client may be: the active application if it has
     /// the client's bundle identifier (the one typed into, as a rule), and
     /// otherwise every running one that has it.
