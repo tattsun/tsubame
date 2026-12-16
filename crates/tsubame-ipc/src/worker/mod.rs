@@ -125,8 +125,9 @@ pub mod restriction {
 /// memory with it. A larger model asks for a new measurement.
 pub const MEMORY_LIMIT: u64 = 1 << 30;
 
-/// How often the host looks at a worker's footprint, on macOS.
-#[cfg(target_os = "macos")]
+/// How often the host looks at a worker's footprint, on macOS (in the
+/// documentation on every system, which links to it).
+#[cfg(any(target_os = "macos", doc))]
 pub const MEMORY_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// A worker process, as its parent sees it.
