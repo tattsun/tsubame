@@ -54,6 +54,9 @@ struct WordFormView: View {
                 }
             }
             .formStyle(.grouped)
+            // A grouped form draws an empty field as nothing at all; with a
+            // border, the user sees where to type.
+            .textFieldStyle(.roundedBorder)
             HStack {
                 Spacer()
                 Button(cancel, action: done)
