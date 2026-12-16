@@ -1,6 +1,6 @@
 //! Reading a dictionary file that a person brings from another input
 //! method: Microsoft IME's export, Google Japanese Input's (and Mozc's),
-//! macOS's (its text replacements, read in [`plist`](super::plist)), or
+//! macOS's (its text replacements, read in `user/plist.rs`), or
 //! tsubame's own.
 //!
 //! The file is untrusted input. [`read`] is bounded in what it accepts and
