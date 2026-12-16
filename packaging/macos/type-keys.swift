@@ -100,6 +100,8 @@ for word in CommandLine.arguments.dropFirst() {
     }
 }
 
+// The system's record of what is held follows the events a moment later.
+usleep(100_000)
 let stillHeld = CGEventSource.flagsState(.hidSystemState)
     .intersection([.maskControl, .maskShift, .maskAlternate, .maskCommand])
 if !stillHeld.isEmpty {
