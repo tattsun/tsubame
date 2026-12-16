@@ -26,6 +26,10 @@ on:
         type: choice
         options: [everything, frontend]
         default: everything
+      terminal_rounds:
+        description: "the frontend's typing test: rounds of typing into Terminal after the usual one (each about 6 s)"
+        type: number
+        default: 0
 
 # Read-only token, no secrets.
 permissions:
@@ -323,7 +327,9 @@ jobs:
         # Each application's part has a limit of its own; this one keeps the
         # job's time for the evidence and the package (a step over its
         # limit fails, and the steps below still run).
-        timeout-minutes: 12
+        timeout-minutes: ${{ inputs.terminal_rounds > 0 && 25 || 12 }}
+        env:
+          TSUBAME_TERMINAL_ROUNDS: ${{ inputs.terminal_rounds || 0 }}
         run: packaging/macos/ci-typing.sh target/bundle/tsubame.app target/evidence
       # The inference process the installed host started, asked about from
       # outside: its sandbox, beside the host's (none) and the input

@@ -147,7 +147,13 @@ in the input method's process, rather than InputMethodKit's
   there is no room below; inside the visible part of the screen that
   rectangle is on, so that with two displays it opens on the one the text
   is on. An application that reports no rectangle gets it under the
-  mouse.
+  mouse. The application is asked only once the keys have paused for
+  50 ms, never while a key is being handled: until it answers, the window
+  stays where the application last said the composition is, and the
+  window of a new composition appears with the answer. Asked while a key
+  was being handled, Terminal sometimes took a second to answer and lost
+  the keys typed meanwhile ([found on the way](#what-ci-checks)). An
+  answer slower than 20 ms is written to the system log.
 * **What**: the page of candidates the core sends, numbered 1 to 9, the
   selected one highlighted, and "position/total" under them; while
   typing, the suggestions, numbered only once one is selected. A click on
@@ -406,7 +412,7 @@ and on demand (`-f only=frontend`):
 | [`check-sandbox.sh`](../packaging/macos/check-sandbox.sh) | a program in a bundle signed ad hoc with the input method's entitlements runs in App Sandbox, reaches the host through the Mach service, and is refused the host's socket and a TCP listener on the loopback interface, both of which are reached from outside the sandbox; whether the inference sandbox can be applied inside App Sandbox (it cannot) |
 | The bundle: [`build-bundle.sh`](../packaging/macos/build-bundle.sh), [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) | the input method compiles with the runner's Xcode (warnings are errors), the bundle is signed and its signature verifies |
 | [`check-macho-imports.py`](../scripts/check-macho-imports.py) `--cross-check --minos 15.0` | the counterpart of the Windows import check: each program links only the libraries on its list (exact names; the Swift runtime by pattern, since Xcode 16.4 and 26 link ten different overlays), imports no networking function or class (getaddrinfo, NSURLSession, Network.framework, CFSocket, ... ), names none in its bytes, and needs no macOS newer than 15.0; what the script reads agrees with `otool -L` and `nm -u`. Its examples run on Linux with the other self-tests |
-| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell, which then runs 日本語 as a command (so it was committed), and into a text area of a page in Safari and in Google Chrome (where the runner has it), read back from the window's title, which the page keeps equal to the text area and marks while it is being composed; screenshots of each step. Each application's part stops after 90 s (Chrome's after 150 s) |
+| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell, which then runs 日本語 as a command (so it was committed), and into a text area of a page in Safari and in Google Chrome (where the runner has it), read back from the window's title, which the page keeps equal to the text area and marks while it is being composed; a second test window, which answers the question of where the text is after a second when it comes while the window handles a key (as Terminal did when it lost keys), gets `nihongo`, Space, Return within 3 s, typed 50 ms and then 150 ms from key to key, and is never asked that while it handles a key; with `-f terminal_rounds=N`, N more rounds of typing into Terminal, each after TextEdit came to the front, half of them at 50 ms and half at 150 ms from key to key; screenshots of each step. Each application's part stops after 90 s (Chrome's after 150 s) |
 | `tsubame-ipc/tests/worker.rs` | the inference program's lockdown, tried from inside a worker: files, sockets, processes and becoming another program refused, all five restrictions reported; without it, all allowed ([above](#the-inference-process)) |
 | [`check-inference.sh`](../packaging/macos/check-inference.sh) | after the typing test, the installed bundle's inference process: started by the host from the bundle, in a sandbox of its own, and denied every operation in the table [above](#the-inference-process) by the kernel, where the host and the input method get the answers their own confinement gives; its memory and processor time |
 | `tsubame bench typing --through-host` with the bundle's programs | what the neural lane costs: start-up, memory, key to verified result, and the keystroke path with the lane idle and verifying ([above](#the-inference-process)) |
@@ -450,6 +456,23 @@ Found on the way:
   Space, Return. Not explained ([Known gaps](#known-gaps)). Waiting until
   a text field has the focus and two seconds more, every application got
   日本語 on both runners.
+* **Terminal lost keys while it said where the text is.** On CI's
+  macOS 26 runner, once, Terminal kept 「にh」 from `nihongo`, Space,
+  Return. The input method's log showed a pause of about a second each
+  time it had asked Terminal where the text is (for the candidate
+  window), and the keys typed during those pauses never reached it. The
+  question reaches the application while it waits for the input
+  method's answer to a key: the test window's call stacks show
+  InputMethodKit serving it in a nested run loop inside the window's
+  `keyDown`. Since then the input method asks only once the keys have
+  paused for 50 ms. A test window that takes a second to answer while it
+  handles a key was asked 2 times while handling one before the change
+  (run [49738408307](https://github.com/tattsun/tsubame/actions/runs/49738408307),
+  both runners) and never after it (run
+  [49740179349](https://github.com/tattsun/tsubame/actions/runs/49740179349)).
+  The loss itself did not come back on CI: the test window got every key
+  at once both times, and Terminal kept every key in 20 rounds before the
+  change and 40 after it on each runner, at 50 and 150 ms from key to key.
 * **The runners' Google Chrome is marked as downloaded from the
   internet**, and macOS asked "“Google Chrome” is an app downloaded from
   the Internet. Are you sure you want to open it?" before its first
@@ -497,15 +520,6 @@ all but the time from a key to the screen):
   lost, or reach it unconverted (seen on CI, above). Whether a person
   typing at once sees it, and whether macOS or tsubame drops them, is not
   known yet.
-* **Terminal can lose keys typed quickly.** On CI's macOS 26 runner,
-  once, Terminal kept 「にh」 from `nihongo`, Space, Return, even after the
-  wait above. The input method's log shows a pause of about a second
-  each time it had asked Terminal where the text is (for the candidate
-  window), and the keys typed during those pauses never reached it.
-  Safari paused the same way once and passed the keys on afterwards; the
-  test window and TextEdit answered at once. Not explained yet. The next
-  things to try: timing that question in the input method, and asking it
-  after the key has been handled instead of while handling it.
 * **InputMethodKit keeps every controller it has made.** It is reported
   to make a new controller each time it gets a new connection object for
   an application, which happens when Caps Lock is toggled, and never to

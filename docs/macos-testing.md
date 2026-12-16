@@ -112,8 +112,9 @@ Studio Code, Slack, Discord, ...):
   (Command+F5): whether it is easy to read, appears next to the text, and
   is read out.
 * Typing quickly in Terminal and in Safari. On the test machines,
-  Terminal once lost letters typed quickly (`nihongo` gave 「にh」). If
-  letters go missing, please report it, with the application.
+  Terminal once lost letters typed quickly (`nihongo` gave 「にh」); the
+  cause found was changed, and CI has not seen it since. If letters go
+  missing, please report it, with the application.
 * Caps Lock on and off while typing.
 * After the Mac has slept and woken, and after logging out and in:
   typing works again without anything else to do.

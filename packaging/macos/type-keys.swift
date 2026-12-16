@@ -5,8 +5,9 @@
 //
 // Each word is typed letter by letter (a-z and -, on an ANSI keyboard's
 // places), except the names space, return, escape, backspace, eisu and
-// kana, which press that key. Keys are 40 ms apart. Posting keys needs the
-// Accessibility permission for the program that runs this.
+// kana, which press that key. Keys are 50 ms apart, or as many as
+// TYPE_KEYS_GAP_MS says (at least 20). Posting keys needs the Accessibility
+// permission for the program that runs this.
 
 import CoreGraphics
 import Foundation
@@ -22,6 +23,10 @@ let named: [String: CGKeyCode] = [
     "eisu": 0x66, "kana": 0x68,
 ]
 
+/// The time from one key's press to the next one's, in microseconds; each
+/// key is held for 10 ms of it.
+let gap = useconds_t(max(20, Int(ProcessInfo.processInfo.environment["TYPE_KEYS_GAP_MS"] ?? "") ?? 50)) * 1000
+
 func press(_ code: CGKeyCode) {
     let source = CGEventSource(stateID: .hidSystemState)
     for down in [true, false] {
@@ -32,7 +37,7 @@ func press(_ code: CGKeyCode) {
         event.post(tap: .cghidEventTap)
         usleep(10_000)
     }
-    usleep(30_000)
+    usleep(gap - 20_000)
 }
 
 if !CGPreflightPostEventAccess() {

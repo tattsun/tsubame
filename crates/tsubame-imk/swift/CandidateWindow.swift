@@ -3,6 +3,15 @@
 // being converted, on the screen that phrase is on. The system's colours,
 // so that it follows light and dark mode and the accent colour; VoiceOver
 // is told the selected candidate. A click chooses an entry.
+//
+// Where the phrase is, only the application knows, and asking it is a
+// round trip to it that InputMethodKit gives no time limit. Asked while a
+// key was being handled, Terminal sometimes took a second to answer, and
+// the keys typed meanwhile never reached tsubame. So the application is
+// never asked while a key is handled: the window goes where the
+// application last said the composition is, and the question is put once
+// the keys have paused for a moment. A new composition's window waits for
+// that answer.
 
 import Cocoa
 import InputMethodKit
@@ -14,6 +23,20 @@ final class CandidateWindow {
     private let list = ListView()
     /// What VoiceOver was last told, so that it is told each change once.
     private var announced: String?
+
+    /// How long the keys must pause before the application is asked where
+    /// the phrase is. Shorter than the time between two keys of a person
+    /// typing fast; longer than between keys that arrive together.
+    static let askAfter: TimeInterval = 0.05
+    /// An answer slower than this is written to the system log.
+    static let slowAnswer: TimeInterval = 0.02
+    /// What the application last said: the line of character `index` of
+    /// the composition, in `client`.
+    private var known: (client: ObjectIdentifier, index: Int, line: NSRect)?
+    /// The question to put once the keys have paused.
+    private var question: DispatchWorkItem?
+    /// The window has rows to show; it is visible once its place is known.
+    private var wanted = false
 
     private init() {
         panel = NSPanel(
@@ -63,25 +86,62 @@ final class CandidateWindow {
             rows = suggestions.items
             selected = suggestions.selected
             numbered = suggestions.selected != nil
-        } else {
+        } else if marked == nil {
+            // The composition has ended: the next one is somewhere else.
             hide()
+            return
+        } else {
+            wanted = false
+            panel.orderOut(nil)
+            announced = nil
             return
         }
         list.set(rows: rows, selected: selected, numbered: numbered, footer: footer)
-        let size = list.fittingSize
-        let anchor = CandidateWindow.anchor(marked: marked, client: client)
-        panel.setFrame(CandidateWindow.place(size, under: anchor), display: true)
-        if !panel.isVisible {
-            panel.orderFrontRegardless()
+        wanted = true
+        let index = marked?.focus.first ?? 0
+        let id = ObjectIdentifier(client as AnyObject)
+        if let known = known, known.client == id {
+            // Where it last said; for another phrase of the composition, a
+            // place on the same line until it says again.
+            place(under: known.line)
         }
+        ask(client, about: index, id: id)
         if let selected = selected, selected < rows.count {
             announce("\(rows[selected])、\(selected + 1)番目")
         }
     }
 
+    /// Hides the window and forgets where the composition was.
     func hide() {
+        wanted = false
+        question?.cancel()
+        question = nil
+        known = nil
         panel.orderOut(nil)
         announced = nil
+    }
+
+    private func place(under line: NSRect) {
+        guard wanted else { return }
+        panel.setFrame(CandidateWindow.place(list.fittingSize, under: line), display: true)
+        if !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
+    }
+
+    /// Asks `client` where character `index` is once no key has come for
+    /// `askAfter`: each call puts the question off again.
+    private func ask(_ client: IMKTextInput, about index: Int, id: ObjectIdentifier) {
+        question?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self, self.wanted else { return }
+            self.question = nil
+            let line = CandidateWindow.line(of: index, in: client)
+            self.known = (id, index, line)
+            self.place(under: line)
+        }
+        question = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + CandidateWindow.askAfter, execute: item)
     }
 
     private func announce(_ text: String) {
@@ -95,12 +155,17 @@ final class CandidateWindow {
             ])
     }
 
-    /// Where the focused phrase is on the screen: the rectangle of its
-    /// line, as the client reports it (screen coordinates).
-    private static func anchor(marked: Reply.Marked?, client: IMKTextInput) -> NSRect {
+    /// Where character `index` of the composition is on the screen: the
+    /// rectangle of its line, as the client reports it (screen
+    /// coordinates). A slow answer is logged with how long it took.
+    private static func line(of index: Int, in client: IMKTextInput) -> NSRect {
         var line = NSRect.zero
-        let index = marked?.focus.first ?? 0
+        let asked = Date()
         _ = client.attributes(forCharacterIndex: index, lineHeightRectangle: &line)
+        let took = Date().timeIntervalSince(asked)
+        if took > slowAnswer {
+            NSLog("tsubame: the application took %ld ms to say where the text is", Int(took * 1000))
+        }
         if line == .zero {
             // A client that does not say: under the mouse, as a last resort.
             let mouse = NSEvent.mouseLocation
