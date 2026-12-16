@@ -872,16 +872,19 @@ fed_probe() {
     echo "    the host learned nothing in App Sandbox: $(echo $after)"
     failed=1
   fi
-  # The phrase committed outside, offered here: sakanawo, then Tab, which
-  # selects the first suggestion (Kotoeri's keys); the test dictionary has
-  # no word that begins with さかなを, so only the history can offer one.
-  "$tools/type-keys" sakanawo
-  sleep 0.5
+  # The phrase committed outside, offered here: sakanawota, then Tab,
+  # which selects the first suggestion (Kotoeri's keys). Only that phrase
+  # begins with さかなをた: the commit's other history entries are shorter
+  # (Tab after sakanawo chose 魚を, on both runners), and the test
+  # dictionary has no such word. Without a suggestion, Tab converts
+  # (into something like 魚をた).
+  "$tools/type-keys" sakanawota
+  wait_for 30 fed_matches "candidate=.+" || echo "    no window of the input method after sakanawota"
   "$tools/type-keys" tab
   if [ -n "$phrase" ] && wait_for 30 fed_has "marked=$phrase"; then
-    echo "    sakanawo, Tab: the phrase typed outside, $phrase, was suggested here"
+    echo "    sakanawota, Tab: the phrase typed outside, $phrase, was suggested here"
   else
-    echo "    sakanawo, Tab: the phrase typed outside was not suggested here (marked: '$(fed_value marked)')"
+    echo "    sakanawota, Tab: the phrase typed outside was not suggested here (marked: '$(fed_value marked)')"
     failed=1
   fi
   "$tools/type-keys" escape escape
