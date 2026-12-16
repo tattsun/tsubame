@@ -163,6 +163,11 @@ class Image:
         self.cpu = cpu
         self.libraries = []
         self.symbols = set()
+        # Weak definitions the program has itself (C++ templates and the
+        # guards of function-level statics), bound by dyld's weak lookup:
+        # in the chained fixups, but not undefined, so not in nm -u. Their
+        # names are still checked against NETWORK_SYMBOLS.
+        self.weak_definitions = set()
         self.minos = None
         self.platform = None
 
@@ -225,7 +230,8 @@ def thin(data):
                     image.symbols.add(c_string(data, stroff + strx, stroff + strsize))
         elif cmd == LC_DYLD_CHAINED_FIXUPS:
             dataoff, _ = struct.unpack_from("<II", data, offset + 8)
-            image.symbols.update(chained_imports(data, dataoff))
+            for name, weak_lookup in chained_imports(data, dataoff):
+                (image.weak_definitions if weak_lookup else image.symbols).add(name)
         elif cmd == LC_BUILD_VERSION:
             platform, minos = struct.unpack_from("<II", data, offset + 8)
             image.platform = PLATFORMS.get(platform, f"platform {platform}")
@@ -234,23 +240,31 @@ def thin(data):
     return image
 
 
+# The library ordinal of an import that dyld looks up among the weak
+# definitions of every image (BIND_SPECIAL_DYLIB_WEAK_LOOKUP, -3).
+WEAK_LOOKUP = -3
+
+
 def chained_imports(data, start):
-    """The names of the imports in a dyld_chained_fixups_header."""
+    """The imports in a dyld_chained_fixups_header: each one's name, and
+    whether it is a weak lookup rather than an import from a library."""
     _, _, imports, symbols, count, form, compressed = struct.unpack_from("<IIIIIII", data, start)
     if compressed:
         raise NotMachO("compressed symbol names in the chained fixups")
-    names = []
+    found = []
     for index in range(count):
-        if form == 1:  # DYLD_CHAINED_IMPORT
-            name = struct.unpack_from("<I", data, start + imports + 4 * index)[0] >> 9
-        elif form == 2:  # DYLD_CHAINED_IMPORT_ADDEND
-            name = struct.unpack_from("<I", data, start + imports + 8 * index)[0] >> 9
+        if form in (1, 2):  # DYLD_CHAINED_IMPORT, DYLD_CHAINED_IMPORT_ADDEND
+            entry = struct.unpack_from("<I", data, start + imports + (4 if form == 1 else 8) * index)[0]
+            ordinal, name = entry & 0xFF, entry >> 9
+            ordinal = ordinal - 0x100 if ordinal >= 0xF0 else ordinal
         elif form == 3:  # DYLD_CHAINED_IMPORT_ADDEND64
-            name = struct.unpack_from("<Q", data, start + imports + 16 * index)[0] >> 32
+            entry = struct.unpack_from("<Q", data, start + imports + 16 * index)[0]
+            ordinal, name = entry & 0xFFFF, entry >> 32
+            ordinal = ordinal - 0x10000 if ordinal >= 0xFFF0 else ordinal
         else:
             raise NotMachO(f"unknown chained import format {form}")
-        names.append(c_string(data, start + symbols + name, len(data)))
-    return names
+        found.append((c_string(data, start + symbols + name, len(data)), ordinal == WEAK_LOOKUP))
+    return found
 
 
 def c_string(data, start, limit):
@@ -295,6 +309,8 @@ def problems(path, data, minos=None):
             )
         for symbol in network_symbols(image.symbols):
             errors.append(f"  error: imports {symbol}: networking (see NETWORK_SYMBOLS)")
+        for symbol in network_symbols(image.weak_definitions):
+            errors.append(f"  error: defines {symbol} weakly: networking (see NETWORK_SYMBOLS)")
         if minos and (image.minos is None or image.minos > minos):
             errors.append(
                 f"  error: needs macOS {show(image.minos) if image.minos else '(unknown)'}, "
@@ -353,8 +369,9 @@ def macho(libraries, symbols, chained, minos=(15, 0, 0), cpu=0x0100000C):
     fixups = stroff + len(strings)
     names = b"\0"
     imports = b""
-    for name in chained:
-        imports += struct.pack("<I", 1 | (len(names) << 9))
+    for item in chained:
+        name, ordinal = item if isinstance(item, tuple) else (item, 1)
+        imports += struct.pack("<I", (ordinal & 0xFF) | (len(names) << 9))
         names += name.encode() + b"\0"
     table = struct.pack("<IIIIIII", 0, 28, 28, 28 + len(imports), len(chained), 1, 0) + imports + names
     commands.append(struct.pack("<IIIIII", LC_SYMTAB, 24, symoff, len(symbols) + 1, stroff, len(strings)))
@@ -373,6 +390,13 @@ def self_test():
     assert read.minos == (15, 0, 0), read.minos
     lines, errors = problems("x/tsubame-host", image, minos=(15, 0, 0))
     assert errors == [], errors
+    # A weak definition of the program's own is not an import, but its
+    # name is still judged.
+    weak = macho([], [], ["_write", ("__ZGVZ4onceE5guard", WEAK_LOOKUP)])
+    [read] = images(weak)
+    assert read.symbols == {"_write"} and read.weak_definitions == {"__ZGVZ4onceE5guard"}, read.symbols
+    _, errors = problems("x/tsubame-infer", macho([], [], [("_getaddrinfo", WEAK_LOOKUP)]))
+    assert any("defines _getaddrinfo weakly" in e for e in errors), errors
     # A universal file with two slices.
     other = macho(["/usr/lib/libSystem.B.dylib"], [], [], cpu=0x01000007)
     first = 8 + 2 * 20
