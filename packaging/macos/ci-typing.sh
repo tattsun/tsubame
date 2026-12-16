@@ -340,6 +340,42 @@ step "Terminal"
 bounded 90 terminal
 in_terminal=$?
 
+# TSUBAME_TERMINAL_ROUNDS more times (CI's input terminal_rounds; none by
+# default): TextEdit to the front and back, a pause, then nihongo, Space,
+# Return, Return, as above. Terminal once lost keys typed quickly
+# (docs/macos-frontend.md, "Known gaps"); each round is a fresh start, as
+# that was. A round is intact if the shell ran 日本語 as a command.
+rounds=${TSUBAME_TERMINAL_ROUNDS:-0}
+commands() {
+  "$tools/ax" text com.apple.Terminal 2>/dev/null |
+    grep -cE '日本語: command not found|command not found: 日本語'
+}
+terminal_rounds() {
+  local round before after lost=0
+  for ((round = 1; round <= rounds; round++)); do
+    before=$(commands)
+    open -a TextEdit
+    wait_for 50 front_is com.apple.TextEdit
+    open -a Terminal
+    wait_for 50 front_is com.apple.Terminal
+    wait_for 50 text_focused com.apple.Terminal
+    sleep 2
+    "$tools/type-keys" nihongo space return return
+    sleep 1
+    after=$(commands)
+    if [ "$after" -le "$before" ]; then
+      lost=$((lost + 1))
+      echo "    round $round: the shell did not run 日本語: $(held com.apple.Terminal)"
+    fi
+  done
+  echo "    $rounds rounds, $((rounds - lost)) intact"
+  [ "$lost" -eq 0 ]
+}
+if [ "$rounds" -gt 0 ]; then
+  step "Terminal, $rounds rounds more"
+  bounded $((30 + 8 * rounds)) terminal_rounds || in_terminal=1
+fi
+
 safari() {
   open -a Safari "$page"
   type_into Safari com.apple.Safari safari focus title
@@ -403,6 +439,11 @@ log show --start "$began" --style compact \
   > "$evidence/log.txt" 2> /dev/null || true
 grep -v 'tsubame-host\[' "$evidence/log.txt" | tail -n 40
 find "$HOME/Library/Logs/DiagnosticReports" -name 'tsubame*' -newer "$app" 2> /dev/null | head
+# The input method logs each time an application took more than 20 ms to
+# say where the text is (CandidateWindow.swift).
+slow=$(sed -n 's/.*took \([0-9]*\) ms to say where the text is.*/\1/p' "$evidence/log.txt" | sort -n)
+echo "    answers slower than 20 ms to where the text is: $(printf '%s\n' "$slow" | grep -c .)$(
+  [ -n "$slow" ] && echo "; in ms: $(echo $slow)")"
 
 step "result"
 [ "$in_textedit" -eq 0 ] && echo "TextEdit: typed nihongo, Space, Return; it holds 日本語" ||

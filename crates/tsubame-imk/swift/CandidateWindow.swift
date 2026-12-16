@@ -100,7 +100,12 @@ final class CandidateWindow {
     private static func anchor(marked: Reply.Marked?, client: IMKTextInput) -> NSRect {
         var line = NSRect.zero
         let index = marked?.focus.first ?? 0
+        let asked = Date()
         _ = client.attributes(forCharacterIndex: index, lineHeightRectangle: &line)
+        let took = Date().timeIntervalSince(asked)
+        if took > 0.02 {
+            NSLog("tsubame: the application took %ld ms to say where the text is", Int(took * 1000))
+        }
         if line == .zero {
             // A client that does not say: under the mouse, as a last resort.
             let mouse = NSEvent.mouseLocation
