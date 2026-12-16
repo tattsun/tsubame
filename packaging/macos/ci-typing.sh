@@ -613,6 +613,7 @@ learned() {
 # runners), so each case has a window of its own.
 secure_source() { sed -n 's/^source=//p' "$secure_state"; }
 secure_matches() { grep -qxE "$1" "$secure_state" 2> /dev/null; }
+gone() { ! kill -0 "$1" 2> /dev/null; }
 secure_show() { echo "    $1: the input source is $(secure_source), $(grep -E '^(text|marked)=' "$secure_state" | tr '\n' ' ')"; }
 # select_tsubame: asks for tsubame's Japanese mode; whether it is the
 # window's input source a moment later.
@@ -664,7 +665,15 @@ secure_probe() {
   secure_typed kasa kasa 0 "$start" || failed=1
   sed 's/^/      /' "$secure_state"
   shot secure-probe
+  # Off before the window goes, and the window gone before the next one
+  # opens: when secure input ends (as when its process does), macOS took
+  # the input method away from the window that had the focus then (seen
+  # on macOS 26), which must not be the next one.
+  kill -USR1 "$pid"
+  wait_for 30 secure_has "secure=false" || echo "    secure input did not go off"
   kill "$pid" 2> /dev/null
+  wait_for 50 gone "$pid" || echo "    its process did not end"
+  sleep 1
 
   echo "    on in the middle of a composition"
   secure_state=$secure_later
