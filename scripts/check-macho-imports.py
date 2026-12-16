@@ -58,10 +58,13 @@ ALLOWED = {
 INPUT_METHOD = "the input method"
 HOST = "the engine host"
 INFERENCE = "the inference program"
+SETTINGS = "the settings app"
 ROLES = {
     "Contents/MacOS/tsubame": INPUT_METHOD,
     "Contents/MacOS/tsubame-host": HOST,
     "Contents/MacOS/tsubame-infer": INFERENCE,
+    # TSUBAME_SETTINGS_APP in packaging/macos/ids.sh.
+    "Contents/Helpers/tsubame Settings.app/Contents/MacOS/tsubame-settings": SETTINGS,
 }
 
 
@@ -79,29 +82,34 @@ def role(path):
 # Sources and keyboard layout calls. The inference program: llama.cpp's
 # C++ library, Accelerate for its CPU backend's arithmetic, and Foundation,
 # which ggml links on Apple's systems
-# (crates/tsubame-infer/native/CMakeLists.txt).
+# (crates/tsubame-infer/native/CMakeLists.txt). The settings app: SwiftUI,
+# which draws its window (docs/macos-frontend.md, "The settings app", says
+# why), and what the input method's AppKit layer links too.
 _INPUT_METHOD = {INPUT_METHOD}
 _INFERENCE = {INFERENCE}
+_SETTINGS = {SETTINGS}
+_APPS = _INPUT_METHOD | _SETTINGS
 ALLOWED_FOR = {
     "/System/Library/Frameworks/Accelerate.framework/Versions/A/Accelerate": _INFERENCE,
     "/usr/lib/libc++.1.dylib": _INFERENCE,
-    "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit": _INPUT_METHOD,
+    "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit": _APPS,
     "/System/Library/Frameworks/Carbon.framework/Versions/A/Carbon": _INPUT_METHOD,
     "/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa": _INPUT_METHOD,
-    "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation": _INPUT_METHOD,
-    "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics": _INPUT_METHOD,
-    "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation": _INPUT_METHOD | _INFERENCE,
+    "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation": _APPS,
+    "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics": _APPS,
+    "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation": _APPS | _INFERENCE,
     "/System/Library/Frameworks/InputMethodKit.framework/Versions/A/InputMethodKit": _INPUT_METHOD,
-    "/usr/lib/libobjc.A.dylib": _INPUT_METHOD,
+    "/System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI": _SETTINGS,
+    "/usr/lib/libobjc.A.dylib": _APPS,
 }
 
 # The Swift runtime and the overlays the compiler links for each module the
 # Swift code imports, directly or through another (Darwin's parts, OSLog,
 # simd, ...). Which ones depends on the Xcode version (Xcode 16.4 and 26
-# differ by ten), so these are matched by pattern, for the input method
-# only; libswiftNetwork is still refused by NETWORK_NAMES.
+# differ by ten), so these are matched by pattern, for the programs in
+# Swift only; libswiftNetwork is still refused by NETWORK_NAMES.
 SWIFT_RUNTIME = re.compile(r"^/usr/lib/swift/libswift[A-Za-z_]+\.dylib$")
-SWIFT_PROGRAMS = _INPUT_METHOD
+SWIFT_PROGRAMS = _APPS
 
 # Imports that start a program or load code at run time, which the input
 # method has no reason for: with them it could reach what its sandbox does
@@ -109,7 +117,8 @@ SWIFT_PROGRAMS = _INPUT_METHOD
 # host starts the inference program (posix_spawn, and the fork and exec
 # that Rust's standard library falls back to), and llama.cpp in the
 # inference program can start a debugger to print a stack trace (its
-# sandbox refuses both), so these are for the input method only.
+# sandbox refuses both), so these are for the input method and the
+# settings app, which has no more reason for them.
 PROCESS_SYMBOLS = {
     "_fork",
     "_vfork",
@@ -126,7 +135,7 @@ PROCESS_SYMBOLS = {
     "_popen",
     "_dlopen",
 }
-PROCESS_SYMBOLS_FOR = _INPUT_METHOD
+PROCESS_SYMBOLS_FOR = _APPS
 
 # Names no program of tsubame has a reason to contain, compared without
 # case: frameworks and libraries that reach other machines (or show web
@@ -453,6 +462,7 @@ def macho(libraries, symbols, chained, minos=(15, 0, 0), cpu=0x0100000C):
 IME_PATH = "x/tsubame.app/Contents/MacOS/tsubame"
 HOST_PATH = "x/tsubame.app/Contents/MacOS/tsubame-host"
 INFER_PATH = "x/tsubame.app/Contents/MacOS/tsubame-infer"
+SETTINGS_PATH = "x/tsubame.app/Contents/Helpers/tsubame Settings.app/Contents/MacOS/tsubame-settings"
 
 
 def self_test():
@@ -501,10 +511,21 @@ def self_test():
     assert len(problems("target/release/tsubame", appkit)[1]) == 1
     assert len(problems("x/tsubame.app/Contents/Resources/tsubame", appkit)[1]) == 1
     assert role("tsubame.app/Contents/MacOS/tsubame-host") == HOST
+    # SwiftUI for the settings app alone; it has the Swift runtime and
+    # AppKit as the input method has, and none of its other frameworks.
+    assert role(SETTINGS_PATH) == SETTINGS
+    swiftui = macho(["/System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI"], [], [])
+    assert problems(SETTINGS_PATH, swiftui)[1] == []
+    assert len(problems(IME_PATH, swiftui)[1]) == 1
+    assert problems(SETTINGS_PATH, swift)[1] == [] and problems(SETTINGS_PATH, appkit)[1] == []
+    carbon = macho(["/System/Library/Frameworks/Carbon.framework/Versions/A/Carbon"], [], [])
+    assert len(problems(SETTINGS_PATH, carbon)[1]) == 1
+    assert len(problems("x/tsubame Settings.app/Contents/MacOS/tsubame-settings", swiftui)[1]) == 1
     # Starting programs and loading code: refused to the input method only.
     for symbol in ("_posix_spawn", "_fork", "_execve", "_system", "_popen", "_dlopen"):
-        _, errors = problems(IME_PATH, macho([], [], [symbol]))
-        assert any(f"imports {symbol}: starts a program" in e for e in errors), (symbol, errors)
+        for program in (IME_PATH, SETTINGS_PATH):
+            _, errors = problems(program, macho([], [], [symbol]))
+            assert any(f"imports {symbol}: starts a program" in e for e in errors), (program, symbol, errors)
         assert problems(HOST_PATH, macho([], [], [symbol]))[1] == [], symbol
     assert problems(IME_PATH, macho([], [], ["_dlsym", "_posix_spawnattr_init_x"]))[1] == []
     found = {

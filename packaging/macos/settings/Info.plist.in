@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The settings app's Info.plist (docs/macos-frontend.md, "The settings
+  app"). build-bundle.sh fills in @VERSION@, @SETTINGS_ID@ and
+  @HOST_LABEL@ (from ids.sh); sign-bundle.sh adds TsubameHostCodeHash, the
+  hash of the host's code, as it does to the input method's. The file name
+  of the bundle, "tsubame Settings.app", is CFBundleDisplayName here, so
+  that the Finder shows the names in InfoPlist.strings instead.
+-->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>ja</string>
+  <key>CFBundleIdentifier</key>
+  <string>@SETTINGS_ID@</string>
+  <key>CFBundleExecutable</key>
+  <string>tsubame-settings</string>
+  <key>CFBundleName</key>
+  <string>tsubame Settings</string>
+  <key>CFBundleDisplayName</key>
+  <string>tsubame Settings</string>
+  <key>LSHasLocalizedDisplayName</key>
+  <true/>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>15.0</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.utilities</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+  <key>NSHumanReadableCopyright</key>
+  <string>MIT OR Apache-2.0</string>
+  <key>TsubameHostService</key>
+  <string>@HOST_LABEL@</string>
+</dict>
+</plist>

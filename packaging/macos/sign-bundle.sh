@@ -16,7 +16,9 @@
 # The host and the inference program get the identifiers in ids.sh. Once
 # the host is signed, the hash of its code goes into the bundle's
 # Info.plist (TsubameHostCodeHash), and the input method accepts no other
-# program as its host.
+# program as its host; it goes into the settings app's Info.plist too,
+# for the same reason, and the settings app is signed as a bundle of its
+# own before the bundle that holds it.
 set -euo pipefail
 
 [ $# -ge 1 ] || { echo "usage: sign-bundle.sh <tsubame.app> [<identity>]" >&2; exit 2; }
@@ -32,6 +34,8 @@ fi
 macos="$app/Contents/MacOS"
 host="$macos/tsubame-host"
 plist="$app/Contents/Info.plist"
+settings="$app/$TSUBAME_SETTINGS_APP"
+settings_plist="$settings/Contents/Info.plist"
 
 fail() {
   echo "sign-bundle.sh: $*" >&2
@@ -39,6 +43,7 @@ fail() {
 }
 
 [ -x "$host" ] || fail "no engine host at $host"
+[ -x "$settings/Contents/MacOS/tsubame-settings" ] || fail "no settings app at $settings"
 # The Team ID the programs were built with, if any (`tsubame-host signing`).
 built=$("$host" signing | sed -n 's/^team  *//p')
 case "$built" in
@@ -75,23 +80,32 @@ case "$hash" in
   [0-9a-f]*) [ ${#hash} -eq 40 ] || fail "the host's code hash is not 40 digits: $hash" ;;
   *) fail "codesign shows no code hash for $host" ;;
 esac
-/usr/libexec/PlistBuddy -c "Delete :TsubameHostCodeHash" "$plist" 2> /dev/null || true
-/usr/libexec/PlistBuddy -c "Add :TsubameHostCodeHash string $hash" "$plist"
-plutil -lint -s "$plist"
+for file in "$plist" "$settings_plist"; do
+  /usr/libexec/PlistBuddy -c "Delete :TsubameHostCodeHash" "$file" 2> /dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :TsubameHostCodeHash string $hash" "$file"
+  plutil -lint -s "$file"
+done
+# The settings app: its bundle identifier is its signing identifier
+# (TSUBAME_SETTINGS_ID), which the host requires of its clients.
+sign "$here/tsubame-settings.entitlements" "$settings"
+codesign --verify --strict "$settings"
 # The bundle last: its signature covers the programs signed above and the
 # Info.plist with the host's hash, and its main program gets the input
 # method's entitlements and its bundle identifier.
 sign "$here/tsubame.entitlements" "$app"
 codesign --verify --strict --verbose=2 "$app"
 [ "$(cdhash "$host")" = "$hash" ] || fail "the host's code changed after its hash was written"
-[ "$(/usr/libexec/PlistBuddy -c "Print :TsubameHostCodeHash" "$plist")" = "$hash" ] ||
-  fail "the Info.plist does not hold the host's code hash"
-for program in "$macos"/*; do
+for file in "$plist" "$settings_plist"; do
+  [ "$(/usr/libexec/PlistBuddy -c "Print :TsubameHostCodeHash" "$file")" = "$hash" ] ||
+    fail "$file does not hold the host's code hash"
+done
+programs=("$macos"/* "$settings/Contents/MacOS/tsubame-settings")
+for program in "${programs[@]}"; do
   codesign --display --verbose=2 "$program" 2>&1 |
     sed -n -e "s|^Identifier=|$(basename "$program"): identifier |p" -e 's/^TeamIdentifier=/  team /p'
 done
 if [ -n "$built" ]; then
-  for program in "$macos"/*; do
+  for program in "${programs[@]}"; do
     team=$(codesign --display --verbose=2 "$program" 2>&1 | sed -n 's/^TeamIdentifier=//p')
     [ "$team" = "$built" ] || fail "$program is signed by team '$team', and was built for team $built"
   done

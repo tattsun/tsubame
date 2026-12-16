@@ -13,7 +13,8 @@ checks. It grows with the work (TSU-8).
 > which the input method reaches it; the neural lane, on as on Windows,
 > in an inference process with a sandbox of its own; the checks of what
 > each process may reach and link; a package to try it by hand
-> ([macos-testing.md](macos-testing.md)). On GitHub's macOS 15 and 26
+> ([macos-testing.md](macos-testing.md)); the settings app, in App
+> Sandbox as well ([below](#the-settings-app)). On GitHub's macOS 15 and 26
 > runners (Apple silicon), CI installs it, enables it, and types `nihongo`,
 > Space, Return into TextEdit, Terminal, Safari and Google Chrome, which
 > end up with 日本語, and the candidate window opens under the phrase. Not
@@ -46,6 +47,7 @@ sandboxed and keep using the host's socket, as on Linux
 | Process | Started by | Confinement | It may | It may not |
 |---|---|---|---|---|
 | `tsubame`, the input method | macOS, when the user selects tsubame | App Sandbox, with [`tsubame.entitlements`](../packaging/macos/tsubame.entitlements): no entitlement for the network, for files or for devices | register its InputMethodKit connection; look up the host's Mach service (one name each, as temporary exceptions); use its own container | connect to anything on the network, the loopback interface included (refused, checked); connect to the host's socket (refused, checked); open files outside its container (App Sandbox's rule; not probed) |
+| `tsubame-settings`, the settings app | the user (`open`, the Finder) | App Sandbox, with [`tsubame-settings.entitlements`](../packaging/macos/tsubame-settings.entitlements): the input method's without InputMethodKit's connection | look up the host's Mach service; use its own container | connect to anything on the network (asked of the kernel on CI); read or write the user's files, the user's data folder included (asked of the kernel on CI); start a program (the import check) |
 | `tsubame-host`, the engine host | launchd, at login and whenever its Mach service is looked up while it is not running | none beyond the user's own rights; the hardened runtime, as every program in the bundle has, ad hoc signatures included ([`tsubame-host.entitlements`](../packaging/macos/tsubame-host.entitlements) is empty) | read the dictionary and the model in the bundle, keep the user's data ([user-data.md](user-data.md)), start the inference program, serve its socket and the Mach service | nothing is taken away by the system; it has no network code ([ipc-security.md](ipc-security.md#the-rule)) |
 | `tsubame-infer`, the inference program | the engine host | the pure-computation sandbox, applied by the program itself before it reads anything ([below](#the-inference-process)) | compute on the model and the pipe it was given | open, read or examine any file; make any socket; start or inspect a process; look up any Mach service, the host's included (asked of the kernel, and tried from inside, on CI) |
 
@@ -456,6 +458,73 @@ programs took up to twice as long (2.04 s to the first start on macOS 26,
 the bundle (79 MB in all) and the testers' package is 96 MB with the full
 dictionary.
 
+## The settings app
+
+`tsubame.app/Contents/Helpers/tsubame Settings.app`, 「tsubame の設定」 in
+Japanese: a window that shows and changes what the host keeps, as the
+Windows settings program does (TSU-84).
+
+* **Its pages** are the Windows program's that apply on a Mac, in the
+  same order and with the same texts: 全般, キー操作, 入力, サジェスト,
+  辞書と学習, 覚えたこと, 安全のしくみ, 言語モデル, 更新 (`MAC_PAGES` in
+  `crates/tsubame-settings/src/settings.rs`). Where a Windows text would
+  be wrong on a Mac, `text.rs` has the Mac's own (the `*_on` functions):
+  no access keys or Windows programs, the safety page about App Sandbox
+  and password fields (and not the Windows line about sandboxed apps),
+  the 更新 page saying how to install a new version. Its tests check
+  that what the Mac shows names nothing of Windows and follows the
+  wording rule. What the Windows program has and this one has not yet:
+  [parity.md](parity.md#8-environments-on-macos).
+* **Its shape**: a SwiftUI window
+  (`crates/tsubame-settings-macos/swift/`) over a Rust core
+  (`crates/tsubame-settings-macos`), the input method's pattern. The core
+  holds the connection to the host and the Windows program's model of the
+  settings (`tsubame_settings::Settings`), and gives the window each page
+  as JSON; the window sends back what the user switched or chose, by the
+  item's id. Calls to the core run one at a time, off the main thread
+  (each may wait up to 10 s for the host). Its tests run against a host
+  in the test's process (`tests/through_host.rs`, on Linux too).
+* **Where it is.** Inside the input method's bundle, in `Contents/Helpers`,
+  one of the two places Apple names for a bundle's helper apps
+  ([Placing content in a bundle](https://developer.apple.com/documentation/bundleresources/placing-content-in-a-bundle)).
+  It goes everywhere the bundle goes, and nothing else changes:
+  `sign-bundle.sh` signs it inside out before the bundle, the bundle's
+  signature covers it, one notarization covers both, and the installer
+  package installs what is in the bundle (TSU-85). It always has the host
+  it was built with: like the input method it requires the host's code
+  hash, which `sign-bundle.sh` writes into its `Info.plist`; an app next
+  to the bundle could be left at another version than the host, and would
+  then refuse it. Against it: an app inside another bundle is harder to
+  find than one in `/Applications` (see Known gaps).
+* **What it may do.** App Sandbox, with the host's Mach service as its
+  only exception (one name, as the input method has it). No entitlement
+  for the network or for files: it reads and writes nothing of the user's
+  itself, and everything goes through the host. Its bundle identifier is
+  its code signing identifier, `io.github.tattsun.tsubame.settings`
+  (`TSUBAME_SETTINGS_ID` in `ids.sh`), which the host accepts
+  (`client_requirement` in `signing.rs`, whose tests keep it equal to
+  `ids.sh`); it requires `host_requirement(..)` of the service, with the
+  hash. It shows where the data folder is from the user's home folder
+  (App Sandbox points `HOME` at its container) and opens nothing there.
+  Importing a dictionary file, when it comes, is to use the file the
+  user chose, read only (`com.apple.security.files.user-selected.read-only`).
+* **Why SwiftUI** (a decision; it is a new framework for tsubame): it is
+  part of macOS, so no code from outside Apple comes with it. It gives
+  the look of System Settings (a sidebar of pages, grouped forms,
+  switches, menus) in about four hundred lines of Swift, with VoiceOver,
+  keyboard navigation and the light and dark appearances from the
+  system. Everything used is in macOS 15. AppKit alone would take
+  several times the code for the same window, every line of it tsubame's
+  to keep accessible. The import check allows SwiftUI to the settings app
+  alone, so the input method, which sees every key, links nothing new.
+  The cost: SwiftUI draws differently between macOS versions, so CI
+  photographs every page on macOS 15 and 26. The window uses no `Link`,
+  `openURL`, `NSWorkspace` or URL loader, which the import check refuses
+  to every program of tsubame: the 更新 page shows the site's address as
+  text.
+* **Opening it**: `open "/Library/Input Methods/tsubame.app/Contents/Helpers/tsubame Settings.app"`,
+  or the Finder. No menu opens it yet (Known gaps).
+
 ## The bundle
 
 ```text
@@ -468,6 +537,10 @@ tsubame.app/Contents/
     Resources/models/<model>.gguf the language model, if installed
     Resources/*.tiff              the modes' icons
     Resources/{ja,en}.lproj/      the names of the input method and its modes
+    Helpers/tsubame Settings.app/ the settings app, a bundle of its own
+        Contents/Info.plist       its identifier, and the host's code hash
+        Contents/MacOS/tsubame-settings
+        Contents/Resources/{ja,en}.lproj/  its name (「tsubame の設定」)
 ```
 
 * **Building**: [`build-bundle.sh`](../packaging/macos/build-bundle.sh)
@@ -499,7 +572,7 @@ tsubame.app/Contents/
   bundle's identifier contains `.inputmethod.`, which macOS requires of an
   input method.
 * **Entitlements**: one file per program in `packaging/macos/`. Only the
-  input method has any.
+  input method and the settings app have any.
 * **Signing**: [below](#signing).
 
 ## Signing
@@ -513,6 +586,7 @@ included, under its own identifier ([`ids.sh`](../packaging/macos/ids.sh)):
 | `tsubame`, the input method | `io.github.tattsun.inputmethod.tsubame`, its bundle identifier |
 | `tsubame-host` | `io.github.tattsun.tsubame.host` |
 | `tsubame-infer` | `io.github.tattsun.tsubame.infer` |
+| `tsubame-settings`, the settings app | `io.github.tattsun.tsubame.settings`, its bundle identifier |
 
 **What each end of the Mach service requires of the other**, checked by
 XPC (`xpc_connection_set_peer_code_signing_requirement`; the requirements
@@ -520,12 +594,13 @@ are in `crates/tsubame-ipc/src/transport/signing.rs`):
 
 | | A release (built with `TSUBAME_TEAM_ID`) | A development build |
 |---|---|---|
-| The host, of the program that asks | signed by Apple's chain for the team, as the input method or the host | signed as the input method or the host (any signature, ad hoc included) |
-| The input method, of the service | signed by Apple's chain for the team, as the host, with the hash of the host's code in the bundle | signed as the host, with the hash of the host's code in the bundle |
+| The host, of the program that asks | signed by Apple's chain for the team, as the input method, the settings app or the host | signed as the input method, the settings app or the host (any signature, ad hoc included) |
+| The input method and the settings app, of the service | signed by Apple's chain for the team, as the host, with the hash of the host's code in their `Info.plist` | signed as the host, with the hash of the host's code in their `Info.plist` |
 
 The hash: once `sign-bundle.sh` has signed the host, it writes the host's
-code directory hash into `Info.plist` (`TsubameHostCodeHash`), and the
-bundle's signature, made last, covers it. A program signed ad hoc under
+code directory hash into `Info.plist` (`TsubameHostCodeHash`), and into
+the settings app's, then signs the settings app and last the bundle,
+whose signature covers both. A program signed ad hoc under
 the host's identifier has other code, and another hash. A development
 build of the input method without the hash does not start its core. The
 host's `status` command is the host's own program, which the host
@@ -550,8 +625,9 @@ starts serving the Mach service.
 3. [`check-release.sh`](../packaging/macos/check-release.sh)
    `<folder>/tsubame.app <team>`: every program signed with the team's
    Developer ID, with the hardened runtime and a secure timestamp, under
-   its identifier; the programs built for the team; the hash in
-   `Info.plist` the host's; the entitlements exactly the files'. It refuses
+   its identifier, the settings app's included; the programs built for
+   the team; the hash in both `Info.plist` files the host's; the
+   entitlements exactly the files'. It refuses
    a development build, with each reason; CI runs it on its own bundle and
    requires the refusal.
 4. Notarization and the installer: TSU-85.
@@ -607,7 +683,7 @@ and on demand (`-f only=frontend`):
 | [`check-sandbox.sh`](../packaging/macos/check-sandbox.sh) | a program in a bundle signed ad hoc with the input method's entitlements, under an identifier of its own, runs in App Sandbox, may look the Mach service up, and is refused by the host for its signature (the host's log says so); it is refused the host's socket and a TCP listener on the loopback interface, both of which are reached from outside the sandbox; whether the inference sandbox can be applied inside App Sandbox (it cannot) |
 | The bundle: [`build-bundle.sh`](../packaging/macos/build-bundle.sh), [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) | the input method compiles with the runner's Xcode (warnings are errors), each program is signed under its identifier, the host's code hash is in `Info.plist` and is the host's after the bundle is signed, and the signature verifies; `tsubame-host signing` says it is a development build, and [`check-release.sh`](../packaging/macos/check-release.sh) refuses it as a release |
 | `crates/tsubame-imk/swift-tests` | what the input method makes of what an application says, in Swift alone: a selection or a length that overflows, is negative or lies past the end is refused, the offsets given to the core fit 32 bits, and a line rectangle that is not finite, is inverted, is taller than any screen or is far from every screen is replaced by the mouse's place, with the candidate window then inside the screen |
-| [`check-macho-imports.py`](../scripts/check-macho-imports.py) `--cross-check --minos 15.0` | the counterpart of the Windows import check: each program, known by its place in the bundle (a file of the same name elsewhere gets no allowance), links only the libraries on its list (exact names; the Swift runtime by pattern, since Xcode 16.4 and 26 link ten different overlays), imports no networking function or class (getaddrinfo, NSURLSession, Network.framework, CFSocket, ... ), names none in its bytes (Foundation's loaders of a URL, `Data(contentsOf:)` among them, Apple events and scripts, `osascript`, `nscurl`, `NSTask` included), and needs no macOS newer than 15.0; the input method imports nothing that starts a program or loads code at run time (`fork`, `exec…`, `posix_spawn`, `system`, `popen`, `dlopen`); what the script reads agrees with `otool -L` and `nm -u`. Its examples run on Linux with the other self-tests |
+| [`check-macho-imports.py`](../scripts/check-macho-imports.py) `--cross-check --minos 15.0` | the counterpart of the Windows import check: each program, the settings app included, known by its place in the bundle (a file of the same name elsewhere gets no allowance), links only the libraries on its list (exact names; the Swift runtime by pattern, since Xcode 16.4 and 26 link ten different overlays), imports no networking function or class (getaddrinfo, NSURLSession, Network.framework, CFSocket, ... ), names none in its bytes (Foundation's loaders of a URL, `Data(contentsOf:)` among them, Apple events and scripts, `osascript`, `nscurl`, `NSTask` included), and needs no macOS newer than 15.0; the input method and the settings app import nothing that starts a program or loads code at run time (`fork`, `exec…`, `posix_spawn`, `system`, `popen`, `dlopen`), and only the settings app links SwiftUI; what the script reads agrees with `otool -L` and `nm -u`. Its examples run on Linux with the other self-tests |
 | [`check-entitlements.py`](../packaging/macos/check-entitlements.py), run by `sign-bundle.sh` after every signing (the bundle's and the package's) | each program carries exactly the entitlements of its file in `packaging/macos/`, nothing missing and nothing added: a signature verifies whatever it was given |
 | The input method's sandbox, after the typing test (`ci-typing.sh`, `check-inference.sh`) | the input method that was typed through has the container App Sandbox makes at its first start, and the kernel says it runs in a sandbox |
 | The host with IP networking refused | the bundle's host, run under a Seatbelt profile (`sandbox-exec`) that refuses IP networking, is typed through by the benchmark, and macOS logs no refusal of it; the same profile refuses a connection to a listener on the loopback interface, which is made without it. Without the lane: a sandboxed process cannot put the inference program's sandbox on it |
@@ -616,6 +692,15 @@ and on demand (`-f only=frontend`):
 | `ci-typing.sh`, applications that type into the input method themselves | M2's guard ([above](#applications-in-app-sandbox)): a test window outside App Sandbox and a copy signed with App Sandbox each make key events of their own (`s a k a n a w o`, Tab) and hand them on in four ways: to their input context (`NSTextInputContext.handleEvent`), to their own event queue (`NSApp.postEvent`), to their window (`NSWindow.sendEvent`), and as Quartz events posted to their own process (`CGEventPostToPid`). In both, in every way, those keys must not reach the input method: nothing may be composed, and only the letters as made may go into the text; if they do, the step fails and says that the decision on applications in App Sandbox rests on it. Outside App Sandbox, a phrase typed first with key events must be learned (the host's counts rise), so that the window's own keys would find it among the suggestions. In App Sandbox, typed keys must be converted and learned, `sakanawota`, Tab must select that phrase from the suggestions, and the copy's App Sandbox container must exist |
 | [`check-inference.sh`](../packaging/macos/check-inference.sh) | after the typing test, the installed bundle's inference process: started by the host from the bundle, in a sandbox of its own, and denied every operation in the table [above](#the-inference-process) by the kernel, where the host and the input method get the answers their own confinement gives; its memory and processor time |
 | `tsubame bench typing --through-host` with the bundle's programs | what the neural lane costs: start-up, memory, key to verified result, and the keystroke path with the lane idle and verifying ([above](#the-inference-process)) |
+
+The `settings` job of `macos.yml`, on macOS 15 and macOS 26, every night
+and on demand (`-f only=settings`):
+
+| Check | What it shows |
+|---|---|
+| `cargo test -p tsubame-settings -p tsubame-settings-macos` | the Mac's pages are the Windows program's without what the Mac lacks, and their texts name nothing of Windows; the core shows what a host has, changes it, says when a change was refused, and finds a host again after it went away |
+| The bundle | the settings app compiles with the runner's Xcode (warnings are errors), is signed with its entitlements under its identifier, with the host's code hash in its `Info.plist`; what it links (`otool -L`, in the log) passes the import check |
+| [`ci-settings.sh`](../packaging/macos/ci-settings.sh) | the bundle installed by `install.sh`, a word added to the user dictionary through the host, then the settings app opened by `open` on each page in the light and the dark appearance (`-TsubamePage`, `-TsubameAppearance`): its window must have the page's title, the host's values, and no error, and is photographed (`screencapture -l`) with what the Accessibility API reads from it beside each photo; the switch for live conversion, pressed through the Accessibility API, changes the host's setting and changes it back (read with `tsubame settings get live`); the kernel says the running app is in a sandbox, refuses it the network and the user's files, and lets it look up the host's service |
 
 Found on the way:
 
@@ -723,6 +808,12 @@ all but the time from a key to the screen):
   ([Known gaps](#known-gaps)), sleep and wake.
 
 ## Known gaps
+
+* **No menu opens the settings app.** The input menu has no item for it,
+  because the input method may not start a program (the import check
+  refuses `NSWorkspace`, `LSOpen…` and `posix_spawn` to it), and an app
+  inside another bundle is not where people look for one. For now it is
+  opened by its path ([above](#the-settings-app)).
 
 * **Keys typed right after an application comes to the front** may be
   lost, or reach it unconverted (seen on CI, above). Whether a person

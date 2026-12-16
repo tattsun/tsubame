@@ -12,6 +12,7 @@ members = [
     "crates/tsubame-tsf",
     "crates/tsubame-imk",
     "crates/tsubame-settings",
+    "crates/tsubame-settings-macos",
     "crates/tsubame-update",
     # The custom actions of the Windows installer (not installed).
     "packaging/windows/setup",

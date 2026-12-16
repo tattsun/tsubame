@@ -48,6 +48,19 @@ for name in "${TSUBAME_BUNDLE_ID}_Connection" "$TSUBAME_HOST_LABEL"; do
   fi
 done
 plutil -lint "$entitlements"
+# The settings app's entitlements are the input method's without
+# InputMethodKit's connection (docs/macos-frontend.md, "The settings app"):
+# what the probe is refused here, the settings app is refused too.
+settings_entitlements="$here/tsubame-settings.entitlements"
+if ! grep -q "<string>$TSUBAME_HOST_LABEL</string>" "$settings_entitlements"; then
+  echo "check-sandbox: tsubame-settings.entitlements does not name $TSUBAME_HOST_LABEL (ids.sh)" >&2
+  exit 1
+fi
+if grep -Eq "<key>[^<]*(mach-register|security\.network|security\.files|security\.device)" "$settings_entitlements"; then
+  echo "check-sandbox: tsubame-settings.entitlements asks for more than the input method's" >&2
+  exit 1
+fi
+plutil -lint "$settings_entitlements"
 
 # Short: a socket's path must fit in 103 bytes.
 work=$(mktemp -d /tmp/tsc.XXXXXX)

@@ -647,13 +647,33 @@ not on pull requests. This table records what the input method is measured again
 | 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ | ◐ the keys switch Japanese input off and on (tested in the core); pressing one twice does nothing more | A-character-type; Z `mac/mozc_imk_input_controller.mm` |
 | Input modes in the menu bar | ✅ | ✅ five modes | ✅ five modes with Apple's mode ids, names in Japanese and English, icons; switching from the menu and showing a mode changed by a key (the menu's names seen on CI; the rest tested in the core) | A-input-modes; Z `mac/Info.plist` |
 | An input source per document | ✅ | ❓ |  | A-mac-user-guide |
-| Windows-style keys for people who use both systems | ✅ one switch | ✅ keymap presets |  | A-settings; Z `data/keymap/` |
+| Windows-style keys for people who use both systems | ✅ one switch | ✅ keymap presets | ✅ key presets: ことえり's keys by default, Microsoft IME's or ATOK's on the settings app's キー操作 page or with `tsubame keys preset` | A-settings; Z `data/keymap/` |
+| A settings screen | ✅ in System Settings | ✅ the same dialog as on Windows, from the input menu | ◐ [note](#row-mac-settings) | A-settings; Z `gui/config_dialog/`; R-macos-frontend |
 | Apple silicon | ❓ not stated | Mozc ✅ universal build. Product: the help page still says it runs under Rosetta; press reports from February 2026 say it is native now | the host builds and runs on Apple silicon in CI; decided: Apple silicon only for the beta ([macos-frontend.md](macos-frontend.md#decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); g-arm-reports |
 | Supported versions | — | Mozc: macOS 12 and later. Product help: 11 and later | macOS 26 is the last release for Intel Macs; decided: macOS 15 and later ([macos-frontend.md](macos-frontend.md#decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); Q-macos-26-4 |
 | Password fields | ❓ | ❓ no handling in the source | while macOS has secure input on (a password field, or an application's secure keyboard entry, such as a terminal at a password prompt), macOS itself selects an ASCII input source, and does not select tsubame again when it goes off (seen on CI on both macOS versions), so the keys do not reach tsubame. If tsubame is selected again while it is on, it asks for every key, composes nothing and sends nothing to the host: the keys go to the application as typed, as in a Windows password field. Tested on CI with a window that has secure input on when it opens and one that turns it on in the middle of a composition; not tried in a real password field | Z `mac/` |
 | Applications in App Sandbox (Safari, Mail, Notes, TextEdit, applications from the App Store) | ❓ | ❓ | learning and suggestions as in any other application. **This differs from Windows**, where a program in an AppContainer gets no suggestions and teaches nothing, because there the text service runs inside the program. On macOS the input method is a process of its own: keys an application makes itself did not reach it on CI in any of the four ways tried (CI fails if they ever do; code that messages the input method's connection in its own process directly cannot be ruled out by such a test), the other known ways to make keys need a permission that already reads every key, and the Windows rule would take learning away from most everyday typing (the owner's decision after the security review of 2026-12-16, M2; [macos-frontend.md](macos-frontend.md#applications-in-app-sandbox)). Seen by automation only | R-macos-frontend |
 | VoiceOver, dark mode of the candidate window | ❓ | ❓ none found in the renderer | ◐ tsubame's own window: the system's colours (light and dark), a list labelled for VoiceOver, the selected candidate announced. Not tried with either | Z `renderer/mac/` |
 | User dictionary on all devices | ✅ iCloud | ❌ | deliberately not | A-user-dictionary |
+
+<a id="row-mac-settings"></a>**A settings screen on macOS**: the settings
+app, 「tsubame の設定」, in App Sandbox inside the input method's bundle
+([macos-frontend.md](macos-frontend.md#the-settings-app)), with the Windows
+program's pages that apply and their texts: romaji or kana input; the key
+preset; live conversion (on and off, the preset, what Enter does);
+suggestions (on and off, how many, from which character, the sources) and
+the size of the input history; the size of the user dictionary and
+learning on and off; how much was learned and where the data is kept; what
+keeps the data safe; the language model's state; the version, and how to
+install a new one. Seen by automation only: CI opens and photographs every
+page on its runners. Not yet: a menu that opens it (it is opened by its
+path); the dictionary windows (adding a word, the dictionary tool,
+importing a file, macOS's own user dictionary included, exporting); the
+lists of what was learned, with forgetting; the romaji table and the
+user's own key table; private mode, and clearing the input history and
+what was learned (TSU-89, after the beta); opening the data folder;
+looking for updates (tsubame on macOS makes no connection: a new version
+is installed by hand)
 
 ## 9. Distribution and operations
 
@@ -692,7 +712,8 @@ model; updates. The tables are read from
 and written to files, with a description of a file before it is used; there
 is no editor for single rules or keys. A live conversion policy in full
 (`live.policy`) stays on the command line. Fewer settings than Google's six
-tabs (no punctuation style, no per-mode switches)
+tabs (no punctuation style, no per-mode switches). On macOS: [the
+settings app](#row-mac-settings)
 
 <a id="row-japanese-interface"></a>**Help and settings in Japanese**: the
 settings program and the indicator's menu are in Japanese (all their text in

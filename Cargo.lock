@@ -106,6 +106,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsubame-settings-macos"
+version = "0.3.0"
+dependencies = [
+ "tsubame-core",
+ "tsubame-host",
+ "tsubame-ipc",
+ "tsubame-settings",
+]
+
+[[package]]
 name = "tsubame-setup"
 version = "0.3.0"
 dependencies = [
