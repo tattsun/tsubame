@@ -18,6 +18,15 @@
 //! right). The step is repeated against the new best candidate, a few times
 //! at most, until the committed text comes first.
 //!
+//! **A correction is a full one.** Before that step, a commit that differs
+//! from what was on screen cancels the lessons that favoured what was on
+//! screen over it, on the pairs where the two differ
+//! ([`LearningParams::cancel_contrary`]): a spelling the user just wrote is
+//! no longer marked as passed over, and the one they replaced no longer as
+//! preferred. The step then makes the committed text win by the margin. One
+//! correction therefore turns a lesson around however strong it was, and
+//! does not leave it standing for the next sentence with that reading.
+//!
 //! A stretch of the committed text that the dictionary can only spell
 //! character by character (a katakana word it lacks, say) is first added as a
 //! **learned word**, so that the lesson is about that word and not about
@@ -90,6 +99,13 @@ pub struct LearningParams {
     /// `です`) can carry a lesson. They are in nearly every sentence, so a
     /// lesson about one of them changes conversions everywhere.
     pub function_words: bool,
+    /// Whether a commit that differs from what was on screen first cancels
+    /// the lessons that favoured what was on screen over the commit, on the
+    /// pairs where the two differ, before it takes its step. Without it a
+    /// correction only takes the smallest step that puts the committed text
+    /// first, and a strong lesson pointing the other way survives it, to
+    /// show again in the next sentence with that reading.
+    pub cancel_contrary: bool,
     /// Largest change to one pair in one step.
     pub max_step: i32,
     /// Largest total change of one pair.
@@ -119,6 +135,7 @@ impl Default for LearningParams {
             penalize: true,
             identity: true,
             function_words: false,
+            cancel_contrary: true,
             max_step: 6000,
             max_weight: 8000,
             half_life: 20_000,

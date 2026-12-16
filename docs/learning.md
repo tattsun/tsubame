@@ -56,6 +56,18 @@ have put first for the same reading.
   smallest change that would have made the converter right. The step is
   repeated against the new first choice, at most four times, until the
   committed text comes first.
+* A correction is a full one (since TSU-94). Before the step, the lessons
+  that favoured what was on screen over the committed text, on the pairs
+  where the two differ, are cancelled (`LearningParams::cancel_contrary`):
+  the spelling the user just wrote is no longer marked as passed over, and
+  the one they replaced no longer as preferred. What was on screen is the
+  text that was shown (above), or else the converter's first choice. The
+  step then makes the committed text win as above. Without the
+  cancelling, the smallest step that puts the committed text first could
+  leave a strong lesson for the replaced spelling standing: one made
+  cheaper with nothing against its rival survives a correction, and shows
+  again in the next sentence with that reading. Undoing the commit
+  (**Undo**, below) puts the cancelled lessons back.
 * A text that is not a conversion of the reading at all (the frontend
   committed raw keys, say) teaches nothing.
 

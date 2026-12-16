@@ -237,6 +237,65 @@ fn committing_another_candidate_puts_it_first() {
 }
 
 #[test]
+fn one_correction_turns_a_strong_lesson_around() {
+    let dict = mini_dict();
+    // A strong preference for 箸, with nothing against 橋, such as a
+    // learning file from before TSU-94 can hold (one commit of what was
+    // shown could teach a stretch of preferred kana that way): made here by
+    // one commit under a wide margin that changes only the committed word.
+    let wide = UserData::with_params(
+        Arc::clone(&dict),
+        LearningParams {
+            margin: 6000,
+            penalize: false,
+            ..no_fading()
+        },
+    );
+    let mut session = Session::with_user_data(Arc::clone(&wide));
+    session.set_reading("はし");
+    session.commit("箸");
+    let file = wide.learning_file();
+    let corrected = |params: LearningParams| {
+        let user = UserData::with_params(Arc::clone(&dict), params);
+        user.load_learning(&file).unwrap();
+        assert!(user.taught("はし", "箸") < -2000);
+        assert_eq!(user.taught("はし", "橋"), 0);
+        let mut session = Session::with_user_data(Arc::clone(&user));
+        assert_eq!(best(&mut session, "はし"), "箸");
+        // The user corrects it once: 箸 was on screen, 橋 is committed.
+        session.commit_shown("橋", Some("箸"));
+        assert_eq!(best(&mut session, "はし"), "橋");
+        (user.taught("はし", "箸"), user.taught("はし", "橋"))
+    };
+    // The lesson is turned around: 箸 is now the spelling passed over.
+    let (chopsticks, bridge) = corrected(no_fading());
+    assert!(chopsticks > 0 && bridge < 0, "{chopsticks} {bridge}");
+    // Before TSU-94 the step only put 橋 first: 箸 was still marked as
+    // preferred, to show again wherever はし meets other words.
+    let (chopsticks, bridge) = corrected(LearningParams {
+        cancel_contrary: false,
+        ..no_fading()
+    });
+    assert!(chopsticks < -2000 && bridge < 0, "{chopsticks} {bridge}");
+
+    // A plain commit (the converter's first choice was on screen) cancels
+    // the contrary lessons and needs no step after: the dictionary puts 橋
+    // first by itself. Undoing it gives the strong lesson back.
+    let user = UserData::with_params(Arc::clone(&dict), no_fading());
+    user.load_learning(&file).unwrap();
+    let before = lessons(&user);
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    session.set_reading("はし");
+    session.commit("橋");
+    assert_eq!(best(&mut session, "はし"), "橋");
+    assert_eq!(user.taught("はし", "箸"), 0);
+    assert_eq!(user.lesson_count(), 0);
+    assert!(session.undo_commit());
+    assert_eq!(lessons(&user), before);
+    assert_eq!(best(&mut session, "はし"), "箸");
+}
+
+#[test]
 fn a_commit_can_be_taken_back() {
     let dict = mini_dict();
     let user = UserData::new(Arc::clone(&dict));
