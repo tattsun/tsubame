@@ -155,8 +155,8 @@ in the input method's process, rather than InputMethodKit's
   stays where the application last said the composition is, and the
   window of a new composition appears with the answer. Asked while a key
   was being handled, Terminal sometimes took a second to answer and lost
-  the keys typed meanwhile ([Known gaps](#known-gaps)). An answer slower
-  than 20 ms is written to the system log.
+  the keys typed meanwhile ([found on the way](#what-ci-checks)). An
+  answer slower than 20 ms is written to the system log.
 * **What**: the page of candidates the core sends, numbered 1 to 9, the
   selected one highlighted, and "position/total" under them; while
   typing, the suggestions, numbered only once one is selected. A click on
@@ -313,17 +313,21 @@ model on the processor, one thread), measured with `tsubame bench typing
 
 | | macOS 15 | macOS 26 |
 |---|---|---|
-| until the lane is ready, first start (of which: hashing the model, loading it) | 1.19 s (616 ms, 112 ms) | 2.04 s (782 ms, 259 ms) |
-| the same, second start | 875 ms | 1.88 s |
-| memory when ready: inference process; engine host (a dictionary of 13 entries) | 168.7 MiB; 3.3 MiB | 168.0 MiB; 3.2 MiB |
-| key to verified result, median; 95th percentile | 21.9 ms; 42.3 ms | 47.3 ms; 100.4 ms |
-| the same, one key every 120 ms with two busy threads beside it | 32.4 ms; 77.8 ms | 69.0 ms; 217.9 ms |
-| one key through the host, median, lane idle; lane verifying | 30 µs; 64 µs | 46 µs; 95 µs |
-| longest verification (the limit is 500 ms) | 104 ms | 368 ms |
-| after the typing test (about 185 verifications): inference process resident, processor time | 141 MB, 6.6 s | 141 MB, 7.5 s |
+| until the lane is ready, first start (of which: hashing the model, loading it) | 1.18 s (571 ms, 149 ms) | 918 ms (415 ms, 90 ms) |
+| the same, second start | 972 ms | 918 ms |
+| memory when ready: inference process; engine host (a dictionary of 13 entries) | 169.0 MiB; 3.3 MiB | 167.9 MiB; 3.2 MiB |
+| key to verified result, median; 95th percentile | 22.0 ms; 38.3 ms | 18.7 ms; 33.8 ms |
+| the same, one key every 120 ms | 24.4 ms; 56.7 ms | 25.6 ms; 44.8 ms |
+| the same, with two busy threads beside it | 48.2 ms; 120.2 ms | 31.9 ms; 87.7 ms |
+| processor time per key typed, one key every 120 ms: inference process; engine host | 14.8 ms; under 0.5 ms | 13.5 ms; under 0.5 ms |
+| one key through the host, median, lane idle; lane verifying | 17 µs; 63 µs | 30 µs; 57 µs |
+| longest verification (the limit is 500 ms) | 162 ms | 123 ms |
+| after the typing test (24 verifications): inference process resident, processor time | 141 MB, 1.7 s | 149 MB, 1.5 s |
 
-The runners are shared virtual machines; a Mac of a person's own is to be
-measured ([macos-testing.md](macos-testing.md)). The model adds 70 MiB to
+The runners are shared virtual machines: an earlier run of the same
+programs took up to twice as long (2.04 s to the first start on macOS 26,
+100 ms at the 95th percentile). A Mac of a person's own is to be measured
+([macos-testing.md](macos-testing.md)). The model adds 70 MiB to
 the bundle (79 MB in all) and the testers' package is 96 MB with the full
 dictionary.
 
@@ -411,7 +415,7 @@ and on demand (`-f only=frontend`):
 | [`check-sandbox.sh`](../packaging/macos/check-sandbox.sh) | a program in a bundle signed ad hoc with the input method's entitlements runs in App Sandbox, reaches the host through the Mach service, and is refused the host's socket and a TCP listener on the loopback interface, both of which are reached from outside the sandbox; whether the inference sandbox can be applied inside App Sandbox (it cannot) |
 | The bundle: [`build-bundle.sh`](../packaging/macos/build-bundle.sh), [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) | the input method compiles with the runner's Xcode (warnings are errors), the bundle is signed and its signature verifies |
 | [`check-macho-imports.py`](../scripts/check-macho-imports.py) `--cross-check --minos 15.0` | the counterpart of the Windows import check: each program links only the libraries on its list (exact names; the Swift runtime by pattern, since Xcode 16.4 and 26 link ten different overlays), imports no networking function or class (getaddrinfo, NSURLSession, Network.framework, CFSocket, ... ), names none in its bytes, and needs no macOS newer than 15.0; what the script reads agrees with `otool -L` and `nm -u`. Its examples run on Linux with the other self-tests |
-| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell, which then runs 日本語 as a command (so it was committed), and into a text area of a page in Safari and in Google Chrome (where the runner has it), read back from the window's title, which the page keeps equal to the text area and marks while it is being composed; screenshots of each step. Each application's part stops after 90 s (Chrome's after 150 s) |
+| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell, which then runs 日本語 as a command (so it was committed), and into a text area of a page in Safari and in Google Chrome (where the runner has it), read back from the window's title, which the page keeps equal to the text area and marks while it is being composed; a second test window, which answers the question of where the text is after a second when it comes while the window handles a key (as Terminal did when it lost keys), gets `nihongo`, Space, Return within 3 s, typed 50 ms and then 150 ms from key to key, and is never asked that while it handles a key; with `-f terminal_rounds=N`, N more rounds of typing into Terminal, each after TextEdit came to the front, half of them at 50 ms and half at 150 ms from key to key; screenshots of each step. Each application's part stops after 90 s (Chrome's after 150 s) |
 | `tsubame-ipc/tests/worker.rs` | the inference program's lockdown, tried from inside a worker: files, sockets, processes and becoming another program refused, all five restrictions reported; without it, all allowed ([above](#the-inference-process)) |
 | [`check-inference.sh`](../packaging/macos/check-inference.sh) | after the typing test, the installed bundle's inference process: started by the host from the bundle, in a sandbox of its own, and denied every operation in the table [above](#the-inference-process) by the kernel, where the host and the input method get the answers their own confinement gives; its memory and processor time |
 | `tsubame bench typing --through-host` with the bundle's programs | what the neural lane costs: start-up, memory, key to verified result, and the keystroke path with the lane idle and verifying ([above](#the-inference-process)) |
@@ -455,6 +459,23 @@ Found on the way:
   Space, Return. Not explained ([Known gaps](#known-gaps)). Waiting until
   a text field has the focus and two seconds more, every application got
   日本語 on both runners.
+* **Terminal lost keys while it said where the text is.** On CI's
+  macOS 26 runner, once, Terminal kept 「にh」 from `nihongo`, Space,
+  Return. The input method's log showed a pause of about a second each
+  time it had asked Terminal where the text is (for the candidate
+  window), and the keys typed during those pauses never reached it. The
+  question reaches the application while it waits for the input
+  method's answer to a key: the test window's call stacks show
+  InputMethodKit serving it in a nested run loop inside the window's
+  `keyDown`. Since then the input method asks only once the keys have
+  paused for 50 ms. A test window that takes a second to answer while it
+  handles a key was asked 2 times while handling one before the change
+  (run [49738408307](https://github.com/tattsun/tsubame/actions/runs/49738408307),
+  both runners) and never after it (run
+  [49740179349](https://github.com/tattsun/tsubame/actions/runs/49740179349)).
+  The loss itself did not come back on CI: the test window got every key
+  at once both times, and Terminal kept every key in 20 rounds before the
+  change and 40 after it on each runner, at 50 and 150 ms from key to key.
 * **The runners' Google Chrome is marked as downloaded from the
   internet**, and macOS asked "“Google Chrome” is an app downloaded from
   the Internet. Are you sure you want to open it?" before its first
@@ -502,15 +523,6 @@ all but the time from a key to the screen):
   lost, or reach it unconverted (seen on CI, above). Whether a person
   typing at once sees it, and whether macOS or tsubame drops them, is not
   known yet.
-* **Terminal can lose keys typed quickly.** On CI's macOS 26 runner,
-  once, Terminal kept 「にh」 from `nihongo`, Space, Return, even after the
-  wait above. The input method's log shows a pause of about a second
-  each time it had asked Terminal where the text is (for the candidate
-  window), and the keys typed during those pauses never reached it.
-  Safari paused the same way once and passed the keys on afterwards; the
-  test window and TextEdit answered at once. Not explained yet. The next
-  things to try: timing that question in the input method, and asking it
-  after the key has been handled instead of while handling it.
 * **InputMethodKit keeps every controller it has made.** It is reported
   to make a new controller each time it gets a new connection object for
   an application, which happens when Caps Lock is toggled, and never to
