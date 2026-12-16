@@ -318,6 +318,10 @@ foreach ($dump in $dumps) {
         }
         $exportsOf = @{}
         $lines = New-Object System.Collections.Generic.List[string]
+        # As in the first pass: the PDBs built again are taken for the
+        # package's images where their code is the same.
+        $lines.Add('.symopt+ 0x40')
+        $lines.Add('.reload')
         $lines.Add('.echo ==== the checker''s stack of the window''s thread, named (taken before the dump)')
         foreach ($frame in $frames) {
             $key = $frame.Module.ToLowerInvariant()
