@@ -304,6 +304,31 @@ pub(super) fn socket_path(endpoint: &Endpoint) -> io::Result<PathBuf> {
     Ok(paths(endpoint, &own_identity()?).socket)
 }
 
+/// The size of `sun_path` in `sockaddr_un`: 104 bytes on macOS, 108 on
+/// Linux. Every bind and connect here goes through that structure (std's
+/// `UnixListener` and `UnixStream`, and `connect_stream` on Linux), so a
+/// socket's path must be shorter, by the terminating NUL. (The macOS kernel
+/// takes longer paths, up to `SOCK_MAXADDRLEN`, from a larger buffer;
+/// nothing here builds one.)
+const SUN_PATH_LEN: usize =
+    std::mem::size_of::<libc::sockaddr_un>() - std::mem::offset_of!(libc::sockaddr_un, sun_path);
+
+/// Refuses a socket path that does not fit in a socket address. Checked
+/// before anything is created, so that an endpoint that can never work
+/// says so at once: otherwise a host finds no way to listen, and a
+/// frontend only finds no host. On macOS the per-user temporary directory
+/// alone takes about half of the 103 bytes (see `docs/ipc-security.md`).
+fn check_socket_length(socket: &Path) -> Result<(), TransportError> {
+    use std::os::unix::ffi::OsStrExt;
+
+    if socket.as_os_str().as_bytes().len() >= SUN_PATH_LEN {
+        return Err(TransportError::InvalidEndpoint(
+            "the socket's path is longer than a socket address holds",
+        ));
+    }
+    Ok(())
+}
+
 /// Checks that `dir` is a directory only `uid` can use. `Ok(false)` means it
 /// does not exist.
 fn check_dir(dir: &Path, uid: u32) -> Result<bool, TransportError> {
@@ -503,6 +528,7 @@ impl Listener {
     pub(super) fn bind(endpoint: &Endpoint) -> Result<Self, TransportError> {
         let own = own_identity()?;
         let paths = paths(endpoint, &own);
+        check_socket_length(&paths.socket)?;
 
         if !check_dir(&paths.dir, own.uid)? {
             match DirBuilder::new().mode(0o700).create(&paths.dir) {
@@ -797,6 +823,7 @@ impl Connection {
     pub(super) fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Self, TransportError> {
         let own = own_identity()?;
         let paths = paths(endpoint, &own);
+        check_socket_length(&paths.socket)?;
         if !check_dir(&paths.dir, own.uid)? {
             return Err(TransportError::NotRunning);
         }

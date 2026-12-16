@@ -84,6 +84,72 @@ fn the_host_creates_a_private_directory_and_socket() {
     assert_eq!(server_side.pid, Some(std::process::id()));
 }
 
+/// The longest path a socket may have: what `sun_path` holds (104 bytes on
+/// macOS, 108 on Linux) less the terminating NUL.
+const LONGEST_SOCKET_PATH: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
+
+#[test]
+fn a_socket_path_longer_than_a_socket_address_holds_is_refused_at_once() {
+    let test = TestEndpoint::new();
+    let root = test.dir.clone().unwrap();
+    let probe = Endpoint::new().with_instance("x").unwrap();
+    let below = socket_path(&probe.clone().with_base_dir(&root))
+        .unwrap()
+        .as_os_str()
+        .len();
+    // A base directory under `root` whose name makes the socket's path
+    // exactly `len` bytes long.
+    let endpoint = |len: usize| {
+        let padding = len
+            .checked_sub(below + 1)
+            .filter(|&n| n > 0)
+            .expect("the test's directory leaves room");
+        let base = root.join("p".repeat(padding));
+        std::fs::create_dir_all(&base).unwrap();
+        let endpoint = probe.clone().with_base_dir(&base);
+        assert_eq!(socket_path(&endpoint).unwrap().as_os_str().len(), len);
+        endpoint
+    };
+
+    // As long as it may be: served and reached.
+    let longest = endpoint(LONGEST_SOCKET_PATH);
+    let listener = Listener::bind(&longest).unwrap();
+    let accepting = std::thread::spawn(move || listener.accept().map(|c| c.peer()));
+    Connection::connect(&longest, TIMEOUT).unwrap();
+    accepting.join().unwrap().unwrap();
+
+    // One byte longer: both ends say so before anything is created, where
+    // a host would otherwise find no way to listen and a frontend no host.
+    let too_long = endpoint(LONGEST_SOCKET_PATH + 1);
+    let dir = socket_dir(&too_long);
+    for result in [
+        Listener::bind(&too_long).map(drop),
+        Connection::connect(&too_long, TIMEOUT).map(drop),
+    ] {
+        match result {
+            Err(TransportError::InvalidEndpoint(why)) => assert!(why.contains("longer"), "{why}"),
+            other => panic!("expected the path to be refused, got {other:?}"),
+        }
+    }
+    assert!(!dir.exists(), "nothing was created");
+}
+
+/// The endpoint a real host serves, and its sandboxed counterpart, fit in
+/// the per-user directory this system gives them (on macOS: the temporary
+/// directory from `confstr`, which takes about half of the limit).
+#[test]
+fn the_endpoints_of_a_real_host_fit_where_they_are_served() {
+    for endpoint in [Endpoint::new(), Endpoint::new().sandboxed()] {
+        let socket = socket_path(&endpoint).unwrap();
+        let len = socket.as_os_str().len();
+        assert!(
+            len <= LONGEST_SOCKET_PATH,
+            "{len} bytes: {}",
+            socket.display()
+        );
+    }
+}
+
 #[test]
 fn a_directory_open_to_others_is_never_used() {
     for bits in [0o755, 0o750, 0o701, 0o777] {
