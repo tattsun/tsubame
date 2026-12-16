@@ -521,7 +521,12 @@ Windows settings program does (TSU-84).
   photographs every page on macOS 15 and 26. The window uses no `Link`,
   `openURL`, `NSWorkspace` or URL loader, which the import check refuses
   to every program of tsubame: the 更新 page shows the site's address as
-  text.
+  text. It has no application delegate either: conforming to
+  `NSApplicationDelegate` puts the names of all the protocol's methods in
+  the program, among them `application:openURLs:` and one about CloudKit,
+  which the check refuses as it would a call (first CI run of the app).
+  The app quits when its window closes because that window is its first
+  scene, and a notification tells it when it comes to the front.
 * **Opening it**: `open "/Library/Input Methods/tsubame.app/Contents/Helpers/tsubame Settings.app"`,
   or the Finder. No menu opens it yet (Known gaps).
 

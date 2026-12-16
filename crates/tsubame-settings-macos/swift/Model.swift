@@ -2,6 +2,7 @@
 // runs off it, one at a time and in order: a request to the engine host
 // may wait for it.
 
+import AppKit
 import Foundation
 import Observation
 
@@ -14,6 +15,8 @@ final class Model {
     var page: Int?
     /// The last call to the core; the next one waits for it.
     @ObservationIgnored private var last: Task<Void, Never>?
+    /// The observer of the app coming to the front, once watched.
+    @ObservationIgnored private var activation: NSObjectProtocol?
 
     init() {
         let info = Bundle.main.infoDictionary ?? [:]
@@ -42,6 +45,18 @@ final class Model {
         guard !pages.isEmpty else { return nil }
         guard let page = page, pages.indices.contains(page) else { return pages[0] }
         return pages[page]
+    }
+
+    /// What the host has may have changed meanwhile (the command-line
+    /// tool, another window): asked again whenever the app comes to the
+    /// front.
+    func watchActivation() {
+        guard activation == nil else { return }
+        activation = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
     }
 
     func refresh() { run { Core.view(ask: true) } }

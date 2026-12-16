@@ -27,37 +27,27 @@ enum Launch {
     }
 }
 
-@MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    let model = Model()
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.activate()
-        model.refresh()
-    }
-
-    /// What the host has may have changed meanwhile (the command-line
-    /// tool, another window): asked again whenever the app comes to the
-    /// front.
-    func applicationDidBecomeActive(_ notification: Notification) {
-        model.refresh()
-    }
-
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
-    }
-}
-
+// No application delegate: conforming to NSApplicationDelegate would put
+// the names of all its methods into the program, among them
+// application:openURLs: and one about CloudKit, which the import check
+// refuses in any program of tsubame. The app quits when its window
+// closes because that window is its first scene (SwiftUI's Window), and
+// it watches for coming to the front with a notification.
 @main
 struct SettingsApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var model = Model()
 
     var body: some Scene {
-        Window(delegate.model.screen.title, id: "settings") {
+        Window(model.screen.title, id: "settings") {
             SettingsView()
-                .environment(delegate.model)
+                .environment(model)
                 .preferredColorScheme(Launch.colorScheme)
                 .frame(minWidth: 680, minHeight: 460)
+                .onAppear {
+                    NSApp.activate()
+                    model.watchActivation()
+                    model.refresh()
+                }
         }
         .defaultSize(width: 800, height: 600)
         .windowResizability(.contentMinSize)
