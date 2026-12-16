@@ -841,9 +841,20 @@ What this says:
   on a Xeon 6973P-C), it costs nothing: 19 of 29 on KNB dev and 9 of 9 on
   AJIMEE-Bench, and no pair is left behind by the commit as shown.
 
-CI has limits on another candidate, on a wrong display corrected at once,
-and on one committed as shown ([ci.md](ci.md#limits)). The hiragana case
-has none yet.
+* **Since the carry stops before a word kept from the model** (TSU-94,
+  ["The model does not overrule the user"](#with-the-neural-lane); [run
+  49858755898](https://github.com/tattsun/tsubame/actions/runs/49858755898)
+  on an EPYC 9V74), one correction undoes the hiragana: in 28 of 28 IT
+  sentences and 35 of 38 on AJIMEE-Bench, and three corrections fail in 0
+  and 3, where they failed in 27 and 30. Another candidate is undone by one
+  correction in 37 of 37 and 46 of 48. The display follows the hiragana
+  in fewer sentences than before (28 of 38 and 38 of 50 within two
+  choices, from 31 of 38 and 41 of 51): what the user taught is kept where
+  the model objects to it, but no longer holds the rest of the sentence
+  as the reading grows.
+
+CI has limits on both choices and on a wrong display, corrected at once
+or committed as shown ([ci.md](ci.md#limits)).
 
 ## Limits, and what is wrong with this design
 
