@@ -1097,6 +1097,44 @@ fn what_was_taught_about_a_spelling_can_be_asked() {
 }
 
 #[test]
+fn committing_what_was_shown_teaches_nothing() {
+    let dict = mini_dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    // The dictionary lane puts 橋 first. Another lane (or live conversion)
+    // showed 箸, and the user committed it as it was: they accepted it,
+    // which says nothing about 橋.
+    assert_eq!(best(&mut session, "はし"), "橋");
+    let report = session.commit_shown("箸", Some("箸"));
+    assert!(report.recognized);
+    assert_eq!(report.learned, 0);
+    assert_eq!(user.lesson_count(), 0);
+    assert_eq!(user.taught("はし", "橋"), 0);
+    // It is still what the user wrote, for the suggestions.
+    assert_eq!(user.history_count(), 1);
+    // Nothing was learned, so there is nothing to take back but the
+    // history.
+    assert!(session.undo_commit());
+    assert_eq!(user.history_count(), 0);
+
+    // The same text committed while the session's own first choice was
+    // shown is a choice, and is learned.
+    session.set_reading("はし");
+    assert!(session.commit("箸").learned > 0);
+    assert!(user.taught("はし", "箸") < 0);
+    assert!(user.taught("はし", "橋") > 0);
+
+    // Accepted as shown later, the lessons stay as they are.
+    let before = (user.taught("はし", "箸"), user.taught("はし", "橋"));
+    session.set_reading("はし");
+    assert_eq!(session.commit_shown("箸", Some("箸")).learned, 0);
+    assert_eq!(
+        (user.taught("はし", "箸"), user.taught("はし", "橋")),
+        before
+    );
+}
+
+#[test]
 fn correcting_what_another_lane_showed_is_a_lesson() {
     let dict = mini_dict();
     let user = UserData::new(Arc::clone(&dict));
