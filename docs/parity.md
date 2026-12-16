@@ -624,7 +624,9 @@ converting with Space and committing with Return work there, and its own
 candidate window opens under the phrase. No Electron application has
 been tried.
 It runs in App Sandbox and reaches the engine host, a per-user launchd
-agent, through a Mach service. These jobs run every night and on demand,
+agent, through a Mach service. The host runs the neural lane there as on
+Windows, in an inference process that confines itself with macOS's
+pure-computation sandbox. These jobs run every night and on demand,
 not on pull requests. This table records what the input method is measured against.
 
 | Feature | macOS built-in | Google / Mozc on macOS | Notes for tsubame | Sources |
@@ -635,8 +637,8 @@ not on pull requests. This table records what the input method is measured again
 | Input modes in the menu bar | ✅ | ✅ five modes | ✅ five modes with Apple's mode ids, names in Japanese and English, icons; switching from the menu and showing a mode changed by a key (the menu's names seen on CI; the rest tested in the core) | A-input-modes; Z `mac/Info.plist` |
 | An input source per document | ✅ | ❓ |  | A-mac-user-guide |
 | Windows-style keys for people who use both systems | ✅ one switch | ✅ keymap presets |  | A-settings; Z `data/keymap/` |
-| Apple silicon | ❓ not stated | Mozc ✅ universal build. Product: the help page still says it runs under Rosetta; press reports from February 2026 say it is native now | the host builds and runs on Apple silicon in CI; proposed: Apple silicon only for the beta ([macos-frontend.md](macos-frontend.md#proposed-decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); g-arm-reports |
-| Supported versions | — | Mozc: macOS 12 and later. Product help: 11 and later | macOS 26 is the last release for Intel Macs; proposed: macOS 15 and later ([macos-frontend.md](macos-frontend.md#proposed-decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); Q-macos-26-4 |
+| Apple silicon | ❓ not stated | Mozc ✅ universal build. Product: the help page still says it runs under Rosetta; press reports from February 2026 say it is native now | the host builds and runs on Apple silicon in CI; decided: Apple silicon only for the beta ([macos-frontend.md](macos-frontend.md#decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); g-arm-reports |
+| Supported versions | — | Mozc: macOS 12 and later. Product help: 11 and later | macOS 26 is the last release for Intel Macs; decided: macOS 15 and later ([macos-frontend.md](macos-frontend.md#decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); Q-macos-26-4 |
 | Password fields | ❓ | ❓ no handling in the source | the input method composes privately when it becomes active while macOS has secure input on (a password field, or an application's secure keyboard entry): nothing is learned or kept. Not tried in a password field | Z `mac/` |
 | VoiceOver, dark mode of the candidate window | ❓ | ❓ none found in the renderer | ◐ tsubame's own window: the system's colours (light and dark), a list labelled for VoiceOver, the selected candidate announced. Not tried with either | Z `renderer/mac/` |
 | User dictionary on all devices | ✅ iCloud | ❌ | deliberately not | A-user-dictionary |

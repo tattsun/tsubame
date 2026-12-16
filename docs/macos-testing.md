@@ -44,9 +44,10 @@ administrator rights, and other accounts on the Mac are not affected.
    cd tsubame-macos
    ```
 
-   The folder holds `tsubame.app`, `install.sh`, `uninstall.sh`, the
-   licenses, these documents and `BUILD-INFO.txt` (the commit and the run
-   it was built from).
+   The folder holds `tsubame.app` (with the dictionary, the language model
+   and the program that runs it), `install.sh`, `uninstall.sh`,
+   `agent.sh`, the licenses, these documents and `BUILD-INFO.txt` (the
+   commit and the run it was built from).
 
 ## Install
 
@@ -116,8 +117,19 @@ Studio Code, Slack, Discord, ...):
 * Caps Lock on and off while typing.
 * After the Mac has slept and woken, and after logging out and in:
   typing works again without anything else to do.
-* After a day of use, in Activity Monitor: the memory of `tsubame` and
-  `tsubame-host`.
+* The language model: in the `tsubame-macos` folder, `./agent.sh status`
+  should show `neural lane ready` and a line `inference process <number>;
+  taken away: no files, no sockets, no child processes, low priority, no
+  core dump`. With it, conversions of whole sentences should come out
+  better a moment after you stop typing. In Activity Monitor,
+  `tsubame-infer` used about 170 MB on the test machines.
+* How quickly the text appears as you type, with and without the
+  language model (stop the host with the command under
+  [If input stops working](#if-input-stops-working), remove
+  `tsubame.app/Contents/Resources/models` from the installed copy, and
+  start the host again with `./agent.sh install`).
+* After a day of use, in Activity Monitor: the memory of `tsubame`,
+  `tsubame-host` and `tsubame-infer`.
 
 When you report a problem, please say: the macOS version, the Mac, the
 application, what you typed, and what you saw (a screenshot helps).

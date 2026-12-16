@@ -10,8 +10,9 @@ checks. It grows with the work (TSU-8).
 > **Status.** Work in progress, written by an AI model without access to a
 > Mac. What exists: the input method, in App Sandbox, over a Rust core; the
 > engine host as a per-user launchd agent, and the Mach service through
-> which the input method reaches it; the checks of what each process may
-> reach and link; a package to try it by hand
+> which the input method reaches it; the neural lane, on as on Windows,
+> in an inference process with a sandbox of its own; the checks of what
+> each process may reach and link; a package to try it by hand
 > ([macos-testing.md](macos-testing.md)). On GitHub's macOS 15 and 26
 > runners (Apple silicon), CI installs it, enables it, and types `nihongo`,
 > Space, Return into TextEdit, Terminal, Safari and Google Chrome, which
@@ -46,7 +47,7 @@ sandboxed and keep using the host's socket, as on Linux
 |---|---|---|---|---|
 | `tsubame`, the input method | macOS, when the user selects tsubame | App Sandbox, with [`tsubame.entitlements`](../packaging/macos/tsubame.entitlements): no entitlement for the network, for files or for devices | register its InputMethodKit connection; look up the host's Mach service (one name each, as temporary exceptions); use its own container | connect to anything on the network, the loopback interface included (refused, checked); connect to the host's socket (refused, checked); open files outside its container (App Sandbox's rule; not probed) |
 | `tsubame-host`, the engine host | launchd, at login and whenever its Mach service is looked up while it is not running | none beyond the user's own rights; the hardened runtime once it is signed with a Developer ID ([`tsubame-host.entitlements`](../packaging/macos/tsubame-host.entitlements) is empty) | read the dictionary and the model in the bundle, keep the user's data ([user-data.md](user-data.md)), start the inference program, serve its socket and the Mach service | nothing is taken away by the system; it has no network code ([ipc-security.md](ipc-security.md#the-rule)) |
-| `tsubame-infer`, the inference program | the engine host | the pure-computation sandbox, applied by the program itself before it reads anything ([ipc-security.md](ipc-security.md#the-inference-process)) | compute on the model and the pipe it was given | open, read or examine any file; make any socket; start or inspect a process |
+| `tsubame-infer`, the inference program | the engine host | the pure-computation sandbox, applied by the program itself before it reads anything ([below](#the-inference-process)) | compute on the model and the pipe it was given | open, read or examine any file; make any socket; start or inspect a process; look up any Mach service, the host's included (asked of the kernel, and tried from inside, on CI) |
 
 ### Why the host is not in App Sandbox
 
@@ -241,6 +242,82 @@ the user, an SSH login included. An installer writes the same list, for
 the bundle in `/Library/Input Methods`, into `/Library/LaunchAgents`:
 `agent.sh plist <tsubame-host>` prints it.
 
+## The inference process
+
+The engine host starts `tsubame-infer` from the bundle
+(`Contents/MacOS/`) when the bundle has a model in
+`Contents/Resources/models/`, and the neural lane is on, as on Windows
+([architecture.md](architecture.md#the-neural-lane-in-the-host)). The
+host hands it the model and a pipe, both already open, an empty environment and `/` as its working
+directory. The program closes every other descriptor, applies the
+system's pure-computation sandbox to itself (`sandbox_init`), lowers its
+priority and forbids core dumps, and only then reads the model
+([ipc-security.md](ipc-security.md#the-inference-process)). If the
+sandbox cannot be applied, it does not run, and the host converts
+without the lane. `agent.sh status` (`tsubame-host status`) shows the
+lane, the model, and what was taken away:
+
+```text
+  neural lane         ready
+    model             zenz-v3.2-small
+    inference process 5385; taken away: no files, no sockets, no child processes, low priority, no core dump
+```
+
+**Asked of the kernel, from outside.**
+[`check-inference.sh`](../packaging/macos/check-inference.sh) asks macOS,
+with `sandbox_check` (in libSystem; the call the system's own sandbox
+tools use), what each process of the installed bundle may do, once the
+typing test has run through it. The answers, the same on both runners:
+
+| Operation | Inference process | Engine host | Input method |
+|---|---|---|---|
+| has a sandbox | yes | no | yes (App Sandbox) |
+| read a file of the user's; the user data folder | denied | allowed | denied |
+| read the dictionary; the model | denied | allowed | allowed |
+| read `/etc/hosts`; examine `/` | denied | allowed | allowed |
+| write a file of the user's | denied | allowed | denied |
+| create a file in a temporary folder | denied | denied (no sandbox; the kernel's answer, not explained) | denied |
+| connect out, accept, bind; make a socket | denied | allowed | denied |
+| fork | denied | allowed | allowed |
+| look up a Mach service: the host's, the preferences daemon's, the window server's | denied | allowed | allowed |
+
+The kernel answers no question about starting a program in place
+(`process-exec`: "Invalid argument", for every process), so it is not
+asked; the test from inside tries it. The host's and the input method's
+columns are the control: the same questions get other answers there, so
+the inference process's denials are its sandbox's.
+
+**Tried from inside.** `tsubame-ipc`'s
+[`tests/worker.rs`](../crates/tsubame-ipc/tests/worker.rs) starts a
+worker that locks itself down as the inference program does, then tries:
+reading a file of the user's and one every user may read, listing and
+writing in a folder, examining a file, connecting to a TCP listener on the
+loopback interface, listening, making and sending a UDP datagram,
+starting a process, and becoming another program. On both runners every
+one is refused, nothing reached the listener, and the restrictions
+reported are all five (files, sockets, processes, priority, core dumps).
+Without the lockdown, the same worker does all of them.
+
+**What it costs**, on CI's runners (Apple M1, virtual, three cores; the
+model on the processor, one thread), measured with `tsubame bench typing
+--through-host` and the bundle's own programs:
+
+| | macOS 15 | macOS 26 |
+|---|---|---|
+| until the lane is ready, first start (of which: hashing the model, loading it) | 1.19 s (616 ms, 112 ms) | 2.04 s (782 ms, 259 ms) |
+| the same, second start | 875 ms | 1.88 s |
+| memory when ready: inference process; engine host (a dictionary of 13 entries) | 168.7 MiB; 3.3 MiB | 168.0 MiB; 3.2 MiB |
+| key to verified result, median; 95th percentile | 21.9 ms; 42.3 ms | 47.3 ms; 100.4 ms |
+| the same, one key every 120 ms with two busy threads beside it | 32.4 ms; 77.8 ms | 69.0 ms; 217.9 ms |
+| one key through the host, median, lane idle; lane verifying | 30 µs; 64 µs | 46 µs; 95 µs |
+| longest verification (the limit is 500 ms) | 104 ms | 368 ms |
+| after the typing test (about 185 verifications): inference process resident, processor time | 141 MB, 6.6 s | 141 MB, 7.5 s |
+
+The runners are shared virtual machines; a Mac of a person's own is to be
+measured ([macos-testing.md](macos-testing.md)). The model adds 70 MiB to
+the bundle (79 MB in all) and the testers' package is 96 MB with the full
+dictionary.
+
 ## The bundle
 
 ```text
@@ -256,9 +333,14 @@ tsubame.app/Contents/
 ```
 
 * **Building**: [`build-bundle.sh`](../packaging/macos/build-bundle.sh)
-  `<folder> --dict <file> [--infer <program>] [--model <file>]` builds the
+  `<folder> --dict <file> [--model <file> [--infer <program>]]` builds the
   Rust parts for `aarch64-apple-darwin` with macOS 15 as the deployment
-  target, compiles the Swift layer against the core's static library
+  target. With `--model` and no `--infer` it builds the inference program
+  too: llama.cpp on the processor, without Metal or OpenMP, with Apple's
+  Accelerate for some vector operations, for the M1's instruction set
+  (`TSUBAME_LLAMA_CPU=baseline`), and every object of llama.cpp is checked
+  to need no macOS newer than 15. It compiles the Swift layer against the
+  core's static library
   (with `-dead_strip`, see [What CI checks](#what-ci-checks)), draws the
   icons and writes `Info.plist` from
   [`Info.plist.in`](../packaging/macos/Info.plist.in).
@@ -280,9 +362,10 @@ tsubame.app/Contents/
   with these entitlements files; no Team ID or certificate name is in the
   repository.
 
-## Proposed decisions
+## Decisions
 
-These are proposals for the owner to confirm.
+Proposed with the first pull requests, and accepted by the owner on
+2026-12-16.
 
 * **macOS 15 (Sequoia) and later.** Apple's security releases from
   September to December 2026 are for macOS 15, 26 and 27; the last one for
@@ -320,6 +403,9 @@ and on demand (`-f only=frontend`):
 | The bundle: [`build-bundle.sh`](../packaging/macos/build-bundle.sh), [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) | the input method compiles with the runner's Xcode (warnings are errors), the bundle is signed and its signature verifies |
 | [`check-macho-imports.py`](../scripts/check-macho-imports.py) `--cross-check --minos 15.0` | the counterpart of the Windows import check: each program links only the libraries on its list (exact names; the Swift runtime by pattern, since Xcode 16.4 and 26 link ten different overlays), imports no networking function or class (getaddrinfo, NSURLSession, Network.framework, CFSocket, ... ), names none in its bytes, and needs no macOS newer than 15.0; what the script reads agrees with `otool -L` and `nm -u`. Its examples run on Linux with the other self-tests |
 | [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell, which then runs 日本語 as a command (so it was committed), and into a text area of a page in Safari and in Google Chrome (where the runner has it), read back from the window's title, which the page keeps equal to the text area and marks while it is being composed; screenshots of each step. Each application's part stops after 90 s (Chrome's after 150 s) |
+| `tsubame-ipc/tests/worker.rs` | the inference program's lockdown, tried from inside a worker: files, sockets, processes and becoming another program refused, all five restrictions reported; without it, all allowed ([above](#the-inference-process)) |
+| [`check-inference.sh`](../packaging/macos/check-inference.sh) | after the typing test, the installed bundle's inference process: started by the host from the bundle, in a sandbox of its own, and denied every operation in the table [above](#the-inference-process) by the kernel, where the host and the input method get the answers their own confinement gives; its memory and processor time |
+| `tsubame bench typing --through-host` with the bundle's programs | what the neural lane costs: start-up, memory, key to verified result, and the keystroke path with the lane idle and verifying ([above](#the-inference-process)) |
 
 Found on the way:
 
@@ -396,7 +482,8 @@ all but the time from a key to the screen):
 * **Dark mode, a second display, VoiceOver**, the candidate window near a
   screen's edges, and password fields.
 * **Memory and the time from a key to the screen** on a Mac (TSU-8's
-  checklist); the runners are virtual machines shared with other jobs.
+  checklist), the neural lane's included; the runners are virtual
+  machines shared with other jobs.
 * **Days of use**: controllers that InputMethodKit keeps
   ([Known gaps](#known-gaps)), sleep and wake.
 
