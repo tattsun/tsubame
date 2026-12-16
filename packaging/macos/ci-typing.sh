@@ -709,6 +709,10 @@ secure_probe() {
   secure_state=$secure_later
   pid=$(secure_window "$secure_later_app" secure-later) || return 1
   select_tsubame || echo "    tsubame is not the window's input source ($(secure_source))"
+  # As in the applications' steps: typed at once, the first key reached
+  # this window unconverted on macOS 15 (nいほんご), in three of four
+  # runs of 2026-12-16 (docs/macos-frontend.md, Known gaps).
+  sleep 2
   "$tools/type-keys" nihongo space return
   if wait_for 30 secure_has "text=日本語" && secure_has "marked="; then
     echo "    off: nihongo, Space, Return gave 日本語"
@@ -802,6 +806,9 @@ fed_window() {
     return 1
   fi
   fed_select || echo "    tsubame is not the window's input source ($(fed_value source))" >&2
+  # Typed at once, the first keys can reach a window unconverted (as in
+  # the secure input step).
+  sleep 2
   pgrep -f "$fed_state" | head -n 1
 }
 # fed_guard <pid>: has the window make s a k a n a w o Tab itself and hand
