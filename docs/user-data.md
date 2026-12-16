@@ -231,6 +231,12 @@ sent only to the frontend over the local pipe; it is never stored or
 logged, and nothing about it is in any file. Choosing the model's
 alternative is an ordinary commit, learned as any other.
 
+The same holds for the blue line under the phrases the model changed and
+the ✦ beside its candidate ([live-conversion.md](live-conversion.md#changed-phrases);
+TSU-86), which have no setting: where they are is worked out in memory for
+the display, sent only to the frontend, and never stored or logged. The
+text service counts how often it drew them, nothing more.
+
 ## Secure input
 
 A frontend that knows the user is in a place whose text must not be kept (a

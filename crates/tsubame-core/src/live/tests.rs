@@ -1,6 +1,10 @@
 //! The display policy, on the hand-written test dictionary. No model: the
 //! verifications are written out by the tests.
 
+// A change or a doubt is a range of words, and a verification has a list
+// of them: `[0..1]` is a list of one range here, never a list of numbers.
+#![allow(clippy::single_range_in_vec_init)]
+
 use std::time::Duration;
 
 use super::*;

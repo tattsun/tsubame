@@ -287,9 +287,19 @@ answer, so the two must agree, and the document may only be changed inside an
 Display attributes: typed text gets a dotted underline, converted text a solid
 one, the focused segment a bold one, and a phrase of a live conversion that
 the language model was unsure of a dashed one (`TF_LS_DASH`; [Live
-conversion](#live-conversion)). No colours are set, so applications'
-themes and high-contrast modes are respected. A squiggle was not used for
-the last: it reads as a spelling mistake.
+conversion](#live-conversion)). A squiggle was not used for that: it reads
+as a spelling mistake. A phrase the model changed (TSU-86) has the same
+lines in blue, solid, dashed when the model was also unsure of it, and bold
+when it is the focused segment: three more attributes, the only ones with
+a colour (`crLine`, `#0078D4`, `tsubame_look::MODEL_LINE`). Nothing else
+has a colour, and the text and its background never do, so applications'
+themes are respected. The blue is one colour for light and dark pages
+alike: the text service cannot know the application's background, and
+`#0078D4` has a contrast of at least 3:1 against white, black and the
+candidate window's backgrounds (a test checks it). In high contrast the
+three are drawn without a colour, as the others are (the attribute is
+looked up each time the application asks, `attrs.rs`). An application
+that ignores `crLine` shows the ordinary line.
 
 ### Candidate window
 
@@ -314,6 +324,15 @@ the application's window while it is on screen.
   text with GDI over them) and put on screen at once. Sizes are in
   `layout.rs`, plain arithmetic with tests. The list of suggestions is
   the same window and looks the same.
+* **The model's candidate** (TSU-86). In the list of a phrase that the
+  language model changed, the model's spelling has a small four-pointed
+  star (✦) at the right end of its row, in the accent colour, or in high
+  contrast in the colour of the row's text. The window is made wider by
+  the star's room when a page has one. It is drawn as a shape on the
+  canvas (`Canvas::sparkle`), not as a character, so it looks the same in
+  every font. When there is no memory for the picture, the window draws
+  plain rectangles and no star. Screen readers are told in the entry's
+  `ItemStatus` (below).
 * **Switching while it is open.** The theme is read when the window is
   made, each time it comes on screen, and whenever Windows tells its
   windows that the colours or the theme changed (`WM_SETTINGCHANGE`, which
@@ -410,7 +429,9 @@ the application's window while it is on screen.
   * when the selected entry changes, by a key, another page or the list
     opening with one selected, it raises `SelectionItem_ElementSelected`
     on that entry, whose `SelectionItemIsSelected` is then true;
-  * each entry's `Name` is its candidate or suggestion.
+  * each entry's `Name` is its candidate or suggestion; the language
+    model's candidate (TSU-86) has the `ItemStatus`
+    「言語モデルが選んだ候補」, which a reader says after the name.
 
   Beyond the letter: the list is a `List` named 変換候補 or サジェスト with
   the Selection pattern; each entry is a `ListItem` with its place in the
@@ -859,6 +880,19 @@ the DLL shows what it says:
   (`unsure_drawn`, `unsure_jumps`, never what was marked); the CI probe's
   `marks` step photographs the mark ([What has been
   verified](#what-has-been-verified)).
+* **Phrases the model changed** ([live-conversion.md](live-conversion.md#changed-phrases);
+  TSU-86). A piece the host marks `model_changed` (protocol 11) is drawn
+  with the blue line of the attributes above, solid, or dashed if it is
+  also unsure. After Space a phrase keeps the line while it shows the
+  model's text (`Machine::model_changed`, one flag per span of the
+  preedit, beside the preedit so that its types stay as the macOS
+  frontend uses them), and the list of such a phrase has the star on the
+  model's candidate (`Machine::model_candidate`). The line goes away on
+  commit and when the user changes the phrase. There is no key and no
+  setting for it. The text service counts the lines it draws and the
+  lists with a star it shows (`model_drawn`, `model_listed`, never what
+  was marked), and the diagnostics say beside which entry of its page the
+  window last drew the star (`star`, a number), for the probe.
 
 ### Password and private fields
 

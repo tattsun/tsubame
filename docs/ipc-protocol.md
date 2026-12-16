@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, versions 1 to 9
+# The tsubame IPC protocol, versions 1 to 11
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -71,7 +71,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 to 10. A later version may add message
+This document describes versions 1 to 11. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -181,6 +181,16 @@ the list of a marked phrase (`PHRASE_CANDIDATES`, and the first page of
 `PHRASE_PAGE`), so that it comes right after what is shown. The user turns
 the marks off with the setting `live.unsure` of version 5
 ([user-data.md](user-data.md#settings)).
+
+**Version 11** adds one more flag, marked (11) below: bit 2 of a
+`DISPLAY` piece, `model_changed`, on a phrase of a live composition that
+the language model wrote differently from the dictionary's draft
+([live-conversion.md](live-conversion.md#changed-phrases)). No message is
+new. As with version 10, the host sets the bit only on a connection that
+agreed on version 11 or later: an older frontend gets the same displays as
+before, and a frontend of version 11 that meets an older host gets no
+such marks. `live.unsure` does not switch these marks off, and no setting
+does.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -697,6 +707,7 @@ suggestion  = text:string reading:string source:u8
   ```
   piece = chars:u16 state:u8 flags:u8 text:string     flag bit 0: settled
                                                       flag bit 1: unsure (10)
+                                                      flag bit 2: model_changed (11)
   ```
 
   `reading` is the whole reading, before and after the caret, without the
@@ -710,8 +721,14 @@ suggestion  = text:string reading:string source:u8
   marks a piece the model read and would almost have written otherwise:
   only a piece of state 2, only on a connection of version 10 or later, and
   never in secure input, in private mode or without the lane; the decoder
-  refuses it on any other state. Neighbouring unsure pieces form one
-  marked stretch. Flags of the
+  refuses it on a piece of state 0. Neighbouring unsure pieces form one
+  marked stretch. `model_changed` (11) marks a piece that the model wrote
+  differently from the dictionary's own conversion of the same reading
+  (under the same locked text): only a piece of state 2, only on a
+  connection of version 11 or later, with the same exceptions as
+  `unsure`; the decoder refuses it on any other state. A piece can have
+  both. A piece the user chose or edited (state 3) never has either.
+  Flags of the
   message: bit 0 `changed` (not what the previous display of this
   composition showed), bit 1 `more` (the host may still push a display
   without a key: a timer is armed or a result is awaited), bit 2 `live`
@@ -993,7 +1010,7 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` and `InlineClient` speak versions 1 to 10. `InlineClient` has the
+`Client` and `InlineClient` speak versions 1 to 11. `InlineClient` has the
 requests the Windows text service needs: the version 1 requests; of
 version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the
 user data status and pushed updates; `RECONVERT` of version 4;
@@ -1011,7 +1028,8 @@ settings are their defaults; without version 6, no list of suggestions
 appears; without version 7, the text stays kana until Space whatever the
 settings; without version 8, a phrase's list ends at 64 candidates;
 without version 9, the settings program shows how much was learned but not
-what; without version 10, nothing is marked).
+what; without version 10, nothing is marked as unsure; without version
+11, nothing is marked as changed by the model).
 
 A host that does not answer in time is treated differently from one that is
 absent. `Link` then tries nothing for a second, then for twice as long, up

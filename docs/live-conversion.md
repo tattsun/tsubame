@@ -1315,6 +1315,61 @@ blog text; on the AJIMEE-Bench sentences the model hesitates less. CI
 fails if the marks on KNB dev go over 12 per 100 sentences or the marked
 phrases that are wrong fall under 35% ([ci.md](ci.md)).
 
+## Changed phrases
+
+Since TSU-86 a phrase that the language model wrote differently from the
+dictionary's draft is underlined in blue while it is shown. In the
+candidate list of such a phrase, the model's spelling has a ✦ at the end
+of its row ([windows-frontend.md](windows-frontend.md#live-conversion)).
+Before, nothing on screen said whether the model did anything. Unlike the
+doubts, this mark says what the model did: the text over the line is the
+model's. No setting switches it off. It was designed and checked by the
+AI model that built the feature; nobody has typed with it.
+
+**What counts as changed.** The verifier (`Verified::changes` in
+`tsubame-neural`) compares its result with the dictionary's own
+conversion of the same reading, under the same locked text. It walks both
+along their word boundaries. A stretch between two boundaries that both
+have, written differently, is one change: 今日は良い転機 against
+今日は良い天気 is a change on 転機. Only what the model read and confirmed,
+after the locked text, is reported, so a result cut short by its time
+limit reports the words it confirmed. `Live` keeps the changes as it keeps
+the doubts, laid over the reading, and marks a piece while its words are
+displayed as the verification wrote them (`Piece::model_changed`). The
+line therefore goes away when the user types inside the phrase, chooses
+another candidate for it, or commits. Text that freezes keeps its line:
+the model does not read locked text again, so its last answer stands. A
+phrase the user chose is a manual piece and never has the line. Nor does
+anything the model was not asked about: secure input, private mode,
+sandboxed and elevated applications (live conversion is off there), and a
+lane that is off or has not answered.
+
+**No waiting for a pause.** The doubts wait for a pause because their
+margins move with every key while the text stays the same. A change comes
+with its text: the line appears in the display that shows the model's
+words and goes away with them. `bench typing --trace` shows it, with `^`
+after a changed piece and `~` after an unsure one. Here it is for
+「とてもきれいな字ですね」, where the dictionary writes 地 (with the model CI
+uses, one key every 120 ms; the times are the simulation's clock, not
+measurements):
+
+```
+     1834 ms      とても きれい な (じ)
+     2076 ms      とても きれい な 字^ (で)
+     2544 ms      とても きれい な 字^ です (ね)
+     2870 ms      とても きれい~ な 字^ です ね
+```
+
+**After Space.** The conversion keeps the line on a phrase while it shows
+the model's text: a phrase made of a changed stretch keeps it, and a
+phrase resized to other boundaries has it only if it still shows exactly
+what the model wrote over its reading. In the list of such a phrase the
+star stays on the model's text wherever it stands on the page while the
+selection moves. Moving the selection away takes the line off the
+phrase; moving it back to the model's text puts it back.
+
+**How often.** FIGURES-PENDING
+
 ## In the engine host
 
 The host runs one `Live` per composition, next to the `Session` it reads, so
@@ -1376,7 +1431,9 @@ in short:
   `Live::unsure` gives ([Unsure phrases](#unsure-phrases)). The candidates
   of a phrase that holds one (`PHRASE_CANDIDATES`, the first page of
   `PHRASE_PAGE`) start with the model's alternative. A frontend of an
-  older version gets no marks and the lists as before.
+  older version gets no marks and the lists as before. With a frontend of
+  protocol 11 the display also marks what the model changed
+  ([Changed phrases](#changed-phrases)), whatever `live.unsure` says.
 * **Reconversion** ([reconversion.md](reconversion.md)) is a conversion the
   user asked for by hand. It gives up a live composition under way, and
   the composition it makes is not live: no policy runs on it, nothing is
