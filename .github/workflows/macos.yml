@@ -10,11 +10,32 @@ name: macOS
 # Put macOS back into pull-request CI (the two matrices in ci.yml) when work
 # on the macOS frontend (TSU-8) starts, and remove this file then. Until
 # then, a change to the steps of those two jobs in ci.yml belongs here too.
+#
+# The third job is the macOS frontend's (TSU-8, docs/macos-frontend.md):
+# the engine host as a launchd agent, the Mach service through which the
+# sandboxed input method reaches it, and what that sandbox lets a program
+# of tsubame reach. `-f only=frontend` runs it alone. After it, the
+# nightly run records the provenance of the testers' package it built
+# (`-f attest=true` asks for that by hand).
 on:
   schedule:
     # Every night at 17:17 UTC.
     - cron: "17 17 * * *"
   workflow_dispatch:
+    inputs:
+      only:
+        description: "everything, or only the macOS frontend's job"
+        type: choice
+        options: [everything, frontend]
+        default: everything
+      terminal_rounds:
+        description: "the frontend's typing test: rounds of typing into Terminal after the usual one (each about 6 s)"
+        type: number
+        default: 0
+      attest:
+        description: "Record the testers' package's provenance as a GitHub attestation (a public, permanent entry in Sigstore's transparency log); the nightly run always does"
+        type: boolean
+        default: false
 
 # Read-only token, no secrets.
 permissions:
@@ -36,6 +57,7 @@ env:
 jobs:
   build-and-test:
     name: build + tests (macos-latest)
+    if: inputs.only != 'frontend'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -78,6 +100,7 @@ jobs:
   # secret.
   neural:
     name: neural lane (macos-latest)
+    if: inputs.only != 'frontend'
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -176,3 +199,343 @@ jobs:
               echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"
+
+  frontend:
+    name: frontend, host agent + sandbox (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS 15 is the oldest version tsubame supports; macos-26 is
+        # macos-latest at the time of writing.
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
+    # llama.cpp's build takes about ten minutes when it is not cached.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      # The neural lane in the bundle: the pinned llama.cpp and model, as in
+      # the neural job, checked against their SHA-256 by the scripts after
+      # a restore. The build is the bundle's own (build-bundle.sh: every
+      # Apple silicon processor, macOS 15), cached apart from that job's.
+      - name: Cache the llama.cpp source archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/llama.cpp.tar
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock') }}
+      - name: Fetch pinned llama.cpp
+        run: scripts/fetch-llama.sh
+      - name: Identify the runner image
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Cache the bundle's llama.cpp build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tsubame-llama-bundle
+          key: llama-bundle-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs', 'packaging/macos/build-bundle.sh') }}
+      - name: Cache the model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models
+          key: model-${{ hashFiles('crates/tsubame-neural/models.lock') }}
+          enableCrossOsArchive: true
+      - name: Fetch the pinned model
+        run: scripts/fetch-model.sh
+      # The launchd agent runs in the user's graphical login session ("gui"
+      # domain); the tests below load jobs there. What the runner's own
+      # session is, for reading their results.
+      - name: The runner's login session
+        run: |
+          sw_vers
+          uname -m
+          id
+          echo "launchd manager of this process: $(launchctl managername)"
+          xcodebuild -version
+          xcrun --show-sdk-version
+          swift --version
+          # Only these lines: the domain's description also holds its
+          # environment, which has no place in a public log.
+          launchctl print "gui/$(id -u)" \
+            | grep -E '^[^[:space:]]|^[[:space:]]*(type|creator|session|security context|uid|asid) ' \
+            || echo "no GUI domain for this user"
+      - name: Build
+        run: |
+          cargo build --release --locked -p tsubame-cli -p tsubame-host
+          cargo build --release --locked -p tsubame-ipc --example sandbox-probe
+          target/release/tsubame dict build \
+            --mozc crates/tsubame-core/tests/fixtures/mozc-mini --output target/mini.dic
+      # What the input method makes of what an application says about its
+      # text (ranges, lengths, where a line is): Swift alone, without the
+      # Rust core or a window.
+      - name: Tests of the values applications give the input method
+        if: success() || failure()
+        run: |
+          swiftc -O -swift-version 5 -warnings-as-errors \
+            crates/tsubame-imk/swift/ClientValues.swift crates/tsubame-imk/swift/Log.swift \
+            crates/tsubame-imk/swift-tests/main.swift -o target/client-values-tests
+          target/client-values-tests
+      - name: Tests of the Mach service
+        run: |
+          cargo test --release --locked -p tsubame-ipc --lib transport::unix::service -- --nocapture
+          cargo test --release --locked -p tsubame-ipc --test service_macos -- --nocapture
+      # Loads a launchd job of its own into the runner user's GUI domain.
+      - name: Tests of the host as a launchd agent
+        if: success() || failure()
+        run: |
+          cargo test --release --locked -p tsubame-host --lib bundle
+          cargo test --release --locked -p tsubame-host --test launchd -- --nocapture
+        env:
+          TSUBAME_TEST_LAUNCHD: "1"
+      - name: The input method's sandbox
+        if: success() || failure()
+        run: |
+          packaging/macos/check-sandbox.sh target/release/tsubame-host \
+            target/release/examples/sandbox-probe target/mini.dic
+      - name: The agent's property list
+        if: success() || failure()
+        run: |
+          packaging/macos/agent.sh plist \
+            "/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame-host" > agent.plist
+          plutil -lint agent.plist
+          cat agent.plist
+      # The input method: the Swift layer over the Rust core, with the host,
+      # the inference program and the model, and the test dictionary,
+      # signed ad hoc.
+      - name: The input method's bundle
+        id: bundle
+        if: success() || failure()
+        run: |
+          start=$SECONDS
+          packaging/macos/build-bundle.sh target/bundle --dict target/mini.dic \
+            --model data/models/zenz-v3.2-small.gguf
+          echo "built in $((SECONDS - start)) s"
+          packaging/macos/sign-bundle.sh target/bundle/tsubame.app
+          codesign --display --entitlements - target/bundle/tsubame.app
+          # What the two ends of the Mach service require of each other's
+          # signature, and proof that this development build, signed ad
+          # hoc, cannot pass as a release (0000000000 stands for a team).
+          target/bundle/tsubame.app/Contents/MacOS/tsubame-host signing
+          if packaging/macos/check-release.sh target/bundle/tsubame.app 0000000000; then
+            echo "a development build passed check-release.sh"
+            exit 1
+          fi
+          find target/bundle/tsubame.app -type f | sort
+          # The contract's counterpart of the PE import check: what each
+          # program links and imports, compared with otool and nm.
+          python3 -I scripts/check-macho-imports.py --cross-check --minos 15.0 \
+            target/bundle/tsubame.app
+          du -sh target/bundle/tsubame.app
+          ls -l target/bundle/tsubame.app/Contents/MacOS
+          # As a tar file: an artifact keeps neither modes nor links. The
+          # model is left out: it is the pinned file, and 74 MB.
+          mkdir -p target/evidence
+          tar -czf target/evidence/tsubame-app.tar.gz --exclude '*.gguf' \
+            -C target/bundle tsubame.app
+      # The end-to-end test: the bundle installed for the runner's user,
+      # enabled and selected, and typed through in TextEdit, a test window
+      # of its own (marked text, the candidate window, 英数 and かな),
+      # Terminal, Safari and Chrome (docs/macos-frontend.md, "What CI
+      # checks"; what it cannot check is listed there too).
+      - name: Installing it and typing through it
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        # Each application's part has a limit of its own; this one keeps the
+        # job's time for the evidence and the package (a step over its
+        # limit fails, and the steps below still run).
+        timeout-minutes: ${{ inputs.terminal_rounds > 0 && 25 || 12 }}
+        env:
+          TSUBAME_TERMINAL_ROUNDS: ${{ inputs.terminal_rounds || 0 }}
+          TSUBAME_CLI: ${{ github.workspace }}/target/release/tsubame
+        run: packaging/macos/ci-typing.sh target/bundle/tsubame.app target/evidence
+      # The inference process the installed host started, asked about from
+      # outside: its sandbox, beside the host's (none) and the input
+      # method's (App Sandbox).
+      - name: The inference process of the installed bundle
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        timeout-minutes: 5
+        run: packaging/macos/check-inference.sh target/evidence
+      # What the inference program's sandbox does when a process tries:
+      # the worker probe reads, writes, connects, listens, starts a program,
+      # looks up Mach services (the installed agent's included) after the
+      # lockdown that tsubame-infer applies before it reads anything, and
+      # once without it; a worker that takes ever more memory is ended by
+      # the host (docs/ipc-security.md). After the typing test, while the
+      # agent it installed still serves its Mach service.
+      - name: The inference sandbox, tried from inside
+        if: success() || failure()
+        run: |
+          . packaging/macos/ids.sh
+          TSUBAME_TEST_HOST_SERVICE=$TSUBAME_HOST_LABEL \
+            cargo test --release --locked -p tsubame-ipc --test worker -- --nocapture
+      # What the lane costs, with the bundle's own programs: the host's
+      # start-up, the memory of both processes, a key to its verified
+      # result, and keys while the model is busy (none, or two busy
+      # threads beside it). The installed agent is stopped first.
+      - name: What the neural lane costs
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          packaging/macos/agent.sh uninstall
+          cat > target/mini.json <<'ITEMS'
+          [{"index": "1", "context_text": "", "input": "ネコガサカナヲタベル",
+            "expected_output": ["猫が魚を食べる"]},
+           {"index": "2", "context_text": "", "input": "ニホンゴヲベンキョウスル",
+            "expected_output": ["日本語を勉強する"]}]
+          ITEMS
+          macos=target/bundle/tsubame.app/Contents/MacOS
+          target/release/tsubame bench typing --dict target/mini.dic --data target/mini.json \
+            --through-host --host "$macos/tsubame-host" --infer "$macos/tsubame-infer" \
+            --model target/bundle/tsubame.app/Contents/Resources/models/zenz-v3.2-small.gguf \
+            --paced-items 2 --starts 2 --loads 0,2 | tee target/evidence/neural-cost.txt
+          {
+            echo "### The neural lane with the bundle's programs (${{ matrix.runner }}; shared CI runner, CPU only)"
+            echo '```'
+            cat target/evidence/neural-cost.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # The import check cannot tell a TCP socket from the Unix sockets the
+      # host uses (security review of 2026-12-16, M7). Here the bundle's host
+      # runs under a Seatbelt profile that refuses IP networking, and the
+      # typing benchmark types through it; macOS logs each refusal, and
+      # there must be none. Without the lane: a sandboxed process cannot put
+      # the inference program's own sandbox on it. The control: the same
+      # profile refuses a connection to a listener on the loopback interface.
+      - name: The host with IP networking refused
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          macos=$PWD/target/bundle/tsubame.app/Contents/MacOS
+          profile=$PWD/target/no-ip.sb
+          printf '%s\n' '(version 1)' '(allow default)' '(deny network-outbound (remote ip))' \
+            '(deny network-inbound (local ip))' '(deny network-bind (local ip))' > "$profile"
+          python3 -I -c 'import socket, time
+          s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen()
+          print(s.getsockname()[1], flush=True); time.sleep(60)' > target/port.txt &
+          listener=$!
+          sleep 1
+          port=$(cat target/port.txt)
+          nc -z -G 2 127.0.0.1 "$port" && echo "outside the profile: connected to the listener"
+          if sandbox-exec -f "$profile" nc -z -G 2 127.0.0.1 "$port"; then
+            echo "inside the profile: connected, so it refuses nothing"
+            exit 1
+          fi
+          echo "inside the profile: refused"
+          kill "$listener"
+          printf '#!/bin/sh\nexec sandbox-exec -f "%s" "%s" "$@"\n' "$profile" "$macos/tsubame-host" \
+            > target/host-without-ip
+          chmod +x target/host-without-ip
+          began=$(date '+%Y-%m-%d %H:%M:%S')
+          target/release/tsubame bench typing --dict target/mini.dic --data target/mini.json \
+            --through-host --live --no-lane --host target/host-without-ip --paced-items 2 \
+            | tail -n 12
+          sleep 2
+          log show --start "$began" --style compact --predicate 'eventMessage CONTAINS "deny(1) network"' \
+            > target/evidence/network-refusals.txt 2> /dev/null || true
+          refused=$(grep -c 'tsubame-host' target/evidence/network-refusals.txt || true)
+          echo "IP networking refused to the host while it was typed through: $refused times"
+          [ "$refused" -eq 0 ]
+      - name: Keep the bundle and what the typing showed
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-frontend-${{ matrix.runner }}
+          path: target/evidence
+          retention-days: 7
+      # What a person installs by hand (docs/macos-testing.md): the bundle
+      # tested above, with the real dictionary in place of the test one,
+      # and the scripts that install and remove it. From one runner, the
+      # one with the newest Xcode, as a release would be built. The data is
+      # pinned by commit and checksum inside fetch-data.sh, which checks a
+      # restored cache again.
+      - name: Cache dictionary data
+        if: ${{ !cancelled() && matrix.runner == 'macos-26' && steps.bundle.outcome == 'success' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            data/mozc
+            data/postal
+            data/ajimee
+            data/knbc
+          key: data-macos-${{ hashFiles('scripts/fetch-data.sh') }}
+      - name: The package for trying it by hand
+        id: package
+        if: ${{ !cancelled() && matrix.runner == 'macos-26' && steps.bundle.outcome == 'success' }}
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          scripts/fetch-data.sh data
+          target/release/tsubame dict build --mozc data/mozc \
+            --postal data/postal/utf_ken_all.csv --output data/tsubame.dic
+          target/release/tsubame dict info data/tsubame.dic --verify
+          out=target/package/tsubame-macos
+          rm -rf target/package
+          mkdir -p "$out/licenses" "$out/docs"
+          cp -R target/bundle/tsubame.app "$out/"
+          cp data/tsubame.dic "$out/tsubame.app/Contents/Resources/tsubame.dic"
+          packaging/macos/sign-bundle.sh "$out/tsubame.app"
+          cp packaging/macos/install.sh packaging/macos/uninstall.sh \
+            packaging/macos/agent.sh packaging/macos/ids.sh "$out/"
+          # The dictionary is compiled from Mozc's data and Japan Post's
+          # postal codes: their notices travel with it, as in the Windows
+          # package.
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES "$out/licenses/"
+          cp data/mozc/LICENSE "$out/licenses/MOZC-LICENSE.txt"
+          cp data/mozc/README.txt "$out/licenses/MOZC-DICTIONARY-README.txt"
+          cp docs/macos-testing.md docs/macos-frontend.md "$out/docs/"
+          {
+            echo "commit $COMMIT"
+            echo "workflow run $GITHUB_RUN_ID"
+            echo "built by GitHub Actions on a hosted runner ($(sw_vers -productName) $(sw_vers -productVersion), Xcode $(xcodebuild -version | sed -n '1s/^Xcode //p')); signed ad hoc"
+            echo "a development build (no Team ID built in): not a release"
+            echo "postal codes: Japan Post's edition of $(cat data/postal/edition.txt)"
+          } > "$out/BUILD-INFO.txt"
+          python3 -I scripts/check-macho-imports.py --minos 15.0 "$out"
+          # As a tar file: an artifact keeps neither modes nor links.
+          tar -czf target/package/tsubame-macos.tar.gz -C target/package tsubame-macos
+          ls -l target/package/tsubame-macos.tar.gz
+          # What a tester compares a download with, when the run made no
+          # attestation (docs/macos-testing.md, "Get the build").
+          sum=$(shasum -a 256 target/package/tsubame-macos.tar.gz | cut -d ' ' -f 1)
+          {
+            echo "### The package for trying it by hand"
+            echo "\`tsubame-macos.tar.gz\`, a development build signed ad hoc, from commit \`$COMMIT\`"
+            echo ""
+            echo "SHA-256: \`$sum\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the package
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tsubame-macos
+          path: target/package/tsubame-macos.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  # Provenance of the testers' package (security review of 2026-12-16, M6):
+  # which workflow, on which commit and ref, built tsubame-macos.tar.gz,
+  # signed with the workflow's identity and recorded in Sigstore's public
+  # transparency log. Testers check it with `gh attestation verify` before
+  # they install (docs/macos-testing.md). Only for a run whose frontend
+  # jobs all passed; every night, and by hand only when asked for, because
+  # the records are public and permanent. The only job that may sign in
+  # with the workflow's token.
+  attest:
+    name: provenance of the package
+    needs: frontend
+    if: ${{ !cancelled() && needs.frontend.result == 'success' && (github.event_name == 'schedule' || inputs.attest) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tsubame-macos
+      - name: Build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: tsubame-macos.tar.gz

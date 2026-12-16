@@ -47,6 +47,22 @@ principal, and pretending otherwise would be decoration. The one place
 where two processes of the same user *are* different principals is
 privilege level, which is what integrity classes on Windows are about.
 
+**Except on macOS, at the Mach service.** There a program of the user is a
+different principal in one respect: it cannot read what is typed into
+other programs until the user grants it Input Monitoring. tsubame's input
+method sees every key typed while it is selected, so a program that took
+the host's place would get those keys without asking (security review of
+2026-12-16, M1). So the two ends of the Mach service check each other's
+code signature: the host accepts only tsubame's input method and its own
+`status` command, and the input method accepts only tsubame's host. A
+release checks the team that signed them; a development build checks
+identifiers, and the input method also the hash of the host's code that
+was signed into the bundle. The bundle and the agent's property list are
+installed where only an administrator can change them
+([macos-frontend.md](macos-frontend.md#signing)). The rest holds there as
+everywhere: a program of the user may still connect to the socket, and
+read the user's files.
+
 There is no network code in the engine, the host, the text service or the
 settings program; the one program of tsubame that connects is the updater,
 which speaks to GitHub and not this protocol
@@ -56,7 +72,11 @@ construction: a Unix domain socket has no address another machine can
 reach, and the Windows pipe is created with `PIPE_REJECT_REMOTE_CLIENTS`.
 (llama.cpp, which the inference process is built from, is compiled without
 its download and server code; and that process is the one that is forbidden
-to create sockets at all, where the system lets it be.)
+to create sockets at all, where the system lets it be.) On macOS, where the
+host is not sandboxed, CI also types through the bundle's host under a
+profile that refuses IP networking and fails on any refusal of it
+([macos-frontend.md](macos-frontend.md#what-ci-checks)); the import check
+alone cannot tell a TCP socket from the Unix sockets the host uses.
 
 ## Unix: macOS and Linux
 
@@ -138,6 +158,30 @@ has died cannot kill a frontend through `SIGPIPE`.
 wait while the listener's queue is full, which is what a host that has
 stopped accepting looks like. The frontend connects without blocking and
 gives up at its deadline. macOS refuses such a connection at once.
+
+**On macOS, also a Mach service.** tsubame's input method runs in App
+Sandbox, which refuses it the socket. The host started by the launchd
+agent also serves the Mach service the agent's job declares
+(`--mach-service`). The input method looks it up and gets one end of a new
+socket pair; the host keeps the other as if it had accepted it. Both
+check that the other process is the same user in the same audit session
+(`xpc_connection_get_euid`, `xpc_connection_get_asid`) before anything
+else, the version of the exchange included, and have XPC check its code
+signature (`xpc_connection_set_peer_code_signing_requirement`, with the
+requirements in `crates/tsubame-ipc/src/transport/signing.rs`; see [The
+rule](#the-rule)). The input method then checks the socket's other end
+with `LOCAL_PEERTOKEN` as above, and that it is the very process whose
+signature was checked (its process id against the reply's), so a host
+cannot pass on a socket it was given by another program. A sender that
+fails the signature check gets no answer at all: XPC drops its messages,
+and the host logs one refusal for a run of them. The host
+also refuses its own inference process, by its process id, at the service
+and at the socket: that process is a child of the host, so it has the
+same user and audit session, and the Mach bootstrap port survives `exec`.
+Its sandbox already refuses it the lookup (tried from inside on CI); this
+holds if that ever changes. The id cannot be another process's: the host
+has not reaped the child while the id is on its list. The same protocol and rules follow. Details,
+and what CI checks: [macos-frontend.md](macos-frontend.md#how-the-input-method-reaches-the-host).
 
 ## Windows
 
@@ -863,9 +907,9 @@ timing signal.
 
 ### On macOS
 
-*Added with TSU-71, for the macOS frontend (TSU-8). Written by an AI model
-from the code, the CI runs and Apple's documentation. Nothing about App
-Sandbox below has been tried.*
+*Added with TSU-71, for the macOS frontend (TSU-8), and revised with TSU-8
+once CI had tried App Sandbox. Written by an AI model from the code, the
+CI runs and Apple's documentation.*
 
 **What there is.** The sandboxed endpoint is a second socket beside the
 ordinary one (`sandboxed-host.sock`), with the same directory, modes and
@@ -892,32 +936,70 @@ settings, even if it runs in App Sandbox itself. Putting it behind the
 sandboxed endpoint would take learning away from every application on the
 Mac.
 
-**What App Sandbox on the input method changes** (TSU-8; from Apple's
-documentation):
+**Applications in App Sandbox learn and get suggestions** (security
+review of 2026-12-16, M2; the owner's decision the same day,
+[macos-frontend.md](macos-frontend.md#applications-in-app-sandbox)). The
+review asked whether such an application could hand the input method key
+events it makes itself, and so read the input history from the
+suggestions or teach the host what to offer everywhere. The answer is
+recorded here with its reasons:
 
-* A sandboxed process has a temporary directory inside its container
-  (Foundation's `temporaryDirectory`). It would not find the host's
-  directory where the host makes it now.
-* Apple's page on the `com.apple.security.application-groups` entitlement
-  lists Unix domain sockets among the ways members of an app group talk to
-  each other, with the requirement that "the path to the socket needs to
-  be in your app group container". Host and input method would then share
-  a group, and `<base>` would be that container,
-  `~/Library/Group Containers/<group id>/`.
-* That path begins with the user's home directory, so its length differs
-  from user to user. For a home `/Users/` plus 8 characters and a group id
-  of 30 characters it is 72 bytes. The present names below it
-  (`tsubame-501-100005/host.sock`) bring that to 100, and to 110 for the
-  sandboxed name. Either the names inside the container get shorter (the
-  user is implied by the home directory; the session is not, and must
-  stay), or bind and connect pass a longer address. The same page allows
-  the socket's name up to `SOCK_MAXADDRLEN` (255 bytes, two of them the
-  address's header), which is more than `sockaddr_un` holds, so that
-  would mean a larger buffer of the transport's own on macOS.
-* The checks of this document stay as they are inside the container.
-  Being in the group is what lets the input method reach the socket. Who
-  is on the other end is still decided by the directory's owner and mode
-  and by the peer's audit token.
+- **Its own keys do not reach the input method.** On CI, key events a
+  test window made itself went into its text unconverted when it gave
+  them to its input context, put them in its own event queue or gave
+  them to its window (`NSTextInputContext.handleEvent`,
+  `NSApp.postEvent`, `NSWindow.sendEvent`), and did not arrive at all
+  when it posted them to its own process as Quartz events
+  (`CGEventPostToPid`), in App Sandbox and outside it, on macOS 15 and
+  26. `ci-typing.sh` keeps
+  that test as a guard: it fails if such keys ever reach the input
+  method, and says that this decision rests on it.
+- **The other known ways need a permission that reads every key.**
+  Posting key events that reach the input method takes the Accessibility
+  permission, which the user gives in System Settings. A program with it
+  can already watch every key the user types, in every application, so
+  the suggestions would tell it nothing it could not read.
+- **The cost of Windows' rule would be most everyday typing.** On
+  Windows the text service runs inside the application, so a sandboxed
+  application holds it. On macOS Safari, Mail, Notes and TextEdit run in
+  App Sandbox, as every application from the App Store does; keeping
+  nothing there would take learning and suggestions away from most of
+  what a person types.
+
+What is left open: a way for an application without such a permission
+to give the input method keys is not known, and not proven impossible.
+One cannot be ruled out by a test that uses only the public APIs: the
+connection to the input method lives in the application's process (its
+text input context sends the keys on it), and code in the application
+could send messages on it itself, through interfaces Apple does not
+publish. The input method could not tell such keys from a person's:
+every key it gets names its own process, since InputMethodKit makes the
+event again inside it. Secure input is unchanged: while it is on (a password field, a
+terminal's secure keyboard entry), nothing is composed, learned or sent
+to the host.
+
+**What App Sandbox on the input method changes** (TSU-8). The input
+method does run in App Sandbox, and the sandbox refuses it the host's
+socket (`connect` fails with EPERM; checked on CI's macOS 15 and 26
+runners by `packaging/macos/check-sandbox.sh`). An app group container
+was the documented way to share a socket: Apple's page on the
+`com.apple.security.application-groups` entitlement lists Unix domain
+sockets, with the requirement that "the path to the socket needs to be in
+your app group container", `~/Library/Group Containers/<group id>/`. It
+was not chosen. The group id begins with the Team ID of the account that
+signs tsubame, which this public repository does not hold. And the path
+begins with the user's home directory, so its length differs from user
+to user: for a home of `/Users/` plus 8 characters and a group id of 30
+characters, the present names bring it to 100 bytes, and to 110 for the
+sandboxed name, against the 103 a socket address holds here.
+
+Instead the input method gets its connection from the host's **Mach
+service** (above, in the Unix section): one end of a socket pair, on the
+ordinary endpoint, after the same peer checks as on the socket plus the
+XPC peer's user and audit session
+([macos-frontend.md](macos-frontend.md#how-the-input-method-reaches-the-host)).
+Nothing on the socket path changes for it, and the command-line tools
+keep using the socket.
 
 ## Messages
 
@@ -1136,7 +1218,7 @@ inside a worker and tries each thing.
 | | How | Observed on CI |
 |---|---|---|
 | **Windows** | The host starts the process in an *AppContainer* of its own, with no capabilities (a low-box token: low integrity, almost no privileges, and a package SID of its own; every access check must pass both as the user and as the package), a *less privileged* one (what is shared with *all application packages* does not count for it), its profile deleted before it runs, under *process mitigation policies* (no `win32k` calls, no dynamic code, no child processes, no legacy extension points, no images that Microsoft did not sign, none from remote shares or labelled low, system DLLs first, a handle that is not valid raises an exception, heap corruption ends it), inside a *job object* (one process, at most a gigabyte of committed memory, no clipboard, no window handles of others, no desktop or global atoms, killed with the host), with an explicit list of two inherited handles, at below-normal priority, and with an access list that lets nobody but SYSTEM open its process or threads (below). The process checks all of that, except the access list, before doing anything. | No file of the user's, no file that every user may read, not its own program by name; nothing written, and no folder of its own; none of the registry keys tried, the user's or the machine's; no socket of any kind (Windows does not start its sockets library for it: `WSAStartup` fails with 10107); no process; not the pipe that every ordinary AppContainer may open; not twice the memory limit. Windows' own files can be read (below). The same from a host that is elevated and from one that is an ordinary program. From outside: a process at a lower integrity level than the host cannot open the worker's process or threads. |
-| **macOS** | The process applies the system's pure-computation sandbox profile to itself (`sandbox_init`) before reading anything; lowers its priority; forbids core dumps. | No file can be opened, read, listed or even examined; no socket of any kind; no process. |
+| **macOS** | The process applies the system's pure-computation sandbox profile to itself (`sandbox_init`) before reading anything, then checks from inside that it is in force (the kernel says the process is sandboxed, and the root folder cannot be examined) and refuses to run otherwise; lowers its priority; forbids core dumps. The host ends it if its footprint goes past a gigabyte (below). In the bundle it is signed with the hardened runtime and no entitlements (ad hoc on CI). | No file can be opened, read, listed or even examined; no socket of any kind; no process, neither a new one nor by becoming another program; no Mach service looked up, neither the host's (while its launchd agent serves it) nor system services that lead to the network or to the user's preferences, each of which the same probe without the sandbox finds. Asked of the kernel from outside (`sandbox_check`), the installed bundle's process is denied every file, network, fork and Mach-lookup question asked, the host's own Mach service among them ([macos-frontend.md](macos-frontend.md#the-inference-process)). |
 | **Linux** | The process limits its data to a gigabyte (`RLIMIT_DATA`, which the model, mapped read-only, does not count), sets no-new-privileges and not-dumpable, then Landlock (no file-system access, no TCP, no signals or abstract sockets outside itself, as far as the kernel's Landlock goes) and a seccomp filter (no sockets, no `open`, no `exec`, no `fork`, no `ptrace`, no changing a file's mode, times or attributes by name or through the model file, no mounts, no `setpriority`, and resource limits and scheduling only of itself, and the like); lowers its priority. | No file, no socket, no process; no change to the mode or times of a file of the test's or of the file it was given; neither the limits nor the priority nor the scheduling of the test process; not twice the memory limit. |
 
 What stays open on Windows is what Windows shares with every less
@@ -1169,12 +1251,20 @@ but not a file's mode, owner, times or attributes.
 
 **Memory.** At most a gigabyte of the process's own memory
 (`worker::MEMORY_LIMIT`; Windows: committed memory, a limit of its job,
-which the process checks from inside; Linux: `RLIMIT_DATA`; not on macOS,
-where the limit does not hold for mapped memory). Measured on Linux for the
-model of 2026-12: about 37 MB of private memory in use, at most 111 MB of
-data, on four threads. Past the limit allocations fail and the process
-ends; the host notices and starts another, as for any crash. The test asks
-for twice the limit and must be refused.
+which the process checks from inside; Linux: `RLIMIT_DATA`; macOS: its
+footprint, the memory it has written to, compressed or not, which the host
+looks at every 100 ms: macOS enforces no such limit itself, and
+`RLIMIT_DATA` does not hold there for mapped memory). Measured on Linux for
+the model of 2026-12: about 37 MB of private memory in use, at most 111 MB
+of data, on four threads. Past the limit allocations fail and the process
+ends (Windows, Linux), or the host ends it (macOS); the host notices and
+starts another, as for any crash. The test asks for twice the limit and
+must be refused (Windows, Linux: macOS counts only memory written to), and
+on macOS and Linux a worker that takes 64 MiB more every 50 ms, and writes
+to it, must be ended before it holds twice the limit (on the macOS
+runners it was ended holding 1024 MiB). The host holds the
+list of the workers it has not reaped while it looks, so the process id it
+ends cannot be another process's.
 
 **Only designed, not built.**
 
@@ -1184,9 +1274,9 @@ for twice the limit and must be refused.
   cooperation and a broker for what it still needs); hardware-enforced
   stack protection (CET shadow stacks) and strict Control Flow Guard,
   which were not tried.
-* macOS: a hardened-runtime signature without entitlements, so that the
-  process cannot be handed a library or be debugged; the sandbox call that
-  is used is one Apple marks as deprecated, though it is what the system's
+* macOS: that the hardened runtime keeps a library from being handed to
+  the process and a debugger out was not tried; the sandbox call that is
+  used is one Apple marks as deprecated, though it is what the system's
   own tools still use.
 * Linux: an allow-list filter.
 * All: the model computes on the CPU only. A GPU backend would need device
@@ -1470,9 +1560,10 @@ outlives it:
 
 * **Unix descriptors without close-on-exec.** A host started by a frontend
   inherits descriptors the application opened without `O_CLOEXEC`. On
-  macOS the host should be started by `launchd` as a per-user agent rather
-  than by the frontend, which removes the question; that belongs to the
-  macOS frontend work.
+  macOS the installed host is a `launchd` agent, started by launchd and
+  never by a frontend ([macos-frontend.md](macos-frontend.md#the-launchd-agent)),
+  which removes the question there; it remains for a host started by the
+  command-line tools.
 * **The Linux session check is best-effort.** It reads `/proc` for a
   process id obtained a moment earlier, and means nothing on kernels
   without audit support.
@@ -1489,9 +1580,11 @@ outlives it:
 * **Sandboxed applications can test guesses about the user's data** one
   reading at a time, and see coarse timing of the host's other work. See
   [The contract of a sandboxed connection](#the-contract-of-a-sandboxed-connection).
-* **Corrections made in sandboxed applications are not learned**, unlike in
-  Microsoft's and Google's input methods, and the model does not check
-  conversions there. Both are decisions, described in the same place.
+* **Corrections made in sandboxed applications on Windows are not
+  learned**, unlike in Microsoft's and Google's input methods, and the
+  model does not check conversions there. Both are decisions, described
+  in the same place. On macOS, applications in App Sandbox learn like any
+  other ([On macOS](#on-macos)).
 * **The elevated host trusts its install location.** Nothing checks that
   the host program and dictionary are not writable by unelevated code.
 * **A dictionary file changed while mapped.** `verify` runs once. A process
@@ -1506,8 +1599,16 @@ outlives it:
   exercised with an elevated process behind an ordinary host's pipe.
 * **The macOS temporary-directory cleaner** has not been observed against
   a host that runs for days. The host marks its files as used and exits
-  if they disappear all the same, but the better arrangement is the one
-  in the first item of this list: a `launchd` agent.
+  if they disappear all the same. The input method does not depend on
+  them: it reaches the host through the agent's Mach service, which no
+  cleaner touches, and launchd starts a new host if the old one exits.
+  The socket matters there only to the command-line tools.
+* **A development build on macOS checks identifiers only, at the host's
+  end.** Its host accepts any program signed ad hoc with the input
+  method's identifier; only a release has a team to check. The input
+  method's end is safe in both: it pins the hash of the host's code.
+  `tsubame-host signing` says which kind of build it is, and
+  `check-release.sh` refuses a development build.
 * **Crash dumps** may contain what was being typed, and now also what was
   learned.
 * **The user's data is not encrypted.** It is protected by file permissions
@@ -1566,6 +1667,7 @@ tests run it again with a copy of the process token at a lowered level.
 | The real inference program: refuses a file that is not the model, bad arguments, and being started by hand | run | run | run |
 | The real inference program with the real model, through the host (benchmark smoke run) | run | run | run (also from the installed package, by the elevated programs' host and by a host started from an ordinary program) |
 | The messages between host and inference process: codec tests, fuzz seeds | run | run | run |
+| The Mach service: a socket pair handed over and checked at both ends; a sender of another session or version refused; code signing requirements met and unmet at either end, and a host whose code hash is not the one pinned; a name launchd does not keep reported; a launchd job serving it, killed and started again; two other hosts under the same name (the host's identifier with other code, another identifier) refused by a frontend, and a client signed only by the linker refused by the host; a program in App Sandbox with the input method's entitlements and its own identifier is refused by the host and refused the socket and the network | n/a | run (the `frontend` job of `macos.yml`, macOS 15 and 26) | n/a |
 
 Not tested anywhere, because the CI runners cannot produce the situation
 or no test was written for it: a second login session; a real Store

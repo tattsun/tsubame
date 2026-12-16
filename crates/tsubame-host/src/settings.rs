@@ -262,7 +262,7 @@ fn read_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE, PRIVATE};
+    use tsubame_ipc::settings::{DEFAULT_KEYS_PRESET, KEYS_PRESET, KEYS_TABLE, PRIVATE};
 
     fn dir() -> (tempdir::Dir, PrivateDir) {
         let temp = tempdir::Dir::new();
@@ -317,7 +317,7 @@ mod tests {
         let settings = Settings::load(&dir, |_| panic!("nothing to ignore"));
         assert_eq!(
             settings.get(KEYS_PRESET),
-            Some(("ms-ime".to_string(), false, 1))
+            Some((DEFAULT_KEYS_PRESET.to_string(), false, 1))
         );
         assert_eq!(settings.get("keys"), None);
         settings.set(KEYS_PRESET, "atok").unwrap();
@@ -331,7 +331,7 @@ mod tests {
         settings.set(KEYS_PRESET, "").unwrap();
         assert_eq!(
             settings.get(KEYS_PRESET),
-            Some(("ms-ime".to_string(), false, 3))
+            Some((DEFAULT_KEYS_PRESET.to_string(), false, 3))
         );
         assert_eq!(settings.set("keys", "x"), Err(Refused::Unknown));
         assert_eq!(
@@ -450,7 +450,7 @@ mod tests {
             .unwrap();
         let mut reported = Vec::new();
         let settings = Settings::load(&dir, |ignored| reported.push(ignored));
-        assert_eq!(settings.get(KEYS_PRESET).unwrap().0, "ms-ime");
+        assert_eq!(settings.get(KEYS_PRESET).unwrap().0, DEFAULT_KEYS_PRESET);
         assert!(!settings.get(KEYS_TABLE).unwrap().1);
         assert_eq!(reported.len(), 2);
     }

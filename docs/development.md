@@ -96,11 +96,12 @@ tsubame does not know are kept and treated as nouns.
 [`docs/user-data.md`](user-data.md) has the table, where the files are
 and how to delete them.
 
-The keys are Microsoft IME's unless the user chooses otherwise; the host
-keeps that choice too, and the Windows text service reads it from there:
+The keys are Microsoft IME's (Kotoeri's on macOS) unless the user chooses
+otherwise; the host keeps that choice too, and the text services read it
+from there:
 
 ```sh
-target/release/tsubame keys preset atok            # or kotoeri; ms-ime is the default
+target/release/tsubame keys preset atok            # or kotoeri, ms-ime
 target/release/tsubame keys import keymap.txt      # a keymap exported from Google Japanese Input, over the preset
 target/release/tsubame settings set input.method kana   # the kana printed on a Japanese keyboard; romaji is the default
 target/release/tsubame romaji import romaji.txt   # a romaji table exported from Google Japanese Input

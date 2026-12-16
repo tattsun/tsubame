@@ -14,6 +14,9 @@ are in English.
 - [windows-testing.md](windows-testing.md): trying a build of tsubame on
   Windows: what you will be warned about, installing, what to try, what to
   report, diagnostics, and how to get out if input stops working.
+- [macos-testing.md](macos-testing.md): trying a CI build of the macOS
+  input method by hand: installing it, what to try, and how to get out if
+  input stops working.
 - [parity.md](parity.md): feature by feature against Microsoft IME, Google
   Japanese Input and macOS's input method: what tsubame lacks, by priority,
   with sources; the platform rules for distributing an input method; what
@@ -26,6 +29,11 @@ are in English.
 - [architecture.md](architecture.md): the goals, the two lanes (dictionary
   and language model), what is where in the repository, the engine host,
   and how the dictionary lane and the neural lane work inside.
+- [macos-frontend.md](macos-frontend.md): the macOS input method, in
+  progress: its two layers (a Rust core and a thin InputMethodKit layer),
+  its input modes, the engine host as a launchd agent, how the sandboxed
+  input method reaches it, what each process may do, the bundle, the
+  proposed minimum version and processors, what CI checks.
 - [windows-frontend.md](windows-frontend.md): the Windows text service:
   keys and documents, the candidate window, input modes, kana input, the
   settings program, sandboxed applications, ARM64, what has been verified.
@@ -67,6 +75,9 @@ are in English.
   of the whole repository and the fixes that followed (by an AI model).
 - [security-review-2026-12-12-round2.md](security-review-2026-12-12-round2.md):
   a second, independent review and its fixes (by an AI model).
+- [security-review-2026-12-16-macos.md](security-review-2026-12-16-macos.md):
+  a review of the macOS input method before it was merged, and where each
+  finding was fixed (by an AI model).
 - [SECURITY.md](../SECURITY.md): how to report a vulnerability.
 
 ## Development and CI

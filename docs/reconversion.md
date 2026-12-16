@@ -8,7 +8,9 @@ Japanese Input do with the same key, and what a Japanese typist uses to fix
 a word they notice later.
 
 > **Status.** The engine, the protocol (version 4) and the Windows frontend
-> have it. There is no macOS frontend. **No person has used it**: what is
+> have it. The macOS input method, work in progress, passes the request on
+> and reads the text around the selection, but nothing has tried it there
+> yet ([macos-frontend.md](macos-frontend.md)). **No person has used it**: what is
 > known comes from tests and from an automated probe on a CI runner (below).
 > The design, the code, the tests and this document were written by an AI
 > model, which also ran the checks reported here.

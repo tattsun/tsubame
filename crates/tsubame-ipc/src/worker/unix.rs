@@ -14,7 +14,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::MEMORY_LIMIT;
 use super::{Inherited, LockdownError, restriction};
 use crate::transport::Connection;
@@ -71,6 +71,54 @@ impl Worker {
         // After `kill` this returns at once.
         let _ = self.child.wait();
     }
+}
+
+/// Ends worker `pid` if its footprint goes past [`MEMORY_LIMIT`]: macOS
+/// has no limit of its own that holds. A thread for each worker looks
+/// every [`super::MEMORY_CHECK`] until the worker leaves the list of live
+/// ones, which it holds while it looks, so that the id cannot be another
+/// process's by then.
+#[cfg(target_os = "macos")]
+pub(super) fn watch_memory(pid: u32) {
+    let watch = move || {
+        loop {
+            std::thread::sleep(super::MEMORY_CHECK);
+            let live = super::live();
+            if !live.contains(&pid) {
+                return;
+            }
+            if footprint(pid).is_some_and(|bytes| bytes > MEMORY_LIMIT) {
+                // SAFETY: kill takes two integers. `pid` is a child of this
+                // process that has not been reaped (it is in the list, which
+                // is held), so it names the worker and nothing else.
+                unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+                return;
+            }
+        }
+    };
+    // Without the thread there is no limit, as before; the worker runs.
+    let _ = std::thread::Builder::new()
+        .name("tsubame-worker-memory".to_string())
+        .spawn(watch);
+}
+
+/// The footprint of process `pid`, in bytes: what the system counts against
+/// a process's memory limit.
+#[cfg(target_os = "macos")]
+fn footprint(pid: u32) -> Option<u64> {
+    // SAFETY: a plain struct of integers, for the call to fill.
+    let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is the struct the flavour asks for and outlives the
+    // call; the binding's pointer type is `rusage_info_t *`, which the call
+    // writes through as a pointer to that struct.
+    let rc = unsafe {
+        libc::proc_pid_rusage(
+            libc::pid_t::try_from(pid).ok()?,
+            libc::RUSAGE_INFO_V2,
+            (&raw mut info).cast(),
+        )
+    };
+    (rc == 0).then_some(info.ri_phys_footprint)
 }
 
 pub(super) fn inherit() -> io::Result<Inherited> {
@@ -159,7 +207,13 @@ pub(super) fn lockdown() -> Result<u16, LockdownError> {
         static kSBXProfilePureComputation: [c_char; 0];
         fn sandbox_init(profile: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
         fn sandbox_free_error(error: *mut c_char);
+        /// In libSystem (libsystem_sandbox), not in the SDK's headers:
+        /// 1 if process `pid` is sandboxed (or, with an operation, if that
+        /// operation is denied to it).
+        fn sandbox_check(pid: libc::pid_t, operation: *const c_char, filter: c_int, ...) -> c_int;
     }
+    /// `SANDBOX_FILTER_NONE`: no argument follows.
+    const SANDBOX_FILTER_NONE: c_int = 0;
     /// `SANDBOX_NAMED`: `profile` is the name of a built-in profile.
     const SANDBOX_NAMED: u64 = 1;
 
@@ -188,8 +242,24 @@ pub(super) fn lockdown() -> Result<u16, LockdownError> {
     if rc != 0 {
         return Err(LockdownError("the sandbox profile could not be applied"));
     }
+    // Seen from inside, as the Windows worker checks its own token: the
+    // kernel says this process is in a sandbox, and the root folder cannot
+    // be examined.
+    // SAFETY: with a null operation the call asks only whether the process
+    // is sandboxed, and takes no further argument.
+    let sandboxed = unsafe { sandbox_check(libc::getpid(), std::ptr::null(), SANDBOX_FILTER_NONE) };
+    if sandboxed != 1 {
+        return Err(LockdownError(
+            "the kernel does not say that the sandbox is in force",
+        ));
+    }
+    if std::fs::metadata("/").is_ok() {
+        return Err(LockdownError(
+            "the sandbox lets the root folder be examined",
+        ));
+    }
     // The pure-computation profile denies every file, network and process
-    // operation; `tests/worker.rs` probes each.
+    // operation; `tests/worker.rs` probes each, and Mach lookups.
     Ok(bits | restriction::FILES | restriction::SOCKETS | restriction::PROCESSES)
 }
 

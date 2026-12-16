@@ -628,7 +628,8 @@ struct Spent {
     /// Blocks of the busy threads' work.
     work: u64,
     wall: Duration,
-    /// Processor time of the host and of the inference process (Linux).
+    /// Processor time of the host and of the inference process (Linux,
+    /// macOS).
     host: Option<Duration>,
     infer: Option<Duration>,
 }
@@ -640,9 +641,19 @@ impl Spent {
 }
 
 /// Processor time a process has used so far (user and system), where the
-/// system says (Linux).
+/// system says (Linux; macOS, from `ps`, to 10 ms).
 fn cpu_time(pid: u32) -> Option<Duration> {
-    if !cfg!(target_os = "linux") || pid == 0 {
+    if pid == 0 {
+        return None;
+    }
+    if cfg!(target_os = "macos") {
+        let output = Command::new("ps")
+            .args(["-o", "time=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        return parse_ps_time(String::from_utf8_lossy(&output.stdout).trim());
+    }
+    if !cfg!(target_os = "linux") {
         return None;
     }
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -653,6 +664,19 @@ fn cpu_time(pid: u32) -> Option<Duration> {
     let ticks: u64 = fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
     // The kernel's USER_HZ is 100 on every Linux a runner uses.
     Some(Duration::from_millis(ticks * 10))
+}
+
+/// `ps`'s processor time: `[[hours:]minutes:]seconds[.hundredths]`.
+fn parse_ps_time(text: &str) -> Option<Duration> {
+    if text.split(':').count() > 3 {
+        return None;
+    }
+    let mut parts = text.rsplit(':');
+    let mut total: f64 = parts.next()?.parse().ok()?;
+    for (part, unit) in parts.zip([60.0, 3600.0]) {
+        total += f64::from(part.parse::<u32>().ok()?) * unit;
+    }
+    Duration::try_from_secs_f64(total).ok()
 }
 
 /// Measures `body` into `spent`.
@@ -1596,5 +1620,22 @@ impl HostedLearning {
             1e6 * product.commit_seconds / n.max(1) as f64
         );
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn processor_time_is_read_as_ps_prints_it() {
+        let ms = |ms: u64| Some(Duration::from_millis(ms));
+        assert_eq!(parse_ps_time("0:06.61"), ms(6_610));
+        assert_eq!(parse_ps_time("12:00.05"), ms(720_050));
+        assert_eq!(parse_ps_time("1:02:03.40"), ms(3_723_400));
+        assert_eq!(parse_ps_time("3.5"), ms(3_500));
+        for wrong in ["", "x", "1:2:3:4.0", "-1", "a:00.10"] {
+            assert_eq!(parse_ps_time(wrong), None, "{wrong}");
+        }
     }
 }

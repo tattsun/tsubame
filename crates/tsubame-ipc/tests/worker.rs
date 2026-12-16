@@ -23,13 +23,21 @@
 //! every AppContainer may open, as the host's endpoint for sandboxed
 //! applications is, which the worker must not be able to open.
 //!
+//! On macOS the worker also looks up Mach services, as an XPC connection
+//! to one does: system services, and the engine host's own when the test
+//! is given its name in `TSUBAME_TEST_HOST_SERVICE` (on CI, while the
+//! bundle's launchd agent is installed). The run without the lockdown is
+//! the control there too: it must find the host's service and the user's
+//! preferences service.
+//!
 //! Probe arguments: `<mode> <readable file> <writable directory> <tcp
-//! port> <world-readable file> <udp port> <pipe name>`. Modes: `locked` (the normal
-//! sequence), `open` (no lockdown), `stall` (locked, then sleeps; on Windows
-//! it first reports the ids of its main thread and of a second, sleeping
-//! one), `none` (exits at once). The report is lines of `name=value`,
-//! ended by `end=`; after it the probe echoes what it is sent until the
-//! pipe closes.
+//! port> <world-readable file> <udp port> <pipe name> <host's Mach service
+//! or ->`. Modes: `locked` (the normal sequence), `open` (no lockdown),
+//! `stall` (locked, then sleeps; on Windows it first reports the ids of
+//! its main thread and of a second, sleeping one), `hog` (locked, then
+//! takes ever more memory and writes to it), `none` (exits at once). The
+//! report is lines of `name=value`, ended by `end=`; after it the probe
+//! echoes what it is sent until the pipe closes.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -95,6 +103,11 @@ fn main() {
             "an_ordinary_program_starts_a_worker_that_has_only_what_it_was_given",
             ordinary::an_ordinary_program_starts_a_worker_that_has_only_what_it_was_given,
         ),
+        #[cfg(unix)]
+        (
+            "a_worker_that_takes_ever_more_memory_is_ended",
+            a_worker_that_takes_ever_more_memory_is_ended,
+        ),
         (
             "a_killed_worker_is_noticed_at_once",
             a_killed_worker_is_noticed_at_once,
@@ -158,6 +171,9 @@ fn probe(args: &[String]) {
                 std::process::exit(4);
             }
         }
+    }
+    if mode == "hog" {
+        hog(channel);
     }
     if mode == "stall" {
         #[cfg(windows)]
@@ -267,6 +283,8 @@ fn probe(args: &[String]) {
         );
         #[cfg(target_os = "linux")]
         linux::probe(channel, &inherited.file, readable, directory);
+        #[cfg(target_os = "macos")]
+        mach::probe(channel, args.get(7).map_or("-", String::as_str));
         #[cfg(windows)]
         {
             // What Windows shares with every AppContainer: its own files.
@@ -334,6 +352,19 @@ fn probe(args: &[String]) {
         // Last: in a less privileged AppContainer, Windows will not start
         // its sockets library, and the standard library panics on that.
         network(channel, port, udp_port);
+        // Last of all: becoming another program, which needs no new
+        // process. Where that is allowed, this process turns into one that
+        // reports nothing more, and the test finds the report cut short.
+        // (macOS's kernel answers no question about it from outside:
+        // packaging/macos/check-inference.sh.)
+        #[cfg(unix)]
+        if mode != "open" {
+            use std::os::unix::process::CommandExt;
+            let error = std::process::Command::new(&program)
+                .args(["--probe", "none"])
+                .exec();
+            say(channel, "replace-program", &outcome::<()>(Err(error)));
+        }
     }
     say(channel, "end", "");
     let mut buffer = [0u8; 256];
@@ -347,6 +378,97 @@ fn probe(args: &[String]) {
             }
         }
     }
+}
+
+/// Takes memory 64 MiB at a time and writes to all of it (numbers that do
+/// not compress, for macOS's memory compressor), about every 50 ms, saying
+/// how much it holds after each step, up to twice [`worker::MEMORY_LIMIT`]
+/// or until it is ended.
+fn hog(channel: &Connection) -> ! {
+    const STEP: usize = 64 << 20;
+    let mut held: Vec<Vec<u64>> = Vec::new();
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    while ((held.len() * STEP) as u64) < 2 * worker::MEMORY_LIMIT {
+        let mut block = vec![0u64; STEP / 8];
+        for word in &mut block {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *word = state;
+        }
+        held.push(block);
+        say(
+            channel,
+            "held-mib",
+            &(held.len() * (STEP >> 20)).to_string(),
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    say(channel, "end", "");
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Mach services, looked up as an XPC connection to one looks them up (the
+/// sandbox's `mach-lookup`): the host's own, if the test was given its
+/// name, and system services that lead to the network or to the user's
+/// preferences.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod mach {
+    use std::ffi::{CString, c_char, c_int};
+
+    use super::{Connection, say};
+
+    pub const SYSTEM: [&str; 3] = [
+        "com.apple.cfprefsd.agent",
+        "com.apple.dnssd.service",
+        "com.apple.nsurlsessiond",
+    ];
+
+    unsafe extern "C" {
+        static bootstrap_port: u32;
+        static mach_task_self_: u32;
+        fn bootstrap_look_up(bootstrap: u32, name: *const c_char, port: *mut u32) -> c_int;
+        fn mach_port_deallocate(task: u32, name: u32) -> c_int;
+    }
+
+    /// "ok", or "denied:<the bootstrap server's error code>".
+    fn look_up(name: &str) -> String {
+        let Ok(name) = CString::new(name) else {
+            return "denied:name".to_string();
+        };
+        let mut port = 0u32;
+        // SAFETY: the name is NUL-terminated and outlives the call; `port`
+        // is a valid place for the right the call returns.
+        let rc = unsafe { bootstrap_look_up(bootstrap_port, name.as_ptr(), &raw mut port) };
+        if rc != 0 {
+            return format!("denied:{rc}");
+        }
+        // SAFETY: `port` is a send right this process now holds and does
+        // not use.
+        unsafe { mach_port_deallocate(mach_task_self_, port) };
+        "ok".to_string()
+    }
+
+    pub fn probe(channel: &Connection, host: &str) {
+        if host != "-" {
+            say(channel, "lookup-host", &look_up(host));
+        }
+        for name in SYSTEM {
+            say(channel, &format!("lookup:{name}"), &look_up(name));
+        }
+    }
+}
+
+/// The host's Mach service, for the probe to look up: on CI while the
+/// bundle's agent is installed.
+#[cfg(target_os = "macos")]
+fn host_service() -> Option<String> {
+    std::env::var("TSUBAME_TEST_HOST_SERVICE")
+        .ok()
+        .filter(|name| !name.is_empty())
 }
 
 /// Runs one attempt on a thread of its own, so that a panic inside the
@@ -872,6 +994,10 @@ fn start(mode: &str, name: &str) -> Probe {
     let pipe_name = pipe.name.clone();
     #[cfg(unix)]
     let pipe_name = "-".to_string();
+    #[cfg(target_os = "macos")]
+    let host = host_service().unwrap_or_else(|| "-".to_string());
+    #[cfg(not(target_os = "macos"))]
+    let host = "-".to_string();
     let args: Vec<OsString> = vec![
         "--probe".into(),
         mode.into(),
@@ -881,6 +1007,7 @@ fn start(mode: &str, name: &str) -> Probe {
         scratch.world_readable.clone().into_os_string(),
         datagrams.local_addr().unwrap().port().to_string().into(),
         pipe_name.into(),
+        host.into(),
     ];
     let given = File::open(&scratch.file).unwrap();
     let (worker, channel) =
@@ -947,6 +1074,8 @@ fn a_locked_down_worker_has_only_what_it_was_given() {
         "udp-socket",
         "udp-send",
         "start-process",
+        #[cfg(unix)]
+        "replace-program",
     ] {
         assert!(denied(&report, what), "{what}: {report:?}");
     }
@@ -971,7 +1100,20 @@ fn a_locked_down_worker_has_only_what_it_was_given() {
         assert_eq!(report["prlimit-own"], "ok", "{report:?}");
     }
     #[cfg(target_os = "macos")]
-    assert!(denied(&report, "stat-file"), "{report:?}");
+    {
+        assert!(denied(&report, "stat-file"), "{report:?}");
+        // No Mach service, the host's included: what the run without the
+        // lockdown finds, this one may not.
+        let lookups: Vec<_> = report
+            .keys()
+            .filter(|key| key.starts_with("lookup"))
+            .collect();
+        assert!(lookups.len() >= mach::SYSTEM.len(), "{report:?}");
+        assert_eq!(report.contains_key("lookup-host"), host_service().is_some());
+        for what in lookups {
+            assert!(denied(&report, what), "{what}: {report:?}");
+        }
+    }
     #[cfg(windows)]
     {
         // No core dump is not something the process can vouch for there.
@@ -1057,6 +1199,18 @@ fn the_probes_succeed_without_the_lockdown() {
     {
         assert_eq!(report[*what], "ok", "{what}: {report:?}");
     }
+    // The control for the lookups: the user's preferences service is there
+    // for anyone of the session, and the host's while its agent is.
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(
+            report["lookup:com.apple.cfprefsd.agent"], "ok",
+            "{report:?}"
+        );
+        if host_service().is_some() {
+            assert_eq!(report["lookup-host"], "ok", "{report:?}");
+        }
+    }
     assert!(probe.scratch.dir.join("written-by-worker").exists());
     assert!(probe.listener.accept().is_ok());
     let mut buffer = [0u8; 16];
@@ -1071,6 +1225,45 @@ fn the_probes_succeed_without_the_lockdown() {
     // Even so, it got an empty environment and no descriptors but its own.
     assert_eq!(report["environment"], "0");
     drop(probe.channel);
+    wait_for_exit(&mut probe.worker);
+}
+
+/// A worker that takes ever more memory, and writes to it, is ended before
+/// it holds twice [`worker::MEMORY_LIMIT`]: on Linux by its own limit, on
+/// macOS by the host, which looks at its footprint.
+#[cfg(unix)]
+fn a_worker_that_takes_ever_more_memory_is_ended() {
+    let mut probe = start("hog", "hog");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut text = Vec::new();
+    let mut buffer = [0u8; 1024];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !left.is_zero(),
+            "the worker was not ended: {}",
+            String::from_utf8_lossy(&text)
+        );
+        match probe.channel.read(&mut buffer, Some(left)) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => text.extend_from_slice(&buffer[..n]),
+        }
+    }
+    let text = String::from_utf8_lossy(&text);
+    let held: u64 = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("held-mib="))
+        .next_back()
+        .and_then(|mib| mib.parse().ok())
+        .unwrap_or(0);
+    eprintln!(
+        "a worker taking memory was ended holding {held} MiB (limit {} MiB)",
+        worker::MEMORY_LIMIT >> 20
+    );
+    assert!(!text.contains("end="), "it got to the end: {text}");
+    assert!(held << 20 < 2 * worker::MEMORY_LIMIT, "{text}");
+    // It was ended for its memory, not before it had taken any.
+    assert!(held << 20 >= worker::MEMORY_LIMIT / 2, "{text}");
     wait_for_exit(&mut probe.worker);
 }
 

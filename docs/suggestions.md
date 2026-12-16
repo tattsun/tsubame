@@ -127,7 +127,7 @@ composition with it. The commands:
 
 What the presets bind (`crates/tsubame-frontend/src/keymap/`):
 
-| Key | Microsoft IME (default) | ATOK | Kotoeri |
+| Key | Microsoft IME (the default; on macOS, Kotoeri) | ATOK | Kotoeri |
 |---|---|---|---|
 | Tab | enter at the first entry; next | the same | the same |
 | Shift+Tab | enter at the last entry; previous | in the list: previous | in the list: previous |
@@ -203,7 +203,7 @@ given for exactly that text, and committing an entry needs no host.
 
 ### Sandboxed applications
 
-Store applications, the Start menu's search box, Settings and
+On Windows, Store applications, the Start menu's search box, Settings and
 low-integrity processes reach the host through an endpoint of their own,
 under stricter rules ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)).
 There, tsubame shows no suggestions at all, and nothing committed there is
@@ -224,6 +224,14 @@ sandboxed connection:
 The text service inside a sandbox does not ask. Whether Microsoft IME and
 Google Japanese Input show suggestions in Store applications was not
 checked.
+
+On macOS, applications in App Sandbox get suggestions, and what is
+committed there is recorded in the history, as in any other application.
+The input method is a process of its own there and the only one that
+reaches the host. Keys an application makes itself do not reach it (CI
+checks this), and the other known ways to make keys need a permission
+that already reads every key the user types. Why, and what is left
+open: [macos-frontend.md](macos-frontend.md#applications-in-app-sandbox).
 
 ## Settings
 
@@ -748,4 +756,5 @@ Not verified:
   up (the probe moves a control and changes a margin, in one rich edit
   control), and programs whose message loop does not deliver the timer
   (the probe stands in for one by handling no message).
-* Anything on macOS. There is no macOS frontend.
+* Anything on macOS. The macOS input method, work in progress, shows the
+  suggestions in its candidate window; nothing has been tried there.

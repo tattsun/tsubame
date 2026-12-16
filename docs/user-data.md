@@ -175,7 +175,7 @@ and no starting of programs (shown only while the host reports it so),
 that the only communication is the update check (with when it last ran
 and whether it runs by itself), that nothing is learned in a password
 field or in private mode (and whether private mode is on now), and that
-sandboxed applications teach nothing ([Sandboxed
+sandboxed applications teach nothing on Windows ([Sandboxed
 applications](#sandboxed-applications)).
 
 Only the ordinary endpoint lists what was learned, to a process of the
@@ -261,7 +261,10 @@ The Windows frontend switches it on in fields that declare the private
 input scope (a private browser window); in password fields it composes
 nothing at all and sends the host nothing
 ([windows-frontend.md](windows-frontend.md#password-and-private-fields)).
-There is no macOS frontend.
+The macOS input method, work in progress, switches it on when it becomes
+active in an application while macOS has secure input on (a password field
+has the keyboard, or an application such as Terminal has turned on secure
+keyboard entry) ([macos-frontend.md](macos-frontend.md#the-input-method)).
 
 **Reconversion** (version 4) works in secure input too: the selected text
 is read back and converted, nothing is learned from it whatever the user
@@ -326,6 +329,14 @@ and nothing committed there is recorded in it
 Of the settings they read the key table's and the input method; there is no live conversion
 in them, whatever `live` says, and the text converts on Space.
 Details are in [ipc-security.md](ipc-security.md#sandboxed-processes).
+
+On macOS, applications in App Sandbox (Safari, Mail, Notes, TextEdit,
+applications from the App Store) are treated like any other: what is
+committed there is learned and recorded in the input history, and they
+get suggestions. There the host is reached only by tsubame's input
+method, which runs in a process of its own and not inside the
+application. Why this differs from Windows, and the CI test it rests on,
+is in [macos-frontend.md](macos-frontend.md#applications-in-app-sandbox).
 
 ## Never logged
 
@@ -426,7 +437,7 @@ does below).
 
 | Name | Values | Default | What it does |
 | --- | --- | --- | --- |
-| `keys.preset` | `ms-ime`, `atok`, `kotoeri`, `none` | `ms-ime` | The key table that ships with tsubame and that the user's own lines are laid over: Microsoft IME's keys, ATOK's, Kotoeri's (macOS), or none at all ([windows-frontend.md](windows-frontend.md#key-tables)). |
+| `keys.preset` | `ms-ime`, `atok`, `kotoeri`, `none` | `kotoeri` on macOS, `ms-ime` elsewhere | The key table that ships with tsubame and that the user's own lines are laid over: Microsoft IME's keys, ATOK's, Kotoeri's (macOS), or none at all ([windows-frontend.md](windows-frontend.md#key-tables)). |
 | `keys.table` | a key table: text in the format Google Japanese Input exports its keymap in, at most 32 KB and 1024 lines | empty | The user's own bindings. Each line replaces the preset's binding of the same key at the same stage, or adds one; the command `None` removes one. `Hiragana`, `Katakana` and `Eisu` are keys without modifiers: `Ctrl Hiragana` means `Hiragana` ([why](windows-frontend.md#key-tables)). Kept in `keys.tsv`. |
 | `input.method` | `romaji`, `kana` | `romaji` | How keys type kana: spelled in romaji, or the kana printed on the keys of a Japanese keyboard ([kana input](windows-frontend.md#kana-input)). Alt+ImeOn (the あ key of newer keyboards) switches it in the Microsoft IME and ATOK presets, and the text service writes the new value here (not from a sandboxed application, which may read it but change no setting). |
 | `romaji.table` | a romaji table: text in the format Google Japanese Input's romaji table editor exports, at most 48 KB (49,152 bytes) and 10,000 rules | empty: the built-in table | The table romaji is typed with, in the place of the built-in one ([below](#the-romaji-table)). Kept in `romaji.tsv`. |
