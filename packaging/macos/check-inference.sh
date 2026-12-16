@@ -65,7 +65,11 @@ esac
 # user's, of the bundle's (the dictionary, the model, which it is given
 # open and must not open itself), every user's, and the folders it would
 # write into; the network and sockets; processes; and Mach services,
-# among them the host's own.
+# among them the host's own. `process-exec` is not asked: the kernel
+# answers no question about it ("Invalid argument", for every process, on
+# macOS 15). The probe of the inference sandbox (tsubame-ipc's
+# tests/worker.rs) tries both ways of starting a program from inside: a new
+# process, and becoming another program.
 data="$HOME/Library/Application Support/tsubame"
 touch "$tools/a-file-of-the-user"
 questions=(
@@ -81,7 +85,6 @@ questions=(
   "network-inbound"
   "network-bind"
   "system-socket"
-  "process-exec /bin/sh"
   "process-fork"
   "mach-lookup $TSUBAME_HOST_LABEL"
   "mach-lookup com.apple.cfprefsd.daemon"

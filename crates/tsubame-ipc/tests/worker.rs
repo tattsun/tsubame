@@ -334,6 +334,19 @@ fn probe(args: &[String]) {
         // Last: in a less privileged AppContainer, Windows will not start
         // its sockets library, and the standard library panics on that.
         network(channel, port, udp_port);
+        // Last of all: becoming another program, which needs no new
+        // process. Where that is allowed, this process turns into one that
+        // reports nothing more, and the test finds the report cut short.
+        // (macOS's kernel answers no question about it from outside:
+        // packaging/macos/check-inference.sh.)
+        #[cfg(unix)]
+        if mode != "open" {
+            use std::os::unix::process::CommandExt;
+            let error = std::process::Command::new(&program)
+                .args(["--probe", "none"])
+                .exec();
+            say(channel, "replace-program", &outcome::<()>(Err(error)));
+        }
     }
     say(channel, "end", "");
     let mut buffer = [0u8; 256];
@@ -947,6 +960,8 @@ fn a_locked_down_worker_has_only_what_it_was_given() {
         "udp-socket",
         "udp-send",
         "start-process",
+        #[cfg(unix)]
+        "replace-program",
     ] {
         assert!(denied(&report, what), "{what}: {report:?}");
     }

@@ -109,8 +109,8 @@ sections were the top-level README until December 2026.)
   that breaks it is seen the next night, not on its pull request. The plan
   was to bring macOS back to pull-request CI when work on the macOS
   frontend started; for now its pull requests link an on-demand run of the
-  `frontend` job instead, a proposal for the owner to confirm
-  ([macos-frontend.md](macos-frontend.md#proposed-decisions)).
+  `frontend` job instead, as the owner decided on 2026-12-16
+  ([macos-frontend.md](macos-frontend.md#decisions)).
 
 ## Third-party data
 
