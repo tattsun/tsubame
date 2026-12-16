@@ -71,14 +71,16 @@ enum ClientSandbox {
         }
     }
 
-    /// The processes the client may be: the active application if it has
-    /// the client's bundle identifier (the one typed into, as a rule), and
-    /// otherwise every running one that has it.
+    /// The processes the client may be: of the running applications with
+    /// the client's bundle identifier, the active one (the one typed into,
+    /// as a rule), and otherwise all of them. (Not NSWorkspace, which can
+    /// open URLs: the import check refuses it to the input method.)
     private static func candidates(_ id: String) -> [pid_t] {
         guard !id.isEmpty else { return [] }
-        if let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == id {
-            return [front.processIdentifier]
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+        if let active = apps.first(where: { $0.isActive }) {
+            return [active.processIdentifier]
         }
-        return NSRunningApplication.runningApplications(withBundleIdentifier: id).map(\.processIdentifier)
+        return apps.map(\.processIdentifier)
     }
 }
