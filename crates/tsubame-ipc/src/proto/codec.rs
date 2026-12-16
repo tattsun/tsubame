@@ -135,6 +135,7 @@ const FLAG_MORE: u8 = 0x02;
 const FLAG_LIVE: u8 = 0x04;
 const FLAG_SETTLED: u8 = 0x01;
 const FLAG_UNSURE: u8 = 0x02;
+const FLAG_MODEL_CHANGED: u8 = 0x04;
 const FLAG_PAGE_MORE: u8 = 0x01;
 
 // Kinds of lessons (protocol 9).
@@ -841,6 +842,9 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
                 if piece.unsure {
                     flags |= FLAG_UNSURE;
                 }
+                if piece.model_changed {
+                    flags |= FLAG_MODEL_CHANGED;
+                }
                 w.u8(flags);
                 w.string("piece.text", &piece.text, MAX_TEXT_BYTES)?;
             }
@@ -923,13 +927,17 @@ fn is_list_shape(total: u32, start: u32, count: usize) -> bool {
 }
 
 /// Whether the pieces of `display` cover its reading exactly, each at least
-/// one character, and the caret lies within it; and no piece in kana is
-/// marked as unsure (protocol 10).
+/// one character, and the caret lies within it; no piece in kana is marked
+/// as unsure (protocol 10), and only a piece the model verified as changed
+/// by it (protocol 11).
 fn display_is_consistent(display: &Display) -> bool {
     let chars = display.reading.chars().count();
     let mut covered = 0usize;
     for piece in &display.pieces {
-        if piece.chars == 0 || (piece.unsure && piece.state == PieceState::Kana) {
+        if piece.chars == 0
+            || (piece.unsure && piece.state == PieceState::Kana)
+            || (piece.model_changed && piece.state != PieceState::Verified)
+        {
             return false;
         }
         covered += usize::from(piece.chars);
@@ -1858,12 +1866,13 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             for _ in 0..count {
                 let chars = r.u16()?;
                 let state = piece_state_from_wire(r.u8()?)?;
-                let flags = r.flags(FLAG_SETTLED | FLAG_UNSURE)?;
+                let flags = r.flags(FLAG_SETTLED | FLAG_UNSURE | FLAG_MODEL_CHANGED)?;
                 pieces.push(DisplayPiece {
                     chars,
                     state,
                     settled: flags & FLAG_SETTLED != 0,
                     unsure: flags & FLAG_UNSURE != 0,
+                    model_changed: flags & FLAG_MODEL_CHANGED != 0,
                     text: r.string(MAX_TEXT_BYTES)?,
                 });
             }
@@ -2353,6 +2362,7 @@ mod tests {
                         state: PieceState::Verified,
                         settled: true,
                         unsure: true,
+                        model_changed: true,
                         text: "今日".to_string(),
                     },
                     DisplayPiece {
@@ -2360,6 +2370,7 @@ mod tests {
                         state: PieceState::Manual,
                         settled: true,
                         unsure: false,
+                        model_changed: false,
                         text: "は".to_string(),
                     },
                     DisplayPiece {
@@ -2367,6 +2378,7 @@ mod tests {
                         state: PieceState::Kana,
                         settled: false,
                         unsure: false,
+                        model_changed: false,
                         text: "いい".to_string(),
                     },
                 ],
@@ -2385,6 +2397,7 @@ mod tests {
                     state: PieceState::Draft,
                     settled: false,
                     unsure: false,
+                    model_changed: false,
                     text: "亜".to_string(),
                 }],
                 suggestions: vec![
@@ -3020,10 +3033,17 @@ mod tests {
         assert!(decode_reply(&display(1, "あい", &[(1, 0, 0, "あ"), (1, 1, 1, "胃")])).is_ok());
         // Protocol 10: a converted piece the model was unsure of.
         assert!(decode_reply(&display(1, "あい", &[(1, 0, 0, "あ"), (1, 2, 3, "胃")])).is_ok());
+        // Protocol 11: a verified piece the model changed, unsure or not.
+        assert!(decode_reply(&display(1, "あい", &[(1, 0, 0, "あ"), (1, 2, 4, "胃")])).is_ok());
+        assert!(decode_reply(&display(0, "あい", &[(2, 2, 7, "愛")])).is_ok());
         for body in [
-            // Unsure, but in kana; an unknown flag bit.
+            // Unsure, but in kana; changed by the model, but not verified;
+            // an unknown flag bit.
             display(0, "あい", &[(2, 0, 2, "あい")]),
-            display(0, "あい", &[(2, 2, 4, "愛")]),
+            display(0, "あい", &[(2, 0, 4, "あい")]),
+            display(0, "あい", &[(2, 1, 4, "愛")]),
+            display(0, "あい", &[(2, 3, 4, "愛")]),
+            display(0, "あい", &[(2, 2, 8, "愛")]),
             display(0, "あい", &[(1, 0, 0, "あ")]),
             display(0, "あい", &[(3, 0, 0, "あい")]),
             display(0, "あい", &[(0, 0, 0, ""), (2, 0, 0, "あい")]),
