@@ -330,6 +330,7 @@ jobs:
         timeout-minutes: ${{ inputs.terminal_rounds > 0 && 25 || 12 }}
         env:
           TSUBAME_TERMINAL_ROUNDS: ${{ inputs.terminal_rounds || 0 }}
+          TSUBAME_CLI: ${{ github.workspace }}/target/release/tsubame
         run: packaging/macos/ci-typing.sh target/bundle/tsubame.app target/evidence
       # The inference process the installed host started, asked about from
       # outside: its sandbox, beside the host's (none) and the input
