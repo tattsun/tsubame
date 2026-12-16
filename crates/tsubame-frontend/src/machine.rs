@@ -4702,6 +4702,9 @@ mod tests {
 
     fn machine_at(stage: Stage, last: bool, engine_ok: bool) -> Machine {
         let mut machine = Machine::new(stage != Stage::Direct);
+        // Microsoft IME's table, the one the keys were written for before
+        // there were tables (the default everywhere but on macOS).
+        machine.set_keymap(Preset::MsIme.keymap());
         machine.engine_ok = engine_ok;
         let typing = Typing {
             kana: "ね".to_string(),
@@ -4732,7 +4735,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_table_does_what_the_keys_did_before_it() {
+    fn microsoft_imes_table_does_what_the_keys_did_before_it() {
         let mut keys = vec![
             Key::Space,
             Key::Enter,

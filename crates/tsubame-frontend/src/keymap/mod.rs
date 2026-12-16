@@ -779,19 +779,35 @@ impl fmt::Display for Problem {
 }
 
 /// A key table that ships with tsubame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Preset {
-    /// Microsoft IME's keys: the default.
-    #[default]
+    /// Microsoft IME's keys: the default, except on macOS.
     MsIme,
     /// ATOK's keys, as Google Japanese Input has them, with the mode keys
     /// of Microsoft IME's ATOK template.
     Atok,
-    /// Kotoeri's keys (macOS), as Google Japanese Input has them.
+    /// Kotoeri's keys (macOS), as Google Japanese Input has them: the
+    /// default on macOS.
     Kotoeri,
     /// No keys at all: for a complete table of the user's own, such as
     /// one exported from Google Japanese Input.
     None,
+}
+
+/// The keys of the system tsubame runs on: Kotoeri's on macOS, where
+/// people know them from the input method that comes with it, Microsoft
+/// IME's elsewhere. The same as the default of the host's `keys.preset`
+/// setting ([`tsubame_ipc::settings::DEFAULT_KEYS_PRESET`]), which a
+/// frontend uses until it has asked the host, and for a name it does not
+/// know.
+impl Default for Preset {
+    fn default() -> Preset {
+        if cfg!(target_os = "macos") {
+            Preset::Kotoeri
+        } else {
+            Preset::MsIme
+        }
+    }
 }
 
 impl Preset {

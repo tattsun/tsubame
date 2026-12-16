@@ -104,6 +104,10 @@ Studio Code, Slack, Discord, ...):
   on; the input menu in the menu bar switches between the five modes.
 * F6 to F10 convert what is typed to hiragana, katakana, half-width
   katakana, full-width and half-width letters.
+* The keys are those of ことえり, the Japanese input method that comes
+  with macOS: Control+J, K, L and ; also convert what is typed to
+  hiragana, katakana, full-width and half-width letters. This package has
+  no way to choose other keys (Microsoft IME's or ATOK's) yet.
 * A password field in Safari: typing there should work, and nothing typed
   there should be learned. macOS may switch to a Latin input source by
   itself in password fields.

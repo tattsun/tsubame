@@ -5,6 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use tsubame_ipc::settings::DEFAULT_KEYS_PRESET;
+
 fn tsubame(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_tsubame"))
         .args(args)
@@ -1015,7 +1017,9 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
     // The settings, and the key table among them.
     let listed = stdout(&run(&["settings"]));
     assert!(
-        listed.contains("keys.preset = ms-ime (the default)"),
+        listed.contains(&format!(
+            "keys.preset = {DEFAULT_KEYS_PRESET} (the default)"
+        )),
         "{listed}"
     );
     assert!(
@@ -1093,10 +1097,13 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
         assert!(std::time::Instant::now() < deadline, "nothing was saved");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    assert!(stdout(&run(&["keys", "reset"])).contains("back to the ms-ime preset"));
+    assert!(
+        stdout(&run(&["keys", "reset"]))
+            .contains(&format!("back to the {DEFAULT_KEYS_PRESET} preset"))
+    );
     assert_eq!(
         stdout(&run(&["settings", "get", "keys.preset"])),
-        "ms-ime\n"
+        format!("{DEFAULT_KEYS_PRESET}\n")
     );
     assert_eq!(stdout(&run(&["keys", "export"])), "");
     assert!(!run(&["keys", "preset", "emacs"]).status.success());

@@ -1,5 +1,7 @@
-//! The key tables other than the default, typed through a real engine
-//! host: where ATOK's and Kotoeri's keys differ from Microsoft IME's.
+//! The key tables other than Microsoft IME's, typed through a real engine
+//! host: where ATOK's and Kotoeri's keys differ from Microsoft IME's. The
+//! other tests use Microsoft IME's ([`Rig`]); the default is Kotoeri's on
+//! macOS and Microsoft IME's elsewhere.
 
 mod common;
 
@@ -177,7 +179,7 @@ fn the_key_table_the_user_set_in_the_host_is_used() {
     let chosen = keys
         .refresh(&mut rig.engine.inner, at(0))
         .expect("a new connection is asked");
-    assert_eq!(*chosen.keymap, *Preset::MsIme.keymap());
+    assert_eq!(*chosen.keymap, *Preset::default().keymap());
     assert!(!chosen.kana_input);
     assert!(keys.refresh(&mut rig.engine.inner, at(10)).is_none());
 
@@ -235,7 +237,7 @@ fn the_key_table_the_user_set_in_the_host_is_used() {
     let chosen = keys
         .refresh(&mut rig.engine.inner, at(70))
         .expect("changed");
-    assert_eq!(*chosen.keymap, *Preset::MsIme.keymap());
+    assert_eq!(*chosen.keymap, *Preset::default().keymap());
     assert!(!chosen.kana_input);
 }
 

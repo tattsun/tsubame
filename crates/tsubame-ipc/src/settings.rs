@@ -22,6 +22,16 @@ use std::fmt;
 
 /// Name of the setting that chooses the key table's preset.
 pub const KEYS_PRESET: &str = "keys.preset";
+
+/// The default of [`KEYS_PRESET`]: Kotoeri's keys on macOS, Microsoft IME's
+/// elsewhere. A default of each system's from the start: no user had made a
+/// choice on macOS that a later change of it would drop (the store keeps
+/// only values that differ from the default).
+pub const DEFAULT_KEYS_PRESET: &str = if cfg!(target_os = "macos") {
+    "kotoeri"
+} else {
+    "ms-ime"
+};
 /// Name of the setting that holds the user's own key table, laid over the
 /// preset.
 pub const KEYS_TABLE: &str = "keys.table";
@@ -117,7 +127,7 @@ pub const ALL: &[Spec] = &[
     Spec {
         name: KEYS_PRESET,
         kind: Kind::Choice(&["ms-ime", "atok", "kotoeri", "none"]),
-        default: "ms-ime",
+        default: DEFAULT_KEYS_PRESET,
         summary: "the key table the user's own lines are laid over",
         saved: true,
     },
