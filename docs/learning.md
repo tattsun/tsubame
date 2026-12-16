@@ -662,7 +662,13 @@ against each other:
   infinite by default), and a constraint that would bring in a spelling
   the user corrected *away from* is not applied
   (`VerifyOptions::refuse_corrected`). The model still has its say about
-  everything else in the sentence.
+  everything else in the sentence. A word kept from the model that way is
+  not carried to the next keystroke (`VerifyOptions::carry_stop`, since
+  TSU-94): the user's spelling for a short reading (`字` for `じ`) holds
+  while that is all there is, and does not stop the dictionary from
+  writing a longer word over it once more is typed (`辞書` for `じしょ`).
+  Before, each keystroke started from the words the one before had kept,
+  so the short word stayed however long the reading grew.
 * **A correction of the model's choice is a correction.** If the frontend
   has had a verified conversion for a moment and the user then commits
   something else, the commit is compared with the verified conversion as
