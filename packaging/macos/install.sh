@@ -64,7 +64,8 @@ install.sh: it came from a download. Check first that GitHub Actions built
 it from tsubame's repository (docs/macos-testing.md, "Get the build"):
 
   gh attestation verify tsubame-macos.tar.gz --repo tattsun/tsubame \\
-    --signer-workflow tattsun/tsubame/.github/workflows/macos.yml
+    --signer-workflow tattsun/tsubame/.github/workflows/macos.yml \\
+    --source-ref refs/heads/main
 
 Then run ./install.sh --verified, which removes the mark of the download
 from the installed copy (macOS does not start a build signed ad hoc with it).

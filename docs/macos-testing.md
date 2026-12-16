@@ -26,8 +26,12 @@ real Mac. Before you install it:
   Login*, so that you can log in over SSH from another machine and run
   the commands under [If input stops working](#if-input-stops-working).
 
-Everything is installed in your own Library folder. Nothing needs
-administrator rights, and other accounts on the Mac are not affected.
+tsubame is installed for the whole Mac, in `/Library`, which needs an
+administrator's password. There, programs you run cannot change it; in
+your own Library folder, any program of yours could replace tsubame's
+engine host and read what you type. Other accounts on the Mac get the
+engine host at their next login too; they type through tsubame only if
+they add it as an input source.
 
 ## Get the build
 
@@ -49,27 +53,50 @@ administrator rights, and other accounts on the Mac are not affected.
    `agent.sh`, the licenses, these documents and `BUILD-INFO.txt` (the
    commit and the run it was built from).
 
-## Install
-
-1. In the `tsubame-macos` folder:
+3. **Check that GitHub built it**, before you unpack it if you can. The
+   package is signed ad hoc, which anyone can do for any program, so
+   macOS cannot tell who made it. The nightly runs record where each
+   package came from (an attestation), which the GitHub CLI checks:
 
    ```sh
-   ./install.sh
+   gh attestation verify tsubame-macos.tar.gz --repo tattsun/tsubame \
+     --signer-workflow tattsun/tsubame/.github/workflows/macos.yml \
+     --source-ref refs/heads/main
    ```
 
-   It copies `tsubame.app` into `~/Library/Input Methods`, removes the
-   quarantine mark that a download carries, and starts the engine host
-   (`tsubame-host`, a background program without a window) as a launch
-   agent of your account, which macOS also starts at every login. The
-   build is signed ad hoc, not with a Developer ID, so macOS would refuse
-   to start it with the quarantine mark.
+   It must say that the verification succeeded. A run started by hand
+   records one only when asked to; its *Summary* page shows the file's
+   SHA-256 instead, which must equal what `shasum -a 256
+   tsubame-macos.tar.gz` prints. Do not install a package that passes
+   neither check, and do not install one that someone sends you: it is
+   whatever they made, and an input method sees everything you type.
+
+## Install
+
+1. In the `tsubame-macos` folder, as yourself (not with `sudo`; it asks
+   for your password when it needs it):
+
+   ```sh
+   ./install.sh --verified
+   ```
+
+   It copies `tsubame.app` into `/Library/Input Methods`, owned by the
+   system, and starts the engine host (`tsubame-host`, a background
+   program without a window) as a launch agent, whose description it
+   writes into `/Library/LaunchAgents`; macOS also starts it at every
+   login. A package you downloaded with a browser carries a quarantine
+   mark, and macOS does not start a program signed ad hoc with it:
+   `--verified` says that you checked the package (above), and removes the
+   mark from the installed copy. Without `--verified`, `install.sh` stops
+   and shows the check. A tsubame that an earlier version installed in
+   your own Library is removed.
 
    By hand, it is the same as:
 
    ```sh
-   mkdir -p ~/Library/Input\ Methods
-   cp -R tsubame.app ~/Library/Input\ Methods/
-   xattr -dr com.apple.quarantine ~/Library/Input\ Methods/tsubame.app
+   sudo cp -R tsubame.app "/Library/Input Methods/"
+   sudo chown -R root:wheel "/Library/Input Methods/tsubame.app"
+   sudo xattr -dr com.apple.quarantine "/Library/Input Methods/tsubame.app"
    ./agent.sh install
    ```
 
@@ -135,9 +162,10 @@ Studio Code, Slack, Discord, ...):
   `tsubame-infer` used about 170 MB on the test machines.
 * How quickly the text appears as you type, with and without the
   language model (stop the host with the command under
-  [If input stops working](#if-input-stops-working), remove
-  `tsubame.app/Contents/Resources/models` from the installed copy, and
-  start the host again with `./agent.sh install`).
+  [If input stops working](#if-input-stops-working), move the model away
+  with `sudo mv "/Library/Input Methods/tsubame.app/Contents/Resources/models"
+  /tmp/`, and start the host again with `./agent.sh install`; run
+  `./install.sh --verified` again afterwards to put it back).
 * After a day of use, in Activity Monitor: the memory of `tsubame`,
   `tsubame-host` and `tsubame-infer`.
 
@@ -151,8 +179,9 @@ In order of escalation:
 1. **Switch to another input source**: Control+Space, the 🌐 key, or the
    input menu in the menu bar.
 2. **If one application is frozen**, quit it (Command+Option+Esc).
-3. **End the input method**: in Terminal, `pkill -x tsubame`. macOS starts
-   it again when it is needed.
+3. **End the input method**: in Terminal,
+   `pkill -f "/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame"`.
+   macOS starts it again when it is needed.
 4. **Stop the engine host**:
 
    ```sh
@@ -166,9 +195,9 @@ In order of escalation:
 
    ```sh
    launchctl bootout gui/$(id -u)/io.github.tattsun.tsubame.host
-   rm -f ~/Library/LaunchAgents/io.github.tattsun.tsubame.host.plist
-   rm -rf ~/Library/Input\ Methods/tsubame.app
-   pkill -x tsubame
+   sudo rm -f /Library/LaunchAgents/io.github.tattsun.tsubame.host.plist
+   sudo rm -rf "/Library/Input Methods/tsubame.app"
+   pkill -f "/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame"
    ```
 
 6. **If you cannot type in Terminal at all**, run those commands from
@@ -176,20 +205,22 @@ In order of escalation:
    account. If `launchctl bootout` says it is not permitted there, run it
    with `sudo`. Then log out and in on the Mac.
 7. **If logging in itself does not work** (nobody has seen this; it is the
-   case to plan for): log in as another user of the Mac. tsubame is only
-   in your account's Library, so other accounts do not load it. From
-   there, an administrator can remove it:
+   case to plan for): log in as another user of the Mac, or over SSH.
+   Other accounts load the engine host too, but type through tsubame only
+   if they added it. From there, an administrator can remove it:
 
    ```sh
-   sudo rm -rf "/Users/<your account>/Library/Input Methods/tsubame.app"
-   sudo rm -f "/Users/<your account>/Library/LaunchAgents/io.github.tattsun.tsubame.host.plist"
+   sudo rm -rf "/Library/Input Methods/tsubame.app"
+   sudo rm -f /Library/LaunchAgents/io.github.tattsun.tsubame.host.plist
    ```
 
 ## Uninstall
 
-`./uninstall.sh` in the `tsubame-macos` folder stops the engine host and
-removes its launch agent, deletes `~/Library/Input Methods/tsubame.app`,
-and ends the input method. Then remove tsubame's modes in *System Settings
+`./uninstall.sh` in the `tsubame-macos` folder (as yourself; it asks for
+your password) stops the engine host and removes its launch agent,
+deletes `/Library/Input Methods/tsubame.app`, and ends the input method.
+Other accounts that are logged in keep the engine host until they log
+out. Then remove tsubame's modes in *System Settings
 → Keyboard → Text Input → Input Sources* if they are still listed, and log
 out and in.
 
@@ -197,3 +228,64 @@ Your own words and what tsubame has learned stay in `~/Library/Application
 Support/tsubame`; delete that folder to remove them too. macOS also keeps
 a folder for the input method's sandbox in `~/Library/Containers`;
 tsubame keeps nothing in it.
+
+## For the owner: what needs a Mac
+
+Checks that CI cannot make, written down for the project's owner (and
+anyone with a Mac who wants to help). Each says what to expect.
+
+### Another program in tsubame's place
+
+The security review of 2026-12-16 (M1) found that a program of the user
+could unload tsubame's agent and load its own under the same name. The
+input method now accepts only tsubame's engine host, by its code
+signature. With a development build installed and working:
+
+1. Make an impostor: a copy of the host signed under its identifier, with
+   other code (no hardened runtime, so another hash):
+
+   ```sh
+   cp "/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame-host" /tmp/impostor
+   codesign --force --sign - --identifier io.github.tattsun.tsubame.host /tmp/impostor
+   launchctl bootout gui/$(id -u)/io.github.tattsun.tsubame.host
+   sed 's|/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame-host|/tmp/impostor|' \
+     /Library/LaunchAgents/io.github.tattsun.tsubame.host.plist > /tmp/impostor.plist
+   launchctl bootstrap gui/$(id -u) /tmp/impostor.plist
+   ```
+
+2. Type in TextEdit with tsubame selected: what you type must go in
+   unconverted. Note whether macOS showed a notice ("Background Items
+   Added", or any other) when the job was loaded.
+3. Put tsubame's agent back:
+
+   ```sh
+   launchctl bootout gui/$(id -u)/io.github.tattsun.tsubame.host
+   launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/io.github.tattsun.tsubame.host.plist
+   rm /tmp/impostor /tmp/impostor.plist
+   ```
+
+   Conversion must work again within a few seconds.
+
+Also: whether macOS asks for anything (App Management, an administrator)
+when a file inside `/Library/Input Methods/tsubame.app` is changed with
+`sudo`, and whether a tsubame that a program registered under tsubame's
+InputMethodKit name before tsubame started (`io.github.tattsun.inputmethod.tsubame_Connection`)
+would get the keys (the review's N4; probably not something to try
+without a way to do it safely).
+
+### A release signed with the Developer ID
+
+The steps are in [macos-frontend.md](macos-frontend.md#signing). With the
+team's Developer ID Application certificate in the login keychain:
+
+1. Build with `TSUBAME_TEAM_ID=<team>`, sign with `sign-bundle.sh <app>
+   "<identity>"`. `tsubame.app/Contents/MacOS/tsubame-host signing` must
+   say the team.
+2. `check-release.sh <app> <team>` must pass. Try it on a development
+   build too: it must refuse it.
+3. Install the release with `./install.sh` (no `--verified`: it keeps the
+   quarantine mark of a release) and type: conversion must work, which
+   shows that the requirements naming the team are met by the team's own
+   signatures (CI can only try those of a development build).
+4. After notarization (TSU-85): a release downloaded with a browser must
+   start without any step around the quarantine mark.
