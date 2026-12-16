@@ -657,6 +657,12 @@ Found on the way:
 * **Screenshots of Safari on macOS 26 show no page**: the text area is
   missing from them while the Accessibility API reads 日本語 from it and
   tsubame's window shows above it. On macOS 15 the page is in them.
+* **macOS 26 hides what NSLog writes.** In `log show`, every line the
+  input method wrote with `NSLog` read `<private>` on macOS 26, and in
+  full on macOS 15. The input method now writes them through `Logger`
+  with the text marked public (`Log.swift`). None of them holds anything
+  typed: which application, how long it took to answer, which value it
+  gave that cannot be.
 
 The runners' shells are in the user's graphical login session (`launchctl
 managername` says `Aqua`), which is what the launchd test and the sandbox

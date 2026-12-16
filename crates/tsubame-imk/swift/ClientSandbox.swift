@@ -43,9 +43,9 @@ enum ClientSandbox {
         let found = sandboxed ? "sandboxed" : unknown ? "not known" : "not sandboxed"
         if logged.insert("\(id) \(found)").inserted {
             let pids = processes.map { String($0) }.joined(separator: " ")
-            NSLog("tsubame: %@ (process %@): %@%@", id.isEmpty ? "(no bundle identifier)" : id,
-                  pids.isEmpty ? "not found" : pids, found,
-                  sandboxed || unknown ? ", so nothing is kept and nothing suggested" : "")
+            let name = id.isEmpty ? "(no bundle identifier)" : id
+            let cost = sandboxed || unknown ? ", so nothing is kept and nothing suggested" : ""
+            Log.note("\(name) (process \(pids.isEmpty ? "not found" : pids)): \(found)\(cost)")
         }
         return sandboxed || unknown
     }

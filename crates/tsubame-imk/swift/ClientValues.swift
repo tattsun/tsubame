@@ -120,6 +120,6 @@ enum ClientValues {
     static func refused(_ what: String) {
         guard logsLeft > 0 else { return }
         logsLeft -= 1
-        NSLog("tsubame: the application said %@, which cannot be; it is not used", what)
+        Log.note("the application said \(what), which cannot be; it is not used")
     }
 }
