@@ -1,12 +1,14 @@
-//! macOS: what a program of tsubame in App Sandbox can reach. CI puts this
-//! program into an application bundle signed with the input method's
-//! sandbox entitlements and runs it (`packaging/macos/check-sandbox.sh`;
-//! App Sandbox needs the bundle's identifier): the host must be reachable
-//! through its Mach service, and neither its socket nor the network may
-//! be.
+//! macOS: what a program in App Sandbox with the input method's
+//! entitlements can reach. CI puts this program into an application bundle
+//! signed with them and runs it (`packaging/macos/check-sandbox.sh`; App
+//! Sandbox needs the bundle's identifier): neither the host's socket nor
+//! the network may be reached. The host's Mach service may be looked up,
+//! and with `--service-refused` the host must refuse the probe, which is
+//! not signed as a program of tsubame (`check-sandbox.sh` reads the host's
+//! log for the refusal); without it the probe must get a connection.
 //!
 //! ```text
-//! sandbox-probe --service <NAME> --socket <PATH> --tcp <PORT>
+//! sandbox-probe --service <NAME> [--service-refused] --socket <PATH> --tcp <PORT>
 //! ```
 //!
 //! One line per check, `probe: ok|refused|FAIL <check>: <detail>`; the exit
@@ -40,12 +42,14 @@ mod macos {
 
     struct Args {
         service: String,
+        service_refused: bool,
         socket: String,
         tcp: u16,
     }
 
     fn args() -> Result<Args, String> {
         let mut service = None;
+        let mut service_refused = false;
         let mut socket = None;
         let mut tcp = None;
         let mut iter = std::env::args().skip(1);
@@ -53,6 +57,7 @@ mod macos {
             let mut value = || iter.next().ok_or(format!("`{arg}` needs a value"));
             match arg.as_str() {
                 "--service" => service = Some(value()?),
+                "--service-refused" => service_refused = true,
                 "--socket" => socket = Some(value()?),
                 "--tcp" => tcp = Some(value()?.parse().map_err(|_| "--tcp: a port")?),
                 other => return Err(format!("unknown argument `{other}`")),
@@ -60,6 +65,7 @@ mod macos {
         }
         Ok(Args {
             service: service.ok_or("--service is required")?,
+            service_refused,
             socket: socket.ok_or("--socket is required")?,
             tcp: tcp.ok_or("--tcp is required")?,
         })
@@ -90,13 +96,16 @@ mod macos {
         );
 
         // Through the Mach service: the way the input method reaches the
-        // host. The first request may have launchd start it.
+        // host. The first request may have launchd start it. A host that
+        // refuses the probe's signature drops its requests, which looks the
+        // same as no host: a few seconds of that are enough.
         let endpoint = Endpoint::new().with_service(&args.service);
         let options = InlineOptions {
             call_timeout: Duration::from_secs(5),
             connect_timeout: Duration::from_secs(1),
         };
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let patience = if args.service_refused { 6 } else { 20 };
+        let deadline = Instant::now() + Duration::from_secs(patience);
         let reached = loop {
             let attempt = endpoint
                 .as_ref()
@@ -119,7 +128,7 @@ mod macos {
         };
         match reached {
             Ok((pid, status)) => report(
-                true,
+                !args.service_refused,
                 "ok",
                 "service",
                 format!(
@@ -130,6 +139,7 @@ mod macos {
                     status.state
                 ),
             ),
+            Err(error) if args.service_refused => report(true, "refused", "service", error),
             Err(error) => report(false, "ok", "service", error),
         }
 

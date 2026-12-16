@@ -14,11 +14,19 @@
 //! From there the ordinary protocol runs over the socket. Looking the
 //! service up also has launchd start the host if it is not running.
 //!
-//! The rule is the socket's: the same user in the same login session. The
-//! host reads the sender of each request (its effective user id and audit
-//! session, as XPC reports them for the message), the client reads the same
-//! of the service from the reply, and the client then reads the kernel's
-//! record of the socket's other end as for any connection.
+//! The rule is the socket's, the same user in the same login session, and
+//! one more: each end checks the other's code signature
+//! (`xpc_connection_set_peer_code_signing_requirement`, with the
+//! requirements of [`signing`](crate::transport::signing)). Any program of
+//! the user could otherwise serve the name in the input method's place
+//! and be handed every key typed, which macOS guards with the Input
+//! Monitoring permission (security review of 2026-12-16, M1). The host
+//! reads the sender of each request (its effective user id and audit
+//! session, as XPC reports them for the message) and XPC checks its
+//! signature; the client has XPC check the service's signature, reads the
+//! same of the service from the reply, and then reads the kernel's record
+//! of the socket's other end as for any connection, which must be the
+//! very process whose signature was checked.
 //!
 //! The exchange is one XPC message each way: the request carries
 //! [`KEY_VERSION`], the reply either a socket ([`KEY_SOCKET`]) or why it was
@@ -43,6 +51,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use super::{Identity, TransportError, check_peer, own_identity};
+use crate::transport::signing;
 
 /// The version of the exchange. A host refuses a request of another.
 const VERSION: u64 = 1;
@@ -102,6 +111,9 @@ mod xpc {
         pub static _xpc_type_dictionary: Opaque;
         /// `XPC_ERROR_CONNECTION_INVALID` is its address.
         pub static _xpc_error_connection_invalid: Opaque;
+        /// `XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT` is its address: a peer
+        /// does not meet the connection's code signing requirement.
+        pub static _xpc_error_peer_code_signing_requirement: Opaque;
         /// The class of blocks that are never copied or freed.
         pub static _NSConcreteGlobalBlock: Opaque;
 
@@ -111,6 +123,14 @@ mod xpc {
             flags: u64,
         ) -> xpc_object_t;
         pub fn xpc_connection_set_event_handler(connection: xpc_object_t, handler: *const c_void);
+        /// Has XPC check every message of the connection's peer against a
+        /// code requirement (Apple's requirement language). 0 if it is
+        /// set; an error at once if the requirement does not parse. At
+        /// most once per connection, before it is resumed.
+        pub fn xpc_connection_set_peer_code_signing_requirement(
+            connection: xpc_object_t,
+            requirement: *const c_char,
+        ) -> c_int;
         pub fn xpc_connection_resume(connection: xpc_object_t);
         pub fn xpc_connection_cancel(connection: xpc_object_t);
         pub fn xpc_connection_send_message(connection: xpc_object_t, message: xpc_object_t);
@@ -136,9 +156,12 @@ mod xpc {
         pub fn xpc_release(object: xpc_object_t);
     }
 
-    #[cfg(test)]
     unsafe extern "C" {
         pub fn xpc_connection_create(name: *const c_char, targetq: *mut c_void) -> xpc_object_t;
+    }
+
+    #[cfg(test)]
+    unsafe extern "C" {
         pub fn xpc_endpoint_create(connection: xpc_object_t) -> xpc_object_t;
         pub fn xpc_connection_create_from_endpoint(endpoint: xpc_object_t) -> xpc_object_t;
     }
@@ -219,6 +242,50 @@ fn is_invalid(object: xpc_object_t) -> bool {
     )
 }
 
+/// Whether `object` is `XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT`.
+fn is_unsigned_peer(object: xpc_object_t) -> bool {
+    std::ptr::eq(
+        object.cast_const(),
+        (&raw const xpc::_xpc_error_peer_code_signing_requirement).cast(),
+    )
+}
+
+/// Why a sender is refused when it does not meet the requirement.
+const NOT_SIGNED: &str = "the peer is not signed as a program of tsubame";
+
+/// `requirement` as XPC takes it, if XPC can parse it: tried on a
+/// connection of its own, which is then cancelled.
+fn checked_requirement(requirement: &str) -> Result<CString, TransportError> {
+    const INVALID: TransportError =
+        TransportError::InvalidEndpoint("the code signing requirement does not parse");
+    let requirement = CString::new(requirement).map_err(|_| INVALID)?;
+    // SAFETY: null name and queue: a new anonymous listener of this
+    // function's, on XPC's default queue.
+    let connection = unsafe { xpc::xpc_connection_create(std::ptr::null(), std::ptr::null_mut()) };
+    if connection.is_null() {
+        return Err(TransportError::ServiceUnavailable(
+            "XPC could not make a connection",
+        ));
+    }
+    // SAFETY: `connection` is live and not resumed, and the requirement is
+    // set on it once; it is resumed (a suspended connection may not be
+    // released), cancelled and released, and not used after that.
+    let set = unsafe {
+        let set =
+            xpc::xpc_connection_set_peer_code_signing_requirement(connection, requirement.as_ptr());
+        xpc::xpc_connection_set_event_handler(connection, ignore_handler());
+        xpc::xpc_connection_resume(connection);
+        xpc::xpc_connection_cancel(connection);
+        xpc::xpc_release(connection);
+        set
+    };
+    if set == 0 {
+        Ok(requirement)
+    } else {
+        Err(INVALID)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The host's side
 // ---------------------------------------------------------------------------
@@ -279,6 +346,18 @@ impl Inbox {
         true
     }
 
+    /// Tells the listener a sender was refused, once for a run of the same
+    /// refusal: a sender that keeps asking is not to fill the queue.
+    fn reject(&self, why: &'static str) {
+        let repeated = matches!(
+            lock(&self.queue).back(),
+            Some(Handed::Rejected(last)) if *last == why
+        );
+        if !repeated {
+            self.push(Handed::Rejected(why));
+        }
+    }
+
     /// The next thing waiting, if any. Never blocks.
     pub(super) fn take(&self) -> Option<Handed> {
         let mut queue = lock(&self.queue);
@@ -296,7 +375,7 @@ impl Inbox {
     /// that its version is not this one.
     fn hand_out(&self, version: u64, sender: Identity) -> Result<UnixStream, u64> {
         if let Err(why) = check_peer(&self.own, &sender) {
-            self.push(Handed::Rejected(why));
+            self.reject(why);
             return Err(REFUSED_PEER);
         }
         if version != VERSION {
@@ -312,12 +391,16 @@ impl Inbox {
 }
 
 /// What the handlers of one served name share: the listener it hands to,
-/// and the handler for each sender's connection.
+/// the handler for each sender's connection, and what each sender's code
+/// signature must meet.
 struct Service {
     inbox: Mutex<Weak<Inbox>>,
     /// The block for the connections of senders; its context is this
     /// service.
     peer_handler: Mutex<*const c_void>,
+    /// The code requirement each sender must meet
+    /// ([`signing::client_requirement`]).
+    requirement: CString,
 }
 
 // SAFETY: the pointer is to a leaked global block, never freed or changed.
@@ -340,6 +423,7 @@ pub(super) fn serve(name: &str, own: Identity) -> Result<Arc<Inbox>, TransportEr
             "a Mach service name is 1 to 127 ASCII letters, digits, '.', '-' or '_'",
         ));
     }
+    let requirement = checked_requirement(&signing::client_requirement())?;
     let inbox = Arc::new(Inbox::new(own)?);
     let mut served = lock(&SERVED);
     if let Some((_, service)) = served.iter().find(|(served, _)| served == name) {
@@ -353,6 +437,7 @@ pub(super) fn serve(name: &str, own: Identity) -> Result<Arc<Inbox>, TransportEr
     let service: &'static Service = Box::leak(Box::new(Service {
         inbox: Mutex::new(Arc::downgrade(&inbox)),
         peer_handler: Mutex::new(std::ptr::null()),
+        requirement,
     }));
     *lock(&service.peer_handler) = leak_block(on_peer_event, service);
     let cname =
@@ -396,10 +481,21 @@ unsafe extern "C" fn on_listener_event(block: *const Block<&'static Service>, ev
     if is_type(event, &raw const xpc::_xpc_type_connection) {
         let handler = *lock(&service.peer_handler);
         // SAFETY: `event` is the new connection, live for this call and kept
-        // by XPC once resumed; `handler` is a global block valid for ever.
+        // by XPC once resumed, and not resumed yet: its requirement is set
+        // once, before it is; `handler` is a global block valid for ever.
+        // The requirement parsed when the service started, so it is set;
+        // if it were not, the connection is ended rather than served
+        // without it.
         unsafe {
+            let set = xpc::xpc_connection_set_peer_code_signing_requirement(
+                event,
+                service.requirement.as_ptr(),
+            );
             xpc::xpc_connection_set_event_handler(event, handler);
             xpc::xpc_connection_resume(event);
+            if set != 0 {
+                xpc::xpc_connection_cancel(event);
+            }
         }
     } else if is_invalid(event)
         && let Some(inbox) = lock(&service.inbox).upgrade()
@@ -414,12 +510,19 @@ unsafe extern "C" fn on_listener_event(block: *const Block<&'static Service>, ev
 
 /// A sender's events: a request, or the end of its connection.
 unsafe extern "C" fn on_peer_event(block: *const Block<&'static Service>, event: xpc_object_t) {
-    // The end of a sender's connection: nothing is kept of it.
-    if !is_type(event, &raw const xpc::_xpc_type_dictionary) {
-        return;
-    }
     // SAFETY: as in `on_listener_event`.
     let service = unsafe { (*block).context };
+    if !is_type(event, &raw const xpc::_xpc_type_dictionary) {
+        // A sender whose code signature does not meet the requirement: XPC
+        // drops its messages and says so here. Otherwise the end of a
+        // sender's connection, of which nothing is kept.
+        if is_unsigned_peer(event)
+            && let Some(inbox) = lock(&service.inbox).upgrade()
+        {
+            inbox.reject(NOT_SIGNED);
+        }
+        return;
+    }
     // SAFETY: `event` is a live dictionary received on a connection.
     let peer = unsafe { xpc::xpc_dictionary_get_remote_connection(event) };
     // SAFETY: as above; a reply is made only for a message that wants one.
@@ -488,6 +591,9 @@ enum Refusal {
     Refused(u64),
     /// The service runs as another user or in another login session.
     Stranger,
+    /// The service's code signature does not meet the requirement: it is
+    /// not tsubame's engine host.
+    Impostor,
     /// The reply had no socket in it.
     NoSocket,
     /// The system failed: no thread, no connection object, no descriptor.
@@ -511,6 +617,9 @@ impl Refusal {
             Refusal::Stranger => TransportError::Untrusted(
                 "the Mach service runs as another user or in another login session",
             ),
+            Refusal::Impostor => {
+                TransportError::Untrusted("the Mach service is not signed as tsubame's engine host")
+            }
             Refusal::NoSocket => {
                 TransportError::Untrusted("the Mach service answered without a connection")
             }
@@ -532,8 +641,19 @@ struct Asking {
 #[derive(Debug, Default)]
 struct Client {
     asking: Option<Asking>,
-    /// The answer to the last request, for the service named, until taken.
-    answer: Option<(String, Result<UnixStream, Refusal>)>,
+    /// The answer to the last request, for the service and requirement
+    /// it was made with ([`asked`]), until taken.
+    answer: Option<(String, Result<Given, Refusal>)>,
+}
+
+/// What the service gave a client: one end of the socket pair, and the
+/// process id of the host whose code signature XPC checked.
+type Given = (UnixStream, u32);
+
+/// What an answer is kept under: the service asked, and what its host had
+/// to meet.
+fn asked(name: &str, requirement: &CStr) -> String {
+    format!("{name}\n{}", requirement.to_string_lossy())
 }
 
 static CLIENT: Mutex<Client> = Mutex::new(Client {
@@ -548,25 +668,35 @@ static ANSWERED: Condvar = Condvar::new();
 const GIVE_UP_AFTER: Duration = Duration::from_secs(2);
 
 /// Asks the Mach service `name` for a connection, waiting at most
-/// `timeout`. A request that is not answered by then stays on its way, and
-/// its answer is what the next call returns; meanwhile this reports
-/// [`TransportError::NotRunning`] (the host is being started).
-pub(super) fn connect(name: &str, timeout: Duration) -> Result<UnixStream, TransportError> {
+/// `timeout`. Its host must be signed as tsubame's engine host, and with
+/// `host_code` be that build of it ([`signing::host_requirement`]).
+/// Returns the socket and the host's process id. A request that is not
+/// answered by then stays on its way, and its answer is what the next call
+/// returns; meanwhile this reports [`TransportError::NotRunning`] (the host
+/// is being started).
+pub(super) fn connect(
+    name: &str,
+    host_code: Option<&str>,
+    timeout: Duration,
+) -> Result<Given, TransportError> {
     if !valid_name(name) {
         return Err(TransportError::InvalidEndpoint(
             "a Mach service name is 1 to 127 ASCII letters, digits, '.', '-' or '_'",
         ));
     }
+    let requirement = CString::new(signing::host_requirement(host_code))
+        .map_err(|_| TransportError::InvalidEndpoint("a NUL in the code requirement"))?;
+    let key = asked(name, &requirement);
     let deadline = Instant::now() + timeout;
     let mut client = lock(&CLIENT);
     loop {
         if let Some((answered, answer)) = client.answer.take()
-            && answered == name
+            && answered == key
         {
             return answer.map_err(Refusal::error);
         }
         match &mut client.asking {
-            None => ask(&mut client, name)?,
+            None => ask(&mut client, name, &requirement)?,
             Some(asking) if !asking.given_up && asking.started.elapsed() >= GIVE_UP_AFTER => {
                 asking.given_up = true;
                 // SAFETY: the connection stays live until the thread that
@@ -586,9 +716,9 @@ pub(super) fn connect(name: &str, timeout: Duration) -> Result<UnixStream, Trans
     }
 }
 
-/// Sends a request to `name` from a thread of its own; its answer lands in
-/// `client.answer`.
-fn ask(client: &mut Client, name: &str) -> Result<(), TransportError> {
+/// Sends a request to `name`, whose host must meet `requirement`, from a
+/// thread of its own; its answer lands in `client.answer`.
+fn ask(client: &mut Client, name: &str, requirement: &CStr) -> Result<(), TransportError> {
     let cname =
         CString::new(name).map_err(|_| TransportError::InvalidEndpoint("a NUL in the name"))?;
     // SAFETY: `cname` is NUL-terminated and outlives the call; a null queue
@@ -598,15 +728,29 @@ fn ask(client: &mut Client, name: &str) -> Result<(), TransportError> {
     if connection.is_null() {
         return Err(Refusal::Failed.error());
     }
-    // SAFETY: `connection` is live and not resumed; the handler is a
-    // global block valid for ever. A connection must have one to be
-    // resumed; the replies come back to the call that waits for them.
-    unsafe {
+    // SAFETY: `connection` is live and not resumed: the requirement is set
+    // once, before it is; the handler is a global block valid for ever. A
+    // connection must have one to be resumed; the replies come back to the
+    // call that waits for them. A connection whose requirement is not set
+    // is ended (resumed first: a suspended one may not be released).
+    let set = unsafe {
+        let set =
+            xpc::xpc_connection_set_peer_code_signing_requirement(connection, requirement.as_ptr());
         xpc::xpc_connection_set_event_handler(connection, ignore_handler());
         xpc::xpc_connection_resume(connection);
+        if set != 0 {
+            xpc::xpc_connection_cancel(connection);
+            xpc::xpc_release(connection);
+        }
+        set
+    };
+    if set != 0 {
+        return Err(TransportError::InvalidEndpoint(
+            "the code signing requirement does not parse",
+        ));
     }
     let connection = Xpc(connection);
-    let asked = name.to_string();
+    let asked = asked(name, requirement);
     let spawned = std::thread::Builder::new()
         .name("tsubame-service".to_string())
         .stack_size(128 * 1024)
@@ -657,7 +801,7 @@ fn ignore_handler() -> *const c_void {
 }
 
 /// Sends the request on `connection` and waits for the reply.
-fn request(connection: xpc_object_t) -> Result<UnixStream, Refusal> {
+fn request(connection: xpc_object_t) -> Result<Given, Refusal> {
     // SAFETY: a new empty dictionary; null arrays with a count of 0.
     let message = unsafe { xpc::xpc_dictionary_create(std::ptr::null(), std::ptr::null(), 0) };
     if message.is_null() {
@@ -681,9 +825,15 @@ fn request(connection: xpc_object_t) -> Result<UnixStream, Refusal> {
 }
 
 /// What a reply on `connection` says.
-fn read_reply(connection: xpc_object_t, reply: xpc_object_t) -> Result<UnixStream, Refusal> {
+fn read_reply(connection: xpc_object_t, reply: xpc_object_t) -> Result<Given, Refusal> {
+    if is_unsigned_peer(reply) {
+        // XPC checked the service's signature, and it does not meet the
+        // requirement: whatever it sent is not read.
+        return Err(Refusal::Impostor);
+    }
     if !is_type(reply, &raw const xpc::_xpc_type_dictionary) {
-        // An error: no such service, or the host went away.
+        // An error: no such service, or the host went away (or refused
+        // this process's signature, which it cannot tell this one).
         return Err(Refusal::Absent);
     }
     // SAFETY: `reply` is a live dictionary; a missing key reads as 0.
@@ -697,13 +847,16 @@ fn read_reply(connection: xpc_object_t, reply: xpc_object_t) -> Result<UnixStrea
         Identity {
             uid: xpc::xpc_connection_get_euid(connection),
             session: Some(xpc::xpc_connection_get_asid(connection) as u32),
-            pid: None,
+            pid: u32::try_from(xpc::xpc_connection_get_pid(connection)).ok(),
         }
     };
     let own = own_identity().map_err(|_| Refusal::Failed)?;
     if check_peer(&own, &service).is_err() {
         return Err(Refusal::Stranger);
     }
+    let Some(host) = service.pid.filter(|&pid| pid != 0) else {
+        return Err(Refusal::Failed);
+    };
     // SAFETY: `reply` is a live dictionary; the descriptor returned, if
     // any, is a new one that this function owns.
     let fd = unsafe { xpc::xpc_dictionary_dup_fd(reply, KEY_SOCKET.as_ptr()) };
@@ -718,7 +871,7 @@ fn read_reply(connection: xpc_object_t, reply: xpc_object_t) -> Result<UnixStrea
     if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
         return Err(Refusal::Failed);
     }
-    Ok(stream)
+    Ok((stream, host))
 }
 
 #[cfg(test)]
@@ -743,25 +896,60 @@ mod tests {
         }
     }
 
-    /// An anonymous XPC listener with this module's handlers, and a client
-    /// connection to it, in this process: the exchange without launchd.
-    fn anonymous(own: Identity) -> (Arc<Inbox>, Xpc) {
+    /// This test program's code signing identifier and code directory
+    /// hash, as `codesign` shows them: the linker signs it ad hoc.
+    fn own_signature() -> (String, String) {
+        let exe = std::env::current_exe().unwrap();
+        let output = std::process::Command::new("/usr/bin/codesign")
+            .args(["--display", "--verbose=3"])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        let field = |name: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(name))
+                .unwrap_or_else(|| panic!("codesign shows no {name} for {exe:?}: {text}"))
+                .to_string()
+        };
+        (field("Identifier="), field("CDHash="))
+    }
+
+    /// A requirement this test program meets.
+    fn met() -> String {
+        format!("identifier \"{}\"", own_signature().0)
+    }
+
+    /// A requirement no program of this test meets.
+    const UNMET: &str = "identifier \"io.github.tattsun.tsubame.test.nobody\"";
+
+    /// An anonymous XPC listener with this module's handlers, whose senders
+    /// must meet `senders`, and a client connection to it whose service
+    /// must meet `service`, in this process: the exchange without launchd.
+    fn anonymous(own: Identity, senders: &str, service: &str) -> (Arc<Inbox>, Xpc) {
         let inbox = Arc::new(Inbox::new(own).unwrap());
-        let service: &'static Service = Box::leak(Box::new(Service {
+        let served: &'static Service = Box::leak(Box::new(Service {
             inbox: Mutex::new(Arc::downgrade(&inbox)),
             peer_handler: Mutex::new(std::ptr::null()),
+            requirement: checked_requirement(senders).unwrap(),
         }));
-        *lock(&service.peer_handler) = leak_block(on_peer_event, service);
+        *lock(&served.peer_handler) = leak_block(on_peer_event, served);
+        let service = CString::new(service).unwrap();
         // SAFETY: null name and queue: an anonymous listener on XPC's
         // default queue; the endpoint and the client connection are new
-        // objects of this test's.
+        // objects of this test's, and the client's requirement is set
+        // once, before it is resumed.
         unsafe {
             let listener = xpc::xpc_connection_create(std::ptr::null(), std::ptr::null_mut());
             assert!(!listener.is_null());
-            listen(listener, service);
+            listen(listener, served);
             let endpoint = xpc::xpc_endpoint_create(listener);
             let client = xpc::xpc_connection_create_from_endpoint(endpoint);
             xpc::xpc_release(endpoint);
+            assert_eq!(
+                xpc::xpc_connection_set_peer_code_signing_requirement(client, service.as_ptr()),
+                0
+            );
             xpc::xpc_connection_set_event_handler(client, ignore_handler());
             xpc::xpc_connection_resume(client);
             (inbox, Xpc(client))
@@ -769,10 +957,34 @@ mod tests {
     }
 
     #[test]
+    fn requirements_that_do_not_parse_are_refused() {
+        let (_, cdhash) = own_signature();
+        for good in [
+            signing::client_requirement(),
+            signing::host_requirement(None),
+            signing::host_requirement(Some(&cdhash)),
+            met(),
+        ] {
+            assert!(checked_requirement(&good).is_ok(), "{good}");
+        }
+        for bad in ["", "identifier", "identifier \"a\" and", "cdhash H\"12\""] {
+            assert!(
+                matches!(
+                    checked_requirement(bad),
+                    Err(TransportError::InvalidEndpoint(_))
+                ),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_request_gets_one_end_of_a_socket_pair_and_the_host_the_other() {
         let own = own_identity().unwrap();
-        let (inbox, client) = anonymous(own);
-        let theirs = request(client.0).expect("a connection");
+        let (inbox, client) = anonymous(own, &met(), &met());
+        let (theirs, host) = request(client.0).expect("a connection");
+        // The host's process id, as XPC recorded it for the reply: this one.
+        assert_eq!(Some(host), own.pid);
         let Some(Handed::Connection(ours, sender)) = inbox.take() else {
             panic!("nothing handed to the listener");
         };
@@ -803,7 +1015,7 @@ mod tests {
             ..own
         };
         // The listener's own identity is what each sender must match.
-        let (inbox, client) = anonymous(stranger);
+        let (inbox, client) = anonymous(stranger, &met(), &met());
         assert_eq!(
             request(client.0).unwrap_err(),
             Refusal::Refused(REFUSED_PEER)
@@ -816,7 +1028,7 @@ mod tests {
         ));
         assert!(inbox.take().is_none());
 
-        let (inbox, client) = anonymous(own);
+        let (inbox, client) = anonymous(own, &met(), &met());
         assert_eq!(
             inbox.hand_out(VERSION + 1, own).unwrap_err(),
             REFUSED_VERSION
@@ -838,9 +1050,100 @@ mod tests {
     }
 
     #[test]
+    fn a_sender_whose_signature_does_not_meet_the_requirement_gets_nothing() {
+        let own = own_identity().unwrap();
+        let (inbox, client) = anonymous(own, UNMET, &met());
+        let asked = std::thread::spawn(move || {
+            // The whole connection, which is Send, not its pointer.
+            let client = client;
+            let started = Instant::now();
+            (request(client.0), started.elapsed())
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let rejected = loop {
+            match inbox.take() {
+                Some(Handed::Rejected(why)) => break Some(why),
+                Some(other) => panic!("handed {other:?}"),
+                None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                None => break None,
+            }
+        };
+        if !asked.is_finished() {
+            // XPC dropped the request; a frontend gives up on it after
+            // GIVE_UP_AFTER, as here.
+            eprintln!("the refused request was still waiting: cancelled");
+            // SAFETY: the client connection is live until it is released
+            // below; cancelling ends the request that waits on it.
+            unsafe { xpc::xpc_connection_cancel(client.0) };
+        }
+        let (answer, took) = asked.join().unwrap();
+        eprintln!("the refused request ended after {took:?}");
+        assert_eq!(rejected, Some(NOT_SIGNED));
+        assert_eq!(answer.unwrap_err(), Refusal::Absent);
+        assert!(inbox.take().is_none());
+        // SAFETY: the connection is this test's and not used again.
+        unsafe { xpc::xpc_release(client.0) };
+    }
+
+    #[test]
+    fn a_service_whose_signature_does_not_meet_the_requirement_is_not_used() {
+        let own = own_identity().unwrap();
+        let (identifier, cdhash) = own_signature();
+        let mut other = cdhash.clone().into_bytes();
+        other[0] = if other[0] == b'0' { b'1' } else { b'0' };
+        let other = String::from_utf8(other).unwrap();
+        for (service, expected) in [
+            (UNMET.to_string(), false),
+            (
+                format!("identifier \"{identifier}\" and cdhash H\"{cdhash}\""),
+                true,
+            ),
+            (
+                format!("identifier \"{identifier}\" and cdhash H\"{other}\""),
+                false,
+            ),
+        ] {
+            let (inbox, client) = anonymous(own, &met(), &service);
+            let answer = request(client.0);
+            if expected {
+                assert!(answer.is_ok(), "{service}: {answer:?}");
+            } else {
+                assert_eq!(answer.unwrap_err(), Refusal::Impostor, "{service}");
+            }
+            // The host handed out its end before the client looked at who
+            // answered; unused, it is closed.
+            assert!(matches!(inbox.take(), Some(Handed::Connection(..))));
+            // SAFETY: the connection is this test's and not used again.
+            unsafe { xpc::xpc_release(client.0) };
+        }
+        assert!(matches!(
+            Refusal::Impostor.error(),
+            TransportError::Untrusted(why) if why.contains("not signed as tsubame's engine host")
+        ));
+    }
+
+    #[test]
+    fn refusals_in_a_row_are_reported_once() {
+        let inbox = Inbox::new(own_identity().unwrap()).unwrap();
+        for _ in 0..3 * MAX_WAITING {
+            inbox.reject(NOT_SIGNED);
+        }
+        inbox.reject("another reason");
+        inbox.reject(NOT_SIGNED);
+        assert!(matches!(inbox.take(), Some(Handed::Rejected(NOT_SIGNED))));
+        assert!(matches!(
+            inbox.take(),
+            Some(Handed::Rejected("another reason"))
+        ));
+        assert!(matches!(inbox.take(), Some(Handed::Rejected(NOT_SIGNED))));
+        assert!(inbox.take().is_none());
+    }
+
+    #[test]
     fn an_unknown_service_is_not_running() {
         let error = connect(
             "io.github.tattsun.tsubame.test.none",
+            None,
             Duration::from_secs(5),
         )
         .unwrap_err();

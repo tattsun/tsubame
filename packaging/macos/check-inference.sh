@@ -22,7 +22,7 @@ evidence=$1
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ids.sh"
 mkdir -p "$evidence"
-installed="$HOME/Library/Input Methods/tsubame.app"
+installed="$TSUBAME_INPUT_METHODS/tsubame.app"
 tools=$(mktemp -d /tmp/tsubame-inference.XXXXXX)
 cc -O2 -Wall -Werror "$here/sandbox-check.c" -o "$tools/sandbox-check" || exit 1
 

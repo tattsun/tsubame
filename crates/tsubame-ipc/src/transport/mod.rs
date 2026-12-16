@@ -32,7 +32,8 @@
 //! beside its socket, and hands each process of the same user and session
 //! that asks one end of a fresh socket pair; the protocol is the same. That
 //! is how tsubame's own programs that run in App Sandbox, which may not
-//! connect to the socket, reach the host (`docs/macos-frontend.md`).
+//! connect to the socket, reach the host (`docs/macos-frontend.md`). Both
+//! ends of the service check the other's code signature ([`signing`]).
 //!
 //! The API is the same on every platform: [`Listener::bind`] and
 //! [`Listener::accept`] for the host, [`Connection::connect`] for a
@@ -53,6 +54,8 @@ use windows as sys;
 
 #[cfg(windows)]
 pub use windows::{IntegrityClass, integrity_class};
+
+pub mod signing;
 
 #[cfg(unix)]
 pub(crate) use unix::effective_uid;
@@ -89,6 +92,9 @@ pub struct Endpoint {
     /// macOS: the Mach service the host serves beside its socket, and that
     /// a frontend gets its connection from.
     service: Option<String>,
+    /// macOS: the hash of the code the service's host must have, besides
+    /// tsubame's signing requirement.
+    host_code: Option<String>,
 }
 
 impl Endpoint {
@@ -159,6 +165,29 @@ impl Endpoint {
     /// The Mach service this endpoint names, if any (macOS).
     pub fn service(&self) -> Option<&str> {
         self.service.as_deref()
+    }
+
+    /// macOS: accept the Mach service's host only if its code directory
+    /// hash is `cdhash` (40 lower-case hexadecimal digits, as `codesign`
+    /// shows it), besides the signing requirement every frontend has of it
+    /// ([`signing::host_requirement`]). The input method gives the hash
+    /// that `packaging/macos/sign-bundle.sh` wrote into its `Info.plist`.
+    /// This only narrows who is accepted; it never widens it.
+    #[cfg(target_os = "macos")]
+    pub fn with_host_code(mut self, cdhash: &str) -> Result<Self, TransportError> {
+        if !signing::valid_cdhash(cdhash) {
+            return Err(TransportError::InvalidEndpoint(
+                "a code directory hash is 40 lower-case hexadecimal digits",
+            ));
+        }
+        self.host_code = Some(cdhash.to_string());
+        Ok(self)
+    }
+
+    /// The hash of the code the Mach service's host must have, if one was
+    /// given (macOS).
+    pub fn host_code(&self) -> Option<&str> {
+        self.host_code.as_deref()
     }
 
     /// The endpoint for sandboxed processes that belongs to this one: a

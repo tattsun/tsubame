@@ -1,6 +1,7 @@
 #!/bin/bash
-# CI, on a macOS runner: installs tsubame.app for the runner's user, enables
-# and selects it, and types through it: into TextEdit, into text-probe (a
+# CI, on a macOS runner: installs tsubame.app with install.sh (into
+# /Library, owned by root, as a tester would), enables and selects it for
+# the runner's user, and types through it: into TextEdit, into text-probe (a
 # window of its own that writes down what it holds, the marked text and
 # the candidate window included), into Terminal, Safari and, if the
 # runner has it, Google Chrome:
@@ -32,7 +33,7 @@ evidence=$2
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ids.sh"
 mkdir -p "$evidence"
-installed="$HOME/Library/Input Methods/tsubame.app"
+installed="$TSUBAME_INPUT_METHODS/tsubame.app"
 tools=$(mktemp -d /tmp/tsubame-typing.XXXXXX)
 state="$tools/probe.txt"
 
@@ -49,6 +50,9 @@ wait_for() {
   done
 }
 probe_has() { grep -qxF "$1" "$state" 2> /dev/null; }
+# Set to 1 if install.sh's pattern for the input method's process does not
+# find it.
+in_process_name=0
 running() { pgrep -x tsubame > /dev/null; }
 shot() { screencapture -x "$evidence/$1.png" || true; }
 show() {
@@ -57,10 +61,12 @@ show() {
 }
 
 step "install"
-mkdir -p "$HOME/Library/Input Methods"
-rm -rf "$installed"
-cp -R "$app" "$installed"
-"$here/agent.sh" install "$installed"
+# The bundle CI built was not downloaded, so it has no quarantine mark;
+# --verified is for one that has.
+"$here/install.sh" --verified "$app" || exit 1
+stat -f '%Su:%Sg %Sp %N' "$installed" "$TSUBAME_LAUNCH_AGENTS/$TSUBAME_HOST_LABEL.plist"
+plutil -extract TsubameHostCodeHash raw -o - "$installed/Contents/Info.plist" |
+  sed 's/^/the host'"'"'s code hash the input method requires: /'
 
 step "tools"
 for tool in tis type-keys ax; do
@@ -121,6 +127,14 @@ if ! wait_for 150 running; then
 fi
 if wait_for 450 running; then
   echo "the input method is running, $(($(date +%s) - opened)) s after TextEdit was opened: $(pgrep -lx tsubame)"
+  # What install.sh and uninstall.sh end it by: the program in the bundle,
+  # not any process named tsubame.
+  if [ "$(pgrep -f "$TSUBAME_IM_PROCESS")" = "$(pgrep -x tsubame)" ]; then
+    echo "pgrep -f '$TSUBAME_IM_PROCESS' finds it"
+  else
+    echo "pgrep -f '$TSUBAME_IM_PROCESS' finds '$(pgrep -f "$TSUBAME_IM_PROCESS")', not it: $(ps -o args= -p "$(pgrep -x tsubame)")"
+    in_process_name=1
+  fi
 else
   echo "the input method is not running, 60 s after TextEdit was opened"
 fi
@@ -700,12 +714,14 @@ step "result"
   echo "an application that answers with values that cannot be ended the input method, or conversion after it"
 [ "$in_secure" -eq 0 ] && echo "with secure input on, keys went to the application as typed, and nothing was composed or learned" ||
   echo "with secure input on, something was composed or learned, or keys did not arrive as typed"
+[ "$in_process_name" -eq 0 ] && echo "install.sh's pattern finds the input method's process" ||
+  echo "install.sh's pattern does not find the input method's process"
 for app in terminal safari chrome; do
   status_var="in_$app"
   [ "${!status_var}" -eq 0 ] && echo "$app: 日本語 typed and committed" || echo "$app: 日本語 not found"
 done
 [ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ] &&
   [ "$in_modes" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
-  [ "$in_hostile" -eq 0 ] && [ "$in_secure" -eq 0 ] &&
+  [ "$in_hostile" -eq 0 ] && [ "$in_secure" -eq 0 ] && [ "$in_process_name" -eq 0 ] &&
   [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&
   [ "$in_chrome" -eq 0 ]

@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 use tsubame_frontend::HostEngine;
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::transport::Endpoint;
+#[cfg(target_os = "macos")]
+use tsubame_ipc::transport::signing;
 
 use crate::core::Core;
 use crate::keys::Keyboard;
@@ -71,13 +73,27 @@ unsafe fn text<'a>(text: *const c_char) -> Option<&'a str> {
 }
 
 /// How the input method reaches the host: through the Mach service
-/// `service` on macOS, the socket elsewhere (tests on other systems).
-fn link_options(service: Option<&str>) -> Option<LinkOptions> {
+/// `service` on macOS, whose host must be the build of it whose code
+/// directory hash is `host_code`; the socket elsewhere (tests on other
+/// systems). A development build, which has no Team ID to check the host's
+/// signature by, must be given the hash: without it, any program signed ad
+/// hoc with the host's identifier would do.
+fn link_options(service: Option<&str>, host_code: Option<&str>) -> Option<LinkOptions> {
     let endpoint = match service {
         #[cfg(target_os = "macos")]
-        Some(name) => Endpoint::new().with_service(name).ok()?,
+        Some(name) => {
+            let endpoint = Endpoint::new().with_service(name).ok()?;
+            match host_code {
+                Some(hash) => endpoint.with_host_code(hash).ok()?,
+                None if signing::is_development() => return None,
+                None => endpoint,
+            }
+        }
         #[cfg(not(target_os = "macos"))]
-        Some(_) => return None,
+        Some(_) => {
+            let _ = host_code;
+            return None;
+        }
         None => Endpoint::new(),
     };
     let mut options = LinkOptions::new(endpoint);
@@ -99,22 +115,27 @@ fn link_options(service: Option<&str>) -> Option<LinkOptions> {
 }
 
 /// Starts the core, which will reach the host through the Mach service
-/// `service` (the launchd agent's). Returns whether it is started; a
-/// second call changes nothing. Does no I/O.
+/// `service` (the launchd agent's), whose program must have the code
+/// directory hash `host_code` (null: any build signed as the host, which
+/// only a release build accepts). Returns whether it is started; a second
+/// call changes nothing. Does no I/O.
 ///
 /// # Safety
 ///
-/// `service` is a NUL-terminated UTF-8 string that outlives the call.
+/// `service` is a NUL-terminated UTF-8 string that outlives the call;
+/// `host_code` is null or one.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tsubame_start(service: *const c_char) -> bool {
+pub unsafe extern "C" fn tsubame_start(service: *const c_char, host_code: *const c_char) -> bool {
     // SAFETY: as the caller promises.
     let service = unsafe { text(service) };
+    // SAFETY: as the caller promises.
+    let host_code = unsafe { text(host_code) };
     catch_unwind(|| {
         let Ok(mut core) = CORE.lock() else {
             return false;
         };
         if core.is_none() {
-            let Some(options) = link_options(service) else {
+            let Some(options) = link_options(service, host_code) else {
                 return false;
             };
             *core = Some(Core::new(HostEngine::new(options)));

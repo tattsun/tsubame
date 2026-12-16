@@ -10,3 +10,22 @@ TSUBAME_BUNDLE_ID=io.github.tattsun.inputmethod.tsubame
 # The launchd agent that runs the engine host, and the Mach service it
 # declares, through which the sandboxed input method reaches the host.
 TSUBAME_HOST_LABEL=io.github.tattsun.tsubame.host
+
+# The code signing identifiers sign-bundle.sh gives the programs inside the
+# bundle (the input method's is its bundle identifier). The two ends of the
+# Mach service require them of each other: the Rust code names them too
+# (crates/tsubame-ipc/src/transport/signing.rs), and its tests fail if they
+# disagree with this file.
+TSUBAME_HOST_ID=io.github.tattsun.tsubame.host
+TSUBAME_INFER_ID=io.github.tattsun.tsubame.infer
+
+# Where install.sh puts the bundle and the agent's property list: folders
+# owned by root, which programs of the user cannot change (security review
+# of 2026-12-16, M1).
+TSUBAME_INPUT_METHODS="/Library/Input Methods"
+TSUBAME_LAUNCH_AGENTS=/Library/LaunchAgents
+
+# The input method's process, as pgrep -f and pkill -f find it: the program
+# in the installed bundle, and not the command-line tool that is also named
+# tsubame.
+TSUBAME_IM_PROCESS="^$TSUBAME_INPUT_METHODS/tsubame\.app/Contents/MacOS/tsubame( |\$)"

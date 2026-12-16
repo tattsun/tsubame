@@ -5,13 +5,17 @@
 #   check-sandbox.sh <tsubame-host> <sandbox-probe> <dictionary>
 #
 # It loads the engine host as a launchd job under the agent's real name
-# (ids.sh), puts the probe (crates/tsubame-ipc/examples/sandbox-probe.rs)
-# into a minimal application bundle signed ad hoc with the input method's
-# real entitlements (tsubame.entitlements), and runs it. Inside the sandbox the probe must
-# reach the host through its Mach service, and be refused the host's
-# socket and a TCP listener on the loopback interface. Outside it, the
-# same socket and listener are reached, so that a refusal inside is the
-# sandbox's doing.
+# (ids.sh), signed ad hoc with the host's identifier as sign-bundle.sh signs
+# it, puts the probe (crates/tsubame-ipc/examples/sandbox-probe.rs) into a
+# minimal application bundle signed ad hoc with the input method's real
+# entitlements (tsubame.entitlements) under an identifier of its own, and
+# runs it. Inside the sandbox the probe must be refused the host's socket
+# and a TCP listener on the loopback interface. Outside it, the same socket
+# and listener are reached, so that a refusal inside is the sandbox's
+# doing. The probe may look the Mach service up, as any program with the
+# entitlement may, and the host must refuse it: it is not signed as a
+# program of tsubame (the input method, which is, types through the service
+# in ci-typing.sh). The host's log must say so.
 #
 # It needs the agent's name for itself: it stops if a job of that name is
 # loaded (an installed tsubame), and unloads its own at the end.
@@ -23,7 +27,7 @@ if [ $# -ne 3 ]; then
 fi
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ids.sh"
-host=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+built_host=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 probe=$2
 dictionary=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
 entitlements="$here/tsubame.entitlements"
@@ -58,6 +62,12 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
+
+# The host signed as sign-bundle.sh signs it: the programs of tsubame accept
+# no other as the host.
+host="$work/tsubame-host"
+cp "$built_host" "$host"
+codesign --force --sign - --identifier "$TSUBAME_HOST_ID" --options runtime "$host"
 
 # The host, as the agent runs it, but with its own socket directory and
 # the test dictionary.
@@ -209,11 +219,18 @@ echo "--- inside the sandbox"
 since=$(date '+%Y-%m-%d %H:%M:%S')
 touch "$work/started"
 status=0
-"$app/Contents/MacOS/sandbox-probe" --service "$TSUBAME_HOST_LABEL" --socket "$socket" --tcp "$port" || status=$?
+"$app/Contents/MacOS/sandbox-probe" --service "$TSUBAME_HOST_LABEL" --service-refused \
+  --socket "$socket" --tcp "$port" || status=$?
 if [ "$status" -ne 0 ]; then
   explain sandbox-probe "$since"
   echo "check-sandbox: FAILED (status $status)" >&2
   exit 1
 fi
 ls -d "$HOME/Library/Containers/$TSUBAME_BUNDLE_ID.sandbox-probe"
+refused=$(grep -c 'client rejected: the peer is not signed as a program of tsubame' "$work/host.log" || true)
+echo "--- the host refused the probe by its signature: $refused times (repeats in a row are counted once)"
+if [ "$refused" -eq 0 ]; then
+  echo "check-sandbox: FAILED: the host's log has no refusal of the probe" >&2
+  exit 1
+fi
 echo "check-sandbox: passed"

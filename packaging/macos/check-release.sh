@@ -1,0 +1,87 @@
+#!/bin/bash
+# Whether a signed tsubame.app is a release, before it is notarized and
+# given to anyone (docs/macos-frontend.md, "Signing"):
+#
+#   check-release.sh <tsubame.app> <Team ID>
+#
+# A release is built with TSUBAME_TEAM_ID set to the team's ID, so that
+# its programs check each other's signatures by the team, and every
+# program in it is signed with that team's Developer ID, with the hardened
+# runtime and a secure timestamp. A development build (no Team ID built in,
+# signed ad hoc, as CI and the testers' package are) is refused, with each
+# reason. The Team ID is given here, at checking time, and never kept in
+# the repository.
+set -uo pipefail
+
+if [ $# -ne 2 ]; then
+  echo "usage: check-release.sh <tsubame.app> <Team ID>" >&2
+  exit 2
+fi
+app=$1
+team=$2
+here=$(cd "$(dirname "$0")" && pwd)
+. "$here/ids.sh"
+macos="$app/Contents/MacOS"
+host="$macos/tsubame-host"
+problems=0
+
+problem() {
+  echo "check-release.sh: not a release: $*" >&2
+  problems=$((problems + 1))
+}
+
+case "$team" in
+  [A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]) ;;
+  *) echo "check-release.sh: a Team ID is ten upper-case letters and digits" >&2; exit 2 ;;
+esac
+[ -x "$host" ] || { echo "check-release.sh: no engine host at $host" >&2; exit 2; }
+
+codesign --verify --strict --verbose=2 "$app" || problem "the bundle's signature does not verify"
+
+# Each program: the team's Developer ID, the hardened runtime, a timestamp,
+# its identifier.
+expected_id() {
+  case "$1" in
+    tsubame) echo "$TSUBAME_BUNDLE_ID" ;;
+    tsubame-host) echo "$TSUBAME_HOST_ID" ;;
+    tsubame-infer) echo "$TSUBAME_INFER_ID" ;;
+    *) echo "" ;;
+  esac
+}
+for program in "$macos"/*; do
+  name=$(basename "$program")
+  shown=$(codesign --display --verbose=4 "$program" 2>&1)
+  want=$(expected_id "$name")
+  if [ -z "$want" ]; then
+    problem "$name is not a program of tsubame's bundle"
+    continue
+  fi
+  echo "$shown" | grep -qx "Identifier=$want" || problem "$name is not signed as $want"
+  echo "$shown" | grep -qx "TeamIdentifier=$team" || problem "$name is not signed by team $team"
+  echo "$shown" | grep -q '^Authority=Developer ID Application: ' ||
+    problem "$name is not signed with a Developer ID Application certificate"
+  echo "$shown" | grep -q '^Signature=adhoc' && problem "$name is signed ad hoc"
+  echo "$shown" | grep -Eq '^CodeDirectory .*flags=.*runtime' || problem "$name lacks the hardened runtime"
+  echo "$shown" | grep -q '^Timestamp=' || problem "$name has no secure timestamp"
+done
+
+# Built for the team: the host says so, and the input method's requirement
+# of the host names the team.
+first=$("$host" signing | head -n 1)
+[ "$first" = "team      $team" ] || problem "the host was not built for team $team (it says: $first)"
+grep -a -F -q "certificate leaf[subject.OU] = \"$team\"" "$macos/tsubame" ||
+  problem "the input method was not built for team $team"
+
+# The input method's pin of the host is the host in the bundle.
+pinned=$(/usr/libexec/PlistBuddy -c "Print :TsubameHostCodeHash" "$app/Contents/Info.plist" 2> /dev/null)
+actual=$(codesign --display --verbose=3 "$host" 2>&1 | sed -n 's/^CDHash=//p')
+[ -n "$pinned" ] && [ "$pinned" = "$actual" ] ||
+  problem "the Info.plist's TsubameHostCodeHash ($pinned) is not the host's ($actual)"
+
+python3 -I -B "$here/check-entitlements.py" "$app" > /dev/null || problem "the entitlements are not exactly the files'"
+
+if [ "$problems" -ne 0 ]; then
+  echo "check-release.sh: $app is not a release ($problems problems)" >&2
+  exit 1
+fi
+echo "check-release.sh: $app is a release of team $team; notarize it next"

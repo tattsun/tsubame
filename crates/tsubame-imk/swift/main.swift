@@ -13,8 +13,11 @@ else {
     exit(1)
 }
 
-if !Core.start(service: service) {
-    FileHandle.standardError.write("tsubame: the core did not start\n".data(using: .utf8)!)
+// The hash of the engine host's code, written by sign-bundle.sh when it
+// signed the host: the input method accepts no other program as the host.
+let hostCode = info["TsubameHostCodeHash"] as? String
+if !Core.start(service: service, hostCode: hostCode) {
+    NSLog("tsubame: the core did not start: Info.plist's host service, or the host's code hash (TsubameHostCodeHash, which sign-bundle.sh writes), is missing or not valid")
 }
 let server = IMKServer(name: connection, bundleIdentifier: Bundle.main.bundleIdentifier)
 withExtendedLifetime(server) {

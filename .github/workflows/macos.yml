@@ -14,7 +14,9 @@ name: macOS
 # The third job is the macOS frontend's (TSU-8, docs/macos-frontend.md):
 # the engine host as a launchd agent, the Mach service through which the
 # sandboxed input method reaches it, and what that sandbox lets a program
-# of tsubame reach. `-f only=frontend` runs it alone.
+# of tsubame reach. `-f only=frontend` runs it alone. After it, the
+# nightly run records the provenance of the testers' package it built
+# (`-f attest=true` asks for that by hand).
 on:
   schedule:
     # Every night at 17:17 UTC.
@@ -30,6 +32,10 @@ on:
         description: "the frontend's typing test: rounds of typing into Terminal after the usual one (each about 6 s)"
         type: number
         default: 0
+      attest:
+        description: "Record the testers' package's provenance as a GitHub attestation (a public, permanent entry in Sigstore's transparency log); the nightly run always does"
+        type: boolean
+        default: false
 
 # Read-only token, no secrets.
 permissions:
@@ -308,6 +314,14 @@ jobs:
           echo "built in $((SECONDS - start)) s"
           packaging/macos/sign-bundle.sh target/bundle/tsubame.app
           codesign --display --entitlements - target/bundle/tsubame.app
+          # What the two ends of the Mach service require of each other's
+          # signature, and proof that this development build, signed ad
+          # hoc, cannot pass as a release (0000000000 stands for a team).
+          target/bundle/tsubame.app/Contents/MacOS/tsubame-host signing
+          if packaging/macos/check-release.sh target/bundle/tsubame.app 0000000000; then
+            echo "a development build passed check-release.sh"
+            exit 1
+          fi
           find target/bundle/tsubame.app -type f | sort
           # The contract's counterpart of the PE import check: what each
           # program links and imports, compared with otool and nm.
@@ -474,12 +488,22 @@ jobs:
             echo "commit $COMMIT"
             echo "workflow run $GITHUB_RUN_ID"
             echo "built by GitHub Actions on a hosted runner ($(sw_vers -productName) $(sw_vers -productVersion), Xcode $(xcodebuild -version | sed -n '1s/^Xcode //p')); signed ad hoc"
+            echo "a development build (no Team ID built in): not a release"
             echo "postal codes: Japan Post's edition of $(cat data/postal/edition.txt)"
           } > "$out/BUILD-INFO.txt"
           python3 -I scripts/check-macho-imports.py --minos 15.0 "$out"
           # As a tar file: an artifact keeps neither modes nor links.
           tar -czf target/package/tsubame-macos.tar.gz -C target/package tsubame-macos
           ls -l target/package/tsubame-macos.tar.gz
+          # What a tester compares a download with, when the run made no
+          # attestation (docs/macos-testing.md, "Get the build").
+          sum=$(shasum -a 256 target/package/tsubame-macos.tar.gz | cut -d ' ' -f 1)
+          {
+            echo "### The package for trying it by hand"
+            echo "\`tsubame-macos.tar.gz\`, a development build signed ad hoc, from commit \`$COMMIT\`"
+            echo ""
+            echo "SHA-256: \`$sum\`"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the package
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -488,3 +512,30 @@ jobs:
           path: target/package/tsubame-macos.tar.gz
           if-no-files-found: error
           retention-days: 30
+
+  # Provenance of the testers' package (security review of 2026-12-16, M6):
+  # which workflow, on which commit and ref, built tsubame-macos.tar.gz,
+  # signed with the workflow's identity and recorded in Sigstore's public
+  # transparency log. Testers check it with `gh attestation verify` before
+  # they install (docs/macos-testing.md). Only for a run whose frontend
+  # jobs all passed; every night, and by hand only when asked for, because
+  # the records are public and permanent. The only job that may sign in
+  # with the workflow's token.
+  attest:
+    name: provenance of the package
+    needs: frontend
+    if: ${{ !cancelled() && needs.frontend.result == 'success' && (github.event_name == 'schedule' || inputs.attest) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tsubame-macos
+      - name: Build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: tsubame-macos.tar.gz
