@@ -47,6 +47,22 @@ principal, and pretending otherwise would be decoration. The one place
 where two processes of the same user *are* different principals is
 privilege level, which is what integrity classes on Windows are about.
 
+**Except on macOS, at the Mach service.** There a program of the user is a
+different principal in one respect: it cannot read what is typed into
+other programs until the user grants it Input Monitoring. tsubame's input
+method sees every key typed while it is selected, so a program that took
+the host's place would get those keys without asking (security review of
+2026-12-16, M1). So the two ends of the Mach service check each other's
+code signature: the host accepts only tsubame's input method and its own
+`status` command, and the input method accepts only tsubame's host. A
+release checks the team that signed them; a development build checks
+identifiers, and the input method also the hash of the host's code that
+was signed into the bundle. The bundle and the agent's property list are
+installed where only an administrator can change them
+([macos-frontend.md](macos-frontend.md#signing)). The rest holds there as
+everywhere: a program of the user may still connect to the socket, and
+read the user's files.
+
 There is no network code in the engine, the host, the text service or the
 settings program; the one program of tsubame that connects is the updater,
 which speaks to GitHub and not this protocol
@@ -150,8 +166,15 @@ agent also serves the Mach service the agent's job declares
 socket pair; the host keeps the other as if it had accepted it. Both
 check that the other process is the same user in the same audit session
 (`xpc_connection_get_euid`, `xpc_connection_get_asid`) before anything
-else, the version of the exchange included, and the input method then
-checks the socket's other end with `LOCAL_PEERTOKEN` as above. The host
+else, the version of the exchange included, and have XPC check its code
+signature (`xpc_connection_set_peer_code_signing_requirement`, with the
+requirements in `crates/tsubame-ipc/src/transport/signing.rs`; see [The
+rule](#the-rule)). The input method then checks the socket's other end
+with `LOCAL_PEERTOKEN` as above, and that it is the very process whose
+signature was checked (its process id against the reply's), so a host
+cannot pass on a socket it was given by another program. A sender that
+fails the signature check gets no answer at all: XPC drops its messages,
+and the host logs one refusal for a run of them. The host
 also refuses its own inference process, by its process id, at the service
 and at the socket: that process is a child of the host, so it has the
 same user and audit session, and the Mach bootstrap port survives `exec`.
@@ -1536,6 +1559,12 @@ outlives it:
   them: it reaches the host through the agent's Mach service, which no
   cleaner touches, and launchd starts a new host if the old one exits.
   The socket matters there only to the command-line tools.
+* **A development build on macOS checks identifiers only, at the host's
+  end.** Its host accepts any program signed ad hoc with the input
+  method's identifier; only a release has a team to check. The input
+  method's end is safe in both: it pins the hash of the host's code.
+  `tsubame-host signing` says which kind of build it is, and
+  `check-release.sh` refuses a development build.
 * **Crash dumps** may contain what was being typed, and now also what was
   learned.
 * **The user's data is not encrypted.** It is protected by file permissions
@@ -1594,7 +1623,7 @@ tests run it again with a copy of the process token at a lowered level.
 | The real inference program: refuses a file that is not the model, bad arguments, and being started by hand | run | run | run |
 | The real inference program with the real model, through the host (benchmark smoke run) | run | run | run (also from the installed package, by the elevated programs' host and by a host started from an ordinary program) |
 | The messages between host and inference process: codec tests, fuzz seeds | run | run | run |
-| The Mach service: a socket pair handed over and checked at both ends; a sender of another session or version refused; a name launchd does not keep reported; a launchd job serving it, killed and started again; a program in App Sandbox with the input method's entitlements reaches the host through it and is refused the socket and the network | n/a | run (the `frontend` job of `macos.yml`, macOS 15 and 26) | n/a |
+| The Mach service: a socket pair handed over and checked at both ends; a sender of another session or version refused; code signing requirements met and unmet at either end, and a host whose code hash is not the one pinned; a name launchd does not keep reported; a launchd job serving it, killed and started again; two other hosts under the same name (the host's identifier with other code, another identifier) refused by a frontend, and a client signed only by the linker refused by the host; a program in App Sandbox with the input method's entitlements and its own identifier is refused by the host and refused the socket and the network | n/a | run (the `frontend` job of `macos.yml`, macOS 15 and 26) | n/a |
 
 Not tested anywhere, because the CI runners cannot produce the situation
 or no test was written for it: a second login session; a real Store

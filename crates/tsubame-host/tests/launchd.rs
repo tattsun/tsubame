@@ -6,6 +6,14 @@
 //! the user's launchd domain while it runs, so it runs only when
 //! `TSUBAME_TEST_LAUNCHD=1`, as on the CI runners; otherwise it says that it
 //! was skipped.
+//!
+//! Both ends of the service check the other's code signature
+//! (`tsubame_ipc::transport::signing`): the job runs a copy of the host
+//! signed ad hoc with the host's identifier, and the test runs again from a
+//! copy of itself signed with the input method's, as a frontend the host
+//! accepts. Programs signed otherwise are refused at either end: a host
+//! with the right identifier and other code, a host with another
+//! identifier, and a client signed only by the linker.
 #![cfg(target_os = "macos")]
 
 mod common;
@@ -18,8 +26,12 @@ use common::Fixture;
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
 use tsubame_ipc::proto::{EngineState, Want};
 use tsubame_ipc::transport::Endpoint;
+use tsubame_ipc::transport::signing::{HOST_ID, INPUT_METHOD_ID};
 
 const HOST: &str = env!("CARGO_BIN_EXE_tsubame-host");
+
+/// Set for the copy of this test signed as the input method.
+const SIGNED: &str = "TSUBAME_TEST_SIGNED_AS_INPUT_METHOD";
 
 fn enabled() -> bool {
     if std::env::var_os("TSUBAME_TEST_LAUNCHD").is_some_and(|value| value == "1") {
@@ -27,6 +39,71 @@ fn enabled() -> bool {
     }
     eprintln!("skipped: set TSUBAME_TEST_LAUNCHD=1 to load a launchd job for this test");
     false
+}
+
+/// A copy of `program` in `dir`, named `name` and signed ad hoc as
+/// `identifier`, with the hardened runtime if `runtime` (as sign-bundle.sh
+/// signs the host); and the hash of its code.
+fn signed_copy(
+    program: &Path,
+    dir: &Path,
+    name: &str,
+    identifier: &str,
+    runtime: bool,
+) -> (PathBuf, String) {
+    std::fs::create_dir_all(dir).unwrap();
+    let copy = dir.join(name);
+    std::fs::copy(program, &copy).unwrap();
+    let mut codesign = Command::new("/usr/bin/codesign");
+    codesign.args(["--force", "--sign", "-", "--identifier", identifier]);
+    if runtime {
+        codesign.args(["--options", "runtime"]);
+    }
+    let output = codesign.arg(&copy).output().unwrap();
+    assert!(
+        output.status.success(),
+        "codesign {copy:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = Command::new("/usr/bin/codesign")
+        .args(["--display", "--verbose=3"])
+        .arg(&copy)
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        shown.contains(&format!("Identifier={identifier}\n")),
+        "{shown}"
+    );
+    let cdhash = shown
+        .lines()
+        .find_map(|line| line.strip_prefix("CDHash="))
+        .unwrap_or_else(|| panic!("no CDHash for {copy:?}: {shown}"))
+        .to_string();
+    (copy, cdhash)
+}
+
+/// Runs the test `name` again from a copy of this program signed as the
+/// input method, which the host accepts as a frontend.
+fn run_signed_as_input_method(name: &str) {
+    let dir = std::env::temp_dir().join(format!("tsubame-launchd-{}", std::process::id()));
+    let (copy, _) = signed_copy(
+        &std::env::current_exe().unwrap(),
+        &dir,
+        "launchd-test",
+        INPUT_METHOD_ID,
+        false,
+    );
+    let status = Command::new(&copy)
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env(SIGNED, "1")
+        .status()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        status.success(),
+        "the copy signed as the input method failed"
+    );
 }
 
 fn uid() -> String {
@@ -48,14 +125,15 @@ struct Job {
 }
 
 impl Job {
-    /// Loads a job that runs the host for `endpoint` with the fixture's
+    /// Loads a job that runs `host` for `endpoint` with the fixture's
     /// dictionary when its Mach service is first looked up, as the
-    /// installed agent does (without starting it at load).
-    fn load(fixture: &Fixture, endpoint: &Endpoint, label: &str) -> Job {
+    /// installed agent does (without starting it at load). Its log is
+    /// `<log>.log` in the fixture's folder.
+    fn load(fixture: &Fixture, endpoint: &Endpoint, label: &str, host: &Path, log: &str) -> Job {
         let domain = format!("gui/{}", uid());
-        let log = fixture.dir.join("host.log");
+        let log = fixture.dir.join(format!("{log}.log"));
         let mut arguments = vec![
-            HOST.to_string(),
+            host.to_string_lossy().into_owned(),
             "serve".to_string(),
             "--dict".to_string(),
             fixture.dictionary.to_string_lossy().into_owned(),
@@ -101,18 +179,27 @@ impl Job {
             target: format!("{domain}/{label}"),
             log,
         };
-        let output = Command::new("/bin/launchctl")
-            .arg("bootstrap")
-            .arg(&domain)
-            .arg(&path)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "launchctl bootstrap {domain}: {}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        // A job of the same label that was just removed may not be gone
+        // yet.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = Command::new("/bin/launchctl")
+                .arg("bootstrap")
+                .arg(&domain)
+                .arg(&path)
+                .output()
+                .unwrap();
+            if output.status.success() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "launchctl bootstrap {domain}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
         job
     }
 
@@ -173,15 +260,70 @@ fn exists(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
+/// `host status` through the service of `endpoint`: its exit status and
+/// what it printed.
+fn status(host: &Path, endpoint: &Endpoint) -> (bool, String) {
+    let output = Command::new(host)
+        .arg("status")
+        .args(endpoint.host_args())
+        .output()
+        .unwrap();
+    (
+        output.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    )
+}
+
+/// What connecting through `endpoint` ends in, once it is not "no host
+/// yet": launchd starts the job's program for the first request.
+fn refusal(endpoint: &Endpoint) -> String {
+    let options = InlineOptions {
+        call_timeout: Duration::from_secs(10),
+        connect_timeout: Duration::from_secs(1),
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match InlineClient::connect(endpoint, options) {
+            Ok(_) => panic!("connected through {:?}", endpoint.service()),
+            Err(error) => {
+                let error = error.to_string();
+                if !error.contains("no engine host is running") && !error.contains("timed out")
+                    || Instant::now() >= deadline
+                {
+                    return error;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
 #[test]
 fn a_launchd_job_serves_its_mach_service_and_is_started_again_on_demand() {
     if !enabled() {
         return;
     }
+    if std::env::var_os(SIGNED).is_none() {
+        return run_signed_as_input_method(
+            "a_launchd_job_serves_its_mach_service_and_is_started_again_on_demand",
+        );
+    }
     let fixture = Fixture::new();
     let label = format!("io.github.tattsun.tsubame.test.h{}", std::process::id());
-    let endpoint = fixture.endpoint.clone().with_service(&label).unwrap();
-    let job = Job::load(&fixture, &endpoint, &label);
+    let programs = fixture.dir.join("programs");
+    let (host, cdhash) = signed_copy(Path::new(HOST), &programs, "tsubame-host", HOST_ID, true);
+    let endpoint = fixture
+        .endpoint
+        .clone()
+        .with_service(&label)
+        .unwrap()
+        .with_host_code(&cdhash)
+        .unwrap();
+    let job = Job::load(&fixture, &endpoint, &label, &host, "host");
 
     // Nothing runs until the service is looked up: launchd starts the host
     // for the first request, and the request is answered once it serves.
@@ -225,4 +367,63 @@ fn a_launchd_job_serves_its_mach_service_and_is_started_again_on_demand() {
     let second = again.host_pid().expect("the host's process id");
     assert_ne!(second, first, "a new host was started");
     assert_eq!(again.input("ne", Want::BEST).unwrap().kana, "ね");
+    drop(again);
+    drop(client);
+
+    // The host's own status command is a client the host accepts; the same
+    // program signed only by the linker is not.
+    let (ready, said) = status(&host, &endpoint);
+    assert!(ready, "{said}");
+    let (ready, said) = status(Path::new(HOST), &endpoint);
+    assert!(!ready, "{said}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !job
+        .log()
+        .contains("client rejected: the peer is not signed as a program of tsubame")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "no refusal in the host's log: {}",
+            job.log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(job);
+
+    // A job of the same name whose program has the host's identifier and
+    // other code (no hardened runtime, so another hash): refused by a
+    // frontend that knows the host's hash, as the input method does.
+    let (same_name, other) = signed_copy(
+        Path::new(HOST),
+        &programs.join("same-name"),
+        "tsubame-host",
+        HOST_ID,
+        false,
+    );
+    assert_ne!(other, cdhash);
+    let job = Job::load(&fixture, &endpoint, &label, &same_name, "same-name");
+    let error = refusal(&endpoint);
+    assert!(
+        error.contains("not signed as tsubame's engine host"),
+        "{error}"
+    );
+    drop(job);
+
+    // A program signed with another identifier: refused by its identifier
+    // alone, which is what a release build checks with its team.
+    let (other_name, _) = signed_copy(
+        Path::new(HOST),
+        &programs.join("other-name"),
+        "tsubame-host",
+        "io.github.tattsun.tsubame.test.impostor",
+        true,
+    );
+    let job = Job::load(&fixture, &endpoint, &label, &other_name, "other-name");
+    let unpinned = fixture.endpoint.clone().with_service(&label).unwrap();
+    let error = refusal(&unpinned);
+    assert!(
+        error.contains("not signed as tsubame's engine host"),
+        "{error}"
+    );
+    drop(job);
 }

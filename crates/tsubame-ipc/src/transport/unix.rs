@@ -902,11 +902,19 @@ impl Connection {
 
     pub(super) fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Self, TransportError> {
         let own = own_identity()?;
-        // A Mach service hands out a socket that is already connected.
+        // A Mach service hands out a socket that is already connected. Its
+        // other end must be the host whose code signature XPC checked, not
+        // a socket that host was given by another process.
         #[cfg(target_os = "macos")]
         if let Some(name) = endpoint.service() {
-            let stream = service::connect(name, timeout)?;
-            return Connection::checked(stream, &own);
+            let (stream, host) = service::connect(name, endpoint.host_code(), timeout)?;
+            let connection = Connection::checked(stream, &own)?;
+            if connection.peer().pid != Some(host) {
+                return Err(TransportError::Untrusted(
+                    "the socket the Mach service handed out is not its own",
+                ));
+            }
+            return Ok(connection);
         }
         let paths = paths(endpoint, &own);
         check_socket_length(&paths.socket)?;

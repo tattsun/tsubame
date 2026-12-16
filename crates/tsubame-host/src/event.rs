@@ -297,9 +297,11 @@ impl fmt::Display for Event {
             Event::ConnectionClosed { id, reason } => write!(f, "connection {id} closed: {reason}"),
             Event::PeerRejected { reason } => write!(f, "client rejected: {reason}"),
             Event::ConnectionLimit => f.write_str("client disconnected: connection limit reached"),
-            Event::ServiceListening { name } => {
-                write!(f, "serving the Mach service {name} as well")
-            }
+            Event::ServiceListening { name } => write!(
+                f,
+                "serving the Mach service {name} as well; this is {}",
+                tsubame_ipc::transport::signing::describe()
+            ),
             Event::ServiceUnavailable { reason } => {
                 write!(f, "not serving the Mach service: {reason}")
             }

@@ -51,6 +51,7 @@ tsubame-host: the tsubame engine host
 USAGE:
     tsubame-host [serve] [OPTIONS]
     tsubame-host status [ENDPOINT OPTIONS]
+    tsubame-host signing
 
 serve: listen for frontends of the current user and convert for them
     -d, --dict <FILE>           Compiled dictionary [default: $TSUBAME_DICT;
@@ -105,6 +106,10 @@ serve: listen for frontends of the current user and convert for them
 
 status: ask the running host for its state
     Exit status 0 if a host is running and ready, 1 otherwise.
+
+signing: say what this build requires of the code signatures at the other
+    end of the Mach service (macOS): the Team ID it was built with, or that
+    it is a development build, which is not for release
 
 ENDPOINT OPTIONS (serve and status):
         --instance <NAME>       Use a separate endpoint (tests, development)
@@ -284,11 +289,29 @@ fn main() -> ExitCode {
     match args.command.as_deref() {
         None | Some("serve") => serve(&args, endpoint),
         Some("status") => status(&endpoint),
+        Some("signing") => signing(),
         Some(other) => {
             eprintln!("error: unknown command `{other}`; run `tsubame-host --help` for usage");
             ExitCode::from(EXIT_USAGE)
         }
     }
+}
+
+/// What this build requires of the programs at the other end of the Mach
+/// service. `packaging/macos/check-release.sh` reads the first line.
+fn signing() -> ExitCode {
+    use tsubame_ipc::transport::signing;
+    match signing::TEAM_ID {
+        Some(team) => println!("team      {team}"),
+        None => println!("team      none (a development build, not for release)"),
+    }
+    println!("clients   {}", signing::client_requirement());
+    println!(
+        "host      {} (the input method adds the hash of the host's code, from its Info.plist)",
+        signing::host_requirement(None)
+    );
+    println!("This is {}.", signing::describe());
+    ExitCode::SUCCESS
 }
 
 fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {

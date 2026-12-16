@@ -55,8 +55,9 @@ enum Core {
         return try? JSONDecoder().decode(Reply.self, from: data)
     }
 
-    static func start(service: String) -> Bool {
-        tsubame_start(service)
+    static func start(service: String, hostCode: String?) -> Bool {
+        guard let hostCode = hostCode else { return tsubame_start(service, nil) }
+        return tsubame_start(service, hostCode)
     }
 
     static func activate(mode: String?, secure: Bool) -> Reply? {

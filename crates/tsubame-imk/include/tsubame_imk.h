@@ -15,8 +15,10 @@
 #include <stdint.h>
 
 // Starts the core, which reaches the engine host through the launchd
-// agent's Mach service `service`. Does no I/O. Whether it is started.
-bool tsubame_start(const char *service);
+// agent's Mach service `service`, whose program must have the code
+// directory hash `host_code` (NULL: any build signed as the host, which
+// only a release build accepts). Does no I/O. Whether it is started.
+bool tsubame_start(const char *service, const char *host_code);
 
 // activateServer: a client is typed into, in input mode `mode` (NULL if
 // unknown); `secure`: secure input is on, nothing is composed or sent to

@@ -46,7 +46,7 @@ sandboxed and keep using the host's socket, as on Linux
 | Process | Started by | Confinement | It may | It may not |
 |---|---|---|---|---|
 | `tsubame`, the input method | macOS, when the user selects tsubame | App Sandbox, with [`tsubame.entitlements`](../packaging/macos/tsubame.entitlements): no entitlement for the network, for files or for devices | register its InputMethodKit connection; look up the host's Mach service (one name each, as temporary exceptions); use its own container | connect to anything on the network, the loopback interface included (refused, checked); connect to the host's socket (refused, checked); open files outside its container (App Sandbox's rule; not probed) |
-| `tsubame-host`, the engine host | launchd, at login and whenever its Mach service is looked up while it is not running | none beyond the user's own rights; the hardened runtime once it is signed with a Developer ID ([`tsubame-host.entitlements`](../packaging/macos/tsubame-host.entitlements) is empty) | read the dictionary and the model in the bundle, keep the user's data ([user-data.md](user-data.md)), start the inference program, serve its socket and the Mach service | nothing is taken away by the system; it has no network code ([ipc-security.md](ipc-security.md#the-rule)) |
+| `tsubame-host`, the engine host | launchd, at login and whenever its Mach service is looked up while it is not running | none beyond the user's own rights; the hardened runtime, as every program in the bundle has, ad hoc signatures included ([`tsubame-host.entitlements`](../packaging/macos/tsubame-host.entitlements) is empty) | read the dictionary and the model in the bundle, keep the user's data ([user-data.md](user-data.md)), start the inference program, serve its socket and the Mach service | nothing is taken away by the system; it has no network code ([ipc-security.md](ipc-security.md#the-rule)) |
 | `tsubame-infer`, the inference program | the engine host | the pure-computation sandbox, applied by the program itself before it reads anything ([below](#the-inference-process)) | compute on the model and the pipe it was given | open, read or examine any file; make any socket; start or inspect a process; look up any Mach service, the host's included (asked of the kernel, and tried from inside, on CI) |
 
 ### Why the host is not in App Sandbox
@@ -207,16 +207,23 @@ other is needed.
 
 1. The input method sends a message to the service: `{tsubame: 1}`, the
    version of this exchange.
-2. The host checks that the sender is the same user in the same login
-   session as itself (`xpc_connection_get_euid`, `xpc_connection_get_asid`)
-   and not its own inference process (by its process id), and only then
-   the version. It makes a new socket pair, keeps one end as a connection
-   like one accepted on its socket, and answers with the other:
+2. XPC has checked the sender's code signature before the host sees the
+   message ([Signing](#signing)); a sender that is not tsubame's input
+   method or the host's own `status` command gets no answer at all. The
+   host checks that the sender is the same user in the same login session
+   as itself (`xpc_connection_get_euid`, `xpc_connection_get_asid`) and
+   not its own inference process (by its process id), and only then the
+   version. It makes a new socket pair, keeps one end as a connection like
+   one accepted on its socket, and answers with the other:
    `{socket: <descriptor>}`. A sender it refuses gets `{refused: <reason>}`
    and nothing else, and its connection is cancelled.
-3. The input method checks the service's process the same way, then the
-   socket's other end with `LOCAL_PEERTOKEN`, exactly as it would check the
-   host behind the socket, and speaks the ordinary protocol over it.
+3. XPC has checked the service's code signature before the input method
+   reads the reply: tsubame's engine host, the build whose hash is in the
+   bundle. The input method checks the service's process the same way as
+   the host checked it, then the socket's other end with
+   `LOCAL_PEERTOKEN`, exactly as it would check the host behind the
+   socket, and that this is the process that answered. Then it speaks the
+   ordinary protocol over it.
 
 The connection is on the ordinary endpoint, with the ordinary rules: the
 input method is tsubame's own program, not an application's. (The
@@ -229,12 +236,20 @@ as the caller allows (the link's connect deadline, a few milliseconds to
 keep typing fluid); an answer that comes later is kept for the next
 attempt, and a request with no answer after two seconds is given up.
 
-Who else could take the name: only a launchd job of the same user, in the
-same login session, can declare it. A program of the same user could load
-such a job while tsubame's is not loaded; that is the same user at the same
-level, which ipc-security.md does not defend against
-([The rule](ipc-security.md#the-rule)). It would get what the input method
-sends, as a program of the same user can already in many other ways.
+**Who else could take the name.** Only a launchd job of the same user, in
+the same login session, can declare it, but any program of the user can
+load one: unload tsubame's agent (`launchctl bootout`) and load its own
+under the same name. That program would get every key typed through
+tsubame, which macOS otherwise keeps from it until the user grants it
+Input Monitoring (security review of 2026-12-16, M1). So the input method
+takes a connection only from tsubame's engine host, by its code signature
+([Signing](#signing)), and a program in tsubame's place gets nothing from
+it: conversion stops, and keys go to the application unconverted. The
+other way round, the host gives a connection only to tsubame's input
+method and its own `status` command, so an application in App Sandbox
+that gave itself the entitlement to look the name up is refused too (N3
+of the same review). This changes [the rule](ipc-security.md#the-rule)
+for macOS only.
 
 Code: `crates/tsubame-ipc/src/transport/unix/service.rs` (both sides),
 `Endpoint::with_service`, and `tsubame-host serve --mach-service <name>`.
@@ -259,13 +274,18 @@ ten seconds of its start is started again ten seconds after that start:
 10.1 to 10.2 s in the test that kills it a moment after starting it.
 
 By hand: `packaging/macos/agent.sh install [<tsubame.app>]` writes
-`~/Library/LaunchAgents/io.github.tattsun.tsubame.host.plist` and loads it
-(`launchctl bootstrap gui/<uid>`); `agent.sh status` and `agent.sh
-uninstall` do what they say. `launchctl bootout
-gui/$(id -u)/io.github.tattsun.tsubame.host` stops it from any shell of
-the user, an SSH login included. An installer writes the same list, for
-the bundle in `/Library/Input Methods`, into `/Library/LaunchAgents`:
-`agent.sh plist <tsubame-host>` prints it.
+`/Library/LaunchAgents/io.github.tattsun.tsubame.host.plist`, owned by
+root (it asks for an administrator's password), and loads it for the
+user (`launchctl bootstrap gui/<uid>`); other users get it at their next
+login. `agent.sh status` and `agent.sh uninstall` do what they say. A
+list an earlier version wrote into `~/Library/LaunchAgents` is removed.
+`launchctl bootout gui/$(id -u)/io.github.tattsun.tsubame.host` stops it
+from any shell of the user, an SSH login included. The list is in a
+folder only an administrator can change, so a program of the user cannot
+change what the agent runs; it can still unload the agent and load a job
+of its own under the name, which the signature checks refuse
+([above](#how-the-input-method-reaches-the-host)). An installer writes the
+same list: `agent.sh plist <tsubame-host>` prints it.
 
 ## The inference process
 
@@ -395,20 +415,81 @@ tsubame.app/Contents/
   [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) `<app> [identity]`
   signs every program with its own entitlements file and the hardened
   runtime, inside out, then the bundle: ad hoc by default, with a
-  Developer ID when one is named. An installer (TSU-85) wraps the two.
+  Developer ID when one is named ([Signing](#signing)). An installer
+  (TSU-85) wraps the two.
 * **Trying it by hand**: [`install.sh`](../packaging/macos/install.sh) and
-  [`uninstall.sh`](../packaging/macos/uninstall.sh), for one user, without
-  administrator rights ([macos-testing.md](macos-testing.md)).
+  [`uninstall.sh`](../packaging/macos/uninstall.sh) put the bundle into
+  `/Library/Input Methods` and the agent into `/Library/LaunchAgents`,
+  owned by root, with an administrator's password
+  ([macos-testing.md](macos-testing.md)). A program of the user cannot
+  change them there; in the user's own Library it could replace the
+  programs or the agent's property list.
 
 * **Names**: [`packaging/macos/ids.sh`](../packaging/macos/ids.sh). The
   bundle's identifier contains `.inputmethod.`, which macOS requires of an
   input method.
 * **Entitlements**: one file per program in `packaging/macos/`. Only the
   input method has any.
-* **Signing**: CI signs ad hoc. A Developer ID signature with the hardened
-  runtime, notarization and the package are made by the project's owner
-  with these entitlements files; no Team ID or certificate name is in the
-  repository.
+* **Signing**: [below](#signing).
+
+## Signing
+
+[`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) signs every program
+with its own entitlements file and the hardened runtime, ad hoc signatures
+included, under its own identifier ([`ids.sh`](../packaging/macos/ids.sh)):
+
+| Program | Code signing identifier |
+|---|---|
+| `tsubame`, the input method | `io.github.tattsun.inputmethod.tsubame`, its bundle identifier |
+| `tsubame-host` | `io.github.tattsun.tsubame.host` |
+| `tsubame-infer` | `io.github.tattsun.tsubame.infer` |
+
+**What each end of the Mach service requires of the other**, checked by
+XPC (`xpc_connection_set_peer_code_signing_requirement`; the requirements
+are in `crates/tsubame-ipc/src/transport/signing.rs`):
+
+| | A release (built with `TSUBAME_TEAM_ID`) | A development build |
+|---|---|---|
+| The host, of the program that asks | signed by Apple's chain for the team, as the input method or the host | signed as the input method or the host (any signature, ad hoc included) |
+| The input method, of the service | signed by Apple's chain for the team, as the host, with the hash of the host's code in the bundle | signed as the host, with the hash of the host's code in the bundle |
+
+The hash: once `sign-bundle.sh` has signed the host, it writes the host's
+code directory hash into `Info.plist` (`TsubameHostCodeHash`), and the
+bundle's signature, made last, covers it. A program signed ad hoc under
+the host's identifier has other code, and another hash. A development
+build of the input method without the hash does not start its core. The
+host's `status` command is the host's own program, which the host
+accepts; the inference program is accepted at neither end.
+
+**The Team ID is not in the repository.** It is given when a release is
+built, `TSUBAME_TEAM_ID=<team> packaging/macos/build-bundle.sh ...`, and
+checked to be ten upper-case letters and digits when the Rust code is
+compiled. Without it the build is a development build: CI's, the testers'
+package, a build of one's own. `tsubame-host signing` says which kind a
+build is and prints both requirements; the host's log says it too, when it
+starts serving the Mach service.
+
+**A release**, on the owner's Mac:
+
+1. `TSUBAME_TEAM_ID=<team> packaging/macos/build-bundle.sh <folder> --dict
+   <file> --model <file>`.
+2. `packaging/macos/sign-bundle.sh <folder>/tsubame.app "<Developer ID
+   Application identity>"`. It refuses a development build, a build of
+   another team, and a team build signed ad hoc, whose host would not
+   meet its own input method's requirement.
+3. [`check-release.sh`](../packaging/macos/check-release.sh)
+   `<folder>/tsubame.app <team>`: every program signed with the team's
+   Developer ID, with the hardened runtime and a secure timestamp, under
+   its identifier; the programs built for the team; the hash in
+   `Info.plist` the host's; the entitlements exactly the files'. It refuses
+   a development build, with each reason; CI runs it on its own bundle and
+   requires the refusal.
+4. Notarization and the installer: TSU-85.
+
+So a development build cannot be signed with a Developer ID, and cannot be
+notarized. None of the release path runs on CI, which has no certificate;
+[macos-testing.md](macos-testing.md#a-release-signed-with-the-developer-id)
+lists what to check with one.
 
 ## Decisions
 
@@ -444,17 +525,17 @@ and on demand (`-f only=frontend`):
 
 | Check | What it shows |
 |---|---|
-| Unit tests of the Mach service (`tsubame-ipc`, `transport::unix::service`) | a request gets one end of a socket pair, the host the other, both pass the peer check, the descriptor is not inherited by programs started later; a sender of another login session or version gets nothing; a name nobody serves is "not running" |
+| Unit tests of the Mach service (`tsubame-ipc`, `transport::unix::service`) | a request gets one end of a socket pair, the host the other, both pass the peer check, the descriptor is not inherited by programs started later, and the client learns the host's process id; a sender of another login session or version gets nothing; a sender whose code signature does not meet the host's requirement gets nothing, and the host records one refusal for a run of them; a service whose signature does not meet the client's requirement, or whose code hash is another, is not used; the release's and the development build's requirements parse; a name nobody serves is "not running" |
 | `tsubame-ipc/tests/service_macos.rs` | a host told to serve a name launchd does not keep for it says so once and serves its socket; a frontend asking a name nobody serves finds no host |
-| `tsubame-host/tests/launchd.rs` (with `TSUBAME_TEST_LAUNCHD=1`) | a launchd job in the runner's graphical login session serves its Mach service and its socket from one host; killed, the host is started again by the next lookup (about ten seconds later, launchd's limit) |
-| [`check-sandbox.sh`](../packaging/macos/check-sandbox.sh) | a program in a bundle signed ad hoc with the input method's entitlements runs in App Sandbox, reaches the host through the Mach service, and is refused the host's socket and a TCP listener on the loopback interface, both of which are reached from outside the sandbox; whether the inference sandbox can be applied inside App Sandbox (it cannot) |
-| The bundle: [`build-bundle.sh`](../packaging/macos/build-bundle.sh), [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) | the input method compiles with the runner's Xcode (warnings are errors), the bundle is signed and its signature verifies |
+| `tsubame-host/tests/launchd.rs` (with `TSUBAME_TEST_LAUNCHD=1`) | run again from a copy of itself signed as the input method, with a copy of the host signed as sign-bundle.sh signs it: a launchd job in the runner's graphical login session serves its Mach service and its socket from one host; killed, the host is started again by the next lookup (about ten seconds later, launchd's limit); the host's `status` command gets an answer through the service, and the same program signed only by the linker is refused and logged; a job of the same name whose program has the host's identifier and other code, and one with another identifier, are refused by a frontend ("not signed as tsubame's engine host") |
+| [`check-sandbox.sh`](../packaging/macos/check-sandbox.sh) | a program in a bundle signed ad hoc with the input method's entitlements, under an identifier of its own, runs in App Sandbox, may look the Mach service up, and is refused by the host for its signature (the host's log says so); it is refused the host's socket and a TCP listener on the loopback interface, both of which are reached from outside the sandbox; whether the inference sandbox can be applied inside App Sandbox (it cannot) |
+| The bundle: [`build-bundle.sh`](../packaging/macos/build-bundle.sh), [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) | the input method compiles with the runner's Xcode (warnings are errors), each program is signed under its identifier, the host's code hash is in `Info.plist` and is the host's after the bundle is signed, and the signature verifies; `tsubame-host signing` says it is a development build, and [`check-release.sh`](../packaging/macos/check-release.sh) refuses it as a release |
 | `crates/tsubame-imk/swift-tests` | what the input method makes of what an application says, in Swift alone: a selection or a length that overflows, is negative or lies past the end is refused, the offsets given to the core fit 32 bits, and a line rectangle that is not finite, is inverted, is taller than any screen or is far from every screen is replaced by the mouse's place, with the candidate window then inside the screen |
 | [`check-macho-imports.py`](../scripts/check-macho-imports.py) `--cross-check --minos 15.0` | the counterpart of the Windows import check: each program, known by its place in the bundle (a file of the same name elsewhere gets no allowance), links only the libraries on its list (exact names; the Swift runtime by pattern, since Xcode 16.4 and 26 link ten different overlays), imports no networking function or class (getaddrinfo, NSURLSession, Network.framework, CFSocket, ... ), names none in its bytes (Foundation's loaders of a URL, `Data(contentsOf:)` among them, Apple events and scripts, `osascript`, `nscurl`, `NSTask` included), and needs no macOS newer than 15.0; the input method imports nothing that starts a program or loads code at run time (`fork`, `exec…`, `posix_spawn`, `system`, `popen`, `dlopen`); what the script reads agrees with `otool -L` and `nm -u`. Its examples run on Linux with the other self-tests |
 | [`check-entitlements.py`](../packaging/macos/check-entitlements.py), run by `sign-bundle.sh` after every signing (the bundle's and the package's) | each program carries exactly the entitlements of its file in `packaging/macos/`, nothing missing and nothing added: a signature verifies whatever it was given |
 | The input method's sandbox, after the typing test (`ci-typing.sh`, `check-inference.sh`) | the input method that was typed through has the container App Sandbox makes at its first start, and the kernel says it runs in a sandbox |
 | The host with IP networking refused | the bundle's host, run under a Seatbelt profile (`sandbox-exec`) that refuses IP networking, is typed through by the benchmark, and macOS logs no refusal of it; the same profile refuses a connection to a listener on the loopback interface, which is made without it. Without the lane: a sandboxed process cannot put the inference program's sandbox on it |
-| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell, which then runs 日本語 as a command (so it was committed), and into a text area of a page in Safari and in Google Chrome (where the runner has it), read back from the window's title, which the page keeps equal to the text area and marks while it is being composed; a second test window, which answers the question of where the text is after a second when it comes while the window handles a key (as Terminal did when it lost keys), gets `nihongo`, Space, Return within 3 s, typed 50 ms and then 150 ms from key to key, and is never asked that while it handles a key; with `-f terminal_rounds=N`, N more rounds of typing into Terminal, each after TextEdit came to the front, half of them at 50 ms and half at 150 ms from key to key; a third test window, which answers every question of where the text is with a rectangle that cannot be one and the questions of the selection during Ctrl+Shift+R (reconversion) with selections that cannot be one: the input method must stay the same process and convert what is typed next; a fourth, which turns two more with secure input on, one with it on before its window opens and one that turns it on in the middle of a composition (with `SIGUSR1`), each selecting tsubame again while it is on and saying whether macOS let it: while it is on, keys must reach the window as typed, nothing may be marked, and the host's counts of what it learned and of the input history must not change; a screenshot of each window. Each application's part stops after 90 s (Chrome's after 150 s) |
+| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed by `install.sh` into `/Library/Input Methods`, owned by root, with the agent in `/Library/LaunchAgents`, then registered, enabled and selected through the Text Input Sources API, for the runner's user (the input method then reaches the host through the service, both ends checking signatures). Asked to enable the copy in `/Library`, macOS opened System Settings and asked nothing, on both runners, so the test then registers the same signed bundle copied to `~/Library/Input Methods`, where macOS asks and the test allows, and the result says so (macOS then started the input method from `/Library` on both runners); `install.sh`'s pattern for the input method's process (in `/Library`) finds it, and not the command-line tool of the same name; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell, which then runs 日本語 as a command (so it was committed), and into a text area of a page in Safari and in Google Chrome (where the runner has it), read back from the window's title, which the page keeps equal to the text area and marks while it is being composed; a second test window, which answers the question of where the text is after a second when it comes while the window handles a key (as Terminal did when it lost keys), gets `nihongo`, Space, Return within 3 s, typed 50 ms and then 150 ms from key to key, and is never asked that while it handles a key; with `-f terminal_rounds=N`, N more rounds of typing into Terminal, each after TextEdit came to the front, half of them at 50 ms and half at 150 ms from key to key; a third test window, which answers every question of where the text is with a rectangle that cannot be one and the questions of the selection during Ctrl+Shift+R (reconversion) with selections that cannot be one: the input method must stay the same process and convert what is typed next; a fourth, which turns two more with secure input on, one with it on before its window opens and one that turns it on in the middle of a composition (with `SIGUSR1`), each selecting tsubame again while it is on and saying whether macOS let it: while it is on, keys must reach the window as typed, nothing may be marked, and the host's counts of what it learned and of the input history must not change; a screenshot of each window. Each application's part stops after 90 s (Chrome's after 150 s) |
 | `tsubame-ipc/tests/worker.rs`, after the typing test (with `TSUBAME_TEST_HOST_SERVICE`) | the inference program's lockdown, tried from inside a worker: files, sockets, processes, becoming another program and Mach lookups (the installed host's service included) refused, all five restrictions reported; without it, all allowed, and the host's service found; a worker that takes ever more memory is ended before twice the limit ([above](#the-inference-process)) |
 | [`check-inference.sh`](../packaging/macos/check-inference.sh) | after the typing test, the installed bundle's inference process: started by the host from the bundle, in a sandbox of its own, and denied every operation in the table [above](#the-inference-process) by the kernel, where the host and the input method get the answers their own confinement gives; its memory and processor time |
 | `tsubame bench typing --through-host` with the bundle's programs | what the neural lane costs: start-up, memory, key to verified result, and the keystroke path with the lane idle and verifying ([above](#the-inference-process)) |
@@ -564,6 +645,17 @@ all but the time from a key to the screen):
   lost, or reach it unconverted (seen on CI, above). Whether a person
   typing at once sees it, and whether macOS or tsubame drops them, is not
   known yet.
+* **A composition was lost when macOS took the input method away from a
+  window that stayed in front.** Once, on macOS 26 (run
+  [49769506639](https://github.com/tattsun/tsubame/actions/runs/49769506639)),
+  InputMethodKit deactivated the input method in the test window between
+  `nihongo` and Space, just as a badge appeared on System Settings in the
+  Dock; the window stayed in front and kept sending keys, with no new
+  activation. The input method committed にほんご on the deactivation, as
+  it does when the user moves to another window, but the window never
+  got it, and the Space that followed put a full-width space in the
+  composition's place. Why macOS deactivated it, and whether a person
+  sees this, is not known.
 * **InputMethodKit keeps every controller it has made.** It is reported
   to make a new controller each time it gets a new connection object for
   an application, which happens when Caps Lock is toggled, and never to
@@ -572,10 +664,37 @@ all but the time from a key to the screen):
   takes the application from each event it is given, so an old
   controller costs memory and nothing else. How much, and the input
   method's memory in general, is still to be measured on a Mac.
-* **The service checks the user and the session (and refuses the host's
-  own inference process), not the code signature** of the program asking. A program of the same user could ask for a
-  connection as the input method does, as it can connect to the socket.
-  Requiring tsubame's signature would be the next step up, as for the
-  socket ([ipc-security.md](ipc-security.md#known-gaps)).
+* **A development build's host checks identifiers only.** It accepts any
+  program signed ad hoc as tsubame's input method; only a release has a
+  team to check. The input method's end pins the host's code in both
+  kinds of build. Any program of the user may still connect to the socket
+  ([ipc-security.md](ipc-security.md#the-rule)).
+* **That a program of the user can replace the agent without a prompt**
+  (the review's M1) was read in the code and in Apple's documents, not
+  tried on a Mac. When `install.sh` loaded tsubame's agent on the
+  runners, macOS posted its notice that "tsubame-host" is an item that can
+  run in the background (BackgroundTaskManagementAgent in the system
+  log): a notice, not a question. Whether it posts one for a program that
+  replaces the agent is not tried. The signature checks hold either way;
+  [macos-testing.md](macos-testing.md) asks for it.
+* **Enabling the copy in `/Library` is not tested by CI.** Asked through
+  the Text Input Sources API, macOS opened System Settings and asked
+  nothing, and the copy stayed disabled (both runners, also after quitting
+  System Settings and asking again). CI then registers the same bundle
+  copied to `~/Library/Input Methods`, where macOS asks and the test
+  allows. After that the modes could be selected, and macOS started the
+  input method from `/Library` on both runners. A person logs out and in after
+  installing and adds tsubame in System Settings by hand, which is what
+  the testing guide says; that is for a Mac to show.
+* **The input method's own InputMethodKit name**
+  (`io.github.tattsun.inputmethod.tsubame_Connection`) could perhaps be
+  registered first by a program of the user (the review's N4). Whether the
+  text input system checks who serves it is Apple's to decide, and not
+  known; installing into `/Library` is what tsubame can do about it.
+* **Every account's login starts an engine host** once tsubame is
+  installed in `/Library`, whether or not that account uses tsubame
+  (`RunAtLoad`): its memory, for nothing, on a Mac with several accounts
+  in use. An installer could leave it to the first lookup in accounts
+  that have not added tsubame.
 * **What else App Sandbox refuses the input method** is Apple's default
   profile; the check probes the socket, the network and the container.
