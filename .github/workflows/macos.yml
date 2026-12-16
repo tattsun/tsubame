@@ -342,10 +342,18 @@ jobs:
           # signature, and proof that this development build, signed ad
           # hoc, cannot pass as a release (0000000000 stands for a team).
           target/bundle/tsubame.app/Contents/MacOS/tsubame-host signing
-          if packaging/macos/check-release.sh target/bundle/tsubame.app 0000000000; then
+          if packaging/macos/check-release.sh target/bundle/tsubame.app 0000000000 \
+            > target/check-release-dev.txt 2>&1; then
+            cat target/check-release-dev.txt
             echo "a development build passed check-release.sh"
             exit 1
           fi
+          cat target/check-release-dev.txt
+          # Among the reasons, that its programs were built for no team
+          # (build-release.sh relies on these lines being absent for a team
+          # build).
+          grep -F "the host was not built for team 0000000000" target/check-release-dev.txt
+          grep -F "the input method was not built for team 0000000000" target/check-release-dev.txt
           find target/bundle/tsubame.app -type f | sort
           # The contract's counterpart of the PE import check: what each
           # program links and imports, compared with otool and nm.

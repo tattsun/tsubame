@@ -88,7 +88,8 @@ commit of it), so that only what a review merged is released:
      against its SHA-256 by its script, and builds the dictionary;
    - builds the bundle for the owner's team (the repository variable
      `APPLE_TEAM_ID`), with its licences and `BUILD-INFO.txt`, runs the
-     import check on it, and makes, all unsigned
+     import check on it and the part of `check-release.sh` that needs no
+     signature (every program built for the team), and makes, all unsigned
      ([`build-release.sh`](../packaging/macos/build-release.sh)):
      `tsubame-<version>-macos-arm64-unsigned.tar.gz` (the bundle),
      `tsubame-<version>-macos-arm64-unsigned.pkg` (the installer package)
@@ -383,8 +384,9 @@ hoc, the installer packages included. The release bundle differs from it
 by the Team ID compiled in: its programs accept only each other's
 signatures by the team, so unsigned, or signed ad hoc, they do not work
 together, and nothing on CI types through it. What CI checks of the
-release bundle: that it was built for the team (`tsubame-host signing`),
-the import check, and, every night with a stand-in Team ID
+release bundle: that it was built for the team (`tsubame-host signing`,
+and `check-release.sh`, which must find nothing wrong but the missing
+signatures), the import check, and, every night with a stand-in Team ID
 (`0000000000`), that `build-release.sh` makes all three files from such a
 build, with the licences in the bundle, and that `sign-bundle.sh` refuses
 to sign it ad hoc. The owner tries the signed package on their own Mac

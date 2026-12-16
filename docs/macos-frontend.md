@@ -554,7 +554,15 @@ starts serving the Mach service.
    its identifier; the programs built for the team; the hash in
    `Info.plist` the host's; the entitlements exactly the files'. It refuses
    a development build, with each reason; CI runs it on its own bundle and
-   requires the refusal.
+   requires the refusal, among the reasons that the host and the input
+   method were built for no team. Whether a program was built for the team
+   is read from its file: the host says so (`tsubame-host signing`), and
+   the input method's file holds the words of a team build's requirement
+   and the Team ID. The programs put the requirement together when they
+   run, so the two are apart in the file and are looked for one by one.
+   `build-release.sh` runs it on the unsigned team build and requires that
+   it finds no program built otherwise, so the check is tried on every
+   release build and every night, without a certificate.
 4. The installer package around it, both packages signed with the
    Developer ID Installer identity, notarized and stapled.
 
@@ -624,7 +632,7 @@ and on demand (`-f only=frontend`):
 | [`check-inference.sh`](../packaging/macos/check-inference.sh) | after the typing test, the installed bundle's inference process: started by the host from the bundle, in a sandbox of its own, and denied every operation in the table [above](#the-inference-process) by the kernel, where the host and the input method get the answers their own confinement gives; its memory and processor time |
 | `tsubame bench typing --through-host` with the bundle's programs | what the neural lane costs: start-up, memory, key to verified result, and the keystroke path with the lane idle and verifying ([above](#the-inference-process)) |
 | [`ci-pkg.sh`](../packaging/macos/ci-pkg.sh), at the end | the installer package and the uninstaller package, made from the bundle typed through and installed by macOS's `installer`: over `install.sh`'s copy and a per-user one, then where only a per-user copy is, each time removed again; the bundle lands in `/Library/Input Methods` and nowhere else, owned by root, the agent runs the installed host and the host answers, and the uninstaller leaves nothing ([macos-installer.md](macos-installer.md#what-ci-checks)) |
-| [`build-release.sh`](../packaging/macos/build-release.sh) with a stand-in Team ID, last, on macOS 26 | what the release workflow builds ([release.md](release.md#macos)): the bundle built for a team (`0000000000`), with the real dictionary, the model and the licences, through the import check, as a tar file and in both packages, unsigned; `sign-bundle.sh` refuses to sign it ad hoc |
+| [`build-release.sh`](../packaging/macos/build-release.sh) with a stand-in Team ID, last, on macOS 26 | what the release workflow builds ([release.md](release.md#macos)): the bundle built for a team (`0000000000`), with the real dictionary, the model and the licences, through the import check, as a tar file and in both packages, unsigned; `check-release.sh` finds every program built for the team (it refuses the bundle only for what signing adds); `sign-bundle.sh` refuses to sign it ad hoc |
 
 Found on the way:
 
