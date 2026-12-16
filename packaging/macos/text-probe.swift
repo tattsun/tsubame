@@ -3,7 +3,7 @@
 // without Apple events or the Accessibility permission (which a runner may
 // not grant).
 //
-//     text-probe <output file> [slow | hostile | secure | secure-later]
+//     text-probe <output file> [slow | hostile | secure | secure-later | self]
 //
 // Built into a small app bundle by ci-typing.sh and started with open(1),
 // so that it becomes the active app as a person's app would. The file has
@@ -24,6 +24,9 @@
 //              cannot be were given to the input method>
 //     secure=<whether secure input is on>
 //     marks=<how many times the view has had marked text>
+//     fed=<how the probe last handed on keys of its own>:<for each key,
+//         with handleEvent: 1 if the input context took it, 0 if not;
+//         otherwise + once it was handed on>
 //
 // The input method's question is told from others by the frame that
 // serves it in this process (InputMethodKit's attributesForCharacterIndex);
@@ -46,6 +49,17 @@
 // `secure-later`, it is off when the window opens, and SIGUSR1 turns it on
 // and off: as when a password field takes the focus while something is
 // being typed.
+//
+// With `self`, SIGUSR2 has the probe make key events of its own (s, a, k,
+// a, n, a, w, o, Tab) and hand them on, as an application could that
+// wants the input method to convert, or to suggest, what it chooses. How
+// is read from <output file>.method at each signal: `handleEvent` gives
+// them to the view's input context (NSTextInputContext.handleEvent),
+// `postEvent` puts them in the application's own event queue
+// (NSApp.postEvent), `sendEvent` gives them to the window
+// (NSWindow.sendEvent), `postToPid` posts them to the probe's own process
+// as Quartz events (CGEventPostToPid(getpid())). None of them may reach
+// the input method.
 //
 // The window is placed at a known place, so that a screenshot shows it.
 
@@ -193,6 +207,10 @@ final class Probe: NSObject, NSApplicationDelegate {
     var marked = false
     /// SIGUSR1, in the `secure` modes.
     var toggle: DispatchSourceSignal?
+    /// SIGUSR2, in `self` mode, and how the keys were last handed on (the
+    /// `fed=` line).
+    var feed: DispatchSourceSignal?
+    var fed = ""
 
     init(output: URL, mode: String) {
         self.output = output
@@ -220,6 +238,13 @@ final class Probe: NSObject, NSApplicationDelegate {
         }
         if mode == "hostile" {
             answerSelections()
+        }
+        if mode == "self" {
+            signal(SIGUSR2, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: SIGUSR2, queue: .main)
+            source.setEventHandler { [weak self] in self?.feedKeys() }
+            source.resume()
+            feed = source
         }
         let y: CGFloat = mode == "" ? 360 : 100
         window = NSWindow(
@@ -278,11 +303,66 @@ final class Probe: NSObject, NSApplicationDelegate {
             hostile=\(view.selectionsGiven) \(view.linesGiven)
             secure=\(IsSecureEventInputEnabled())
             marks=\(marks)
+            fed=\(fed)
 
             """
         guard state != last else { return }
         last = state
         try? state.write(to: output, atomically: true, encoding: .utf8)
+    }
+
+    /// The keys of `self` mode, one every 150 ms: a key's press, then its
+    /// release, as from the keyboard, handed on the way <output>.method
+    /// names (`handleEvent` if it names none).
+    func feedKeys() {
+        let keys: [(UInt16, String)] = [
+            (0x01, "s"), (0x00, "a"), (0x28, "k"), (0x00, "a"), (0x2D, "n"), (0x00, "a"),
+            (0x0D, "w"), (0x1F, "o"), (0x30, "\t"),
+        ]
+        let named = (try? String(contentsOf: URL(fileURLWithPath: output.path + ".method"), encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let how = ["handleEvent", "postEvent", "sendEvent", "postToPid"].contains(named) ? named : "handleEvent"
+        fed = "\(how):"
+        write()
+        for (at, key) in keys.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(at)) { [weak self] in
+                guard let self = self else { return }
+                if how == "postToPid" {
+                    // As the window server would deliver them, but from
+                    // the probe itself, to itself.
+                    let source = CGEventSource(stateID: .hidSystemState)
+                    var units = Array(key.1.utf16)
+                    for down in [true, false] {
+                        guard let event = CGEvent(keyboardEventSource: source, virtualKey: key.0, keyDown: down)
+                        else { continue }
+                        event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+                        event.postToPid(getpid())
+                    }
+                    self.fed += "+"
+                    return
+                }
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    guard let event = NSEvent.keyEvent(
+                        with: type, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: self.window.windowNumber, context: nil,
+                        characters: key.1, charactersIgnoringModifiers: key.1,
+                        isARepeat: false, keyCode: key.0)
+                    else { continue }
+                    switch how {
+                    case "postEvent":
+                        NSApp.postEvent(event, atStart: false)
+                        if type == .keyDown { self.fed += "+" }
+                    case "sendEvent":
+                        self.window.sendEvent(event)
+                        if type == .keyDown { self.fed += "+" }
+                    default:
+                        let taken = self.view.inputContext?.handleEvent(event) ?? false
+                        if type == .keyDown { self.fed += taken ? "1" : "0" }
+                    }
+                }
+            }
+        }
     }
 
     /// The bounds of the input method's first on-screen window, in the
@@ -305,10 +385,10 @@ final class Probe: NSObject, NSApplicationDelegate {
 }
 
 let arguments = CommandLine.arguments
-let modes = ["slow", "hostile", "secure", "secure-later"]
+let modes = ["slow", "hostile", "secure", "secure-later", "self"]
 guard arguments.count == 2 || (arguments.count == 3 && modes.contains(arguments[2])) else {
     FileHandle.standardError.write(
-        "usage: text-probe <output file> [slow | hostile | secure | secure-later]\n".data(using: .utf8)!)
+        "usage: text-probe <output file> [slow | hostile | secure | secure-later | self]\n".data(using: .utf8)!)
     exit(2)
 }
 let probe = Probe(output: URL(fileURLWithPath: arguments[1]), mode: arguments.count == 3 ? arguments[2] : "")

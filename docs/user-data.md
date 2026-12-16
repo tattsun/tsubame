@@ -175,7 +175,7 @@ and no starting of programs (shown only while the host reports it so),
 that the only communication is the update check (with when it last ran
 and whether it runs by itself), that nothing is learned in a password
 field or in private mode (and whether private mode is on now), and that
-sandboxed applications teach nothing ([Sandboxed
+sandboxed applications teach nothing on Windows ([Sandboxed
 applications](#sandboxed-applications)).
 
 Only the ordinary endpoint lists what was learned, to a process of the
@@ -329,6 +329,14 @@ and nothing committed there is recorded in it
 Of the settings they read the key table's and the input method; there is no live conversion
 in them, whatever `live` says, and the text converts on Space.
 Details are in [ipc-security.md](ipc-security.md#sandboxed-processes).
+
+On macOS, applications in App Sandbox (Safari, Mail, Notes, TextEdit,
+applications from the App Store) are treated like any other: what is
+committed there is learned and recorded in the input history, and they
+get suggestions. There the host is reached only by tsubame's input
+method, which runs in a process of its own and not inside the
+application. Why this differs from Windows, and the CI test it rests on,
+is in [macos-frontend.md](macos-frontend.md#applications-in-app-sandbox).
 
 ## Never logged
 

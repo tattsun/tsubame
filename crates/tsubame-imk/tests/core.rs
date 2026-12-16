@@ -82,7 +82,11 @@ impl Rig {
             host
         });
         let mut options = LinkOptions::new(endpoint);
-        options.settings = vec![HostEngine::update_setting()];
+        // As the input method asks (`ffi::link_options`).
+        options.settings = vec![
+            HostEngine::update_setting(),
+            HostEngine::suggestion_setting(),
+        ];
         let mut rig = Rig {
             dir,
             _host: host,
@@ -329,6 +333,43 @@ fn secure_input_that_comes_on_while_composing_drops_the_composition() {
     rig.secure = false;
     rig.type_keys("ne");
     assert_eq!(rig.marked, "ね");
+}
+
+/// The suggestions in a reply.
+fn suggested(reply: &Reply) -> Vec<String> {
+    reply
+        .suggestions
+        .as_ref()
+        .map(|list| list.items.clone())
+        .unwrap_or_default()
+}
+
+/// Every application gets suggestions, and what is chosen in it is
+/// learned, App Sandbox or not: the input method does not ask (the owner's
+/// decision after the security review of 2026-12-16, M2;
+/// docs/macos-frontend.md, "Applications in App Sandbox").
+#[test]
+fn suggestions_are_offered_and_what_is_chosen_is_learned() {
+    let mut rig = Rig::new();
+    rig.type_keys("nih");
+    let reply = rig.press(letter_code('o'), 0, "o");
+    assert_eq!(rig.marked, "にほ");
+    assert!(!suggested(&reply).is_empty());
+    rig.press(code::ESCAPE, 0, "\u{1b}");
+    rig.press(code::ESCAPE, 0, "\u{1b}");
+    assert_eq!(rig.marked, "");
+
+    // The dictionary's first candidate, until ネコ is chosen.
+    rig.type_keys("neko");
+    rig.space();
+    assert_eq!(rig.marked, "猫");
+    rig.space();
+    assert_eq!(rig.marked, "ネコ");
+    rig.enter();
+    assert_eq!(rig.document, "ネコ");
+    rig.type_keys("neko");
+    rig.space();
+    assert_eq!(rig.marked, "ネコ", "what was chosen is learned");
 }
 
 #[test]

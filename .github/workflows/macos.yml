@@ -274,7 +274,7 @@ jobs:
         if: success() || failure()
         run: |
           swiftc -O -swift-version 5 -warnings-as-errors \
-            crates/tsubame-imk/swift/ClientValues.swift \
+            crates/tsubame-imk/swift/ClientValues.swift crates/tsubame-imk/swift/Log.swift \
             crates/tsubame-imk/swift-tests/main.swift -o target/client-values-tests
           target/client-values-tests
       - name: Tests of the Mach service

@@ -936,6 +936,48 @@ settings, even if it runs in App Sandbox itself. Putting it behind the
 sandboxed endpoint would take learning away from every application on the
 Mac.
 
+**Applications in App Sandbox learn and get suggestions** (security
+review of 2026-12-16, M2; the owner's decision the same day,
+[macos-frontend.md](macos-frontend.md#applications-in-app-sandbox)). The
+review asked whether such an application could hand the input method key
+events it makes itself, and so read the input history from the
+suggestions or teach the host what to offer everywhere. The answer is
+recorded here with its reasons:
+
+- **Its own keys do not reach the input method.** On CI, key events a
+  test window made itself went into its text unconverted when it gave
+  them to its input context, put them in its own event queue or gave
+  them to its window (`NSTextInputContext.handleEvent`,
+  `NSApp.postEvent`, `NSWindow.sendEvent`), and did not arrive at all
+  when it posted them to its own process as Quartz events
+  (`CGEventPostToPid`), in App Sandbox and outside it, on macOS 15 and
+  26. `ci-typing.sh` keeps
+  that test as a guard: it fails if such keys ever reach the input
+  method, and says that this decision rests on it.
+- **The other known ways need a permission that reads every key.**
+  Posting key events that reach the input method takes the Accessibility
+  permission, which the user gives in System Settings. A program with it
+  can already watch every key the user types, in every application, so
+  the suggestions would tell it nothing it could not read.
+- **The cost of Windows' rule would be most everyday typing.** On
+  Windows the text service runs inside the application, so a sandboxed
+  application holds it. On macOS Safari, Mail, Notes and TextEdit run in
+  App Sandbox, as every application from the App Store does; keeping
+  nothing there would take learning and suggestions away from most of
+  what a person types.
+
+What is left open: a way for an application without such a permission
+to give the input method keys is not known, and not proven impossible.
+One cannot be ruled out by a test that uses only the public APIs: the
+connection to the input method lives in the application's process (its
+text input context sends the keys on it), and code in the application
+could send messages on it itself, through interfaces Apple does not
+publish. The input method could not tell such keys from a person's:
+every key it gets names its own process, since InputMethodKit makes the
+event again inside it. Secure input is unchanged: while it is on (a password field, a
+terminal's secure keyboard entry), nothing is composed, learned or sent
+to the host.
+
 **What App Sandbox on the input method changes** (TSU-8). The input
 method does run in App Sandbox, and the sandbox refuses it the host's
 socket (`connect` fails with EPERM; checked on CI's macOS 15 and 26
@@ -1538,9 +1580,11 @@ outlives it:
 * **Sandboxed applications can test guesses about the user's data** one
   reading at a time, and see coarse timing of the host's other work. See
   [The contract of a sandboxed connection](#the-contract-of-a-sandboxed-connection).
-* **Corrections made in sandboxed applications are not learned**, unlike in
-  Microsoft's and Google's input methods, and the model does not check
-  conversions there. Both are decisions, described in the same place.
+* **Corrections made in sandboxed applications on Windows are not
+  learned**, unlike in Microsoft's and Google's input methods, and the
+  model does not check conversions there. Both are decisions, described
+  in the same place. On macOS, applications in App Sandbox learn like any
+  other ([On macOS](#on-macos)).
 * **The elevated host trusts its install location.** Nothing checks that
   the host program and dictionary are not writable by unelevated code.
 * **A dictionary file changed while mapped.** `verify` runs once. A process

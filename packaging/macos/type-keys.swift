@@ -4,8 +4,8 @@
 //     type-keys <word>...
 //
 // Each word is typed letter by letter (a-z and -, on an ANSI keyboard's
-// places), except the names space, return, escape, backspace, eisu and
-// kana, which press that key, and a key with modifiers before it, joined
+// places), except the names space, return, escape, backspace, tab, eisu
+// and kana, which press that key, and a key with modifiers before it, joined
 // by + (ctrl, shift, alt, cmd: ctrl+shift+r). Keys are 50 ms apart, or as many as
 // TYPE_KEYS_GAP_MS says (at least 20). Posting keys needs the Accessibility
 // permission for the program that runs this.
@@ -21,7 +21,7 @@ let letters: [Character: CGKeyCode] = [
 ]
 let named: [String: CGKeyCode] = [
     "space": 0x31, "return": 0x24, "escape": 0x35, "backspace": 0x33,
-    "eisu": 0x66, "kana": 0x68,
+    "tab": 0x30, "eisu": 0x66, "kana": 0x68,
 ]
 
 /// The time from one key's press to the next one's, in microseconds; each
