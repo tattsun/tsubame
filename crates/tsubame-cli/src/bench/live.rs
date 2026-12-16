@@ -2159,6 +2159,7 @@ mod tests {
             state,
             settled: false,
             unsure: false,
+            model_changed: false,
         }
     }
 

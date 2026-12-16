@@ -136,6 +136,10 @@ pub struct Spy {
     /// the host sends, as a host with a model that was unsure of them
     /// would.
     pub unsure: Option<String>,
+    /// Converted pieces with this text are marked as the model's change in
+    /// every display the host sends (and as verified), as a host whose
+    /// model wrote them otherwise than the dictionary would.
+    pub model_changed: Option<String>,
 }
 
 impl Spy {
@@ -143,6 +147,14 @@ impl Spy {
         if let Some(unsure) = &self.unsure {
             for piece in &mut display.pieces {
                 piece.unsure = piece.text == *unsure && piece.state != PieceState::Kana;
+            }
+        }
+        if let Some(changed) = &self.model_changed {
+            for piece in &mut display.pieces {
+                if piece.text == *changed && piece.state != PieceState::Kana {
+                    piece.model_changed = true;
+                    piece.state = PieceState::Verified;
+                }
             }
         }
         display
@@ -559,6 +571,7 @@ impl Rig {
                 live_asked_on_key: 0,
                 pushed_display: None,
                 unsure: None,
+                model_changed: None,
             },
             machine: Machine::new(true),
             document: String::new(),

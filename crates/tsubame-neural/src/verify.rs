@@ -305,6 +305,17 @@ pub struct Verified {
     pub doubts: Vec<Doubt>,
     /// The doubts as the display policy takes them.
     marks: Vec<tsubame_core::live::Doubt>,
+    /// Where the model changed the conversion: the stretches of the result
+    /// that the dictionary's own conversion of the reading writes
+    /// otherwise, in order, as ranges of indices into the result's words.
+    /// That conversion is the lattice's best path that starts with the
+    /// locked text, as it was before the model was asked anything; a
+    /// stretch begins and ends where both have a word boundary. Only what
+    /// the model read (`confirmed`) and nothing that ends inside the
+    /// locked text counts; none for a result that was not verified. What
+    /// the user taught is in both, so it is never a change. Kept in memory
+    /// and never stored, like the doubts.
+    pub changes: Vec<std::ops::Range<usize>>,
 }
 
 impl Verified {
@@ -342,6 +353,7 @@ impl Verified {
             confirmed: self.confirmed,
             complete,
             doubts: &self.marks,
+            changes: &self.changes,
         })
     }
 
@@ -685,6 +697,7 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
         usage: Usage::default(),
         doubts: Vec::new(),
         marks: Vec::new(),
+        changes: Vec::new(),
     };
     let Some(sync_draft) = sync_draft else {
         *carry_slot = None;
@@ -700,21 +713,34 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
         request.locked.clone()
     };
     let mut locked = request.locked.len();
+    // The dictionary's own conversion under what is locked.
+    let from_lock = if locked > 0 {
+        lattice.constrained(&request.locked)
+    } else {
+        None
+    };
     let mut draft = None;
-    if !start.is_empty() {
+    if start != request.locked {
         draft = lattice.constrained(&start);
     }
-    if draft.is_none() && locked > 0 && start != request.locked {
-        draft = lattice.constrained(&request.locked);
+    if draft.is_none() {
+        draft = from_lock.clone();
     }
     let mut draft = draft.unwrap_or_else(|| {
         // Nothing starts with what was carried or locked.
         locked = 0;
-        sync_draft
+        sync_draft.clone()
     });
     if !draft.text.starts_with(&request.locked) {
         locked = 0;
     }
+    // What the result is compared with to say where the model changed it:
+    // the dictionary's conversion before the model was asked anything,
+    // the model's earlier changes (carried) left out.
+    let base = match from_lock {
+        Some(from_lock) if locked > 0 => from_lock,
+        _ => sync_draft,
+    };
 
     // Constraints that are not to be tried (again): the lattice cannot
     // satisfy them, or following them led to a dead end. They are kept
@@ -988,6 +1014,12 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
         result.doubts = doubts(&mut *lattice, options, &draft, &known, locked, confirmed);
         result.marks = result.doubts.iter().map(|d| d.mark.clone()).collect();
     }
+    if matches!(
+        status,
+        Status::Agreed | Status::Unresolved | Status::LimitReached
+    ) {
+        result.changes = changed_stretches(&base, &draft, locked, confirmed);
+    }
     *carry_slot = match status {
         Status::Agreed | Status::Unresolved | Status::LimitReached => Some(Carry {
             left_context: request.left_context.clone(),
@@ -1064,6 +1096,46 @@ fn differing_stretch(
     let mine = draft.text.get(start_bytes..end_bytes)?;
     let alternative = other.text.get(theirs[their_start].1..their_end)?;
     (mine != alternative).then(|| (first..last, alternative.to_string()))
+}
+
+/// The stretches of `result` that `base`, a conversion of the same
+/// reading, writes otherwise: the words of `result` each covers, as ranges
+/// of indices, in order. A stretch begins and ends where both have a word
+/// boundary, and holds no such boundary inside. Only stretches that end
+/// within the first `confirmed` bytes of `result`'s text, and after its
+/// first `locked` bytes, are given.
+fn changed_stretches(
+    base: &Candidate,
+    result: &Candidate,
+    locked: usize,
+    confirmed: usize,
+) -> Vec<std::ops::Range<usize>> {
+    let ours = boundaries(result);
+    let theirs = boundaries(base);
+    let mut out = Vec::new();
+    // Not conversions of one reading: nothing can be said.
+    if ours.last().map(|b| b.0) != theirs.last().map(|b| b.0) {
+        return out;
+    }
+    let (mut i, mut j) = (0, 0);
+    while i + 1 < ours.len() && j + 1 < theirs.len() {
+        // The next boundary both have in the reading.
+        let (mut a, mut b) = (i + 1, j + 1);
+        while ours[a].0 != theirs[b].0 {
+            if ours[a].0 < theirs[b].0 {
+                a += 1;
+            } else {
+                b += 1;
+            }
+        }
+        let mine = result.text.get(ours[i].1..ours[a].1);
+        let other = base.text.get(theirs[j].1..theirs[b].1);
+        if mine != other && ours[a].1 <= confirmed && ours[a].1 > locked {
+            out.push(i..a);
+        }
+        (i, j) = (a, b);
+    }
+    out
 }
 
 /// The reading of words `range` of `candidate`.
@@ -1246,5 +1318,65 @@ fn failure(error: ScoreError, passes: u32) -> Status {
         ScoreError::TimedOut => Status::TimedOut,
         ScoreError::TooLong => Status::Skipped,
         ScoreError::Backend(message) => Status::Failed(message),
+    }
+}
+
+#[cfg(test)]
+mod stretch_tests {
+    use super::changed_stretches;
+    use tsubame_core::{Candidate, Segment};
+
+    /// A candidate of "reading/surface" words.
+    fn candidate(words: &[&str]) -> Candidate {
+        let segments: Vec<Segment> = words
+            .iter()
+            .map(|word| {
+                let (reading, surface) = word.split_once('/').unwrap();
+                Segment {
+                    reading: reading.to_string(),
+                    surface: surface.to_string(),
+                    known: true,
+                }
+            })
+            .collect();
+        Candidate {
+            text: segments.iter().map(|s| s.surface.as_str()).collect(),
+            cost: 0,
+            segments,
+        }
+    }
+
+    #[test]
+    fn a_stretch_runs_from_one_shared_boundary_to_the_next() {
+        let base = candidate(&["きしゃ/記者", "の/の", "きしゃ/記者", "が/が"]);
+        // 汽車の and 汽車が: the same boundaries, two stretches.
+        let result = candidate(&["きしゃ/汽車", "の/の", "きしゃ/汽車", "が/が"]);
+        assert_eq!(
+            changed_stretches(&base, &result, 0, usize::MAX),
+            [0..1, 2..3]
+        );
+        // Words split otherwise form one stretch, written the same or not.
+        let base = candidate(&["きょうは/今日は", "いい/いい", "てんき/天気"]);
+        let same = candidate(&["きょう/今日", "は/は", "いい/いい", "てんき/天気"]);
+        assert!(changed_stretches(&base, &same, 0, usize::MAX).is_empty());
+        let other = candidate(&["きょう/京", "は/は", "いいてんき/良い天気"]);
+        assert_eq!(
+            changed_stretches(&base, &other, 0, usize::MAX),
+            [0..2, 2..3]
+        );
+        // Nothing past what was read, nothing that ends in the locked text.
+        let result = candidate(&["きしゃ/汽車", "の/の", "きしゃ/汽車", "が/が"]);
+        let base = candidate(&["きしゃ/記者", "の/の", "きしゃ/記者", "が/が"]);
+        assert_eq!(
+            changed_stretches(&base, &result, 0, "汽車の汽".len()),
+            [0..1]
+        );
+        assert_eq!(
+            changed_stretches(&base, &result, "汽車".len(), usize::MAX),
+            [2..3]
+        );
+        // Not one reading: nothing.
+        let short = candidate(&["きしゃ/汽車"]);
+        assert!(changed_stretches(&base, &short, 0, usize::MAX).is_empty());
     }
 }
