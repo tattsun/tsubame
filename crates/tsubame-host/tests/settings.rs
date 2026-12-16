@@ -13,7 +13,9 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::ClientError;
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
 use tsubame_ipc::proto::{ErrorCode, Setting, Want};
-use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE, MAX_KEY_TABLE_BYTES, ROMAJI_TABLE};
+use tsubame_ipc::settings::{
+    DEFAULT_KEYS_PRESET, KEYS_PRESET, KEYS_TABLE, MAX_KEY_TABLE_BYTES, ROMAJI_TABLE,
+};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -56,7 +58,7 @@ fn a_setting_is_read_changed_saved_and_read_again_after_a_restart() {
     assert!(frontend.protocol_version() >= 5);
 
     let preset = frontend.setting(KEYS_PRESET).unwrap();
-    assert_eq!(preset.value, "ms-ime");
+    assert_eq!(preset.value, DEFAULT_KEYS_PRESET);
     assert!(!preset.user_set);
     let first = preset.generation;
     assert!(first > 0, "a host with user data counts from 1");
@@ -95,7 +97,10 @@ fn a_setting_is_read_changed_saved_and_read_again_after_a_restart() {
     tool.set_setting(KEYS_PRESET, "").unwrap();
     tool.set_setting(KEYS_TABLE, "").unwrap();
     let preset = tool.setting(KEYS_PRESET).unwrap();
-    assert_eq!((preset.value.as_str(), preset.user_set), ("ms-ime", false));
+    assert_eq!(
+        (preset.value.as_str(), preset.user_set),
+        (DEFAULT_KEYS_PRESET, false)
+    );
     assert!(wait_for(WAIT, || {
         file(&fixture, SETTINGS_FILE).is_none() && file(&fixture, "keys.tsv").is_none()
     }));
@@ -140,7 +145,7 @@ fn what_is_not_a_setting_or_not_a_value_is_refused_and_the_connection_stays() {
     assert!(tool.set_setting(KEYS_TABLE, &long).is_err());
     // Nothing changed, and the connection works.
     let preset = tool.setting(KEYS_PRESET).unwrap();
-    assert_eq!(preset.value, "ms-ime");
+    assert_eq!(preset.value, DEFAULT_KEYS_PRESET);
     assert!(!preset.user_set);
     assert!(tool.user_data().unwrap().available);
 }
@@ -154,7 +159,7 @@ fn a_host_without_user_data_has_the_defaults_and_changes_none() {
     let preset = tool.setting(KEYS_PRESET).unwrap();
     assert_eq!(
         (preset.value.as_str(), preset.user_set, preset.generation),
-        ("ms-ime", false, 0)
+        (DEFAULT_KEYS_PRESET, false, 0)
     );
     assert_eq!(tool.setting(KEYS_TABLE).unwrap().value, "");
     let error = tool.set_setting(KEYS_PRESET, "atok").unwrap_err();

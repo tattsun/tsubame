@@ -26,8 +26,8 @@ use tsubame_ipc::proto::{
     Candidate, Edit, ErrorCode, FixedPhrase, LessonKind, Segment, Setting, UserEntry, Want,
 };
 use tsubame_ipc::settings::{
-    INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE,
-    ROMAJI_TABLE,
+    DEFAULT_KEYS_PRESET, INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY,
+    LIVE_PRESET, PRIVATE, ROMAJI_TABLE,
 };
 use tsubame_ipc::transport::Endpoint;
 
@@ -543,7 +543,10 @@ fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
     }
     // The ordinary connection still may.
     tool.set_setting(KEYS_PRESET, "").unwrap();
-    assert_eq!(client.setting(KEYS_PRESET).unwrap().value, "ms-ime");
+    assert_eq!(
+        client.setting(KEYS_PRESET).unwrap().value,
+        DEFAULT_KEYS_PRESET
+    );
 }
 
 /// Private mode is not a setting a sandboxed client may read, and it cannot

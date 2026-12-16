@@ -127,7 +127,7 @@ composition with it. The commands:
 
 What the presets bind (`crates/tsubame-frontend/src/keymap/`):
 
-| Key | Microsoft IME (default) | ATOK | Kotoeri |
+| Key | Microsoft IME (the default; on macOS, Kotoeri) | ATOK | Kotoeri |
 |---|---|---|---|
 | Tab | enter at the first entry; next | the same | the same |
 | Shift+Tab | enter at the last entry; previous | in the list: previous | in the list: previous |

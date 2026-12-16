@@ -204,7 +204,12 @@ preset` or the settings window. Reconversion is in each (変換, ATOK's
 Shift+変換, Kotoeri's Ctrl+Shift+R), and so are the keys of the suggestion
 list, as Google's tables have them. Lines whose command tsubame lacks
 (committing one phrase, conversion without the history, ...) are left out
-and listed in each table
+and listed in each table. Mac: the same presets, with Kotoeri's keys as
+the default, since they are the ones people know from macOS (TSU-8). The
+default is per system from the start: the store keeps only values that
+differ from the default ([user-data.md](user-data.md#settings)), and
+there were no macOS users yet whose explicit choice of Microsoft IME's
+keys a later change could have dropped
 
 <a id="row-custom-keys"></a>**Customising individual keys**: Win: the user's
 own key table, in the format Google Japanese Input exports, laid over the

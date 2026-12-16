@@ -579,9 +579,12 @@ mod tests {
     #[test]
     fn a_setting_is_described_with_its_values() {
         let preset = settings::spec(KEYS_PRESET).unwrap();
-        let text = describe(preset, false, "ms-ime");
-        assert!(text.starts_with("keys.preset = ms-ime (the default)\n"));
-        assert!(text.contains("one of: ms-ime, atok, kotoeri, none (default ms-ime)"));
+        let default = settings::DEFAULT_KEYS_PRESET;
+        let text = describe(preset, false, default);
+        assert!(text.starts_with(&format!("keys.preset = {default} (the default)\n")));
+        assert!(text.contains(&format!(
+            "one of: ms-ime, atok, kotoeri, none (default {default})"
+        )));
         let table = settings::spec(KEYS_TABLE).unwrap();
         assert!(
             describe(table, true, "a\tb\tc\nd\te\tf\n")

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use tsubame_core::{DictionarySource, MozcSource, build_to_file, build_to_file_with};
 use tsubame_frontend::{
     CandidatePage, Engine, EngineError, HostEngine, Key, KeyEvent, Machine, Outcome, Phase, Policy,
-    Reach, SpanStyle, Surrounding,
+    Preset, Reach, SpanStyle, Surrounding,
 };
 use tsubame_host::event::Event;
 use tsubame_host::late::StubLateSource;
@@ -579,6 +579,10 @@ impl Rig {
             selection: None,
             readable: true,
         };
+        // Microsoft IME's keys, the ones these tests are written for: the
+        // default on Windows and Linux, not on macOS (Kotoeri's there).
+        // tests/presets.rs tries the others and the default.
+        rig.machine.set_keymap(Preset::MsIme.keymap());
         rig.engine.inner = HostEngine::new(rig.link_options());
         rig
     }

@@ -100,7 +100,10 @@ A key, step by step:
    alphanumerics; with kana input, the key's place on a JIS or a US
    keyboard decides the kana, as the scan code does on Windows. A key with
    Command is a shortcut: the composition is committed and the key goes on
-   to the application.
+   to the application. The other keys do what the key table the user
+   chose says (`keys.preset`, read from the host as the Windows text
+   service reads it): Kotoeri's keys unless the user chose others, the
+   default on macOS ([user-data.md](user-data.md#settings)).
 4. The reply says whether the application gets the key, and what to show.
    The marked text carries InputMethodKit's marks for typed text,
    converted text and the phrase being converted. While the host is still

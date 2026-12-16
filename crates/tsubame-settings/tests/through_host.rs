@@ -12,8 +12,8 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientOptions};
 use tsubame_ipc::proto::{EngineState, Want};
 use tsubame_ipc::settings::{
-    INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE,
-    ROMAJI_TABLE, SUGGEST_COUNT, SUGGEST_HISTORY, SUGGEST_SHOW,
+    DEFAULT_KEYS_PRESET, INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY,
+    LIVE_PRESET, PRIVATE, ROMAJI_TABLE, SUGGEST_COUNT, SUGGEST_HISTORY, SUGGEST_SHOW,
 };
 use tsubame_ipc::transport::Endpoint;
 use tsubame_settings::dictionary::{Column, DictionaryTool, EditError};
@@ -152,8 +152,9 @@ fn the_settings_show_and_change_what_the_host_has() {
 
     // So is the key preset, which the window lists by the setting's values.
     let presets = Choice::KeyPreset.values();
-    assert_eq!(settings.choice(Choice::KeyPreset), Some(0));
     assert_eq!(presets[0], "ms-ime");
+    let default = presets.iter().position(|p| *p == DEFAULT_KEYS_PRESET);
+    assert_eq!(settings.choice(Choice::KeyPreset), default);
     let atok = presets.iter().position(|p| *p == "atok").unwrap();
     settings.choose(&host, Choice::KeyPreset, atok).unwrap();
     assert_eq!(settings.choice(Choice::KeyPreset), Some(atok));
@@ -381,7 +382,7 @@ fn a_key_table_is_laid_over_the_preset_or_used_alone() {
     assert_eq!(
         table::in_use(&host, Table::Keys),
         Ok(InUse::Keys {
-            preset: Preset::MsIme,
+            preset: Preset::default(),
             lines: 0
         })
     );
@@ -416,7 +417,7 @@ fn a_key_table_is_laid_over_the_preset_or_used_alone() {
 
     table::reset(&host, Table::Keys).unwrap();
     assert_eq!(value(KEYS_TABLE), "");
-    assert_eq!(value(KEYS_PRESET), "ms-ime");
+    assert_eq!(value(KEYS_PRESET), DEFAULT_KEYS_PRESET);
 }
 
 #[test]
@@ -433,7 +434,11 @@ fn a_host_without_user_data_or_no_host_at_all_is_reported() {
     assert!(!settings.enabled(tsubame_settings::settings::Item::Toggle(
         Toggle::PrivateMode
     )));
-    assert_eq!(settings.choice(Choice::KeyPreset), Some(0));
+    let default = Choice::KeyPreset
+        .values()
+        .iter()
+        .position(|p| *p == DEFAULT_KEYS_PRESET);
+    assert_eq!(settings.choice(Choice::KeyPreset), default);
     assert!(!settings.enabled(tsubame_settings::settings::Item::Choice(Choice::KeyPreset)));
     // Nor are the tables, nor the input history, which it does not keep,
     // nor the lists of what was learned.

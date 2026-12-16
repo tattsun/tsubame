@@ -156,15 +156,16 @@ settings, keys, romaji: the user's settings, also kept by the host and read
   settings reset      Put a setting back to its default
   keys show           Print the key table in use: the preset with the user's
                       own lines laid over it
-  keys preset         Print the preset, or choose one: ms-ime (the default),
-                      atok, kotoeri, none (no keys)
+  keys preset         Print the preset, or choose one: ms-ime, atok, kotoeri,
+                      none (no keys). The default: kotoeri on macOS, ms-ime
+                      elsewhere
   keys import         Use a key table, in the format Google Japanese Input
                       exports (status, key, command), laid over the preset;
                       report the lines that are left out
         --complete    The file says every key: lay it over no preset
         --dry-run     Only report what the file does
   keys export         Print the user's own lines, in the format `import` reads
-  keys reset          Back to the ms-ime preset with no lines of the user's
+  keys reset          Back to the default preset with no lines of the user's
   romaji show         Say which romaji table is in use: the user's or the
                       built-in one
   romaji import       Use a romaji table, in the format Google Japanese Input
