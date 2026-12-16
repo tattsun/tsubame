@@ -53,6 +53,8 @@ probe_has() { grep -qxF "$1" "$state" 2> /dev/null; }
 # Set to 1 if install.sh's pattern for the input method's process does not
 # find it.
 in_process_name=0
+process_unchecked=0
+im_program=""
 running() { pgrep -x tsubame > /dev/null; }
 shot() { screencapture -x "$evidence/$1.png" || true; }
 show() {
@@ -139,7 +141,7 @@ if ! ask_to_enable 1; then
     tail -n 25 "$evidence/enable-log.txt" | cut -c1-220 | sed 's/^/      /'
     from_library=0
     installed="$HOME/Library/Input Methods/tsubame.app"
-    echo "the copy in /Library could not be enabled; typing through the same bundle from $installed"
+    echo "the copy in /Library could not be enabled; asking for the same bundle copied to $installed"
     mkdir -p "$HOME/Library/Input Methods"
     ditto "$TSUBAME_INPUT_METHODS/tsubame.app" "$installed"
     "$tools/tis" register "$installed"
@@ -172,14 +174,19 @@ if ! wait_for 150 running; then
 fi
 if wait_for 450 running; then
   echo "the input method is running, $(($(date +%s) - opened)) s after TextEdit was opened: $(pgrep -lx tsubame)"
+  im_program=$(ps -o args= -p "$(pgrep -x tsubame)")
+  echo "it runs from $im_program"
   # What install.sh and uninstall.sh end it by: the program in the bundle,
-  # not any process named tsubame.
-  if [ "$from_library" -eq 0 ]; then
-    echo "it runs from $(ps -o args= -p "$(pgrep -x tsubame)"): install.sh's pattern, for /Library, is not checked"
-  elif [ "$(pgrep -f "$TSUBAME_IM_PROCESS")" = "$(pgrep -x tsubame)" ]; then
+  # not any process named tsubame. With the copy in ~/Library allowed
+  # instead, macOS still started the one in /Library on both runners;
+  # the pattern is not checked if it starts the other.
+  if [ "$(pgrep -f "$TSUBAME_IM_PROCESS")" = "$(pgrep -x tsubame)" ]; then
     echo "pgrep -f '$TSUBAME_IM_PROCESS' finds it"
+  elif [ "$from_library" -eq 0 ] && [ "${im_program#"$TSUBAME_INPUT_METHODS/"}" = "$im_program" ]; then
+    echo "it does not run from $TSUBAME_INPUT_METHODS: install.sh's pattern is not checked"
+    process_unchecked=1
   else
-    echo "pgrep -f '$TSUBAME_IM_PROCESS' finds '$(pgrep -f "$TSUBAME_IM_PROCESS")', not it: $(ps -o args= -p "$(pgrep -x tsubame)")"
+    echo "pgrep -f '$TSUBAME_IM_PROCESS' finds '$(pgrep -f "$TSUBAME_IM_PROCESS")', not it: $im_program"
     in_process_name=1
   fi
 else
@@ -795,9 +802,14 @@ step "result"
 [ "$in_secure" -eq 0 ] && echo "with secure input on, keys went to the application as typed, and nothing was composed or learned" ||
   echo "with secure input on, something was composed or learned, or keys did not arrive as typed"
 [ "$from_library" -eq 0 ] &&
-  echo "not checked: the copy in /Library (System Settings asked nothing when it was enabled; typed through from ~/Library)"
-[ "$in_process_name" -eq 0 ] && echo "install.sh's pattern finds the input method's process" ||
+  echo "not checked: enabling the copy in /Library, for which System Settings asked nothing (the same bundle in ~/Library was allowed instead; the input method then ran from ${im_program:-nowhere})"
+if [ "$process_unchecked" -eq 1 ]; then
+  echo "not checked: install.sh's pattern for the input method's process"
+elif [ "$in_process_name" -eq 0 ]; then
+  echo "install.sh's pattern finds the input method's process"
+else
   echo "install.sh's pattern does not find the input method's process"
+fi
 for app in terminal safari chrome; do
   status_var="in_$app"
   [ "${!status_var}" -eq 0 ] && echo "$app: 日本語 typed and committed" || echo "$app: 日本語 not found"
