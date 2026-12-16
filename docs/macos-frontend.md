@@ -532,7 +532,14 @@ Windows settings program does (TSU-84).
   the program, among them `application:openURLs:` and one about CloudKit,
   which the check refuses as it would a call (first CI run of the app).
   The app quits when its window closes because that window is its first
-  scene, and a notification tells it when it comes to the front.
+  scene, and a notification tells it when it comes to the front. And its
+  views use no `.tag(_:)`: in the macOS 26 SDK, `tag` returns a type that
+  depends on the version of macOS it runs on, so the compiler adds a
+  check of the version (`__isPlatformVersionAtLeast`), and the linker
+  takes the one in the Rust standard library inside the core, which
+  calls `dlopen` (the import check refused it on the macOS 26 runner; the
+  linker's `-why_live` showed the chain). The rows of the sidebar and the
+  choices of a menu are tagged by their `ForEach` ids instead.
 * **Opening it**: `open "/Library/Input Methods/tsubame.app/Contents/Helpers/tsubame Settings.app"`,
   or the Finder. No menu opens it yet (Known gaps).
 
