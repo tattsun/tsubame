@@ -54,15 +54,21 @@ ALLOWED = {
 
 # Libraries only the programs named with them may link (by file name).
 # The input method (tsubame): AppKit through Cocoa, InputMethodKit, and
-# Carbon for the Text Input Sources and keyboard layout calls.
+# Carbon for the Text Input Sources and keyboard layout calls. The
+# inference program (tsubame-infer): llama.cpp's C++ library, Accelerate
+# for its CPU backend's arithmetic, and Foundation, which ggml links on
+# Apple's systems (crates/tsubame-infer/native/CMakeLists.txt).
 _INPUT_METHOD = {"tsubame"}
+_INFERENCE = {"tsubame-infer"}
 ALLOWED_FOR = {
+    "/System/Library/Frameworks/Accelerate.framework/Versions/A/Accelerate": _INFERENCE,
+    "/usr/lib/libc++.1.dylib": _INFERENCE,
     "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit": _INPUT_METHOD,
     "/System/Library/Frameworks/Carbon.framework/Versions/A/Carbon": _INPUT_METHOD,
     "/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa": _INPUT_METHOD,
     "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation": _INPUT_METHOD,
     "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics": _INPUT_METHOD,
-    "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation": _INPUT_METHOD,
+    "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation": _INPUT_METHOD | _INFERENCE,
     "/System/Library/Frameworks/InputMethodKit.framework/Versions/A/InputMethodKit": _INPUT_METHOD,
     "/usr/lib/libobjc.A.dylib": _INPUT_METHOD,
 }

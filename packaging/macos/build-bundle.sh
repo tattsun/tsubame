@@ -5,8 +5,16 @@
 #
 # The bundle is unsigned; sign-bundle.sh signs it (ad hoc, or with a
 # Developer ID). The layout and what each program may do:
-# docs/macos-frontend.md. Apple silicon only (the proposed beta), macOS 15
-# and later.
+# docs/macos-frontend.md. Apple silicon only, macOS 15 and later.
+#
+# With --model, the neural lane is in it: the model (one of
+# crates/tsubame-neural/models.lock, from scripts/fetch-model.sh) and the
+# inference program, which this script builds with llama.cpp (fetched by
+# scripts/fetch-llama.sh) unless --infer names one built already. It is
+# built for every Apple silicon processor (TSUBAME_LLAMA_CPU=baseline:
+# the compiler's default for arm64 macOS, the M1's instructions), and
+# every object of llama.cpp's must be for macOS 15 too. Without --model the
+# host converts with the dictionary alone.
 set -euo pipefail
 
 usage() {
@@ -34,10 +42,38 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)
 target=aarch64-apple-darwin
 minimum=15.0
 
+if [ -n "$model" ] && [ "${model%.gguf}" = "$model" ]; then
+  echo "build-bundle: the model must be a .gguf file: $model" >&2
+  exit 2
+fi
+if [ -n "$infer" ] && [ -z "$model" ]; then
+  echo "build-bundle: --infer without --model: the inference program would have no model" >&2
+  exit 2
+fi
+
 cd "$root"
 MACOSX_DEPLOYMENT_TARGET=$minimum cargo build --release --locked --target "$target" \
   -p tsubame-imk -p tsubame-host
 release="$root/target/$target/release"
+
+if [ -n "$model" ] && [ -z "$infer" ]; then
+  # A build directory of its own: one configured for another processor
+  # or macOS version is not reused.
+  llama="$root/target/tsubame-llama-bundle"
+  MACOSX_DEPLOYMENT_TARGET=$minimum TSUBAME_LLAMA_CPU=${TSUBAME_LLAMA_CPU:-baseline} \
+    TSUBAME_LLAMA_BUILD_DIR="$llama" \
+    cargo build --release --locked --target "$target" -p tsubame-infer --features llama
+  infer="$release/tsubame-infer"
+  # Each object of llama.cpp's static libraries says which macOS it was
+  # compiled for; one for a newer one could call what macOS 15 lacks.
+  versions=$(find "$llama" -name '*.a' -print0 | xargs -0 otool -l |
+    awk '$1 == "minos" { print $2 }' | sort -u)
+  if [ "$versions" != "$minimum" ]; then
+    echo "build-bundle: llama.cpp's objects are for macOS $(echo $versions), not only $minimum" >&2
+    exit 1
+  fi
+  echo "build-bundle: llama.cpp's objects are all for macOS $minimum"
+fi
 
 mkdir -p "$out"
 app="$(cd "$out" && pwd)/tsubame.app"

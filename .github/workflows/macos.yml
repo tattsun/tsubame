@@ -199,13 +199,41 @@ jobs:
         # macos-latest at the time of writing.
         runner: [macos-15, macos-26]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # llama.cpp's build takes about ten minutes when it is not cached.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: scripts/ci-install-rust.sh
+      # The neural lane in the bundle: the pinned llama.cpp and model, as in
+      # the neural job, checked against their SHA-256 by the scripts after
+      # a restore. The build is the bundle's own (build-bundle.sh: every
+      # Apple silicon processor, macOS 15), cached apart from that job's.
+      - name: Cache the llama.cpp source archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/llama.cpp.tar
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock') }}
+      - name: Fetch pinned llama.cpp
+        run: scripts/fetch-llama.sh
+      - name: Identify the runner image
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Cache the bundle's llama.cpp build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tsubame-llama-bundle
+          key: llama-bundle-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs', 'packaging/macos/build-bundle.sh') }}
+      - name: Cache the model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models
+          key: model-${{ hashFiles('crates/tsubame-neural/models.lock') }}
+          enableCrossOsArchive: true
+      - name: Fetch the pinned model
+        run: scripts/fetch-model.sh
       # The launchd agent runs in the user's graphical login session ("gui"
       # domain); the tests below load jobs there. What the runner's own
       # session is, for reading their results.
@@ -253,13 +281,17 @@ jobs:
             "/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame-host" > agent.plist
           plutil -lint agent.plist
           cat agent.plist
-      # The input method: the Swift layer over the Rust core, with the host
-      # and the test dictionary, signed ad hoc.
+      # The input method: the Swift layer over the Rust core, with the host,
+      # the inference program and the model, and the test dictionary,
+      # signed ad hoc.
       - name: The input method's bundle
         id: bundle
         if: success() || failure()
         run: |
-          packaging/macos/build-bundle.sh target/bundle --dict target/mini.dic
+          start=$SECONDS
+          packaging/macos/build-bundle.sh target/bundle --dict target/mini.dic \
+            --model data/models/zenz-v3.2-small.gguf
+          echo "built in $((SECONDS - start)) s"
           packaging/macos/sign-bundle.sh target/bundle/tsubame.app
           codesign --display --entitlements - target/bundle/tsubame.app
           find target/bundle/tsubame.app -type f | sort
@@ -267,9 +299,20 @@ jobs:
           # program links and imports, compared with otool and nm.
           python3 -I scripts/check-macho-imports.py --cross-check --minos 15.0 \
             target/bundle/tsubame.app
-          # As a tar file: an artifact keeps neither modes nor links.
+          du -sh target/bundle/tsubame.app
+          ls -l target/bundle/tsubame.app/Contents/MacOS
+          # As a tar file: an artifact keeps neither modes nor links. The
+          # model is left out: it is the pinned file, and 74 MB.
           mkdir -p target/evidence
-          tar -czf target/evidence/tsubame-app.tar.gz -C target/bundle tsubame.app
+          tar -czf target/evidence/tsubame-app.tar.gz --exclude '*.gguf' \
+            -C target/bundle tsubame.app
+      # What the inference program's sandbox does when a process tries:
+      # the worker probe reads, writes, connects, listens and starts a
+      # program after the lockdown that tsubame-infer applies before it
+      # reads anything, and once without it (docs/ipc-security.md).
+      - name: The inference sandbox, tried from inside
+        if: success() || failure()
+        run: cargo test --release --locked -p tsubame-ipc --test worker -- --nocapture
       # The end-to-end test: the bundle installed for the runner's user,
       # enabled and selected, and typed through in TextEdit, a test window
       # of its own (marked text, the candidate window, 英数 and かな),
@@ -282,6 +325,39 @@ jobs:
         # limit fails, and the steps below still run).
         timeout-minutes: 12
         run: packaging/macos/ci-typing.sh target/bundle/tsubame.app target/evidence
+      # The inference process the installed host started, asked about from
+      # outside: its sandbox, beside the host's (none) and the input
+      # method's (App Sandbox).
+      - name: The inference process of the installed bundle
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        timeout-minutes: 5
+        run: packaging/macos/check-inference.sh target/evidence
+      # What the lane costs, with the bundle's own programs: the host's
+      # start-up, the memory of both processes, a key to its verified
+      # result, and keys while the model is busy (none, or two busy
+      # threads beside it). The installed agent is stopped first.
+      - name: What the neural lane costs
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          packaging/macos/agent.sh uninstall
+          cat > target/mini.json <<'ITEMS'
+          [{"index": "1", "context_text": "", "input": "ネコガサカナヲタベル",
+            "expected_output": ["猫が魚を食べる"]},
+           {"index": "2", "context_text": "", "input": "ニホンゴヲベンキョウスル",
+            "expected_output": ["日本語を勉強する"]}]
+          ITEMS
+          macos=target/bundle/tsubame.app/Contents/MacOS
+          target/release/tsubame bench typing --dict target/mini.dic --data target/mini.json \
+            --through-host --host "$macos/tsubame-host" --infer "$macos/tsubame-infer" \
+            --model target/bundle/tsubame.app/Contents/Resources/models/zenz-v3.2-small.gguf \
+            --paced-items 2 --starts 2 --loads 0,2 | tee target/evidence/neural-cost.txt
+          {
+            echo "### The neural lane with the bundle's programs (${{ matrix.runner }}; shared CI runner, CPU only)"
+            echo '```'
+            cat target/evidence/neural-cost.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the bundle and what the typing showed
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
