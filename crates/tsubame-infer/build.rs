@@ -18,6 +18,9 @@
 //!   `x86-64-v3` (AVX2, portable between recent x86 machines) or `baseline`
 //!   (SSE4.2 only).
 //! * `CMAKE`: the cmake executable (default `cmake`).
+//! * `MACOSX_DEPLOYMENT_TARGET` (macOS): the oldest macOS the program is
+//!   for, as for the Rust code; passed on to CMake, so that llama.cpp's
+//!   objects are compiled for it too, and not for the SDK's own version.
 //!
 //! With or without the feature, on Windows the program gets tsubame's icon
 //! (`packaging/windows/icon/resource.rs`), which Task Manager shows.
@@ -59,6 +62,7 @@ fn build() -> Result<(), String> {
         "TSUBAME_LLAMA_BUILD_DIR",
         "TSUBAME_LLAMA_CPU",
         "CMAKE",
+        "MACOSX_DEPLOYMENT_TARGET",
     ] {
         println!("cargo:rerun-if-env-changed={name}");
     }
@@ -141,6 +145,13 @@ fn build() -> Result<(), String> {
         .arg(format!("-DTSUBAME_LLAMA_SRC={}", cmake_path(&source)))
         .arg(format!("-DTSUBAME_LLAMA_COMMIT={commit}"))
         .arg(format!("-DTSUBAME_LLAMA_CPU={cpu}"));
+    // CMake reads the variable only when it configures a build directory
+    // for the first time; given explicitly, a changed one reaches a
+    // directory configured before.
+    let macos = env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "macos");
+    if let (true, Ok(minimum)) = (macos, env::var("MACOSX_DEPLOYMENT_TARGET")) {
+        configure.arg(format!("-DCMAKE_OSX_DEPLOYMENT_TARGET={minimum}"));
+    }
     if msvc {
         configure.arg(format!(
             "-DCMAKE_MSVC_RUNTIME_LIBRARY={}",
