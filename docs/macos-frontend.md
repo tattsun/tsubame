@@ -232,6 +232,7 @@ ones tsubame learns nothing and shows no suggestions. Other applications
 were not tried; the system log says what the input method found for each
 ([macos-testing.md](macos-testing.md)).
 
+## How the input method reaches the host
 
 App Sandbox lets a process connect to a Unix socket only inside its own
 container or an app group container. The host's socket is in the user's
