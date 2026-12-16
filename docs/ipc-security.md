@@ -150,8 +150,14 @@ agent also serves the Mach service the agent's job declares
 socket pair; the host keeps the other as if it had accepted it. Both
 check that the other process is the same user in the same audit session
 (`xpc_connection_get_euid`, `xpc_connection_get_asid`) before anything
-else, and the input method then checks the socket's other end with
-`LOCAL_PEERTOKEN` as above. The same protocol and rules follow. Details,
+else, the version of the exchange included, and the input method then
+checks the socket's other end with `LOCAL_PEERTOKEN` as above. The host
+also refuses its own inference process, by its process id, at the service
+and at the socket: that process is a child of the host, so it has the
+same user and audit session, and the Mach bootstrap port survives `exec`.
+Its sandbox already refuses it the lookup (tried from inside on CI); this
+holds if that ever changes. The id cannot be another process's: the host
+has not reaped the child while the id is on its list. The same protocol and rules follow. Details,
 and what CI checks: [macos-frontend.md](macos-frontend.md#how-the-input-method-reaches-the-host).
 
 ## Windows
@@ -1147,7 +1153,7 @@ inside a worker and tries each thing.
 | | How | Observed on CI |
 |---|---|---|
 | **Windows** | The host starts the process in an *AppContainer* of its own, with no capabilities (a low-box token: low integrity, almost no privileges, and a package SID of its own; every access check must pass both as the user and as the package), a *less privileged* one (what is shared with *all application packages* does not count for it), its profile deleted before it runs, under *process mitigation policies* (no `win32k` calls, no dynamic code, no child processes, no legacy extension points, no images that Microsoft did not sign, none from remote shares or labelled low, system DLLs first, a handle that is not valid raises an exception, heap corruption ends it), inside a *job object* (one process, at most a gigabyte of committed memory, no clipboard, no window handles of others, no desktop or global atoms, killed with the host), with an explicit list of two inherited handles, at below-normal priority, and with an access list that lets nobody but SYSTEM open its process or threads (below). The process checks all of that, except the access list, before doing anything. | No file of the user's, no file that every user may read, not its own program by name; nothing written, and no folder of its own; none of the registry keys tried, the user's or the machine's; no socket of any kind (Windows does not start its sockets library for it: `WSAStartup` fails with 10107); no process; not the pipe that every ordinary AppContainer may open; not twice the memory limit. Windows' own files can be read (below). The same from a host that is elevated and from one that is an ordinary program. From outside: a process at a lower integrity level than the host cannot open the worker's process or threads. |
-| **macOS** | The process applies the system's pure-computation sandbox profile to itself (`sandbox_init`) before reading anything; lowers its priority; forbids core dumps. In the bundle it is signed with the hardened runtime and no entitlements (ad hoc on CI). | No file can be opened, read, listed or even examined; no socket of any kind; no process, neither a new one nor by becoming another program. Asked of the kernel from outside (`sandbox_check`), the installed bundle's process is denied every file, network, fork and Mach-lookup question asked, the host's own Mach service among them ([macos-frontend.md](macos-frontend.md#the-inference-process)). |
+| **macOS** | The process applies the system's pure-computation sandbox profile to itself (`sandbox_init`) before reading anything, then checks from inside that it is in force (the kernel says the process is sandboxed, and the root folder cannot be examined) and refuses to run otherwise; lowers its priority; forbids core dumps. The host ends it if its footprint goes past a gigabyte (below). In the bundle it is signed with the hardened runtime and no entitlements (ad hoc on CI). | No file can be opened, read, listed or even examined; no socket of any kind; no process, neither a new one nor by becoming another program; no Mach service looked up, neither the host's (while its launchd agent serves it) nor system services that lead to the network or to the user's preferences, each of which the same probe without the sandbox finds. Asked of the kernel from outside (`sandbox_check`), the installed bundle's process is denied every file, network, fork and Mach-lookup question asked, the host's own Mach service among them ([macos-frontend.md](macos-frontend.md#the-inference-process)). |
 | **Linux** | The process limits its data to a gigabyte (`RLIMIT_DATA`, which the model, mapped read-only, does not count), sets no-new-privileges and not-dumpable, then Landlock (no file-system access, no TCP, no signals or abstract sockets outside itself, as far as the kernel's Landlock goes) and a seccomp filter (no sockets, no `open`, no `exec`, no `fork`, no `ptrace`, no changing a file's mode, times or attributes by name or through the model file, no mounts, no `setpriority`, and resource limits and scheduling only of itself, and the like); lowers its priority. | No file, no socket, no process; no change to the mode or times of a file of the test's or of the file it was given; neither the limits nor the priority nor the scheduling of the test process; not twice the memory limit. |
 
 What stays open on Windows is what Windows shares with every less
@@ -1180,12 +1186,20 @@ but not a file's mode, owner, times or attributes.
 
 **Memory.** At most a gigabyte of the process's own memory
 (`worker::MEMORY_LIMIT`; Windows: committed memory, a limit of its job,
-which the process checks from inside; Linux: `RLIMIT_DATA`; not on macOS,
-where the limit does not hold for mapped memory). Measured on Linux for the
-model of 2026-12: about 37 MB of private memory in use, at most 111 MB of
-data, on four threads. Past the limit allocations fail and the process
-ends; the host notices and starts another, as for any crash. The test asks
-for twice the limit and must be refused.
+which the process checks from inside; Linux: `RLIMIT_DATA`; macOS: its
+footprint, the memory it has written to, compressed or not, which the host
+looks at every 100 ms: macOS enforces no such limit itself, and
+`RLIMIT_DATA` does not hold there for mapped memory). Measured on Linux for
+the model of 2026-12: about 37 MB of private memory in use, at most 111 MB
+of data, on four threads. Past the limit allocations fail and the process
+ends (Windows, Linux), or the host ends it (macOS); the host notices and
+starts another, as for any crash. The test asks for twice the limit and
+must be refused (Windows, Linux: macOS counts only memory written to), and
+on macOS and Linux a worker that takes 64 MiB more every 50 ms, and writes
+to it, must be ended before it holds twice the limit (on the macOS
+runners it was ended holding 1024 MiB). The host holds the
+list of the workers it has not reaped while it looks, so the process id it
+ends cannot be another process's.
 
 **Only designed, not built.**
 

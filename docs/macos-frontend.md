@@ -208,11 +208,12 @@ other is needed.
 1. The input method sends a message to the service: `{tsubame: 1}`, the
    version of this exchange.
 2. The host checks that the sender is the same user in the same login
-   session as itself (`xpc_connection_get_euid`, `xpc_connection_get_asid`),
-   makes a new socket pair, keeps one end as a connection like one accepted
-   on its socket, and answers with the other: `{socket: <descriptor>}`. A
-   sender it refuses gets `{refused: <reason>}` and nothing else, and its
-   connection is cancelled.
+   session as itself (`xpc_connection_get_euid`, `xpc_connection_get_asid`)
+   and not its own inference process (by its process id), and only then
+   the version. It makes a new socket pair, keeps one end as a connection
+   like one accepted on its socket, and answers with the other:
+   `{socket: <descriptor>}`. A sender it refuses gets `{refused: <reason>}`
+   and nothing else, and its connection is cancelled.
 3. The input method checks the service's process the same way, then the
    socket's other end with `LOCAL_PEERTOKEN`, exactly as it would check the
    host behind the socket, and speaks the ordinary protocol over it.
@@ -317,10 +318,29 @@ worker that locks itself down as the inference program does, then tries:
 reading a file of the user's and one every user may read, listing and
 writing in a folder, examining a file, connecting to a TCP listener on the
 loopback interface, listening, making and sending a UDP datagram,
-starting a process, and becoming another program. On both runners every
-one is refused, nothing reached the listener, and the restrictions
-reported are all five (files, sockets, processes, priority, core dumps).
-Without the lockdown, the same worker does all of them.
+starting a process, becoming another program, and looking up Mach
+services: the host's own (the step runs while the agent the typing test
+installed serves it), the preferences daemon's, the DNS service's and the
+URL session daemon's, as an XPC connection to one looks it up. On both
+runners every one is refused, nothing reached the listener, and the
+restrictions reported are all five (files, sockets, processes, priority,
+core dumps). Without the lockdown, the same worker does all of them, and
+finds the host's service and the preferences daemon's.
+
+**Checked by the program itself.** After applying the sandbox, the
+inference program asks the kernel whether it is sandboxed and tries to
+examine the root folder; unless the answer is yes and the attempt fails,
+it does not run, as the Windows program checks its own token.
+
+**Memory.** macOS enforces no limit on a process's memory that a program
+can set (`RLIMIT_DATA` does not hold for mapped memory), so the host looks
+at the inference process's footprint every 100 ms and ends it past a
+gigabyte, the limit on the other systems ([ipc-security.md](ipc-security.md)).
+The footprint is the memory the process has written to, compressed or
+not; the model, a mapped file, does not count. `tests/worker.rs` has a
+worker take 64 MiB more every 50 ms and write to it: it must be ended
+before it holds twice the limit. On both runners it was ended holding
+1024 MiB, at the limit.
 
 **What it costs**, on CI's runners (Apple M1, virtual, three cores; the
 model on the processor, one thread), measured with `tsubame bench typing
@@ -435,7 +455,7 @@ and on demand (`-f only=frontend`):
 | The input method's sandbox, after the typing test (`ci-typing.sh`, `check-inference.sh`) | the input method that was typed through has the container App Sandbox makes at its first start, and the kernel says it runs in a sandbox |
 | The host with IP networking refused | the bundle's host, run under a Seatbelt profile (`sandbox-exec`) that refuses IP networking, is typed through by the benchmark, and macOS logs no refusal of it; the same profile refuses a connection to a listener on the loopback interface, which is made without it. Without the lane: a sandboxed process cannot put the inference program's sandbox on it |
 | [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell, which then runs 日本語 as a command (so it was committed), and into a text area of a page in Safari and in Google Chrome (where the runner has it), read back from the window's title, which the page keeps equal to the text area and marks while it is being composed; a second test window, which answers the question of where the text is after a second when it comes while the window handles a key (as Terminal did when it lost keys), gets `nihongo`, Space, Return within 3 s, typed 50 ms and then 150 ms from key to key, and is never asked that while it handles a key; with `-f terminal_rounds=N`, N more rounds of typing into Terminal, each after TextEdit came to the front, half of them at 50 ms and half at 150 ms from key to key; a third test window, which answers every question of where the text is with a rectangle that cannot be one and the questions of the selection during Ctrl+Shift+R (reconversion) with selections that cannot be one: the input method must stay the same process and convert what is typed next; a fourth, which turns two more with secure input on, one with it on before its window opens and one that turns it on in the middle of a composition (with `SIGUSR1`), each selecting tsubame again while it is on and saying whether macOS let it: while it is on, keys must reach the window as typed, nothing may be marked, and the host's counts of what it learned and of the input history must not change; a screenshot of each window. Each application's part stops after 90 s (Chrome's after 150 s) |
-| `tsubame-ipc/tests/worker.rs` | the inference program's lockdown, tried from inside a worker: files, sockets, processes and becoming another program refused, all five restrictions reported; without it, all allowed ([above](#the-inference-process)) |
+| `tsubame-ipc/tests/worker.rs`, after the typing test (with `TSUBAME_TEST_HOST_SERVICE`) | the inference program's lockdown, tried from inside a worker: files, sockets, processes, becoming another program and Mach lookups (the installed host's service included) refused, all five restrictions reported; without it, all allowed, and the host's service found; a worker that takes ever more memory is ended before twice the limit ([above](#the-inference-process)) |
 | [`check-inference.sh`](../packaging/macos/check-inference.sh) | after the typing test, the installed bundle's inference process: started by the host from the bundle, in a sandbox of its own, and denied every operation in the table [above](#the-inference-process) by the kernel, where the host and the input method get the answers their own confinement gives; its memory and processor time |
 | `tsubame bench typing --through-host` with the bundle's programs | what the neural lane costs: start-up, memory, key to verified result, and the keystroke path with the lane idle and verifying ([above](#the-inference-process)) |
 
@@ -552,8 +572,8 @@ all but the time from a key to the screen):
   takes the application from each event it is given, so an old
   controller costs memory and nothing else. How much, and the input
   method's memory in general, is still to be measured on a Mac.
-* **The service checks the user and the session, not the code signature**
-  of the program asking. A program of the same user could ask for a
+* **The service checks the user and the session (and refuses the host's
+  own inference process), not the code signature** of the program asking. A program of the same user could ask for a
   connection as the input method does, as it can connect to the socket.
   Requiring tsubame's signature would be the next step up, as for the
   socket ([ipc-security.md](ipc-security.md#known-gaps)).
