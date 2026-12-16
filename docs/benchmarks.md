@@ -186,15 +186,15 @@ half was not used for any of this):
 | | Top-1 | Fixed | Broken | Net |
 | --- | --- | --- | --- | --- |
 | No learning | 46.5% (1007) | | | |
-| Learning | 49.8% (1080) | 107 | 34 | **+3.4 points** |
-| Learning, and the class of the last committed word as context (what the host does) | 49.6% (1075) | 107 | 39 | +3.1 points |
+| Learning | 49.8% (1080) | 105 | 32 | **+3.4 points** |
+| Learning, and the class of the last committed word as context (what the host does) | 49.6% (1075) | 105 | 37 | +3.1 points |
 
 | Sentences the author had committed before | Sentences | Authors | No learning | With learning | Net |
 | --- | --- | --- | --- | --- | --- |
 | 0–9 | 388 | 39 | 44.8% | 46.4% | +1.5 points |
-| 10–49 | 1,021 | 38 | 43.7% | 46.7% | +3.0 points |
+| 10–49 | 1,021 | 38 | 43.7% | 46.8% | +3.1 points |
 | 50–199 | 398 | 7 | 49.0% | 53.8% | +4.8 points |
-| 200 and more | 360 | 1 | 53.3% | 56.7% | +3.3 points |
+| 200 and more | 360 | 1 | 53.3% | 56.4% | +3.1 points |
 
 How to read it:
 
