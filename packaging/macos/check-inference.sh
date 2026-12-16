@@ -98,6 +98,14 @@ printf '    %-56s %-16s %-16s %s\n' "a sandbox" "$(ask "$infer" sandboxed)" \
   "$(ask "$host" sandboxed)" "$( [ -n "$ime" ] && ask "$ime" sandboxed || echo "not running")"
 [ "$(ask "$infer" sandboxed)" = sandboxed ] || ok=1
 [ "$(ask "$host" sandboxed)" = "not sandboxed" ] || ok=1
+# The input method that was typed through: in App Sandbox.
+if [ -z "$ime" ]; then
+  echo "    the input method is not running"
+  ok=1
+elif [ "$(ask "$ime" sandboxed)" != sandboxed ]; then
+  echo "    the input method is not in a sandbox"
+  ok=1
+fi
 for question in "${questions[@]}"; do
   operation=${question%% *}
   argument=

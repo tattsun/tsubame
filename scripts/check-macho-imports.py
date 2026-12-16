@@ -52,14 +52,36 @@ ALLOWED = {
     "/usr/lib/libiconv.2.dylib",
 }
 
-# Libraries only the programs named with them may link (by file name).
-# The input method (tsubame): AppKit through Cocoa, InputMethodKit, and
-# Carbon for the Text Input Sources and keyboard layout calls. The
-# inference program (tsubame-infer): llama.cpp's C++ library, Accelerate
-# for its CPU backend's arithmetic, and Foundation, which ggml links on
-# Apple's systems (crates/tsubame-infer/native/CMakeLists.txt).
-_INPUT_METHOD = {"tsubame"}
-_INFERENCE = {"tsubame-infer"}
+# The programs of the bundle, by their place in it: a file of the same name
+# anywhere else (the command-line tool is also called tsubame) is none of
+# them and gets no allowance.
+INPUT_METHOD = "the input method"
+HOST = "the engine host"
+INFERENCE = "the inference program"
+ROLES = {
+    "Contents/MacOS/tsubame": INPUT_METHOD,
+    "Contents/MacOS/tsubame-host": HOST,
+    "Contents/MacOS/tsubame-infer": INFERENCE,
+}
+
+
+def role(path):
+    """Which program of the bundle `path` is, or None."""
+    path = os.path.normpath(path).replace(os.sep, "/")
+    for place, name in ROLES.items():
+        if path == place or path.endswith("/" + place):
+            return name
+    return None
+
+
+# Libraries only the programs named with them may link. The input method:
+# AppKit through Cocoa, InputMethodKit, and Carbon for the Text Input
+# Sources and keyboard layout calls. The inference program: llama.cpp's
+# C++ library, Accelerate for its CPU backend's arithmetic, and Foundation,
+# which ggml links on Apple's systems
+# (crates/tsubame-infer/native/CMakeLists.txt).
+_INPUT_METHOD = {INPUT_METHOD}
+_INFERENCE = {INFERENCE}
 ALLOWED_FOR = {
     "/System/Library/Frameworks/Accelerate.framework/Versions/A/Accelerate": _INFERENCE,
     "/usr/lib/libc++.1.dylib": _INFERENCE,
@@ -81,9 +103,35 @@ ALLOWED_FOR = {
 SWIFT_RUNTIME = re.compile(r"^/usr/lib/swift/libswift[A-Za-z_]+\.dylib$")
 SWIFT_PROGRAMS = _INPUT_METHOD
 
+# Imports that start a program or load code at run time, which the input
+# method has no reason for: with them it could reach what its sandbox does
+# not refuse through another program, or a library found at run time. The
+# host starts the inference program (posix_spawn, and the fork and exec
+# that Rust's standard library falls back to), and llama.cpp in the
+# inference program can start a debugger to print a stack trace (its
+# sandbox refuses both), so these are for the input method only.
+PROCESS_SYMBOLS = {
+    "_fork",
+    "_vfork",
+    "_execve",
+    "_execv",
+    "_execvp",
+    "_execvP",
+    "_execl",
+    "_execlp",
+    "_execle",
+    "_posix_spawn",
+    "_posix_spawnp",
+    "_system",
+    "_popen",
+    "_dlopen",
+}
+PROCESS_SYMBOLS_FOR = _INPUT_METHOD
+
 # Names no program of tsubame has a reason to contain, compared without
 # case: frameworks and libraries that reach other machines (or show web
-# pages, which do), and the programs that download.
+# pages, which do, or run scripts, which can), and the programs that
+# download or run scripts.
 NETWORK_NAMES = (
     "cfnetwork",
     "network.framework",
@@ -97,7 +145,10 @@ NETWORK_NAMES = (
     "cloudkit",
     "multipeerconnectivity",
     "gamekit",
+    "osakit",
     "/usr/bin/curl",
+    "/usr/bin/nscurl",
+    "/usr/bin/osascript",
     "/usr/bin/nc",
     "/usr/bin/ssh",
     "/usr/bin/open",
@@ -125,8 +176,19 @@ NETWORK_SYMBOLS = re.compile(
     rb"|SCNetwork[A-Za-z]*|DNSService[A-Za-z]*"
     rb"|getaddrinfo|getnameinfo|gethostbyname2?|gethostbyaddr|res_9_[a-z_]+|res_n?query"
     rb"|NSWorkspace|LSOpen[A-Za-z]*"
+    rb"|NSXMLParser|NSXMLDocument|NSSharingService[A-Za-z]*"
+    rb"|NSAppleScript|NSUserAppleScriptTask|NSUserUnixTask|NSTask"
     rb")(?![a-z0-9_])"
 )
+
+# Foundation's loaders of a URL, which fetch an https: URL as readily as a
+# file without naming URLSession: the Objective-C selectors
+# (dataWithContentsOfURL:, stringWithContentsOfURL:encoding:error:,
+# initWithContentsOfURL:, ...), Swift's initializers whose `contentsOf:`
+# takes a URL (Data(contentsOf:), String(contentsOf:encoding:): the label,
+# then the URL type, in the mangled name; `contentsOfFile:` is another
+# label), and the selector that opens a URL in another program.
+URL_LOADERS = re.compile(rb"ContentsOfURL|10contentsOf[A-Za-z0-9_]{0,80}?3URLV|openURLs?:")
 
 LC_SYMTAB = 0x2
 LC_LOAD_DYLIB = 0xC
@@ -278,6 +340,7 @@ def network_names(data):
     lowered = data.lower()
     found = {name for name in NETWORK_NAMES if name.encode("ascii") in lowered}
     found |= {match.decode("ascii") for match in NETWORK_SYMBOLS.findall(data)}
+    found |= {match.decode("ascii") for match in URL_LOADERS.findall(data)}
     return sorted(found)
 
 
@@ -289,19 +352,19 @@ def network_symbols(symbols):
 
 def problems(path, data, minos=None):
     """(summary lines, error lines) for one file."""
-    base = os.path.basename(path)
+    program = role(path)
     lines, errors = [], []
     for image in images(data):
         built = f"{image.platform} {show(image.minos)}+" if image.minos else "no build version"
         lines.append(
-            f"{path} ({image.cpu}, {built}): {len(image.libraries)} libraries, "
-            f"{len(image.symbols)} imported symbols"
+            f"{path} ({program or 'no program of the bundle'}; {image.cpu}, {built}): "
+            f"{len(image.libraries)} libraries, {len(image.symbols)} imported symbols"
         )
         for library in image.libraries:
             lines.append(f"  links {library}")
-            if library in ALLOWED or base in ALLOWED_FOR.get(library, ()):
+            if library in ALLOWED or program in ALLOWED_FOR.get(library, ()):
                 continue
-            if base in SWIFT_PROGRAMS and SWIFT_RUNTIME.match(library):
+            if program in SWIFT_PROGRAMS and SWIFT_RUNTIME.match(library):
                 continue
             errors.append(
                 f"  error: links {library}, which is not on the list (for this file) "
@@ -309,6 +372,12 @@ def problems(path, data, minos=None):
             )
         for symbol in network_symbols(image.symbols):
             errors.append(f"  error: imports {symbol}: networking (see NETWORK_SYMBOLS)")
+        if program in PROCESS_SYMBOLS_FOR:
+            for symbol in sorted(image.symbols & PROCESS_SYMBOLS):
+                errors.append(
+                    f"  error: imports {symbol}: starts a program or loads code at run time, "
+                    f"which {program} may not (see PROCESS_SYMBOLS)"
+                )
         for symbol in network_symbols(image.weak_definitions):
             errors.append(f"  error: defines {symbol} weakly: networking (see NETWORK_SYMBOLS)")
         if minos and (image.minos is None or image.minos > minos):
@@ -381,6 +450,11 @@ def macho(libraries, symbols, chained, minos=(15, 0, 0), cpu=0x0100000C):
     return head + body + entries + strings + table
 
 
+IME_PATH = "x/tsubame.app/Contents/MacOS/tsubame"
+HOST_PATH = "x/tsubame.app/Contents/MacOS/tsubame-host"
+INFER_PATH = "x/tsubame.app/Contents/MacOS/tsubame-infer"
+
+
 def self_test():
     image = macho(["/usr/lib/libSystem.B.dylib"], ["_write", "_xpc_connection_create"], ["_write", "_dlsym"])
     [read] = images(image)
@@ -388,14 +462,14 @@ def self_test():
     assert read.libraries == ["/usr/lib/libSystem.B.dylib"], read.libraries
     assert read.symbols == {"_write", "_xpc_connection_create", "_dlsym"}, read.symbols
     assert read.minos == (15, 0, 0), read.minos
-    lines, errors = problems("x/tsubame-host", image, minos=(15, 0, 0))
+    lines, errors = problems(HOST_PATH, image, minos=(15, 0, 0))
     assert errors == [], errors
     # A weak definition of the program's own is not an import, but its
     # name is still judged.
     weak = macho([], [], ["_write", ("__ZGVZ4onceE5guard", WEAK_LOOKUP)])
     [read] = images(weak)
     assert read.symbols == {"_write"} and read.weak_definitions == {"__ZGVZ4onceE5guard"}, read.symbols
-    _, errors = problems("x/tsubame-infer", macho([], [], [("_getaddrinfo", WEAK_LOOKUP)]))
+    _, errors = problems(INFER_PATH, macho([], [], [("_getaddrinfo", WEAK_LOOKUP)]))
     assert any("defines _getaddrinfo weakly" in e for e in errors), errors
     # A universal file with two slices.
     other = macho(["/usr/lib/libSystem.B.dylib"], [], [], cpu=0x01000007)
@@ -406,21 +480,33 @@ def self_test():
     fat += image + other
     assert [i.cpu for i in images(fat)] == ["arm64", "x86_64"]
     # What has to fail.
-    _, errors = problems("x/tsubame-host", macho(["/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"], [], []))
+    _, errors = problems(HOST_PATH, macho(["/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"], [], []))
     assert len(errors) == 1 and "AppKit" in errors[0], errors
-    _, errors = problems("x/tsubame", macho(["/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"], [], []))
+    _, errors = problems(IME_PATH, macho(["/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"], [], []))
     assert errors == [], errors
     swift = macho(["/usr/lib/swift/libswift_errno.dylib"], [], [])
-    assert problems("x/tsubame", swift)[1] == []
-    assert len(problems("x/tsubame-host", swift)[1]) == 1
-    _, errors = problems("x/tsubame", macho(["/usr/lib/swift/libswiftNetwork.dylib"], [], []))
+    assert problems(IME_PATH, swift)[1] == []
+    assert len(problems(HOST_PATH, swift)[1]) == 1
+    _, errors = problems(IME_PATH, macho(["/usr/lib/swift/libswiftNetwork.dylib"], [], []))
     assert any("libswiftnetwork" in e for e in errors), errors
-    _, errors = problems("x/tsubame", macho([], [], ["_getaddrinfo"]))
+    _, errors = problems(IME_PATH, macho([], [], ["_getaddrinfo"]))
     assert any("imports _getaddrinfo" in e for e in errors), errors
-    _, errors = problems("x/tsubame", macho([], ["_OBJC_CLASS_$_NSURLSession"], []))
+    _, errors = problems(IME_PATH, macho([], ["_OBJC_CLASS_$_NSURLSession"], []))
     assert any("NSURLSession" in e for e in errors), errors
-    _, errors = problems("x/tsubame", macho([], [], []), minos=(14, 0, 0))
+    _, errors = problems(IME_PATH, macho([], [], []), minos=(14, 0, 0))
     assert any("needs macOS 15.0" in e for e in errors), errors
+    # Allowances go by the place in the bundle: the command-line tool, also
+    # called tsubame, has none of the input method's.
+    appkit = macho(["/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"], [], [])
+    assert len(problems("target/release/tsubame", appkit)[1]) == 1
+    assert len(problems("x/tsubame.app/Contents/Resources/tsubame", appkit)[1]) == 1
+    assert role("tsubame.app/Contents/MacOS/tsubame-host") == HOST
+    # Starting programs and loading code: refused to the input method only.
+    for symbol in ("_posix_spawn", "_fork", "_execve", "_system", "_popen", "_dlopen"):
+        _, errors = problems(IME_PATH, macho([], [], [symbol]))
+        assert any(f"imports {symbol}: starts a program" in e for e in errors), (symbol, errors)
+        assert problems(HOST_PATH, macho([], [], [symbol]))[1] == [], symbol
+    assert problems(IME_PATH, macho([], [], ["_dlsym", "_posix_spawnattr_init_x"]))[1] == []
     found = {
         b"/System/Library/Frameworks/Network.framework/Network": ["network.framework"],
         b"\0/usr/lib/libcurl.4.dylib\0": ["libcurl"],
@@ -434,6 +520,25 @@ def self_test():
         b"DNSServiceQueryRecord": ["DNSServiceQueryRecord"],
         b"\0/usr/bin/curl\0": ["/usr/bin/curl"],
         b"NSWorkspace": ["NSWorkspace"],
+        # Foundation's URL loaders, Apple events and scripts, other
+        # programs (what the security review of 2026-12-16 found missing).
+        b"$s10Foundation4DataV10contentsOf7optionsAC0B03URLV_So20NSDataReadingOptionsVtKcfC": [
+            "10contentsOf7optionsAC0B03URLV"
+        ],
+        b"$sSS10contentsOf8encodingSS10FoundationE3URLV_SSAEE8EncodingVtKcfC": [
+            "10contentsOf8encodingSS10FoundationE3URLV"
+        ],
+        b"\0dataWithContentsOfURL:\0": ["ContentsOfURL"],
+        b"\0initWithContentsOfURL:encoding:error:\0": ["ContentsOfURL"],
+        b"\0stringWithContentsOfURL:encoding:error:\0": ["ContentsOfURL"],
+        b"\0openURL:\0": ["openURL:"],
+        b"NSXMLParser": ["NSXMLParser"],
+        b"_OBJC_CLASS_$_NSAppleScript": ["NSAppleScript"],
+        b"$sSo6NSTaskC": ["NSTask"],
+        b"NSSharingServicePicker": ["NSSharingServicePicker"],
+        b"\0/usr/bin/osascript\0": ["/usr/bin/osascript"],
+        b"\0/usr/bin/nscurl\0": ["/usr/bin/nscurl"],
+        b"/System/Library/Frameworks/OSAKit.framework/OSAKit": ["osakit"],
     }
     for data, expected in found.items():
         assert network_names(data) == expected, (data, network_names(data))
@@ -443,6 +548,11 @@ def self_test():
         b"NSURLComponents NSHostingView getaddrinfo_x snw_x",
         b"/usr/lib/libSystem.B.dylib\0_CFStringCreateWithBytes\0",
         b"/usr/bin/true",
+        # Files, by their own labels and selectors.
+        b"\0stringWithContentsOfFile:encoding:error:\0",
+        b"$sSS14contentsOfFile8encodingSSSS_SS10FoundationE8EncodingVtKcfC",
+        b"$s10Foundation3URLV15fileURLWithPathACSS_tcfC",
+        b"NSTaskbar NSTasks",
     ):
         assert network_names(data) == [], (data, network_names(data))
     for bad in (b"", b"\xcf\xfa\xed\xfe\0\0", FAT_MAGIC + b"\0\0\0\x34"):

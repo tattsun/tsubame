@@ -364,6 +364,47 @@ jobs:
             cat target/evidence/neural-cost.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # The import check cannot tell a TCP socket from the Unix sockets the
+      # host uses (security review of 2026-12-16, M7). Here the bundle's host
+      # runs under a Seatbelt profile that refuses IP networking, and the
+      # typing benchmark types through it; macOS logs each refusal, and
+      # there must be none. Without the lane: a sandboxed process cannot put
+      # the inference program's own sandbox on it. The control: the same
+      # profile refuses a connection to a listener on the loopback interface.
+      - name: The host with IP networking refused
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          macos=$PWD/target/bundle/tsubame.app/Contents/MacOS
+          profile=$PWD/target/no-ip.sb
+          printf '%s\n' '(version 1)' '(allow default)' '(deny network-outbound (remote ip))' \
+            '(deny network-inbound (local ip))' '(deny network-bind (local ip))' > "$profile"
+          python3 -I -c 'import socket, time
+          s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen()
+          print(s.getsockname()[1], flush=True); time.sleep(60)' > target/port.txt &
+          listener=$!
+          sleep 1
+          port=$(cat target/port.txt)
+          nc -z -G 2 127.0.0.1 "$port" && echo "outside the profile: connected to the listener"
+          if sandbox-exec -f "$profile" nc -z -G 2 127.0.0.1 "$port"; then
+            echo "inside the profile: connected, so it refuses nothing"
+            exit 1
+          fi
+          echo "inside the profile: refused"
+          kill "$listener"
+          printf '#!/bin/sh\nexec sandbox-exec -f "%s" "%s" "$@"\n' "$profile" "$macos/tsubame-host" \
+            > target/host-without-ip
+          chmod +x target/host-without-ip
+          began=$(date '+%Y-%m-%d %H:%M:%S')
+          target/release/tsubame bench typing --dict target/mini.dic --data target/mini.json \
+            --through-host --live --no-lane --host target/host-without-ip --paced-items 2 \
+            | tail -n 12
+          sleep 2
+          log show --start "$began" --style compact --predicate 'eventMessage CONTAINS "deny(1) network"' \
+            > target/evidence/network-refusals.txt 2> /dev/null || true
+          refused=$(grep -c 'tsubame-host' target/evidence/network-refusals.txt || true)
+          echo "IP networking refused to the host while it was typed through: $refused times"
+          [ "$refused" -eq 0 ]
       - name: Keep the bundle and what the typing showed
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -35,3 +35,6 @@ done
 # main program gets the input method's entitlements.
 sign "$here/tsubame.entitlements" "$app"
 codesign --verify --strict --verbose=2 "$app"
+# A signature verifies whatever entitlements it was given: each program
+# must carry exactly its own file's.
+python3 -I -B "$here/check-entitlements.py" "$app"

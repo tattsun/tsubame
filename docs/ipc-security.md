@@ -56,7 +56,11 @@ construction: a Unix domain socket has no address another machine can
 reach, and the Windows pipe is created with `PIPE_REJECT_REMOTE_CLIENTS`.
 (llama.cpp, which the inference process is built from, is compiled without
 its download and server code; and that process is the one that is forbidden
-to create sockets at all, where the system lets it be.)
+to create sockets at all, where the system lets it be.) On macOS, where the
+host is not sandboxed, CI also types through the bundle's host under a
+profile that refuses IP networking and fails on any refusal of it
+([macos-frontend.md](macos-frontend.md#what-ci-checks)); the import check
+alone cannot tell a TCP socket from the Unix sockets the host uses.
 
 ## Unix: macOS and Linux
 
