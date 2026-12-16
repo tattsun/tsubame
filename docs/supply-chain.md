@@ -104,10 +104,13 @@ sections were the top-level README until December 2026.)
   lane's tests and smoke run) run every night and on demand instead, in
   `.github/workflows/macos.yml`: hosted macOS runners were often not
   available, and every pull request waited for jobs that never started.
-  There is no macOS frontend yet, but the transport and the data directory
-  have macOS-only code, so a change that breaks it is now seen the next
-  night, not on its pull request. macOS returns to pull-request CI when work
-  on the macOS frontend starts.
+  The transport, the data directory and the macOS input method (work in
+  progress since December 2026, TSU-8) have macOS-only code, so a change
+  that breaks it is seen the next night, not on its pull request. The plan
+  was to bring macOS back to pull-request CI when work on the macOS
+  frontend started; for now its pull requests link an on-demand run of the
+  `frontend` job instead, a proposal for the owner to confirm
+  ([macos-frontend.md](macos-frontend.md#proposed-decisions)).
 
 ## Third-party data
 

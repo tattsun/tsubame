@@ -261,7 +261,10 @@ The Windows frontend switches it on in fields that declare the private
 input scope (a private browser window); in password fields it composes
 nothing at all and sends the host nothing
 ([windows-frontend.md](windows-frontend.md#password-and-private-fields)).
-There is no macOS frontend.
+The macOS input method, work in progress, switches it on when it becomes
+active in an application while macOS has secure input on (a password field
+has the keyboard, or an application such as Terminal has turned on secure
+keyboard entry) ([macos-frontend.md](macos-frontend.md#the-input-method)).
 
 **Reconversion** (version 4) works in secure input too: the selected text
 is read back and converted, nothing is learned from it whatever the user
