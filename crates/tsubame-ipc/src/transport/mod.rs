@@ -207,7 +207,9 @@ impl Endpoint {
 /// Why a transport operation failed.
 #[derive(Debug)]
 pub enum TransportError {
-    /// The endpoint description is not usable.
+    /// The endpoint description is not usable: an instance name that is
+    /// not allowed, or (Unix) a socket path longer than a socket address
+    /// holds. Trying again does not help.
     InvalidEndpoint(&'static str),
     /// Nothing is listening at the endpoint.
     NotRunning,

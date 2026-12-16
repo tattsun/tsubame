@@ -58,8 +58,11 @@ jobs:
         run: scripts/ci-install-rust.sh
       - name: Build
         run: cargo build --workspace --all-targets --locked
+      # Every test binary runs even after one fails: this is the only place
+      # where the workspace's tests run on macOS, and without it the first
+      # failing binary hid every crate after it (TSU-71).
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
         env:
           # Enables the access-control tests that need a second user.
           TSUBAME_TEST_SUDO: "1"
@@ -136,12 +139,16 @@ jobs:
           cargo build --release --locked -p tsubame-host
       # tsubame-infer's tests start the inference process the way the engine
       # host does: with reduced rights, the model as an open file, and a
-      # private pipe. They fail if the sandbox is not in force.
+      # private pipe. They fail if the sandbox is not in force. All three
+      # run, and every binary in each, even after a failure (as in the job
+      # above).
       - name: Tests
         run: |
-          cargo test --release --locked -p tsubame-neural
-          cargo test --release --locked -p tsubame-infer --features llama -- --nocapture
-          cargo test --release --locked -p tsubame-cli --features neural
+          status=0
+          cargo test --release --locked -p tsubame-neural --no-fail-fast || status=1
+          cargo test --release --locked -p tsubame-infer --features llama --no-fail-fast -- --nocapture || status=1
+          cargo test --release --locked -p tsubame-cli --features neural --no-fail-fast || status=1
+          exit "$status"
       # A look at the lane on this system, on the hand-written test
       # dictionary (no data to download): which backend was built, and how
       # long a keystroke's verification takes for a short sentence.
