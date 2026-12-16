@@ -221,12 +221,19 @@ cat > "$page" << 'PAGE'
 <title>tsubame</title>
 <textarea id="text" rows="4" cols="40" autofocus></textarea>
 <script>
-// The text area's text in the window's title too, which ax reads where
-// a browser's accessibility tree of the page is slow to come (Chrome).
+// The text area's text in the window's title too, which ax reads where a
+// browser's accessibility tree of the page is slow to come (Chrome), and
+// whether it is still being composed: committed text has no mark.
 const text = document.getElementById("text");
+let composing = false;
+const show = () => {
+  document.title = "tsubame: " + text.value + (composing ? " (composing)" : "");
+};
+text.addEventListener("compositionstart", () => { composing = true; show(); });
+text.addEventListener("compositionend", () => { composing = false; show(); });
+text.addEventListener("input", show);
 text.focus();
-document.title = "tsubame:";
-text.addEventListener("input", () => { document.title = "tsubame: " + text.value; });
+show();
 </script>
 PAGE
 front_is() { [ "$("$tools/ax" front)" = "$1" ]; }
@@ -242,13 +249,16 @@ held() {
   fi
 }
 page_ready() { "$tools/ax" title "$1" 2> /dev/null | grep -q '^tsubame:'; }
-# type_into <name> <bundle id> <shot> [title]: types and says whether 日本語
-# is in the application's focused field afterwards; with "title", in the
-# title of its window, which the test page keeps equal to its text area.
+# type_into <name> <bundle id> <shot> <focus|page> <text|title>: types and
+# says whether 日本語 is in the application afterwards. focus: waits for a
+# text field to have the focus (and clicks the text area if none has);
+# page: for the test page to be there. text: reads the focused field;
+# title: the title of the window, which the test page keeps equal to its
+# text area, marked while it is being composed.
 type_into() {
-  local name=$1 id=$2 shot_name=$3 how=${4:-} text
+  local name=$1 id=$2 shot_name=$3 wait=$4 how=$5 text
   wait_for 150 front_is "$id" || echo "    $name is not the active application: $("$tools/ax" front)"
-  if [ "$how" = title ]; then
+  if [ "$wait" = page ]; then
     wait_for 150 page_ready "$id" || echo "    the page is not there: $(held "$id" title)"
   elif ! wait_for 150 text_focused "$id"; then
     echo "    no text field has the focus in $name: $("$tools/ax" focus "$id" 2>&1)"
@@ -258,11 +268,9 @@ type_into() {
   # Typed at once, the first keys were lost or reached the application
   # unconverted.
   sleep 2
-  if [ "$how" = title ]; then
-    echo "    the title: $(held "$id" title); the input source: $("$tools/tis" current)"
-  else
-    echo "    the focus: $("$tools/ax" focus "$id" 2>&1); the input source: $("$tools/tis" current)"
-  fi
+  [ "$wait" = focus ] && echo "    the focus: $("$tools/ax" focus "$id" 2>&1)"
+  [ "$how" = title ] && echo "    the title: $(held "$id" title)"
+  echo "    the input source: $("$tools/tis" current)"
   "$tools/type-keys" nihongo
   sleep 1
   shot "$shot_name-nihongo"
@@ -280,6 +288,7 @@ type_into() {
   fi
   echo "    $name has: $(printf '%s' "$text" | tail -n 3)"
   case "$text" in
+    *"(composing)"*) return 1 ;;
     *日本語*) return 0 ;;
     *) return 1 ;;
   esac
@@ -314,7 +323,18 @@ bounded() {
 
 terminal() {
   open -a Terminal
-  type_into Terminal com.apple.Terminal terminal
+  type_into Terminal com.apple.Terminal terminal focus text || return 1
+  # What is still being composed looks the same in Terminal's text; what
+  # was committed is the shell's: one more Return runs it as a command.
+  "$tools/type-keys" return
+  sleep 1
+  if "$tools/ax" text com.apple.Terminal 2>&1 |
+    grep -qE '日本語: command not found|command not found: 日本語'; then
+    echo "    the shell ran 日本語 as a command: it was committed"
+  else
+    echo "    the shell did not run 日本語: $(held com.apple.Terminal)"
+    return 1
+  fi
 }
 step "Terminal"
 bounded 90 terminal
@@ -322,7 +342,7 @@ in_terminal=$?
 
 safari() {
   open -a Safari "$page"
-  type_into Safari com.apple.Safari safari
+  type_into Safari com.apple.Safari safari focus title
 }
 step "Safari"
 bounded 90 safari
@@ -355,7 +375,7 @@ chrome() {
   fi
   # Asked through the Accessibility API, it did not say that the page's
   # text area has the focus, which it has: the window's title instead.
-  type_into Chrome com.google.Chrome chrome title
+  type_into Chrome com.google.Chrome chrome page title
   status=$?
   if kill -0 "$opener" 2> /dev/null; then
     echo "    open has not returned"

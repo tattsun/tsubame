@@ -14,9 +14,9 @@ checks. It grows with the work (TSU-8).
 > reach and link; a package to try it by hand
 > ([macos-testing.md](macos-testing.md)). On GitHub's macOS 15 and 26
 > runners (Apple silicon), CI installs it, enables it, and types `nihongo`,
-> Space, Return into TextEdit, Terminal and Safari, which end up with
-> 日本語, and the candidate window opens under the phrase. Not yet: Google
-> Chrome (and so Electron applications), an installer, a signature.
+> Space, Return into TextEdit, Terminal, Safari and Google Chrome, which
+> end up with 日本語, and the candidate window opens under the phrase. Not
+> yet: an installer, a signature.
 > Everything below was exercised by
 > the `frontend` job of [`macos.yml`](../.github/workflows/macos.yml);
 > no person has run any of it on a Mac.
@@ -319,7 +319,7 @@ and on demand (`-f only=frontend`):
 | [`check-sandbox.sh`](../packaging/macos/check-sandbox.sh) | a program in a bundle signed ad hoc with the input method's entitlements runs in App Sandbox, reaches the host through the Mach service, and is refused the host's socket and a TCP listener on the loopback interface, both of which are reached from outside the sandbox; whether the inference sandbox can be applied inside App Sandbox (it cannot) |
 | The bundle: [`build-bundle.sh`](../packaging/macos/build-bundle.sh), [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) | the input method compiles with the runner's Xcode (warnings are errors), the bundle is signed and its signature verifies |
 | [`check-macho-imports.py`](../scripts/check-macho-imports.py) `--cross-check --minos 15.0` | the counterpart of the Windows import check: each program links only the libraries on its list (exact names; the Swift runtime by pattern, since Xcode 16.4 and 26 link ten different overlays), imports no networking function or class (getaddrinfo, NSURLSession, Network.framework, CFSocket, ... ), names none in its bytes, and needs no macOS newer than 15.0; what the script reads agrees with `otool -L` and `nm -u`. Its examples run on Linux with the other self-tests |
-| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell and into a text area of a page in Safari, each read back; the same in Google Chrome where the runner has it (not passing yet: the runner's `open` of Chrome has not returned); screenshots of each step. Each application's part stops after 90 s (Chrome's after 120 s) |
+| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell, which then runs 日本語 as a command (so it was committed), and into a text area of a page in Safari and in Google Chrome (where the runner has it), read back from the window's title, which the page keeps equal to the text area and marks while it is being composed; screenshots of each step. Each application's part stops after 90 s (Chrome's after 150 s) |
 
 Found on the way:
 
@@ -360,6 +360,14 @@ Found on the way:
   Space, Return. Not explained ([Known gaps](#known-gaps)). Waiting until
   a text field has the focus and two seconds more, every application got
   日本語 on both runners.
+* **The runners' Google Chrome is marked as downloaded from the
+  internet**, and macOS asked "“Google Chrome” is an app downloaded from
+  the Internet. Are you sure you want to open it?" before its first
+  start, in a window of CoreServicesUIAgent; `open` waited for the
+  answer. CI removes the mark from the runner's copy. Asked through the
+  Accessibility API, Chrome then never said that the page's text area had
+  the focus, which its screenshot shows it had; CI reads the page's title
+  instead.
 * **Screenshots of Safari on macOS 26 show no page**: the text area is
   missing from them while the Accessibility API reads 日本語 from it and
   tsubame's window shows above it. On macOS 15 the page is in them.
@@ -383,8 +391,8 @@ all but the time from a key to the screen):
 * **Adding tsubame in System Settings** by hand, and whether macOS asks
   the same question there as it does of a program.
 * **Electron applications** (Visual Studio Code, Slack, ...). CI types into
-  Google Chrome where the runner has it: both are built on Chromium and
-  share its text input.
+  Google Chrome: both are built on Chromium and share its text input, but
+  an Electron application has not been tried.
 * **Dark mode, a second display, VoiceOver**, the candidate window near a
   screen's edges, and password fields.
 * **Memory and the time from a key to the screen** on a Mac (TSU-8's
