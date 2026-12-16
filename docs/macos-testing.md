@@ -95,6 +95,9 @@ Terminal:
 
 * Type `nihongo`: it is underlined as you type (にほんご). Press **Space**:
   it becomes 日本語. Press **Return**: it is committed.
+* Press Space again after converting: the candidate window opens below
+  the text. The arrow keys and Space move in it, Return chooses, and a
+  click on an entry chooses it.
 * The 英数 and かな keys of a JIS keyboard switch Japanese input off and
   on; the input menu in the menu bar switches between the five modes.
 * F6 to F10 convert what is typed to hiragana, katakana, half-width
@@ -102,6 +105,10 @@ Terminal:
 * A password field in Safari: typing there should work, and nothing typed
   there should be learned. macOS may switch to a Latin input source by
   itself in password fields.
+* The candidate window with dark mode on, on a second display, near the
+  bottom and the right edge of the screen, and with VoiceOver on
+  (Command+F5): whether it is easy to read, appears next to the text, and
+  is read out.
 
 When you report a problem, please say: the macOS version, the Mac, the
 application, what you typed, and what you saw (a screenshot helps).

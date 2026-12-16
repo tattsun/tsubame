@@ -122,7 +122,7 @@ it): the rows below say what exists now, and
 [windows-frontend.md](windows-frontend.md) what was and was not verified.
 
 On macOS there is nothing to switch to yet: the input method types,
-converts and commits on a CI runner, has no candidate window yet, and no
+converts, shows its candidate window and commits on CI's runners, and no
 person has used it ([section 8](#8-environments-on-macos)).
 
 ## 1. Input methods and key bindings
@@ -620,14 +620,14 @@ tsubame's macOS input method is work in progress (TSU-8,
 [macos-frontend.md](macos-frontend.md)) and no person has used it. On
 GitHub's macOS 15 and 26 runners, CI installs it, enables it and types into
 TextEdit through it: typing, converting with Space and committing with
-Return work there. It runs in App Sandbox and reaches the engine host,
-a per-user launchd agent, through a Mach service. Its candidate window is
-not there yet. These jobs run every night and on demand, not on pull
-requests. This table records what the input method is measured against.
+Return work there, and its own candidate window opens under the phrase.
+It runs in App Sandbox and reaches the engine host, a per-user launchd
+agent, through a Mach service. These jobs run every night and on demand,
+not on pull requests. This table records what the input method is measured against.
 
 | Feature | macOS built-in | Google / Mozc on macOS | Notes for tsubame | Sources |
 |---|---|---|---|---|
-| An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ◐ typing, converting and committing work on CI's runner; no person has used it; no candidate window yet. **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R-readme |
+| An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ◐ typing, converting, choosing in the candidate window and committing work on CI's runners; no person has used it. **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R-readme |
 | Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 7), on unless a setting switches it off; the Windows frontend uses it; a macOS frontend would too. **Not in sandboxed applications**: refused to sandboxed connections until its timer and pushes are charged to their time budget ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)) | A-live-conversion; R-readme, R-live-conversion |
 | 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ | ◐ the keys switch Japanese input off and on (tested in the core); pressing one twice does nothing more | A-character-type; Z `mac/mozc_imk_input_controller.mm` |
 | Input modes in the menu bar | ✅ | ✅ five modes | ✅ five modes with Apple's mode ids, names in Japanese and English, icons; switching from the menu and showing a mode changed by a key (the menu's names seen on CI; the rest tested in the core) | A-input-modes; Z `mac/Info.plist` |
@@ -636,7 +636,7 @@ requests. This table records what the input method is measured against.
 | Apple silicon | ❓ not stated | Mozc ✅ universal build. Product: the help page still says it runs under Rosetta; press reports from February 2026 say it is native now | the host builds and runs on Apple silicon in CI; proposed: Apple silicon only for the beta ([macos-frontend.md](macos-frontend.md#proposed-decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); g-arm-reports |
 | Supported versions | — | Mozc: macOS 12 and later. Product help: 11 and later | macOS 26 is the last release for Intel Macs; proposed: macOS 15 and later ([macos-frontend.md](macos-frontend.md#proposed-decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); Q-macos-26-4 |
 | Password fields | ❓ | ❓ no handling in the source | the input method composes privately when it becomes active while macOS has secure input on (a password field, or an application's secure keyboard entry): nothing is learned or kept. Not tried in a password field | Z `mac/` |
-| VoiceOver, dark mode of the candidate window | ❓ | ❓ none found in the renderer |  | Z `renderer/mac/` |
+| VoiceOver, dark mode of the candidate window | ❓ | ❓ none found in the renderer | ◐ tsubame's own window: the system's colours (light and dark), a list labelled for VoiceOver, the selected candidate announced. Not tried with either | Z `renderer/mac/` |
 | User dictionary on all devices | ✅ iCloud | ❌ | deliberately not | A-user-dictionary |
 
 ## 9. Distribution and operations
