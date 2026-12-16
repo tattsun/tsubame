@@ -1,8 +1,9 @@
 #!/bin/bash
 # CI, on a macOS runner: installs tsubame.app for the runner's user, enables
-# and selects it, and types through it, first into TextEdit, then into
-# text-probe (a window of its own that writes down what it holds, the
-# marked text included):
+# and selects it, and types through it: into TextEdit, into text-probe (a
+# window of its own that writes down what it holds, the marked text and
+# the candidate window included), into Terminal, Safari and, if the
+# runner has it, Google Chrome:
 #
 #   ci-typing.sh <tsubame.app> <evidence folder>
 #
@@ -14,8 +15,9 @@
 # minutes, error -1712).
 #
 # Changes the user's input methods and launch agents: for CI runners only.
-# Exit status 0 only if both end up with the converted text, and the
-# candidate window opens under the phrase in text-probe.
+# Exit status 0 only if every application ends up with the converted
+# text, the candidate window opens under the phrase in text-probe, and
+# 英数 and かな switch Japanese input off and on there.
 set -uo pipefail
 
 app=$1
@@ -28,15 +30,16 @@ tools=$(mktemp -d /tmp/tsubame-typing.XXXXXX)
 state="$tools/probe.txt"
 
 step() { echo "--- $*"; }
-# wait_for <tenths of a second> <command...>: until the command succeeds.
+# wait_for <tenths of a second> <command...>: until the command succeeds,
+# for that long (to the second) however long each try takes.
 wait_for() {
-  local tenths=$1
+  local end=$((SECONDS + ($1 + 9) / 10 + 1))
   shift
-  for ((i = 0; i < tenths; i++)); do
+  while :; do
     "$@" && return 0
+    [ "$SECONDS" -ge "$end" ] && return 1
     sleep 0.1
   done
-  return 1
 }
 probe_has() { grep -qxF "$1" "$state" 2> /dev/null; }
 running() { pgrep -x tsubame > /dev/null; }
@@ -191,6 +194,204 @@ show
 probe_has "text=日本語ネコ" && probe_has "candidate=" && [ "$placed" -eq 0 ]
 in_window=$?
 
+step "modes: 英数, abc, かな, neko, Space, Return"
+# 英数 switches Japanese input off (the keys reach the window as they
+# are), かな on again.
+"$tools/type-keys" eisu
+sleep 0.3
+echo "    after 英数: $(sed -n 's/^source=//p' "$state")"
+"$tools/type-keys" abc kana
+sleep 0.3
+echo "    after かな: $(sed -n 's/^source=//p' "$state")"
+"$tools/type-keys" neko space return
+# 猫, or ネコ if the choice above was learned.
+modes_done() { grep -qxE 'text=日本語ネコabc(猫|ネコ)' "$state"; }
+wait_for 30 modes_done
+show
+modes_done
+in_modes=$?
+
+# Applications other than tsubame's own window: nihongo, Space, Return
+# into the field that has the focus, read back through the Accessibility
+# API. A web page with a text area for the browsers.
+page="$tools/page.html"
+cat > "$page" << 'PAGE'
+<!doctype html>
+<meta charset="utf-8">
+<title>tsubame</title>
+<textarea id="text" rows="4" cols="40" autofocus></textarea>
+<script>
+// The text area's text in the window's title too, which ax reads where a
+// browser's accessibility tree of the page is slow to come (Chrome), and
+// whether it is still being composed: committed text has no mark.
+const text = document.getElementById("text");
+let composing = false;
+const show = () => {
+  document.title = "tsubame: " + text.value + (composing ? " (composing)" : "");
+};
+text.addEventListener("compositionstart", () => { composing = true; show(); });
+text.addEventListener("compositionend", () => { composing = false; show(); });
+text.addEventListener("input", show);
+text.focus();
+show();
+</script>
+PAGE
+front_is() { [ "$("$tools/ax" front)" = "$1" ]; }
+# A text field or text area has the keyboard focus in the application.
+text_focused() { "$tools/ax" focus "$1" 2> /dev/null | grep -q '^AXText'; }
+# held <bundle id> [title]: the last line of the focused field's text, or
+# with "title", the window's title (the page puts its text there).
+held() {
+  if [ "${2:-}" = title ]; then
+    "$tools/ax" title "$1" 2>&1
+  else
+    "$tools/ax" text "$1" 2>&1 | awk 'NF { last = $0 } END { print last }'
+  fi
+}
+page_ready() { "$tools/ax" title "$1" 2> /dev/null | grep -q '^tsubame:'; }
+# type_into <name> <bundle id> <shot> <focus|page> <text|title>: types and
+# says whether 日本語 is in the application afterwards. focus: waits for a
+# text field to have the focus (and clicks the text area if none has);
+# page: for the test page to be there. text: reads the focused field;
+# title: the title of the window, which the test page keeps equal to its
+# text area, marked while it is being composed.
+type_into() {
+  local name=$1 id=$2 shot_name=$3 wait=$4 how=$5 text
+  wait_for 150 front_is "$id" || echo "    $name is not the active application: $("$tools/ax" front)"
+  if [ "$wait" = page ]; then
+    wait_for 150 page_ready "$id" || echo "    the page is not there: $(held "$id" title)"
+  elif ! wait_for 150 text_focused "$id"; then
+    echo "    no text field has the focus in $name: $("$tools/ax" focus "$id" 2>&1)"
+    "$tools/ax" click "$id" AXTextArea
+    wait_for 50 text_focused "$id" || echo "    still none"
+  fi
+  # Typed at once, the first keys were lost or reached the application
+  # unconverted.
+  sleep 2
+  [ "$wait" = focus ] && echo "    the focus: $("$tools/ax" focus "$id" 2>&1)"
+  [ "$how" = title ] && echo "    the title: $(held "$id" title)"
+  echo "    the input source: $("$tools/tis" current)"
+  "$tools/type-keys" nihongo
+  sleep 1
+  shot "$shot_name-nihongo"
+  echo "    after nihongo: $(held "$id" "$how")"
+  "$tools/type-keys" space
+  sleep 1
+  echo "    after Space: $(held "$id" "$how")"
+  "$tools/type-keys" return
+  sleep 1
+  shot "$shot_name"
+  if [ "$how" = title ]; then
+    text=$(held "$id" title)
+  else
+    text=$("$tools/ax" text "$id" 2>&1)
+  fi
+  echo "    $name has: $(printf '%s' "$text" | tail -n 3)"
+  case "$text" in
+    *"(composing)"*) return 1 ;;
+    *日本語*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+# kill_tree <pid>: the process and every process it started.
+kill_tree() {
+  local child
+  kill -STOP "$1" 2> /dev/null
+  for child in $(pgrep -P "$1"); do kill_tree "$child"; done
+  kill -TERM "$1" 2> /dev/null
+  kill -CONT "$1" 2> /dev/null
+}
+# bounded <seconds> <command...>: the command, stopped if it takes longer.
+# A run's part for Google Chrome once did not end in 26 minutes.
+bounded() {
+  local limit=$1 pid guard status
+  shift
+  "$@" &
+  pid=$!
+  (sleep "$limit" && kill_tree "$pid") > /dev/null 2>&1 &
+  guard=$!
+  wait "$pid"
+  status=$?
+  kill_tree "$guard"
+  wait "$guard" 2> /dev/null
+  if [ "$status" -ge 128 ]; then
+    echo "    stopped after $limit s; the active application: $("$tools/ax" front)"
+    shot "stopped-$1"
+  fi
+  return "$status"
+}
+
+terminal() {
+  open -a Terminal
+  type_into Terminal com.apple.Terminal terminal focus text || return 1
+  # What is still being composed looks the same in Terminal's text; what
+  # was committed is the shell's: one more Return runs it as a command.
+  "$tools/type-keys" return
+  sleep 1
+  if "$tools/ax" text com.apple.Terminal 2>&1 |
+    grep -qE '日本語: command not found|command not found: 日本語'; then
+    echo "    the shell ran 日本語 as a command: it was committed"
+  else
+    echo "    the shell did not run 日本語: $(held com.apple.Terminal)"
+    return 1
+  fi
+}
+step "Terminal"
+bounded 90 terminal
+in_terminal=$?
+
+safari() {
+  open -a Safari "$page"
+  type_into Safari com.apple.Safari safari focus title
+}
+step "Safari"
+bounded 90 safari
+in_safari=$?
+
+chrome() {
+  local front opener status chrome_app="/Applications/Google Chrome.app"
+  # The runner's image downloaded it, and it is still marked so: macOS asks
+  # "“Google Chrome” is an app downloaded from the Internet. Are you sure
+  # you want to open it?" before the first start, and `open` waits for the
+  # answer. A runner's copy only: the mark is removed.
+  if xattr "$chrome_app" | grep -qx com.apple.quarantine; then
+    local began_removing=$SECONDS
+    xattr -dr com.apple.quarantine "$chrome_app" 2> /dev/null ||
+      sudo -n xattr -dr com.apple.quarantine "$chrome_app" ||
+      echo "    could not remove it"
+    echo "    it was marked as downloaded from the internet; removing the mark took $((SECONDS - began_removing)) s"
+  fi
+  # `open` is not waited for, in case it asks all the same.
+  open -na "Google Chrome" --args --no-first-run --no-default-browser-check \
+    --user-data-dir="$tools/chrome" "$page" > "$evidence/open-chrome.txt" 2>&1 &
+  opener=$!
+  if ! wait_for 200 front_is com.google.Chrome; then
+    front=$("$tools/ax" front)
+    echo "    after 20 s, the active application is $front"
+    shot chrome-opening
+    # The question above, if it is still asked: its window belongs to
+    # CoreServicesUIAgent, which does not become the active application.
+    "$tools/ax" press com.apple.coreservices.uiagent Open || true
+  fi
+  # Asked through the Accessibility API, it did not say that the page's
+  # text area has the focus, which it has: the window's title instead.
+  type_into Chrome com.google.Chrome chrome page title
+  status=$?
+  if kill -0 "$opener" 2> /dev/null; then
+    echo "    open has not returned"
+    kill "$opener"
+  fi
+  return "$status"
+}
+step "Google Chrome (built on Chromium, as Electron applications are)"
+if [ -d "/Applications/Google Chrome.app" ]; then
+  bounded 150 chrome
+  in_chrome=$?
+else
+  echo "    not installed on this runner"
+  in_chrome=0
+fi
+
 step "the host"
 "$here/agent.sh" status || true
 
@@ -210,4 +411,12 @@ step "result"
   echo "text-probe does not hold 日本語"
 [ "$in_window" -eq 0 ] && echo "the candidate window opened under the phrase, and Return chose ネコ from it" ||
   echo "the candidate window was not as expected"
-[ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ]
+[ "$in_modes" -eq 0 ] && echo "英数 and かな switched Japanese input off and on" ||
+  echo "英数 and かな did not do what they should"
+for app in terminal safari chrome; do
+  status_var="in_$app"
+  [ "${!status_var}" -eq 0 ] && echo "$app: 日本語 typed and committed" || echo "$app: 日本語 not found"
+done
+[ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ] &&
+  [ "$in_modes" -eq 0 ] && [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&
+  [ "$in_chrome" -eq 0 ]

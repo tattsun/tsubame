@@ -623,15 +623,17 @@ menu's search box is where many people type the first Japanese of the day.
 tsubame's macOS input method is work in progress (TSU-8,
 [macos-frontend.md](macos-frontend.md)) and no person has used it. On
 GitHub's macOS 15 and 26 runners, CI installs it, enables it and types into
-TextEdit through it: typing, converting with Space and committing with
-Return work there, and its own candidate window opens under the phrase.
+TextEdit, Terminal, Safari and Google Chrome through it: typing,
+converting with Space and committing with Return work there, and its own
+candidate window opens under the phrase. No Electron application has
+been tried.
 It runs in App Sandbox and reaches the engine host, a per-user launchd
 agent, through a Mach service. These jobs run every night and on demand,
 not on pull requests. This table records what the input method is measured against.
 
 | Feature | macOS built-in | Google / Mozc on macOS | Notes for tsubame | Sources |
 |---|---|---|---|---|
-| An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ◐ typing, converting, choosing in the candidate window and committing work on CI's runners; no person has used it. **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R-readme |
+| An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ◐ typing, converting, choosing in the candidate window and committing work on CI's runners, in TextEdit, Terminal, Safari and Google Chrome (typed by a program, read back through the Accessibility API); no Electron application tried, though Chrome shares their text input; no person has used it. **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R-readme, R-macos-frontend |
 | Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 7), on unless a setting switches it off; the Windows frontend uses it; a macOS frontend would too. **Not in sandboxed applications**: refused to sandboxed connections until its timer and pushes are charged to their time budget ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)) | A-live-conversion; R-readme, R-live-conversion |
 | 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ | ◐ the keys switch Japanese input off and on (tested in the core); pressing one twice does nothing more | A-character-type; Z `mac/mozc_imk_input_controller.mm` |
 | Input modes in the menu bar | ✅ | ✅ five modes | ✅ five modes with Apple's mode ids, names in Japanese and English, icons; switching from the menu and showing a mode changed by a key (the menu's names seen on CI; the rest tested in the core) | A-input-modes; Z `mac/Info.plist` |

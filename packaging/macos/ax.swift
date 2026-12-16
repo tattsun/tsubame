@@ -3,10 +3,18 @@
 //     ax text [<bundle id>]          the text of the focused text field or
 //                                    text area of an app (default: the
 //                                    active one)
+//     ax front                       the bundle id of the active app
+//     ax focus [<bundle id>]         the role of the element that has the
+//                                    keyboard focus in an app, and its
+//                                    subrole and description if it has them
 //     ax press <bundle id> <title>   press the button with that title in a
 //                                    window of the app, waiting up to 10 s
 //                                    for it to appear; prints the texts
 //                                    around it first (what a dialog says)
+//     ax title <bundle id>           the title of the app's focused window
+//     ax click <bundle id> <role>    click the middle of the first element
+//                                    with that role (AXTextArea, ...),
+//                                    waiting up to 10 s for it to appear
 //
 // macOS asks the user before it enables an input method that is not its
 // own, in a dialog of System Settings; `ax press com.apple.systempreferences
@@ -14,7 +22,9 @@
 //
 // Needs the Accessibility permission for the program that runs it; exit
 // status 3 if it does not have it, 1 if the app, element or button is not
-// found.
+// found. Gives up after 20 s whatever it is doing (40 s for press): an app
+// that does not answer would otherwise hold CI's test until the job's
+// time limit. Waits at most 2 s for each answer.
 
 import AppKit
 import ApplicationServices
@@ -58,24 +68,93 @@ func app(_ bundleID: String?) -> AXUIElement {
         found = NSWorkspace.shared.frontmostApplication
     }
     guard let running = found else { fail("\(bundleID ?? "no active app") is not running") }
-    return AXUIElementCreateApplication(running.processIdentifier)
+    let element = AXUIElementCreateApplication(running.processIdentifier)
+    AXUIElementSetMessagingTimeout(element, 2)
+    return element
 }
+
+/// The element that has the keyboard focus in the app, asking it to build
+/// its accessibility tree first: Chromium-based apps build theirs only
+/// when asked, and not at once (up to 3 s).
+func focused(_ root: AXUIElement) -> AXUIElement? {
+    AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    for _ in 0..<30 {
+        if let raw = attribute(root, kAXFocusedUIElementAttribute),
+            CFGetTypeID(raw) == AXUIElementGetTypeID()
+        {
+            return (raw as! AXUIElement)
+        }
+        usleep(100_000)
+    }
+    return nil
+}
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+/// Clicks the middle of `element` with the mouse; where, or nil if it has
+/// no frame.
+func click(_ element: AXUIElement) -> CGPoint? {
+    guard let position = attribute(element, kAXPositionAttribute),
+        let size = attribute(element, kAXSizeAttribute)
+    else { return nil }
+    var origin = CGPoint.zero
+    var extent = CGSize.zero
+    AXValueGetValue(position as! AXValue, .cgPoint, &origin)
+    AXValueGetValue(size as! AXValue, .cgSize, &extent)
+    let middle = CGPoint(x: origin.x + extent.width / 2, y: origin.y + extent.height / 2)
+    let source = CGEventSource(stateID: .hidSystemState)
+    for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+        CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: middle,
+            mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(50_000)
+    }
+    return middle
+}
+
+// SIGALRM's default action ends the program. Pressing waits 10 s for the
+// button to appear, then 0.5 s to see it gone.
+alarm(arguments.first == "press" || arguments.first == "click" ? 40 : 20)
 
 if !AXIsProcessTrusted() {
     fail("no Accessibility permission", 3)
 }
-let arguments = Array(CommandLine.arguments.dropFirst())
 switch (arguments.first ?? "", arguments.count) {
+case ("front", 1):
+    print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
+case ("focus", 1), ("focus", 2):
+    guard let element = focused(app(arguments.count == 2 ? arguments[1] : nil)) else {
+        fail("no focused element")
+    }
+    print([kAXRoleAttribute, kAXSubroleAttribute, kAXDescriptionAttribute]
+        .compactMap { string(element, $0) }.filter { !$0.isEmpty }.joined(separator: " "))
+case ("title", 2):
+    // A window's title is the app's own, there even while a browser has not
+    // built the accessibility tree of the page in it.
+    let root = app(arguments[1])
+    for _ in 0..<30 {
+        if let raw = attribute(root, kAXFocusedWindowAttribute) ?? attribute(root, kAXMainWindowAttribute),
+            CFGetTypeID(raw) == AXUIElementGetTypeID(),
+            let title = string(raw as! AXUIElement, kAXTitleAttribute)
+        {
+            print(title)
+            exit(0)
+        }
+        usleep(100_000)
+    }
+    fail("no window with a title in \(arguments[1])")
 case ("text", 1), ("text", 2):
     let root = app(arguments.count == 2 ? arguments[1] : nil)
-    guard let raw = attribute(root, kAXFocusedUIElementAttribute),
-        CFGetTypeID(raw) == AXUIElementGetTypeID()
-    else { fail("no focused element") }
-    let element = raw as! AXUIElement
-    guard let text = string(element, kAXValueAttribute) else {
-        fail("the focused \(string(element, kAXRoleAttribute) ?? "element") has no text")
+    var why = "no focused element"
+    for _ in 0..<3 {
+        if let element = focused(root) {
+            if let text = string(element, kAXValueAttribute) {
+                print(text)
+                exit(0)
+            }
+            why = "the focused \(string(element, kAXRoleAttribute) ?? "element") has no text"
+        }
+        usleep(300_000)
     }
-    print(text)
+    fail(why)
 case ("press", 3):
     let root = app(arguments[1])
     let title = arguments[2]
@@ -133,24 +212,30 @@ case ("press", 3):
         }
         // A button some dialogs do not let be pressed this way: a click
         // in its middle instead.
-        guard let position = attribute(target, kAXPositionAttribute),
-            let size = attribute(target, kAXSizeAttribute)
-        else { fail("pressing \(title): AXError \(result.rawValue), and it has no frame") }
-        var origin = CGPoint.zero
-        var extent = CGSize.zero
-        AXValueGetValue(position as! AXValue, .cgPoint, &origin)
-        AXValueGetValue(size as! AXValue, .cgSize, &extent)
-        let middle = CGPoint(x: origin.x + extent.width / 2, y: origin.y + extent.height / 2)
-        let source = CGEventSource(stateID: .hidSystemState)
-        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-            CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: middle,
-                mouseButton: .left)?.post(tap: .cghidEventTap)
-            usleep(50_000)
+        guard let middle = click(target) else {
+            fail("pressing \(title): AXError \(result.rawValue), and it has no frame")
         }
         print("ax: AXPress said \(result.rawValue); clicked \(title) at \(Int(middle.x)), \(Int(middle.y))")
         exit(0)
     }
     fail("no button \(title) in \(arguments[1])")
+case ("click", 3):
+    let root = app(arguments[1])
+    let role = arguments[2]
+    for _ in 0..<100 {
+        var found: AXUIElement?
+        _ = walk(root) { element in
+            guard string(element, kAXRoleAttribute) == role else { return false }
+            found = element
+            return true
+        }
+        if let target = found, let middle = click(target) {
+            print("ax: clicked the \(role) at \(Int(middle.x)), \(Int(middle.y))")
+            exit(0)
+        }
+        usleep(100_000)
+    }
+    fail("no \(role) in \(arguments[1])")
 default:
     fail("usage: see the comment at the top of ax.swift", 2)
 }

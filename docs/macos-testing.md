@@ -85,8 +85,9 @@ administrator rights, and other accounts on the Mac are not affected.
 
 ## What to try
 
-In TextEdit, Safari (a search field and a text area on a web page) and
-Terminal:
+In TextEdit, Safari (a search field and a text area on a web page),
+Terminal, and an application built on Electron if you use one (Visual
+Studio Code, Slack, Discord, ...):
 
 * Right after you first choose tsubame: if what you type comes out as
   plain letters, click into another window and back, and please report
@@ -109,6 +110,14 @@ Terminal:
   bottom and the right edge of the screen, and with VoiceOver on
   (Command+F5): whether it is easy to read, appears next to the text, and
   is read out.
+* Typing quickly in Terminal and in Safari. On the test machines,
+  Terminal once lost letters typed quickly (`nihongo` gave 「にh」). If
+  letters go missing, please report it, with the application.
+* Caps Lock on and off while typing.
+* After the Mac has slept and woken, and after logging out and in:
+  typing works again without anything else to do.
+* After a day of use, in Activity Monitor: the memory of `tsubame` and
+  `tsubame-host`.
 
 When you report a problem, please say: the macOS version, the Mac, the
 application, what you typed, and what you saw (a screenshot helps).
