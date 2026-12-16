@@ -13,9 +13,6 @@ final class Session {
     /// The client typed into, and its controller.
     private var client: IMKTextInput?
     private weak var controller: IMKInputController?
-    /// Whether the client's application runs in App Sandbox (or that
-    /// could not be told), asked when it became the client.
-    private var sandboxed = true
     /// The mode the client was last told, or told us.
     private var mode: String?
     private var pollTimer: Timer?
@@ -32,9 +29,8 @@ final class Session {
     func activate(client: IMKTextInput, controller: IMKInputController) {
         self.client = client
         self.controller = controller
-        sandboxed = ClientSandbox.sandboxed(client)
         mode = Session.currentModeID()
-        let reply = Core.activate(mode: mode, secure: IsSecureEventInputEnabled(), sandboxed: sandboxed)
+        let reply = Core.activate(mode: mode, secure: IsSecureEventInputEnabled())
         apply(reply, client: client, controller: controller)
     }
 
@@ -54,10 +50,6 @@ final class Session {
     }
 
     func key(_ event: NSEvent, client: IMKTextInput, controller: IMKInputController) -> Bool {
-        if !same(self.client, client) {
-            // A key with no activation before it, for another client.
-            sandboxed = ClientSandbox.sandboxed(client)
-        }
         self.client = client
         self.controller = controller
         let chars = event.characters(byApplyingModifiers: event.modifierFlags.intersection([.shift, .capsLock]))
@@ -69,8 +61,7 @@ final class Session {
             jis: Session.isJIS(event),
             // Asked for every key: a terminal turns it on at a password
             // prompt, with no new activation.
-            secure: IsSecureEventInputEnabled(),
-            sandboxed: sandboxed
+            secure: IsSecureEventInputEnabled()
         ) else {
             return false
         }

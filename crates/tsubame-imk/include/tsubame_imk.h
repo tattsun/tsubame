@@ -22,13 +22,8 @@ bool tsubame_start(const char *service, const char *host_code);
 
 // activateServer: a client is typed into, in input mode `mode` (NULL if
 // unknown); `secure`: secure input is on, nothing is composed or sent to
-// the host; `sandboxed`: the client runs in App Sandbox, or that could not
-// be told, nothing is kept and nothing suggested.
-char *tsubame_activate(const char *mode, bool secure, bool sandboxed);
-
-// Whether process `pid` runs in a sandbox, as the kernel says: 1 if it
-// does, 0 if not, -1 if that cannot be told.
-int32_t tsubame_sandboxed(int32_t pid);
+// the host.
+char *tsubame_activate(const char *mode, bool secure);
 
 // deactivateServer and commitComposition: commit what is shown.
 char *tsubame_finish(void);
@@ -38,10 +33,8 @@ char *tsubame_terminated(void);
 
 // A key press: keyCode, modifierFlags.rawValue, the characters with
 // Shift and Caps Lock applied, whether the keyboard is a JIS one, whether
-// secure input is on (IsSecureEventInputEnabled, asked for every key);
-// `sandboxed` as for tsubame_activate.
-char *tsubame_key(uint16_t code, uint64_t modifiers, const char *chars, bool jis, bool secure,
-                  bool sandboxed);
+// secure input is on (IsSecureEventInputEnabled, asked for every key).
+char *tsubame_key(uint16_t code, uint64_t modifiers, const char *chars, bool jis, bool secure);
 
 // Once the client has had the key (queued after it on the main thread).
 char *tsubame_after_key(void);
