@@ -12,9 +12,9 @@ checks. It grows with the work (TSU-8).
 > engine host as a per-user launchd agent, and the Mach service through
 > which the input method reaches it; the checks of what each process may
 > reach and link; a package to try it by hand
-> ([macos-testing.md](macos-testing.md)). On GitHub's macOS 26 runner
-> (Apple silicon), CI installs it, enables it, and types `nihongo`, Space,
-> Return into TextEdit, which ends up with 日本語. Not yet: its candidate
+> ([macos-testing.md](macos-testing.md)). On GitHub's macOS 15 and 26
+> runners (Apple silicon), CI installs it, enables it, and types `nihongo`,
+> Space, Return into TextEdit, which ends up with 日本語. Not yet: its candidate
 > window, an installer, a signature. Everything below was exercised by
 > the `frontend` job of [`macos.yml`](../.github/workflows/macos.yml);
 > no person has run any of it on a Mac.
@@ -311,10 +311,14 @@ Found on the way:
   Accessibility permission, so CI answers it.
 * **The input method itself needs no permission.** No dialog appeared for
   it, and it received the keys typed into TextEdit.
-* **The first start of the input method takes a while.** Selected while
-  the test window was active, it was not running ten seconds later, and
-  the keys went to the window unconverted; by the time TextEdit was
-  opened, it was. CI now waits for it.
+* **macOS starts the input method when an application becomes active
+  after it has been selected**, not in the application that is in front
+  at that moment. Selected by a program (`TISSelectInputSource`) while
+  TextEdit was in front, it had not started 60 seconds later, and TextEdit
+  got the keys unconverted; it started as soon as another application was
+  opened, on both runners. CI selects it first and opens TextEdit after.
+  Whether choosing it in the input menu shows the same delay has not been
+  tried; the testing guide asks.
 * **Apple events need a consent nobody gives on a runner**: `osascript`
   telling TextEdit to make a document waited two minutes and failed
   (-1712). CI sends none.

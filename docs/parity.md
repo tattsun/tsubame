@@ -618,7 +618,7 @@ menu's search box is where many people type the first Japanese of the day.
 
 tsubame's macOS input method is work in progress (TSU-8,
 [macos-frontend.md](macos-frontend.md)) and no person has used it. On
-GitHub's macOS 26 runner, CI installs it, enables it and types into
+GitHub's macOS 15 and 26 runners, CI installs it, enables it and types into
 TextEdit through it: typing, converting with Space and committing with
 Return work there. It runs in App Sandbox and reaches the engine host,
 a per-user launchd agent, through a Mach service. Its candidate window is
@@ -735,7 +735,7 @@ guide; the sample code and notes about packaging date from 2005 to 2008.
 | The Mac App Store is not an option: Apple's developer support has said so for input methods (2020, repeated in April 2026). Its rules require sandboxing and forbid installing into shared locations. The keyboard-extension rules in the App Review Guidelines are for iOS. | Apple's answer | Q-app-review (2026-10-16), Q-forum-134115 |
 | Sandboxing is therefore not required. A sandboxed InputMethodKit application is possible with an exception entitlement for registering its connection name; one open-source input method does it that way, another ships unsandboxed. | observed practice | Q-sandbox-exceptions (2017, archived), Q-open-source-imes |
 | Build universal binaries. macOS 26 is the last release for Intel Macs; macOS 27 runs on Apple silicon only. The current Xcode builds for macOS 12 and later. Apple publishes no support lifecycle. | recommended; facts | Q-macos-26-4 (undated) |
-| Enabling an input method that does not come with macOS asks the user, in System Settings, whether to allow the program that enabled it ("The developer of the input source will be able to access anything you type with this input source"). The input method itself needed no privacy permission (Input Monitoring, Accessibility) to receive keys. What happens to it in password fields is ❓: no Apple page says. | observed on a CI runner (macOS 26); no Apple page found | R-macos-frontend (2026-12-16) |
+| Enabling an input method that does not come with macOS asks the user, in System Settings, whether to allow the program that enabled it ("The developer of the input source will be able to access anything you type with this input source"). The input method itself needed no privacy permission (Input Monitoring, Accessibility) to receive keys. What happens to it in password fields is ❓: no Apple page says. | observed on CI's runners (macOS 15 and 26); no Apple page found | R-macos-frontend (2026-12-16) |
 
 For tsubame the consequences are: a signing identity is needed on both
 systems before anything can be distributed; on macOS the engine host is a

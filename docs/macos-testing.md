@@ -34,9 +34,10 @@ administrator rights, and other accounts on the Mac are not affected.
 1. Open the run of the *macOS* workflow on GitHub (Actions → macOS →
    the run) → *Summary* → *Artifacts* → download **tsubame-macos**. With
    the GitHub CLI: `gh run download <run id> -R tattsun/tsubame -n
-   tsubame-macos`.
-2. Unzip the download if your browser has not, then unpack the archive
-   in Terminal:
+   tsubame-macos -D tsubame-download` (it puts the file in the folder
+   `tsubame-download`).
+2. Unzip the download if your browser has not. In Terminal, go to the
+   folder that holds `tsubame-macos.tar.gz` and unpack it:
 
    ```sh
    tar -xzf tsubame-macos.tar.gz
@@ -86,6 +87,11 @@ administrator rights, and other accounts on the Mac are not affected.
 
 In TextEdit, Safari (a search field and a text area on a web page) and
 Terminal:
+
+* Right after you first choose tsubame: if what you type comes out as
+  plain letters, click into another window and back, and please report
+  it. On the test machines, macOS started tsubame only when another
+  application became active.
 
 * Type `nihongo`: it is underlined as you type (にほんご). Press **Space**:
   it becomes 日本語. Press **Return**: it is committed.

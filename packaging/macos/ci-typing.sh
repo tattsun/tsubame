@@ -92,20 +92,26 @@ done
 "$tools/tis" list "$TSUBAME_BUNDLE_ID"
 
 step "TextEdit"
-# First, because macOS starts the input method only when an application
-# activates it, and the first start takes a while (a new program, a new
-# sandbox container).
-document="$tools/typing.txt"
-: > "$document"
-open -a TextEdit "$document"
-sleep 2
+# Selected first: macOS starts the input method when an application
+# becomes active after that, not in the application that is active
+# (selected while TextEdit was in front, it had not started 60 s later,
+# on both runners; it started when the next application was opened).
 "$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese"
 "$tools/tis" current
-selected=$(date +%s)
-if wait_for 600 running; then
-  echo "the input method is running, $(($(date +%s) - selected)) s after it was selected: $(pgrep -lx tsubame)"
+document="$tools/typing.txt"
+: > "$document"
+opened=$(date +%s)
+open -a TextEdit "$document"
+if ! wait_for 150 running; then
+  echo "the input method is not running 15 s after TextEdit opened: to Finder and back"
+  open -a Finder
+  sleep 1
+  open -a TextEdit "$document"
+fi
+if wait_for 450 running; then
+  echo "the input method is running, $(($(date +%s) - opened)) s after TextEdit was opened: $(pgrep -lx tsubame)"
 else
-  echo "the input method is not running, 60 s after it was selected"
+  echo "the input method is not running, 60 s after TextEdit was opened"
 fi
 sleep 1
 textedit() {

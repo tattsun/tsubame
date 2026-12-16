@@ -120,6 +120,17 @@ case ("press", 3):
             print("ax: pressed \(title)")
             exit(0)
         }
+        // System Settings' dialog answers -25205 (action unsupported) and
+        // goes away all the same: then the button is gone.
+        usleep(500_000)
+        let gone = !walk(root) { element in
+            string(element, kAXRoleAttribute) == kAXButtonRole
+                && string(element, kAXTitleAttribute) == title
+        }
+        if gone {
+            print("ax: pressed \(title) (AXPress said \(result.rawValue), and the button is gone)")
+            exit(0)
+        }
         // A button some dialogs do not let be pressed this way: a click
         // in its middle instead.
         guard let position = attribute(target, kAXPositionAttribute),
