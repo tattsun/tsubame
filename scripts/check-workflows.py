@@ -33,7 +33,18 @@ review before it was a check:
 * release.yml first checks that the commit is on main (a job `on-main`
   with `git merge-base --is-ancestor`), and the job that runs windows.yml
   needs it, so that nothing is built for a release from a commit no review
-  merged.
+  merged;
+* a job that calls a workflow of this repository (`uses:
+  ./.github/workflows/...`) grants its token, scope by scope, at least
+  what the called workflow asks for: its top-level `permissions:`, and
+  each of its jobs' own (or the top-level ones, for a job without).
+  GitHub refuses to start a run in which a called job asks for more than
+  its caller grants, even a job whose `if:` would skip it, and checks this
+  before any job starts. Pull requests never run release.yml, so before
+  this check only a tag showed it: the first tag run of v0.3.0 did not
+  start, because windows.yml's `read-dump` job asks for `actions: read`.
+  A grant or a request this check cannot read (a flow mapping), and a
+  called workflow it cannot find, are refused.
 
 Line-based on purpose (no YAML library on every runner): it reads the
 files as they are written here, two spaces a level, keys unquoted. What it
@@ -55,6 +66,9 @@ CACHE_ACTION = re.compile(r"^(actions/cache(/[\w.-]+)?|swatinem/rust-cache|mozil
 TRIGGERS_REFUSED = re.compile(r"(?<![\w-])(pull_request_target|workflow_run)(?![\w-])")
 BLOCK_SCALAR = re.compile(r"^[|>][0-9+-]*$")
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}")
+TOP_PERMISSIONS = re.compile(r"^(permissions|'permissions'|\"permissions\")\s*:")
+# What a token may do in one scope, from least to most.
+LEVELS = {"none": 0, "read": 1, "write": 2}
 # A context named in an expression: the first name of a dotted reference
 # (`matrix.runner` names `matrix`, not `runner`).
 CONTEXT = re.compile(r"(?<![\w.])(github|inputs|steps|needs|env|vars|secrets|runner|job|jobs|strategy|matrix)\b")
@@ -160,7 +174,7 @@ def check(name, text):
     """The rules broken in one workflow file, as messages."""
     lines = text.splitlines()
     problems = []
-    if not any(re.match(r"^(permissions|'permissions'|\"permissions\")\s*:", line) for line in lines):
+    if not any(TOP_PERMISSIONS.match(line) for line in lines):
         problems.append(f"{name}: no top-level permissions:")
     for number in outside_scripts(lines):
         line = lines[number]
@@ -236,6 +250,122 @@ def check(name, text):
         if not checked:
             problems.append(f"{name}: no job `on-main` checks that the commit is on main")
     return problems
+
+
+def permissions_at(lines, at):
+    """What the `permissions:` key on line `at` grants or asks for: (the
+    level of every scope it does not name, {scope: level}), or None if
+    this check cannot read it. A block that names scopes leaves the others
+    at none, as GitHub does."""
+    text = value(lines[at], "permissions")
+    if text in ("read-all", "write-all"):
+        return LEVELS[text[: -len("-all")]], {}
+    if text == "{}":
+        return 0, {}
+    if text:
+        return None
+    scopes = {}
+    for line in lines[at + 1 : scalar_end(lines, at)]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = re.match(r"^\s*([a-z-]+)\s*:\s*(read|write|none)\s*(?:#.*)?$", line)
+        if not match:
+            return None
+        scopes[match[1]] = LEVELS[match[2]]
+    return 0, scopes
+
+
+def jobs(lines):
+    """{job id: (line of its key, line after the job)} of the top-level
+    `jobs:` block, job keys two spaces in."""
+    top = [n for n, line in enumerate(lines) if re.match(r"^jobs\s*:\s*$", line)]
+    if not top:
+        return {}
+    end = top[0] + 1
+    while end < len(lines) and (not lines[end].strip() or lines[end].lstrip().startswith("#") or indent(lines[end]) > 0):
+        end += 1
+    keys = [n for n in range(top[0] + 1, end) if re.match(r"^  [A-Za-z0-9_-]+\s*:\s*(?:#.*)?$", lines[n])]
+    return {lines[n].split(":")[0].strip(): (n, (keys[i + 1] if i + 1 < len(keys) else end)) for i, n in enumerate(keys)}
+
+
+def key_of_job(lines, start, end, key):
+    """The line of the job's own `key:` (four spaces in), or None."""
+    for n in range(start + 1, end):
+        if indent(lines[n]) == 4 and value(lines[n], key) is not None:
+            return n
+    return None
+
+
+def short_of(granted, asked):
+    """The scopes `asked` wants more of than `granted` gives, as text."""
+    words = {level: word for word, level in LEVELS.items()}
+    short = []
+    for scope in sorted(set(granted[1]) | set(asked[1])):
+        wanted, given = asked[1].get(scope, asked[0]), granted[1].get(scope, granted[0])
+        if wanted > given:
+            short.append(f"`{scope}: {words[wanted]}` (granted: {words[given]})")
+    if asked[0] > granted[0]:
+        short.append(f"every other scope at {words[asked[0]]} (granted: {words[granted[0]]})")
+    return short
+
+
+def top_permissions(lines):
+    """The line of the top-level `permissions:`, or None."""
+    return next((n for n, line in enumerate(lines) if TOP_PERMISSIONS.match(line)), None)
+
+
+def check_calls(files, find=None):
+    """The calls of a workflow of this repository whose calling job grants
+    less than the called workflow asks for. `files`: {file name: text};
+    `find(path)`: the text of a called workflow that is not among them, or
+    None."""
+    problems = []
+
+    def read(name, lines, at):
+        found = permissions_at(lines, at)
+        if found is None:
+            problems.append(f"{name}:{at + 1}: permissions this check cannot read; write them as a block")
+        return found
+
+    for name, text in sorted(files.items()):
+        lines = text.splitlines()
+        for job, (start, end) in jobs(lines).items():
+            at = key_of_job(lines, start, end, "uses")
+            uses = value(lines[at], "uses") if at is not None else ""
+            if not uses.startswith("./"):
+                continue
+            where = f"{name}:{at + 1}"
+            called = pathlib.PurePosixPath(uses).name
+            callee = files.get(called)
+            if callee is None and find is not None:
+                callee = find(uses)
+            if callee is None:
+                problems.append(f"{where}: job `{job}` calls {uses}, which this check could not read")
+                continue
+            # What the calling job grants: its own permissions, or else its
+            # workflow's (none at all is reported by check()).
+            own = key_of_job(lines, start, end, "permissions")
+            if own is None:
+                own = top_permissions(lines)
+            granted = read(name, lines, own) if own is not None else None
+            if granted is None:
+                continue
+            called_lines = callee.splitlines()
+            asks = []
+            if top_permissions(called_lines) is not None:
+                asks.append(("its top-level permissions ask", top_permissions(called_lines)))
+            for other, (other_start, other_end) in jobs(called_lines).items():
+                other_own = key_of_job(called_lines, other_start, other_end, "permissions")
+                if other_own is not None:
+                    asks.append((f"its job `{other}` asks", other_own))
+            for who, line in asks:
+                asked = read(called, called_lines, line)
+                for scope in short_of(granted, asked) if asked else []:
+                    problems.append(
+                        f"{where}: job `{job}` calls {called}, and {who} for {scope}; "
+                        "GitHub will not start the run: grant it in the calling job's permissions"
+                    )
+    return list(dict.fromkeys(problems))
 
 
 def job_start(lines, at):
@@ -383,6 +513,56 @@ jobs:
     assert check("release.yml", release_ok.replace("  on-main:", "  later:").replace("needs: on-main", "needs: later")), (
         "self-test: a release without an on-main job was not caught"
     )
+    # A call grants what the called workflow asks for. The first tag run of
+    # v0.3.0 did not start: windows.yml's read-dump job, skipped there,
+    # asked for `actions: read`, and release.yml granted `contents: read`.
+    caller = """permissions:
+  contents: read
+jobs:
+  test:
+    uses: ./.github/workflows/called.yml
+    permissions:
+      contents: read
+      actions: read
+"""
+    called = """permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: x
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          persist-credentials: false
+  by-hand:
+    if: ${{ inputs.x != '' }}
+    permissions:
+      contents: read
+      # A comment between the scopes.
+      actions: read
+"""
+    own = "    permissions:\n      contents: read\n      actions: read\n"
+    good_calls = {
+        "as asked": (caller, called),
+        "more than asked": (caller.replace("      contents: read\n      actions", "      contents: write\n      actions"), called),
+        "by the caller's top-level permissions": (
+            caller.replace(own, "").replace("permissions:\n  contents: read\njobs", "permissions:\n  contents: read\n  actions: read\njobs"),
+            called,
+        ),
+    }
+    for what, (a, b) in good_calls.items():
+        assert check_calls({"caller.yml": a, "called.yml": b}) == [], (what, check_calls({"caller.yml": a, "called.yml": b}))
+    bad_calls = {
+        "a skipped job asking for a scope the call does not grant": (caller.replace("      actions: read\n", ""), called),
+        "a job asking to write what the call grants to read": (caller, called.replace("      actions: read\n", "      actions: write\n")),
+        "top-level permissions asking for more": (caller, called.replace("  contents: read\njobs", "  contents: write\njobs")),
+        "the caller's top-level permissions, short": (caller.replace(own, ""), called),
+        "read-all asked": (caller, called.replace("    permissions:\n      contents: read\n      # A comment between the scopes.\n      actions: read\n", "    permissions: read-all\n")),
+        "a grant this check cannot read": (caller.replace(own, "    permissions: {contents: read, actions: read}\n"), called),
+        "a called workflow it cannot find": (caller.replace("called.yml", "missing.yml"), called),
+    }
+    for what, (a, b) in bad_calls.items():
+        assert check_calls({"caller.yml": a, "called.yml": b}), f"self-test: a call ({what}) was not caught"
     print("self-test: every mistake is caught")
 
 
@@ -397,8 +577,16 @@ def main(arguments):
         print("no workflow files found")
         return 1
     problems = []
-    for path in paths:
-        problems += check(path.name, path.read_text(encoding="utf-8"))
+    files = {path.name: path.read_text(encoding="utf-8") for path in paths}
+    for name, text in files.items():
+        problems += check(name, text)
+
+    def find(uses):
+        # A called workflow not named on the command line, from this clone.
+        path = pathlib.Path(uses)
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+
+    problems += check_calls(files, find)
     for problem in problems:
         print(problem)
     print(f"{len(paths)} workflow(s), {len(problems)} problem(s)")

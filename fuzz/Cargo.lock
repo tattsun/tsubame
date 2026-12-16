@@ -92,7 +92,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "tsubame-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "memmap2",
 ]
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "tsubame-host"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tsubame-core",
  "tsubame-ipc",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "tsubame-ipc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "windows-sys",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "tsubame-neural"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tsubame-core",
  "tsubame-ipc",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "tsubame-update"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "windows-sys",
 ]
