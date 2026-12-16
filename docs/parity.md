@@ -655,6 +655,32 @@ not on pull requests. This table records what the input method is measured again
 | VoiceOver, dark mode of the candidate window | ❓ | ❓ none found in the renderer | ◐ tsubame's own window: the system's colours (light and dark), a list labelled for VoiceOver, the selected candidate announced. Not tried with either | Z `renderer/mac/` |
 | User dictionary on all devices | ✅ iCloud | ❌ | deliberately not | A-user-dictionary |
 
+### What the macOS beta lacks next to the Windows beta
+
+The epic's contract asks for what the Windows beta offers on macOS as
+well. This list compares the macOS package (the input method, the engine
+host and the inference program, [macos-installer.md](macos-installer.md))
+with the Windows MSI. It was made on 2026-12-16 by an AI reading the code
+and the documents (TSU-85); nobody has checked it on a Mac. TSU-84 builds
+the settings app, which closes the first item and gives the others a place
+to live.
+
+| Gap on macOS | What the Windows beta has | Where it stands |
+|---|---|---|
+| No settings app, and no command-line tool in the package: no setting can be changed | the settings window, nine pages | TSU-84 |
+| The keys are ことえり's only | Microsoft IME's (the default), ATOK's and ことえり's, chosen on the キー操作 page | the host's preset is honoured ([`core.rs`](../crates/tsubame-imk/src/core.rs)); nothing sets it on macOS ([macos-testing.md](macos-testing.md)) |
+| Words cannot be added, edited or imported; no import offer at first use | the dictionary tool, the import window, the offer, Ctrl+F7 and the indicator's menu | the host uses the words already in the user dictionary; the input menu has no items of its own, and F7 converts to katakana there ([`keys.rs`](../crates/tsubame-imk/src/keys.rs)) |
+| Learning cannot be switched off or cleared, and there is no 覚えたこと page | the switch, clearing, the lists of what was learned | it learns ([macos-frontend.md](macos-frontend.md#applications-in-app-sandbox)) |
+| No 安全のしくみ page | the page | TSU-84 |
+| Unsure phrases have no dashed underline (TSU-77), and phrases the model changed have no mark (TSU-86) | both | the host sends the unsure style; the input method draws it as ordinary converted text ([`Session.swift`](../crates/tsubame-imk/swift/Session.swift)); it does not draw the model's mark either ([section 2](#2-conversion-and-editing)) |
+| Live conversion's settings cannot be changed, and no macOS test checks live conversion | on by default, with its settings | the host's setting applies as on Windows; the input method's tests switch it off |
+| Suggestions have no settings, and the input history cannot be cleared | on and off, how many, from which character, the sources, clearing | suggestions are shown in the candidate window (checked on CI) |
+| Kana input cannot be switched on | the `input.method` setting, or Alt+ImeOn | the keys are translated for JIS and US keyboards (unit tests only) |
+| No private mode | a switch, and the fields a program marks private | macOS has no such field mark that tsubame reads; secure input (password fields) is handled ([above](#8-environments-on-macos)) |
+| No automatic updates | the updater | a newer package installs over the older one and keeps the user's data ([macos-installer.md](macos-installer.md)); whether the first macOS beta gets an updater is not decided yet |
+| No script that collects what a bug report needs | `diagnose.ps1` | `tsubame-host status` shows the host's state |
+| Reconversion and the special conversions (dates, symbols, numbers) have not been tried in an application on macOS | built for Windows, checked by automation | wired to Control+Shift+R; the special conversions are the engine's |
+
 ## 9. Distribution and operations
 
 | Feature | Microsoft IME | Google / Mozc | macOS built-in | tsubame today | Pri | Sources |
