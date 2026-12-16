@@ -35,9 +35,11 @@ struct WordFormView: View {
                     .accessibilityIdentifier("form:word")
                 TextField(texts.reading, text: $fields.reading)
                     .accessibilityIdentifier("form:reading")
+                // Tagged by ForEach with each name (no `.tag(_:)`, see
+                // SettingsView).
                 Picker(texts.pos, selection: $fields.pos) {
                     ForEach(choices, id: \.self) { name in
-                        Text(name).tag(name)
+                        Text(name)
                     }
                 }
                 TextField(texts.comment, text: $fields.comment)
