@@ -27,6 +27,13 @@
 //! lets it do what typing needs; see "Sandboxed processes" in
 //! `docs/ipc-security.md`.
 //!
+//! On macOS an endpoint can also name a *Mach service* that launchd keeps
+//! for the host (`Endpoint::with_service`, macOS only). The host serves it
+//! beside its socket, and hands each process of the same user and session
+//! that asks one end of a fresh socket pair; the protocol is the same. That
+//! is how tsubame's own programs that run in App Sandbox, which may not
+//! connect to the socket, reach the host (`docs/macos-frontend.md`).
+//!
 //! The API is the same on every platform: [`Listener::bind`] and
 //! [`Listener::accept`] for the host, [`Connection::connect`] for a
 //! frontend, and blocking reads and writes with timeouts on a
@@ -79,6 +86,9 @@ pub struct Endpoint {
     instance: Option<String>,
     base_dir: Option<PathBuf>,
     sandboxed: bool,
+    /// macOS: the Mach service the host serves beside its socket, and that
+    /// a frontend gets its connection from.
+    service: Option<String>,
 }
 
 impl Endpoint {
@@ -123,6 +133,34 @@ impl Endpoint {
         self.base_dir.as_deref()
     }
 
+    /// macOS: the Mach service `name` that launchd keeps for the host (the
+    /// `MachServices` of its job). A host that binds this endpoint serves
+    /// it beside its socket, which stays where it is for everything else;
+    /// a frontend that connects to it asks the service for a connection
+    /// instead of opening the socket, which a program in App Sandbox may
+    /// not. Looking the service up also has launchd start the host.
+    ///
+    /// `name` is reverse-DNS style: 1 to 127 ASCII letters, digits, `.`,
+    /// `-` or `_`, starting with a letter. A sandboxed program needs an
+    /// exception entitlement that names it
+    /// (`com.apple.security.temporary-exception.mach-lookup.global-name`).
+    #[cfg(target_os = "macos")]
+    pub fn with_service(mut self, name: &str) -> Result<Self, TransportError> {
+        if !unix::valid_service_name(name) {
+            return Err(TransportError::InvalidEndpoint(
+                "a Mach service name is 1 to 127 ASCII letters, digits, '.', '-' or '_', \
+                 starting with a letter",
+            ));
+        }
+        self.service = Some(name.to_string());
+        Ok(self)
+    }
+
+    /// The Mach service this endpoint names, if any (macOS).
+    pub fn service(&self) -> Option<&str> {
+        self.service.as_deref()
+    }
+
     /// The endpoint for sandboxed processes that belongs to this one: a
     /// second way into the same host, through which a client may only type.
     ///
@@ -134,6 +172,9 @@ impl Endpoint {
     /// host's rules for sandboxed clients can be tested.
     pub fn sandboxed(mut self) -> Self {
         self.sandboxed = true;
+        // A Mach service belongs to the ordinary endpoint: it is how the
+        // host's own programs reach it.
+        self.service = None;
         self
     }
 
@@ -154,6 +195,10 @@ impl Endpoint {
         if let Some(dir) = &self.base_dir {
             args.push(OsString::from("--runtime-dir"));
             args.push(dir.clone().into_os_string());
+        }
+        if let Some(service) = &self.service {
+            args.push(OsString::from("--mach-service"));
+            args.push(OsString::from(service));
         }
         args
     }
@@ -189,6 +234,11 @@ pub enum TransportError {
     /// or replaced. No frontend can reach the host any more, and the host
     /// should exit so that another can start.
     EndpointLost,
+    /// The endpoint's Mach service cannot be served (macOS): launchd keeps
+    /// no such service for this process, which happens when the host was
+    /// not started by the job that declares it. The socket is served all
+    /// the same; [`Listener::accept`] reports this once and goes on.
+    ServiceUnavailable(&'static str),
     /// The operating system reported an error.
     Io(io::Error),
 }
@@ -210,6 +260,9 @@ impl fmt::Display for TransportError {
             TransportError::Closed => f.write_str("the listener is closed"),
             TransportError::EndpointLost => {
                 f.write_str("the endpoint no longer leads to this listener")
+            }
+            TransportError::ServiceUnavailable(why) => {
+                write!(f, "the Mach service cannot be served: {why}")
             }
             TransportError::Io(e) => write!(f, "I/O error: {e}"),
         }
@@ -269,9 +322,11 @@ impl Listener {
     ///
     /// Returns [`TransportError::PeerRejected`] for a client that failed the
     /// check (it has been disconnected; call `accept` again),
-    /// [`TransportError::Closed`] after [`ListenerCloser::close`], and
+    /// [`TransportError::Closed`] after [`ListenerCloser::close`],
     /// [`TransportError::EndpointLost`] if the endpoint was taken away from
-    /// under the listener.
+    /// under the listener, and (macOS) [`TransportError::ServiceUnavailable`]
+    /// once if the endpoint's Mach service turned out not to be this
+    /// process's to serve; accepting can continue after that.
     ///
     /// On Windows the client's identity can only be read reliably once it
     /// has sent something, so there the check runs inside the first

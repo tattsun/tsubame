@@ -91,6 +91,7 @@ process of its own that is allowed nothing but computation
 | `crates/tsubame-look` | The colours and shapes of tsubame's windows on Windows: Windows 11's light and dark palettes, high contrast from the system's colours, anti-aliased rounded shapes. Plain arithmetic without dependencies, shared by the settings program and the candidate window. |
 | `crates/tsubame-settings` | The settings program (`tsubame-settings.exe`): the settings window, the romaji and key table windows, word registration, the dictionary tool and the import of another IME's dictionary, Win32 dialogs drawn in the look of Windows 11's Settings, over a model that has no UI and its own tests. The text service starts it from the input indicator's menu and Ctrl+F7; [`docs/windows-frontend.md`](windows-frontend.md#the-settings-program). |
 | `packaging/windows` | Install, uninstall and diagnostics scripts for Windows test builds; [`docs/windows-testing.md`](windows-testing.md) says how to try one. |
+| `packaging/macos` | The macOS names, the entitlements of each program, the launchd agent's install script and the check of what the input method's sandbox allows; [`docs/macos-frontend.md`](macos-frontend.md). |
 | `docs/ipc-protocol.md`, `docs/ipc-security.md` | The protocol specification, and who may connect and why. |
 | `docs/special-conversions.md` | [Special conversions](special-conversions.md): number forms, dates and times, eras, the calculator, symbols, 顔文字, emoji and postal codes; every trigger, the rules for where their candidates go, the data behind them, and what is left out. |
 | `docs/user-data.md`, `docs/learning.md` | The user dictionary, the learning data and the settings: where they live, who can read them, how to delete them; what is learned from commits and how that was measured. |
@@ -141,6 +142,9 @@ Inside the core:
 Frontends do not link the engine. One `tsubame-host` process per user and
 login session owns the dictionary, and frontends talk to it over a local
 channel: a Unix domain socket on macOS and Linux, a named pipe on Windows.
+(On macOS the host is a launchd agent of the user, and tsubame's sandboxed
+input method gets its connection through the agent's Mach service:
+[macos-frontend.md](macos-frontend.md).)
 An input method is loaded into every application the user types in; this
 keeps what is loaded there small, lets all applications share one dictionary
 and (later) one model, and means a fault in the engine cannot take an

@@ -53,8 +53,9 @@ USAGE:
     tsubame-host status [ENDPOINT OPTIONS]
 
 serve: listen for frontends of the current user and convert for them
-    -d, --dict <FILE>           Compiled dictionary
-                                [default: $TSUBAME_DICT or data/tsubame.dic]
+    -d, --dict <FILE>           Compiled dictionary [default: $TSUBAME_DICT;
+                                in a macOS application bundle tsubame.dic in
+                                its Contents/Resources; else data/tsubame.dic]
         --max-connections <N>   Frontends served at once [default: 256]
         --stub-late-updates <MS>
                                 Development aid: push the second-best candidate
@@ -66,7 +67,8 @@ serve: listen for frontends of the current user and convert for them
                                 [default: tsubame-infer next to this program]
         --model <FILE>          The model file; the host never downloads one
                                 [default: models/<model>.gguf next to this
-                                program]
+                                program, or in the Contents/Resources of its
+                                macOS application bundle]
         --neural-threads <N>    Threads the model computes with at most; fewer
                                 while they do not all get to run
                                 [default: half the processors, at most 4]
@@ -107,6 +109,10 @@ status: ask the running host for its state
 ENDPOINT OPTIONS (serve and status):
         --instance <NAME>       Use a separate endpoint (tests, development)
         --runtime-dir <DIR>     Unix: directory for the socket directory
+        --mach-service <NAME>   macOS: serve: also serve this Mach service of
+                                the launchd job that starts the host, through
+                                which tsubame's sandboxed programs connect;
+                                status: ask through it instead of the socket
 
 EXIT STATUS of serve:
     1  the host could not start
@@ -126,6 +132,7 @@ struct Args {
     dict: Option<String>,
     instance: Option<String>,
     runtime_dir: Option<String>,
+    mach_service: Option<String>,
     max_connections: Option<usize>,
     stub_late_updates: Option<u64>,
     no_neural: bool,
@@ -171,6 +178,7 @@ fn parse(raw: &[String]) -> Result<Args, String> {
             "-d" | "--dict" => args.dict = Some(value(name)?),
             "--instance" => args.instance = Some(value(name)?),
             "--runtime-dir" => args.runtime_dir = Some(value(name)?),
+            "--mach-service" => args.mach_service = Some(value(name)?),
             "--max-connections" => {
                 args.max_connections = Some(number(name, value(name)?)? as usize);
             }
@@ -218,6 +226,16 @@ fn endpoint(args: &Args) -> Result<Endpoint, String> {
     }
     if let Some(dir) = &args.runtime_dir {
         endpoint = endpoint.with_base_dir(dir);
+    }
+    if let Some(name) = &args.mach_service {
+        #[cfg(target_os = "macos")]
+        {
+            endpoint = endpoint.with_service(name).map_err(|e| e.to_string())?;
+        }
+        #[cfg(not(target_os = "macos"))]
+        return Err(format!(
+            "`--mach-service {name}`: Mach services exist on macOS only"
+        ));
     }
     Ok(endpoint)
 }
@@ -293,6 +311,11 @@ fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
         .dict
         .clone()
         .or_else(|| std::env::var("TSUBAME_DICT").ok())
+        .or_else(|| {
+            let program = std::env::current_exe().ok()?;
+            let resources = tsubame_host::bundle_resources(&program)?;
+            Some(resources.join("tsubame.dic").to_string_lossy().into_owned())
+        })
         .unwrap_or_else(|| "data/tsubame.dic".to_string());
     let mut options = HostOptions::new(endpoint, dictionary);
     if let Some(max) = args.max_connections {

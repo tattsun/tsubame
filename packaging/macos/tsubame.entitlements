@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The input method (tsubame.app/Contents/MacOS/tsubame), which sees every
+  key typed into it. App Sandbox, and no entitlement for the network, for
+  files or for devices: it can open no file outside its own container and
+  connect to nothing but the engine host. What each process of tsubame may
+  do, and how CI checks it: docs/macos-frontend.md.
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <!--
+    InputMethodKit's own connection: the system's text input reaches the
+    input method by this name (InputMethodConnectionName in Info.plist).
+  -->
+  <key>com.apple.security.temporary-exception.mach-register.global-name</key>
+  <array>
+    <string>io.github.tattsun.inputmethod.tsubame_Connection</string>
+  </array>
+  <!--
+    The engine host's Mach service (TSUBAME_HOST_LABEL in ids.sh). The host
+    answers a request with one end of a new socket pair, and checks that
+    the request comes from the same user and login session.
+  -->
+  <key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+  <array>
+    <string>io.github.tattsun.tsubame.host</string>
+  </array>
+</dict>
+</plist>

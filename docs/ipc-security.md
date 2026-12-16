@@ -139,6 +139,17 @@ wait while the listener's queue is full, which is what a host that has
 stopped accepting looks like. The frontend connects without blocking and
 gives up at its deadline. macOS refuses such a connection at once.
 
+**On macOS, also a Mach service.** tsubame's input method runs in App
+Sandbox, which refuses it the socket. The host started by the launchd
+agent also serves the Mach service the agent's job declares
+(`--mach-service`). The input method looks it up and gets one end of a new
+socket pair; the host keeps the other as if it had accepted it. Both
+check that the other process is the same user in the same audit session
+(`xpc_connection_get_euid`, `xpc_connection_get_asid`) before anything
+else, and the input method then checks the socket's other end with
+`LOCAL_PEERTOKEN` as above. The same protocol and rules follow. Details,
+and what CI checks: [macos-frontend.md](macos-frontend.md#how-the-input-method-reaches-the-host).
+
 ## Windows
 
 **Where.** `\\.\pipe\tsubame-host-<user SID>-<session id>-<m|h>`. The name
@@ -863,9 +874,9 @@ timing signal.
 
 ### On macOS
 
-*Added with TSU-71, for the macOS frontend (TSU-8). Written by an AI model
-from the code, the CI runs and Apple's documentation. Nothing about App
-Sandbox below has been tried.*
+*Added with TSU-71, for the macOS frontend (TSU-8), and revised with TSU-8
+once CI had tried App Sandbox. Written by an AI model from the code, the
+CI runs and Apple's documentation.*
 
 **What there is.** The sandboxed endpoint is a second socket beside the
 ordinary one (`sandboxed-host.sock`), with the same directory, modes and
@@ -892,32 +903,28 @@ settings, even if it runs in App Sandbox itself. Putting it behind the
 sandboxed endpoint would take learning away from every application on the
 Mac.
 
-**What App Sandbox on the input method changes** (TSU-8; from Apple's
-documentation):
+**What App Sandbox on the input method changes** (TSU-8). The input
+method does run in App Sandbox, and the sandbox refuses it the host's
+socket (`connect` fails with EPERM; checked on CI's macOS 15 and 26
+runners by `packaging/macos/check-sandbox.sh`). An app group container
+was the documented way to share a socket: Apple's page on the
+`com.apple.security.application-groups` entitlement lists Unix domain
+sockets, with the requirement that "the path to the socket needs to be in
+your app group container", `~/Library/Group Containers/<group id>/`. It
+was not chosen. The group id begins with the Team ID of the account that
+signs tsubame, which this public repository does not hold. And the path
+begins with the user's home directory, so its length differs from user
+to user: for a home of `/Users/` plus 8 characters and a group id of 30
+characters, the present names bring it to 100 bytes, and to 110 for the
+sandboxed name, against the 103 a socket address holds here.
 
-* A sandboxed process has a temporary directory inside its container
-  (Foundation's `temporaryDirectory`). It would not find the host's
-  directory where the host makes it now.
-* Apple's page on the `com.apple.security.application-groups` entitlement
-  lists Unix domain sockets among the ways members of an app group talk to
-  each other, with the requirement that "the path to the socket needs to
-  be in your app group container". Host and input method would then share
-  a group, and `<base>` would be that container,
-  `~/Library/Group Containers/<group id>/`.
-* That path begins with the user's home directory, so its length differs
-  from user to user. For a home `/Users/` plus 8 characters and a group id
-  of 30 characters it is 72 bytes. The present names below it
-  (`tsubame-501-100005/host.sock`) bring that to 100, and to 110 for the
-  sandboxed name. Either the names inside the container get shorter (the
-  user is implied by the home directory; the session is not, and must
-  stay), or bind and connect pass a longer address. The same page allows
-  the socket's name up to `SOCK_MAXADDRLEN` (255 bytes, two of them the
-  address's header), which is more than `sockaddr_un` holds, so that
-  would mean a larger buffer of the transport's own on macOS.
-* The checks of this document stay as they are inside the container.
-  Being in the group is what lets the input method reach the socket. Who
-  is on the other end is still decided by the directory's owner and mode
-  and by the peer's audit token.
+Instead the input method gets its connection from the host's **Mach
+service** (above, in the Unix section): one end of a socket pair, on the
+ordinary endpoint, after the same peer checks as on the socket plus the
+XPC peer's user and audit session
+([macos-frontend.md](macos-frontend.md#how-the-input-method-reaches-the-host)).
+Nothing on the socket path changes for it, and the command-line tools
+keep using the socket.
 
 ## Messages
 
@@ -1470,9 +1477,10 @@ outlives it:
 
 * **Unix descriptors without close-on-exec.** A host started by a frontend
   inherits descriptors the application opened without `O_CLOEXEC`. On
-  macOS the host should be started by `launchd` as a per-user agent rather
-  than by the frontend, which removes the question; that belongs to the
-  macOS frontend work.
+  macOS the installed host is a `launchd` agent, started by launchd and
+  never by a frontend ([macos-frontend.md](macos-frontend.md#the-launchd-agent)),
+  which removes the question there; it remains for a host started by the
+  command-line tools.
 * **The Linux session check is best-effort.** It reads `/proc` for a
   process id obtained a moment earlier, and means nothing on kernels
   without audit support.
@@ -1506,8 +1514,10 @@ outlives it:
   exercised with an elevated process behind an ordinary host's pipe.
 * **The macOS temporary-directory cleaner** has not been observed against
   a host that runs for days. The host marks its files as used and exits
-  if they disappear all the same, but the better arrangement is the one
-  in the first item of this list: a `launchd` agent.
+  if they disappear all the same. The input method does not depend on
+  them: it reaches the host through the agent's Mach service, which no
+  cleaner touches, and launchd starts a new host if the old one exits.
+  The socket matters there only to the command-line tools.
 * **Crash dumps** may contain what was being typed, and now also what was
   learned.
 * **The user's data is not encrypted.** It is protected by file permissions
@@ -1566,6 +1576,7 @@ tests run it again with a copy of the process token at a lowered level.
 | The real inference program: refuses a file that is not the model, bad arguments, and being started by hand | run | run | run |
 | The real inference program with the real model, through the host (benchmark smoke run) | run | run | run (also from the installed package, by the elevated programs' host and by a host started from an ordinary program) |
 | The messages between host and inference process: codec tests, fuzz seeds | run | run | run |
+| The Mach service: a socket pair handed over and checked at both ends; a sender of another session or version refused; a name launchd does not keep reported; a launchd job serving it, killed and started again; a program in App Sandbox with the input method's entitlements reaches the host through it and is refused the socket and the network | n/a | run (the `frontend` job of `macos.yml`, macOS 15 and 26) | n/a |
 
 Not tested anywhere, because the CI runners cannot produce the situation
 or no test was written for it: a second login session; a real Store

@@ -13,7 +13,7 @@ from, and what they cannot see.
 | `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)); `-f compare-live=true`: the same through this one with live conversion off and on; `-f repeat-delete=N`: everything, then the Delete key in the settings' list of spellings N times with tsubame and N times with the US keyboard ([below](#a-program-that-stops-answering)); `-f read-dump=<artifact number>`: instead of everything, the dumps in an earlier run's evidence read with Microsoft's debugger (same place) |
 | `Live conversion study` (`live-study.yml`) | | when the display policy, the verifier or the simulation changes | 17:53 | yes |
 | `Fuzz` (`fuzz.yml`) | 60 s per target, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
-| `macOS` (`macos.yml`) | | | 17:17 | yes |
+| `macOS` (`macos.yml`) | | | 17:17 | yes; `-f only=frontend`: only the macOS frontend's job ([macos-frontend.md](macos-frontend.md#what-ci-checks)) |
 | `Release (Windows)` (`release.yml`) | | | | yes, and on a tag `v*`; a commit on `main` only ([release.md](release.md)) |
 | `MSIX experiment` (`msix-experiment.yml`) | | | | yes, only ([msix.md](msix.md)) |
 | `Pages` (`pages.yml`) | | when `site/` or the workflow changes: publishes the official site ([site.md](site.md)) | | yes, from `main` only |

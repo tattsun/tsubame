@@ -116,6 +116,21 @@ pub enum Event {
     /// A client was disconnected because the host is at its connection
     /// limit.
     ConnectionLimit,
+    /// macOS: the host serves the Mach service of its launchd job, through
+    /// which tsubame's sandboxed programs get their connections.
+    ServiceListening {
+        /// The service's name, from the host's command line (never typed
+        /// text).
+        name: String,
+    },
+    /// macOS: the Mach service the host was told to serve is not its to
+    /// serve (it was not started by the launchd job that declares it). The
+    /// socket is served as before; programs that need the service cannot
+    /// reach this host.
+    ServiceUnavailable {
+        /// Why.
+        reason: &'static str,
+    },
     /// The sandboxed endpoint is open: sandboxed processes can use the host
     /// from now on.
     SandboxedListening,
@@ -282,6 +297,12 @@ impl fmt::Display for Event {
             Event::ConnectionClosed { id, reason } => write!(f, "connection {id} closed: {reason}"),
             Event::PeerRejected { reason } => write!(f, "client rejected: {reason}"),
             Event::ConnectionLimit => f.write_str("client disconnected: connection limit reached"),
+            Event::ServiceListening { name } => {
+                write!(f, "serving the Mach service {name} as well")
+            }
+            Event::ServiceUnavailable { reason } => {
+                write!(f, "not serving the Mach service: {reason}")
+            }
             Event::SandboxedListening => {
                 f.write_str("serving sandboxed applications through the sandboxed endpoint")
             }
