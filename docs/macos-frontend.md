@@ -727,7 +727,14 @@ all but the time from a key to the screen):
 * **Keys typed right after an application comes to the front** may be
   lost, or reach it unconverted (seen on CI, above). Whether a person
   typing at once sees it, and whether macOS or tsubame drops them, is not
-  known yet.
+  known yet. On 2026-12-16 a test window typed into at once got the
+  first key of `nihongo` unconverted (`nいほんご`) in three of four runs
+  on macOS 15 (runs
+  [49798342748](https://github.com/tattsun/tsubame/actions/runs/49798342748),
+  both attempts, and
+  [49808985166](https://github.com/tattsun/tsubame/actions/runs/49808985166)),
+  and never on macOS 26. CI's test windows now wait two seconds before
+  the first key, as its steps for applications already did.
 * **A composition was lost when macOS took the input method away from a
   window that stayed in front.** Once, on macOS 26 (run
   [49769506639](https://github.com/tattsun/tsubame/actions/runs/49769506639)),
