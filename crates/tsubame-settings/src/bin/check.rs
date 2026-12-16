@@ -134,14 +134,14 @@ mod check {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BM_GETCHECK, BM_SETCHECK, CB_GETCOUNT, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
-        CreateWindowExW, DestroyWindow, EnumWindows, FindWindowExW, GetDlgCtrlID, GetDlgItem,
-        GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IDOK,
-        IsWindowVisible, LB_GETCOUNT, LB_GETCURSEL, LB_SETCURSEL, LBN_SELCHANGE,
-        PW_RENDERFULLCONTENT, PostMessageW, SMTO_ABORTIFHUNG, SPI_GETHIGHCONTRAST,
-        SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SendMessageTimeoutW, SetForegroundWindow,
-        SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH,
-        WM_INPUTLANGCHANGEREQUEST, WM_KEYDOWN, WM_KEYUP, WM_SETTEXT, WS_OVERLAPPEDWINDOW,
-        WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, EnumChildWindows, EnumWindows, FindWindowExW,
+        GetClassNameW, GetDlgCtrlID, GetDlgItem, GetForegroundWindow, GetWindowRect,
+        GetWindowTextW, GetWindowThreadProcessId, IDCANCEL, IDOK, IsWindowVisible, LB_GETCOUNT,
+        LB_GETCURSEL, LB_SETCURSEL, LBN_SELCHANGE, PW_RENDERFULLCONTENT, PostMessageW,
+        SMTO_ABORTIFHUNG, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE,
+        SendMessageTimeoutW, SetForegroundWindow, SystemParametersInfoW, WM_CLOSE, WM_COMMAND,
+        WM_GETTEXT, WM_GETTEXTLENGTH, WM_INPUTLANGCHANGEREQUEST, WM_KEYDOWN, WM_KEYUP, WM_SETTEXT,
+        WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     use crate::environment;
@@ -172,11 +172,11 @@ mod check {
     const LEARNED_SEARCH: i32 = 101;
     const LEARNED_LIST: i32 = 103;
     const LEARNED_STATUS: i32 = 120;
-    /// A task dialog's message that presses one of its buttons, by id.
-    const TDM_CLICK_BUTTON: u32 = 0x0400 + 102;
-    /// The answers "yes" and "no" of the program's questions (`win::ask`).
-    const ASK_YES: usize = 100;
-    const ASK_NO: usize = 101;
+    /// The buttons "yes" and "no" of the program's questions and the
+    /// question's text (`win/question.rs`).
+    const ASK_YES: i32 = 100;
+    const ASK_NO: i32 = IDCANCEL;
+    const ASK_TEXT: i32 = 110;
     const IMPORT_SUMMARY: i32 = 103;
     const IMPORT_STATUS: i32 = 105;
     const IMPORT_START: i32 = 106;
@@ -447,6 +447,23 @@ mod check {
         let button = item(window, id);
         // BN_CLICKED is 0: the high word stays empty.
         send(window, WM_COMMAND, id as u16 as usize, button as LPARAM);
+    }
+
+    /// The class of each of `window`'s controls, in order.
+    fn classes_of(window: HWND) -> Vec<String> {
+        unsafe extern "system" fn each(control: HWND, data: LPARAM) -> i32 {
+            // SAFETY: `data` is the list below, for the call.
+            let classes = unsafe { &mut *(data as *mut Vec<String>) };
+            let mut name = [0u16; 64];
+            // SAFETY: the buffer's length is given; no message is sent.
+            let n = unsafe { GetClassNameW(control, name.as_mut_ptr(), name.len() as i32) };
+            classes.push(String::from_utf16_lossy(&name[..n.max(0) as usize]));
+            1
+        }
+        let mut classes: Vec<String> = Vec::new();
+        // SAFETY: the callback gets the list for the duration of the call.
+        unsafe { EnumChildWindows(window, Some(each), (&raw mut classes) as LPARAM) };
+        classes
     }
 
     /// The control of `class` whose text is `text`.
@@ -2296,9 +2313,9 @@ mod check {
                     unsafe { PostMessageW(view, WM_KEYDOWN, usize::from(VK_DELETE), 0) };
                     let mut question = None;
                     // Every 10 ms, so that the time it took is told to about
-                    // that. This is the run's first task dialog; in some
-                    // passing runs, Home and the question together took
-                    // seconds (TSU-81).
+                    // that. Until the question was the program's own window,
+                    // this was the run's first task dialog, which can take
+                    // long to start (TSU-81, `win/question.rs`).
                     let asked =
                         wait_every(Duration::from_millis(10), Duration::from_secs(10), || {
                             question = windows_titled(title)
@@ -2324,7 +2341,20 @@ mod check {
                         Some(question) => {
                             sleep(Duration::from_millis(300));
                             self.shoot_window(question, "learned-confirm");
-                            send(question, TDM_CLICK_BUTTON, ASK_YES, 0);
+                            // The program's own window (no task dialog's
+                            // DirectUI), saying what it asks.
+                            let classes = classes_of(question);
+                            let said =
+                                [ASK_TEXT, ASK_YES, ASK_NO].map(|id| text_of(item(question, id)));
+                            self.check(
+                                &format!("{name}/question-window"),
+                                classes == ["Static", "Button", "Button"]
+                                    && said[0] == text::forget_confirm(LANG, 1)
+                                    && said[1..] == [t(T::Yes), t(T::No)],
+                                format!("its controls are {classes:?}, saying {said:?}"),
+                            );
+                            self.names_of(question, "learned-confirm");
+                            click(question, ASK_YES);
                             let left = some.map(|n| n - 1);
                             let forgotten = wait_for(Duration::from_secs(10), || {
                                 Self::rows_of(&*host, list, reading) == left && rows() == left
@@ -2500,12 +2530,7 @@ mod check {
                         times.push(took);
                         let yes = attempt % 10 == 0;
                         sleep(Duration::from_millis(300));
-                        send(
-                            question,
-                            TDM_CLICK_BUTTON,
-                            if yes { ASK_YES } else { ASK_NO },
-                            0,
-                        );
+                        click(question, if yes { ASK_YES } else { ASK_NO });
                         let answered = wait_for(Duration::from_secs(10), || {
                             windows_titled(title)
                                 .into_iter()
@@ -2773,6 +2798,7 @@ mod check {
                 text::list_title(LANG, List::Spellings),
             ) {
                 self.shoot(&opened, "learned-spellings");
+                self.question_picture(&opened, text::list_title(LANG, List::Spellings));
                 self.close(opened, "learned-spellings");
             }
             for (name, file, text, title) in [
@@ -2802,6 +2828,58 @@ mod check {
                 }
                 let _ = std::fs::remove_file(&file);
             }
+        }
+
+        /// The question the Delete key asks in the list `opened`, in the look
+        /// of the pass: the first row chosen, Delete, a screenshot, and no.
+        fn question_picture(&mut self, opened: &Opened, title: &str) {
+            let name = "learned-confirm";
+            let view = item(opened.window, LEARNED_LIST);
+            let chosen = wait_for(Duration::from_secs(10), || {
+                // SAFETY: posted messages to a control of the program.
+                unsafe {
+                    PostMessageW(view, WM_KEYDOWN, usize::from(VK_HOME), 0);
+                    PostMessageW(view, WM_KEYUP, usize::from(VK_HOME), 0);
+                }
+                sleep(Duration::from_millis(300));
+                send(view, LVM_GETSELECTEDCOUNT, 0, 0).is_some_and(|n| n > 0)
+            });
+            if !chosen {
+                self.note(&format!("{name}{}", self.suffix), "no row to choose");
+                return;
+            }
+            // SAFETY: as above.
+            unsafe { PostMessageW(view, WM_KEYDOWN, usize::from(VK_DELETE), 0) };
+            let pid = opened.child.id();
+            let mut question = None;
+            let asked = wait_for(Duration::from_secs(10), || {
+                question = windows_titled(title)
+                    .into_iter()
+                    .find(|&(other, of)| of == pid && other != opened.window)
+                    .map(|(other, _)| other);
+                question.is_some()
+            });
+            let Some(question) = question.filter(|_| asked) else {
+                self.check(
+                    &format!("{name}{}/question", self.suffix),
+                    false,
+                    "the Delete key asked nothing",
+                );
+                return;
+            };
+            sleep(Duration::from_millis(300));
+            self.shoot_window(question, name);
+            click(question, ASK_NO);
+            let answered = wait_for(Duration::from_secs(10), || {
+                windows_titled(title)
+                    .into_iter()
+                    .all(|(other, _)| other != question)
+            });
+            self.check(
+                &format!("{name}{}/no", self.suffix),
+                answered,
+                format!("answered no: {answered}"),
+            );
         }
 
         /// The windows in high contrast: switched on for the user as the
