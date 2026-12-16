@@ -934,11 +934,41 @@ sense. tsubame's own input method is the only frontend there, and an
 ordinary one: it should use the ordinary endpoint, with learning and
 settings, even if it runs in App Sandbox itself. Putting it behind the
 sandboxed endpoint would take learning away from every application on the
-Mac. What an application in App Sandbox types still gets that endpoint's
-promises where they matter to the user: the input method asks the kernel
-whether the application typed into is sandboxed, and there it keeps
-nothing and suggests nothing, as the private policy does (security review
-of 2026-12-16, M2; [macos-frontend.md](macos-frontend.md#applications-in-app-sandbox)).
+Mac.
+
+**Applications in App Sandbox learn and get suggestions** (security
+review of 2026-12-16, M2; the owner's decision the same day,
+[macos-frontend.md](macos-frontend.md#applications-in-app-sandbox)). The
+review asked whether such an application could hand the input method key
+events it makes itself, and so read the input history from the
+suggestions or teach the host what to offer everywhere. The answer is
+recorded here with its reasons:
+
+- **Its own keys do not reach the input method.** On CI, key events a
+  test window made and gave its own input context
+  (`NSTextInputContext.handleEvent`) went into its text unconverted, in
+  App Sandbox and outside it, on macOS 15 and 26. `ci-typing.sh` keeps
+  that test as a guard: it fails if such keys ever reach the input
+  method, and says that this decision rests on it.
+- **The other known ways need a permission that reads every key.**
+  Posting key events that reach the input method takes the Accessibility
+  permission, which the user gives in System Settings. A program with it
+  can already watch every key the user types, in every application, so
+  the suggestions would tell it nothing it could not read.
+- **The cost of Windows' rule would be most everyday typing.** On
+  Windows the text service runs inside the application, so a sandboxed
+  application holds it. On macOS Safari, Mail, Notes and TextEdit run in
+  App Sandbox, as every application from the App Store does; keeping
+  nothing there would take learning and suggestions away from most of
+  what a person types.
+
+What is left open: a way for an application without such a permission
+to give the input method keys is not known, and not proven impossible.
+The input method could not tell it from a person: every key it gets
+names its own process, since InputMethodKit makes the event again inside
+it. Secure input is unchanged: while it is on (a password field, a
+terminal's secure keyboard entry), nothing is composed, learned or sent
+to the host.
 
 **What App Sandbox on the input method changes** (TSU-8). The input
 method does run in App Sandbox, and the sandbox refuses it the host's

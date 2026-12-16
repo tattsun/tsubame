@@ -771,14 +771,19 @@ in_secure=$?
 pkill -f "$secure_first" || true
 pkill -f "$secure_later" || true
 
-# Two text-probes that also type into the input method themselves: keys
-# they make and give their own input context, which the input method gets
-# as it gets a person's (security review of 2026-12-16, M2). An application
-# could so have tsubame suggest what was typed in other applications, or
-# teach the host what to offer everywhere. In App Sandbox, as on Windows
-# in an AppContainer, the host keeps nothing and suggests nothing; outside
-# it, it learns as usual. The one outside first commits a phrase typed by
-# key events, so that its own keys can find it among the suggestions.
+# Two text-probes that also type into the input method themselves: key
+# events they make and give their own input context (security review of
+# 2026-12-16, M2). The input method must never get them. If it did, an
+# application could have tsubame suggest what was typed in other
+# applications and read it back, or teach the host what to offer
+# everywhere. macOS does not hand them on (seen here on both runners),
+# and that is why applications in App Sandbox learn and get suggestions
+# on macOS like any other (docs/macos-frontend.md, "Applications in App
+# Sandbox"). So this step is a guard: if macOS ever gives an application's
+# own keys to the input method, it fails and says why that matters. The
+# window outside App Sandbox first commits a phrase typed with key events,
+# so that its own keys would find it among the suggestions; the one in
+# App Sandbox checks that the host learns there and suggests that phrase.
 fed_state=
 fed_has() { grep -qxF "$1" "$fed_state" 2> /dev/null; }
 fed_matches() { grep -qxE "$1" "$fed_state" 2> /dev/null; }
@@ -797,15 +802,35 @@ fed_window() {
   fed_select || echo "    tsubame is not the window's input source ($(fed_value source))" >&2
   pgrep -f "$fed_state" | head -n 1
 }
-# fed_keys <pid>: has it type s a k a n a w o Tab itself; what is marked.
-fed_keys() {
+# fed_guard <pid>: has the window make s a k a n a w o Tab itself and give
+# them to its input context, then checks that the input method did not
+# get them: nothing was composed (no marked text since), and what went
+# into the text is the letters as they were made, nothing converted.
+fed_guard() {
+  local marks text added
+  marks=$(fed_value marks)
+  text=$(fed_value text)
   kill -USR2 "$1"
-  wait_for 50 fed_matches "fed=[01]{9}" || echo "    its own keys were not all given" >&2
+  if ! wait_for 50 fed_matches "fed=[01]{9}"; then
+    echo "    its own keys were not all given: '$(fed_value fed)'"
+    return 1
+  fi
   sleep 0.5
-  fed_value marked
+  added=$(fed_value text)
+  added=${added#"$text"}
+  echo "    its own keys s a k a n a w o Tab: taken $(fed_value fed); in the text: '$added'; marked: '$(fed_value marked)'"
+  if [ "$(fed_value marks)" = "$marks" ] && [ -z "$(fed_value marked)" ] &&
+    [ -z "$(printf '%s' "$added" | LC_ALL=C tr -d ' -~\t')" ]; then
+    echo "    M2: the input method did not get the keys the application made itself"
+    return 0
+  fi
+  echo "    M2 GUARD FAILED: the input method got key events the application made itself and gave its own input context."
+  echo "    An application could so read what was typed in other applications through the suggestions, and teach the host what to offer everywhere."
+  echo "    Applications in App Sandbox learn and get suggestions on macOS only because this did not happen (docs/macos-frontend.md, Applications in App Sandbox): that decision has to be made again."
+  return 1
 }
 fed_probe() {
-  local pid before after phrase marked failed=0
+  local pid before after phrase failed=0
   if [ -z "$cli" ]; then
     echo "    no TSUBAME_CLI: what the host learned cannot be told"
     return 1
@@ -824,15 +849,7 @@ fed_probe() {
     echo "    the host learned nothing in an application outside App Sandbox"
     failed=1
   fi
-  marked=$(fed_keys "$pid")
-  echo "    its own keys s a k a n a w o Tab: taken $(fed_value fed), marked: ${marked:-nothing}"
-  if [ -n "$marked" ]; then
-    echo "    M2: the input method converts keys an application makes itself"
-  else
-    echo "    M2: the input method did not convert keys the application made itself"
-  fi
-  [ -n "$phrase" ] && [ "$marked" = "$phrase" ] &&
-    echo "    M2: and Tab took the phrase typed before from the suggestions"
+  fed_guard "$pid" || failed=1
   sed 's/^/      /' "$fed_state"
   shot self-probe
   kill "$pid" 2> /dev/null
@@ -848,19 +865,28 @@ fed_probe() {
     echo "    benkyou, Space, Return did not give 勉強: $(fed_value text)"
     failed=1
   fi
-  marked=$(fed_keys "$pid")
   after=$(learned)
-  echo "    its own keys s a k a n a w o Tab: taken $(fed_value fed), marked: ${marked:-nothing}"
-  if [ -n "$phrase" ] && [ "$marked" = "$phrase" ]; then
-    echo "    the phrase typed in the other application was suggested here"
-    failed=1
-  fi
-  if [ "$after" = "$before" ]; then
-    echo "    the host learned nothing here: $(echo $after)"
+  if [ "$after" != "$before" ]; then
+    echo "    the host learned here too: $(echo $before) before, $(echo $after) after"
   else
-    echo "    the host's counts changed here: $(echo $before) before, $(echo $after) after"
+    echo "    the host learned nothing in App Sandbox: $(echo $after)"
     failed=1
   fi
+  # The phrase committed outside, offered here: sakanawo, then Tab, which
+  # selects the first suggestion (Kotoeri's keys); the test dictionary has
+  # no word that begins with さかなを, so only the history can offer one.
+  "$tools/type-keys" sakanawo
+  sleep 0.5
+  "$tools/type-keys" tab
+  if [ -n "$phrase" ] && wait_for 30 fed_has "marked=$phrase"; then
+    echo "    sakanawo, Tab: the phrase typed outside, $phrase, was suggested here"
+  else
+    echo "    sakanawo, Tab: the phrase typed outside was not suggested here (marked: '$(fed_value marked)')"
+    failed=1
+  fi
+  "$tools/type-keys" escape escape
+  wait_for 30 fed_has "marked=" || echo "    something is still marked: '$(fed_value marked)'"
+  fed_guard "$pid" || failed=1
   if [ -d "$HOME/Library/Containers/$TSUBAME_BUNDLE_ID.text-probe-sandboxed" ]; then
     echo "    it ran in App Sandbox: its container exists"
   else
@@ -910,10 +936,6 @@ find "$HOME/Library/Logs/DiagnosticReports" -name 'tsubame*' -newer "$app" 2> /d
 slow=$(sed -n 's/.*took \([0-9]*\) ms to say where the text is.*/\1/p' "$evidence/log.txt" | sort -n)
 echo "    answers slower than 20 ms to where the text is: $(printf '%s\n' "$slow" | grep -c .)$(
   [ -n "$slow" ] && echo "; in ms: $(echo $slow)")"
-# The input method logs, once for each application, whether it found it
-# in App Sandbox (ClientSandbox.swift).
-echo "    the applications typed into, and whether they are in App Sandbox:"
-sed -n 's/.*tsubame: \(.* (process .*): .*\)$/\1/p' "$evidence/log.txt" | sort -u | sed 's/^/      /'
 
 step "result"
 [ "$in_textedit" -eq 0 ] && echo "TextEdit: typed nihongo, Space, Return; it holds 日本語" ||
@@ -932,8 +954,8 @@ step "result"
   echo "an application that answers with values that cannot be ended the input method, or conversion after it"
 [ "$in_secure" -eq 0 ] && echo "with secure input on, keys went to the application as typed, and nothing was composed or learned" ||
   echo "with secure input on, something was composed or learned, or keys did not arrive as typed"
-[ "$in_fed" -eq 0 ] && echo "in App Sandbox nothing was learned, and nothing typed elsewhere was suggested; outside it the host learned" ||
-  echo "in App Sandbox something was learned or suggested, or outside it nothing was learned"
+[ "$in_fed" -eq 0 ] && echo "keys applications made themselves did not reach the input method (M2's guard); the host learned in App Sandbox and outside it, and suggested there what was typed outside" ||
+  echo "keys an application made itself reached the input method (M2's guard), or the host did not learn or suggest in App Sandbox or outside it: see the step above"
 [ "$from_library" -eq 0 ] &&
   echo "not checked: enabling the copy in /Library, for which System Settings asked nothing (the same bundle in ~/Library was allowed instead; the input method then ran from ${im_program:-nowhere})"
 if [ "$process_unchecked" -eq 1 ]; then

@@ -138,16 +138,10 @@ Studio Code, Slack, Discord, ...):
   with macOS: Control+J, K, L and ; also convert what is typed to
   hiragana, katakana, full-width and half-width letters. This package has
   no way to choose other keys (Microsoft IME's or ATOK's) yet.
-* In TextEdit, Safari and applications from the App Store, which run in
-  App Sandbox, tsubame converts as usual but learns nothing and shows no
-  suggestions; in Terminal and Chrome it learns. This is on purpose, as
-  on Windows for Store applications. Please say if it gets in your way.
-  What tsubame decided for each application is in the system log:
-
-  ```sh
-  log show --last 10m --predicate 'process == "tsubame"' | grep 'tsubame: '
-  ```
-
+* TextEdit, Safari and applications from the App Store run in App
+  Sandbox, and tsubame learns and suggests there as anywhere else: a
+  phrase committed in Terminal should be offered in TextEdit when you
+  type its beginning, and the other way round.
 * A password field in Safari: what you type should go in as it is,
   never converted, and nothing typed there should be learned. The same
   in Terminal with Secure Keyboard Entry on (in the Terminal menu): while
