@@ -555,12 +555,18 @@ starts serving the Mach service.
    `Info.plist` the host's; the entitlements exactly the files'. It refuses
    a development build, with each reason; CI runs it on its own bundle and
    requires the refusal.
-4. Notarization and the installer: TSU-85.
+4. The installer package around it, both packages signed with the
+   Developer ID Installer identity, notarized and stapled.
 
-So a development build cannot be signed with a Developer ID, and cannot be
-notarized. None of the release path runs on CI, which has no certificate;
-[macos-testing.md](macos-testing.md#a-release-signed-with-the-developer-id)
-lists what to check with one.
+For a published release, the release workflow does step 1 (with the Team
+ID from a repository variable) and the owner's
+[`scripts/sign-macos.sh`](../scripts/sign-macos.sh) does the rest on the
+owner's Mac, from the workflow's attested files
+([release.md](release.md#macos)). So a development build cannot be signed
+with a Developer ID, and cannot be notarized. Signing does not run on CI,
+which has no certificate; CI builds the release files with a stand-in
+Team ID, and [macos-testing.md](macos-testing.md#a-release-signed-with-the-developer-id)
+lists what to check with a signed one.
 
 ## Decisions
 
