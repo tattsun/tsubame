@@ -147,7 +147,13 @@ in the input method's process, rather than InputMethodKit's
   there is no room below; inside the visible part of the screen that
   rectangle is on, so that with two displays it opens on the one the text
   is on. An application that reports no rectangle gets it under the
-  mouse.
+  mouse. The application is asked only once the keys have paused for
+  50 ms, never while a key is being handled: until it answers, the window
+  stays where the application last said the composition is, and the
+  window of a new composition appears with the answer. Asked while a key
+  was being handled, Terminal sometimes took a second to answer and lost
+  the keys typed meanwhile ([Known gaps](#known-gaps)). An answer slower
+  than 20 ms is written to the system log.
 * **What**: the page of candidates the core sends, numbered 1 to 9, the
   selected one highlighted, and "position/total" under them; while
   typing, the suggestions, numbered only once one is selected. A click on
