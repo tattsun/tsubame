@@ -10,11 +10,22 @@ name: macOS
 # Put macOS back into pull-request CI (the two matrices in ci.yml) when work
 # on the macOS frontend (TSU-8) starts, and remove this file then. Until
 # then, a change to the steps of those two jobs in ci.yml belongs here too.
+#
+# The third job is the macOS frontend's (TSU-8, docs/macos-frontend.md):
+# the engine host as a launchd agent, the Mach service through which the
+# sandboxed input method reaches it, and what that sandbox lets a program
+# of tsubame reach. `-f only=frontend` runs it alone.
 on:
   schedule:
     # Every night at 17:17 UTC.
     - cron: "17 17 * * *"
   workflow_dispatch:
+    inputs:
+      only:
+        description: "everything, or only the macOS frontend's job"
+        type: choice
+        options: [everything, frontend]
+        default: everything
 
 # Read-only token, no secrets.
 permissions:
@@ -36,6 +47,7 @@ env:
 jobs:
   build-and-test:
     name: build + tests (macos-latest)
+    if: inputs.only != 'frontend'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -75,6 +87,7 @@ jobs:
   # secret.
   neural:
     name: neural lane (macos-latest)
+    if: inputs.only != 'frontend'
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -169,3 +182,64 @@ jobs:
               echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"
+
+  frontend:
+    name: frontend, host agent + sandbox (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS 15 is the oldest version tsubame supports; macos-26 is
+        # macos-latest at the time of writing.
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      # The launchd agent runs in the user's graphical login session ("gui"
+      # domain); the tests below load jobs there. What the runner's own
+      # session is, for reading their results.
+      - name: The runner's login session
+        run: |
+          sw_vers
+          uname -m
+          id
+          echo "launchd manager of this process: $(launchctl managername)"
+          # Only these lines: the domain's description also holds its
+          # environment, which has no place in a public log.
+          launchctl print "gui/$(id -u)" \
+            | grep -E '^[^[:space:]]|^[[:space:]]*(type|creator|session|security context|uid|asid) ' \
+            || echo "no GUI domain for this user"
+      - name: Build
+        run: |
+          cargo build --release --locked -p tsubame-cli -p tsubame-host
+          cargo build --release --locked -p tsubame-ipc --example sandbox-probe
+          target/release/tsubame dict build \
+            --mozc crates/tsubame-core/tests/fixtures/mozc-mini --output target/mini.dic
+      - name: Tests of the Mach service
+        run: |
+          cargo test --release --locked -p tsubame-ipc --lib transport::unix::service -- --nocapture
+          cargo test --release --locked -p tsubame-ipc --test service_macos -- --nocapture
+      # Loads a launchd job of its own into the runner user's GUI domain.
+      - name: Tests of the host as a launchd agent
+        if: success() || failure()
+        run: |
+          cargo test --release --locked -p tsubame-host --lib bundle
+          cargo test --release --locked -p tsubame-host --test launchd -- --nocapture
+        env:
+          TSUBAME_TEST_LAUNCHD: "1"
+      - name: The input method's sandbox
+        if: success() || failure()
+        run: |
+          packaging/macos/check-sandbox.sh target/release/tsubame-host \
+            target/release/examples/sandbox-probe target/mini.dic
+      - name: The agent's property list
+        if: success() || failure()
+        run: |
+          packaging/macos/agent.sh plist \
+            "/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame-host" > agent.plist
+          plutil -lint agent.plist
+          cat agent.plist

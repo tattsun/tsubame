@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The engine host (tsubame.app/Contents/MacOS/tsubame-host), a launchd agent
+  of the user. No entitlements, and no App Sandbox: macOS does not let a
+  sandboxed process put a second sandbox on a program it starts, and the
+  host starts the inference program, which must be confined more tightly
+  than any App Sandbox profile allows (see docs/macos-frontend.md). The
+  host itself never connects to the network; ipc-security.md says what
+  keeps it to that.
+-->
+<plist version="1.0">
+<dict/>
+</plist>

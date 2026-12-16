@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The inference program (tsubame.app/Contents/MacOS/tsubame-infer). No
+  entitlements, and no App Sandbox: before it reads anything typed, it
+  puts itself in a sandbox of its own that allows nothing but computation
+  on the pipe and the model it was given (docs/ipc-security.md, "The
+  inference process"). App Sandbox would allow more, and a process in App
+  Sandbox cannot enter a second sandbox.
+-->
+<plist version="1.0">
+<dict/>
+</plist>

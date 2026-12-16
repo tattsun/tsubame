@@ -191,14 +191,17 @@ impl NeuralOptions {
     }
 
     /// Where an installed host finds the inference program and the default
-    /// model: next to its own program, the model in `models/` there.
+    /// model: next to its own program, the model in `models/` there; in a
+    /// macOS application bundle, where programs and data are kept apart,
+    /// the model in `Contents/Resources/models/`.
     /// `None` if the host cannot tell where it is.
     pub fn installed() -> Option<NeuralOptions> {
         let program = std::env::current_exe().ok()?;
         let dir = program.parent()?;
+        let data = crate::bundle_resources(&program).unwrap_or_else(|| dir.to_path_buf());
         Some(NeuralOptions::new(
             dir.join(INFER_PROGRAM),
-            dir.join("models").join(Self::default_model_file()),
+            data.join("models").join(Self::default_model_file()),
         ))
     }
 

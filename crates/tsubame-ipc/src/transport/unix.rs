@@ -13,6 +13,11 @@
 //! sandboxed endpoint has the same rules as the ordinary one here; the host
 //! is what treats its clients differently.
 //!
+//! On macOS an endpoint may also name a Mach service
+//! ([`Endpoint::with_service`]): the host then serves it beside the socket,
+//! and a frontend gets its connection from it, for the sandboxed programs
+//! of tsubame that cannot reach the socket ([`service`]).
+//!
 //! `<base>` is the per-user temporary directory on macOS
 //! (`_CS_DARWIN_USER_TEMP_DIR`), `$XDG_RUNTIME_DIR` on Linux, and `/tmp` if
 //! neither exists. `<session>` is the audit session id: on macOS every login
@@ -49,6 +54,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::{Endpoint, PeerInfo, TransportError, clamp_timeout};
+
+#[cfg(target_os = "macos")]
+mod service;
+#[cfg(target_os = "macos")]
+pub(super) use service::valid_name as valid_service_name;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 compile_error!("tsubame-ipc supports Linux, macOS and Windows");
@@ -497,6 +507,18 @@ pub(super) struct Listener {
     /// Held for the lifetime of the listener; the kernel releases the lock
     /// when the file is closed, including when the process dies.
     lock: File,
+    /// What the endpoint's Mach service hands out, if it names one.
+    #[cfg(target_os = "macos")]
+    inbox: Option<Arc<service::Inbox>>,
+}
+
+/// What a listener found waiting.
+#[derive(Debug, Clone, Copy, Default)]
+struct Waiting {
+    /// A client at the socket.
+    socket: bool,
+    /// Something from the Mach service.
+    service: bool,
 }
 
 impl Listener {
@@ -554,6 +576,14 @@ impl Listener {
             std::thread::sleep(LOCK_RETRY);
         }
 
+        // With the lock held this is the user's host: the Mach service, if
+        // the endpoint names one, is served from here on.
+        #[cfg(target_os = "macos")]
+        let inbox = match endpoint.service() {
+            Some(name) => Some(service::serve(name, own)?),
+            None => None,
+        };
+
         // With the lock held no other host of this user is alive, so a socket
         // at the path is left over from one that died. Anything else at the
         // path is not ours to delete.
@@ -579,6 +609,8 @@ impl Listener {
             upkeep_every: UPKEEP_EVERY,
             next_upkeep: Mutex::new(Instant::now() + UPKEEP_EVERY),
             lock,
+            #[cfg(target_os = "macos")]
+            inbox,
         })
     }
 
@@ -633,9 +665,9 @@ impl Listener {
         Ok(())
     }
 
-    /// Waits until a client is waiting, the listener is woken, or `wait`
-    /// has passed. `true` means that a client may be waiting.
-    fn wait_for_client(&self, wait: Duration) -> io::Result<bool> {
+    /// Waits until a client is waiting at the socket, the service has
+    /// something, the listener is woken, or `wait` has passed.
+    fn wait_for_client(&self, wait: Duration) -> io::Result<Waiting> {
         let mut fds = [
             libc::pollfd {
                 fd: self.listener.as_raw_fd(),
@@ -647,20 +679,53 @@ impl Listener {
                 events: libc::POLLIN,
                 revents: 0,
             },
+            libc::pollfd {
+                fd: -1,
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
+        #[cfg(target_os = "macos")]
+        if let Some(inbox) = &self.inbox {
+            fds[2].fd = inbox.signal_fd();
+        }
+        let count = if fds[2].fd < 0 { 2 } else { 3 };
         let millis = wait.as_millis().clamp(1, 60_000) as libc::c_int;
-        // SAFETY: `fds` is an array of two initialised pollfd structures
-        // holding descriptors this listener owns, and it outlives the call.
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) };
+        // SAFETY: `fds` is an array of initialised pollfd structures holding
+        // descriptors this listener owns, at least `count` long, and it
+        // outlives the call.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), count, millis) };
         if rc < 0 {
             let e = io::Error::last_os_error();
             return if e.kind() == io::ErrorKind::Interrupted {
-                Ok(false)
+                Ok(Waiting::default())
             } else {
                 Err(e)
             };
         }
-        Ok(fds[0].revents != 0)
+        Ok(Waiting {
+            socket: fds[0].revents != 0,
+            service: count == 3 && fds[2].revents != 0,
+        })
+    }
+
+    /// What the Mach service has handed out, as `accept` returns it.
+    #[cfg(target_os = "macos")]
+    fn take_handed(&self) -> Option<Result<Connection, TransportError>> {
+        let handed = self.inbox.as_ref()?.take()?;
+        Some(match handed {
+            service::Handed::Connection(stream, peer) => match check_peer(&self.own, &peer) {
+                Ok(()) => Ok(Connection::new(stream, peer)),
+                Err(why) => Err(TransportError::PeerRejected(why)),
+            },
+            service::Handed::Rejected(why) => Err(TransportError::PeerRejected(why)),
+            service::Handed::Unavailable(why) => Err(TransportError::ServiceUnavailable(why)),
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn take_handed(&self) -> Option<Result<Connection, TransportError>> {
+        None
     }
 
     pub(super) fn accept(&self) -> Result<Connection, TransportError> {
@@ -682,7 +747,16 @@ impl Listener {
                 }
                 *next - now
             };
-            if !self.wait_for_client(wait)? {
+            let waiting = self.wait_for_client(wait)?;
+            if waiting.service {
+                if self.closed.load(Ordering::SeqCst) {
+                    return Err(TransportError::Closed);
+                }
+                if let Some(handed) = self.take_handed() {
+                    return handed;
+                }
+            }
+            if !waiting.socket {
                 continue;
             }
             let stream = match self.listener.accept() {
@@ -796,6 +870,12 @@ impl Connection {
 
     pub(super) fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Self, TransportError> {
         let own = own_identity()?;
+        // A Mach service hands out a socket that is already connected.
+        #[cfg(target_os = "macos")]
+        if let Some(name) = endpoint.service() {
+            let stream = service::connect(name, timeout)?;
+            return Connection::checked(stream, &own);
+        }
         let paths = paths(endpoint, &own);
         if !check_dir(&paths.dir, own.uid)? {
             return Err(TransportError::NotRunning);
@@ -822,6 +902,12 @@ impl Connection {
         };
         // The path checks above are a first line; this is the authoritative
         // one: the kernel's record of who is on the other end.
+        Connection::checked(stream, &own)
+    }
+
+    /// Wraps a stream connected to a host, once the kernel's record of who
+    /// is on the other end passes the rule.
+    fn checked(stream: UnixStream, own: &Identity) -> Result<Self, TransportError> {
         let peer = match peer_identity(&stream) {
             Ok(peer) => peer,
             // The host closed the connection at once (it is shutting down,
@@ -834,7 +920,7 @@ impl Connection {
                 ));
             }
         };
-        check_peer(&own, &peer).map_err(TransportError::Untrusted)?;
+        check_peer(own, &peer).map_err(TransportError::Untrusted)?;
         no_sigpipe(&stream)?;
         Ok(Connection::new(stream, peer))
     }

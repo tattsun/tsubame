@@ -57,7 +57,7 @@ pub mod userdata;
 use std::collections::HashMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -441,6 +441,19 @@ impl fmt::Debug for Host {
     }
 }
 
+/// The `Contents/Resources` folder of the macOS application bundle that
+/// `program` is the program of (`<name>.app/Contents/MacOS/<program>`), if it
+/// is in one: where the bundle keeps its data, apart from its programs.
+pub fn bundle_resources(program: &Path) -> Option<PathBuf> {
+    let macos = program.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    let is_bundle = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app";
+    is_bundle.then(|| contents.join("Resources"))
+}
+
 /// Stack size of the host's threads. Handling a request does not recurse.
 const THREAD_STACK: usize = 512 * 1024;
 
@@ -487,6 +500,11 @@ impl Host {
             sandboxed_closer: Mutex::new(None),
         });
         shared.emit(&Event::Listening);
+        if let Some(name) = options.endpoint.service() {
+            shared.emit(&Event::ServiceListening {
+                name: name.to_string(),
+            });
+        }
 
         let mut host = Host {
             shared: Arc::clone(&shared),
@@ -887,6 +905,11 @@ fn accept_loop(shared: &Arc<Shared>, listener: &Listener, sandboxed: bool) {
                 shared.emit(&Event::PeerRejected { reason });
                 continue;
             }
+            Err(TransportError::ServiceUnavailable(reason)) => {
+                // Said once; the socket is served as before.
+                shared.emit(&Event::ServiceUnavailable { reason });
+                continue;
+            }
             Err(e) => {
                 if shared.is_stopping() {
                     return;
@@ -978,5 +1001,22 @@ mod tests {
     fn the_prediction_index_is_built_after_the_trie_check() {
         let lane = VERIFY_LANES[PREDICTIONS_LANE];
         assert!(lane.contains(&VerifyPart::Trie), "{lane:?}");
+    }
+
+    /// A program in a macOS application bundle finds the bundle's data;
+    /// one anywhere else, or in a folder only named like one, does not.
+    #[test]
+    fn a_bundle_keeps_its_data_in_contents_resources() {
+        let resources = |program: &str| bundle_resources(Path::new(program));
+        assert_eq!(
+            resources("/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame-host"),
+            Some(PathBuf::from(
+                "/Library/Input Methods/tsubame.app/Contents/Resources"
+            ))
+        );
+        assert_eq!(resources("/opt/tsubame/tsubame-host"), None);
+        assert_eq!(resources("/opt/tsubame/Contents/MacOS/tsubame-host"), None);
+        assert_eq!(resources("/opt/tsubame.app/MacOS/tsubame-host"), None);
+        assert_eq!(resources("tsubame-host"), None);
     }
 }
