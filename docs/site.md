@@ -60,13 +60,17 @@ privacy line. The page, top to bottom:
    source, with no account or monthly fee, working offline; updating
    itself; and, across the full width, typed text never leaving the
    computer, with the AI part kept off the network.
-3. **「かんたん 3 ステップ」**: download and open; the SmartScreen warning,
+3. **「AI が直したところがわかる」** (TSU-86): the blue line under a
+   phrase the AI changed while typing, and the ✦ beside the AI's
+   candidate in the list, in three short paragraphs and an illustration
+   (below). It went up with the first release that has the feature.
+4. **「かんたん 3 ステップ」**: download and open; the SmartScreen warning,
    drawn, with 「詳細情報」 and 「実行」 marked 1 and 2; choosing tsubame with
    Windows key + Space. Then the Smart App Control note in plain words.
-4. **「よくある質問」**: what a beta is? free? safe? the warning? going back
+5. **「よくある質問」**: what a beta is? free? safe? the warning? going back
    to the previous IME? removing it? what it runs on? not in the keyboard
    list? where to ask?
-5. **The download button again**, and the footer.
+6. **The download button again**, and the footer.
 
 ## What the site promises
 
@@ -137,6 +141,19 @@ inline SVG or CSS in the page, drawn for tsubame.
   without animation, it is a still picture: the reading, an arrow, the
   result. Screen readers get one sentence for it (`role="img"` with an
   `aria-label`) and a visible caption says it is an illustration.
+- **The AI's marks**: the illustration copies what tsubame shows, as the
+  CI probe photographed it in the Windows job (`marks-*.png`;
+  [windows-frontend.md](windows-frontend.md#what-has-been-verified)).
+  Above, the memo window with 「とてもきれいな字ですね」 as it is typed:
+  each phrase underlined on its own, dotted where it is kana, as Edge and
+  Notepad draw it, and 字 solid in the text service's blue (`#0078D4`,
+  the same on both pages). Below, the candidate window in its own colours
+  (`#F9F9F9`, `#F0F0F0` and the accent `#005FB8`; in dark mode `#2C2C2C`,
+  `#383838` and `#60CDFF`, from `tsubame-look`): 字ですね with the star,
+  drawn as the window draws it (an SVG of the same curve), and 地ですね
+  selected under it. With forced colours the line and the star take the
+  text's colour, as tsubame's do in high contrast. Screen readers get one
+  sentence for it, as for the typing illustration.
 - **The download button** ends in a swallow's forked tail; under it, the
   latest version, its size and date, and the file to pick, since GitHub's
   release page lists several.
