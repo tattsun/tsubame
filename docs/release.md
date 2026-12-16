@@ -35,6 +35,15 @@ commit of it), so that only what a review merged is released:
    installer's custom actions DLL: the release job builds it again from
    the same commit and source (and checks its imports), and the installer
    built around it is not installed again before it is released.
+   The job that calls it allows windows.yml's jobs at most `contents: read`
+   and `actions: read`. A called workflow's own permissions can only lower
+   that, so the jobs keep windows.yml's `contents: read`, except
+   `read-dump`: it is started by hand, skipped in a release, and asks for
+   `actions: read`. GitHub does not start a run in which a called job
+   asks for more than its caller allows, even a job that would be
+   skipped; that is why the first tag run of v0.3.0 did not start. Pull
+   requests never run `release.yml`, so `scripts/check-workflows.py` fails
+   CI on such a call.
 2. **The release job** takes the package that job built and tested:
    - builds the installer's custom actions;
    - fetches the model from the address in `models.lock` (an immutable
