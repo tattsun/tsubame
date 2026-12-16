@@ -84,9 +84,7 @@ def role(path):
 # which ggml links on Apple's systems
 # (crates/tsubame-infer/native/CMakeLists.txt). The settings app: SwiftUI,
 # which draws its window (docs/macos-frontend.md, "The settings app", says
-# why), UniformTypeIdentifiers, which names the file types its open panel
-# offers for importing a dictionary (it describes types and opens
-# nothing), and what the input method's AppKit layer links too.
+# why), and what the input method's AppKit layer links too.
 _INPUT_METHOD = {INPUT_METHOD}
 _INFERENCE = {INFERENCE}
 _SETTINGS = {SETTINGS}
@@ -102,7 +100,6 @@ ALLOWED_FOR = {
     "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation": _APPS | _INFERENCE,
     "/System/Library/Frameworks/InputMethodKit.framework/Versions/A/InputMethodKit": _INPUT_METHOD,
     "/System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI": _SETTINGS,
-    "/System/Library/Frameworks/UniformTypeIdentifiers.framework/Versions/A/UniformTypeIdentifiers": _SETTINGS,
     "/usr/lib/libobjc.A.dylib": _APPS,
 }
 
@@ -520,13 +517,6 @@ def self_test():
     swiftui = macho(["/System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI"], [], [])
     assert problems(SETTINGS_PATH, swiftui)[1] == []
     assert len(problems(IME_PATH, swiftui)[1]) == 1
-    types = macho(
-        ["/System/Library/Frameworks/UniformTypeIdentifiers.framework/Versions/A/UniformTypeIdentifiers"],
-        [],
-        [],
-    )
-    assert problems(SETTINGS_PATH, types)[1] == []
-    assert len(problems(IME_PATH, types)[1]) == 1
     assert problems(SETTINGS_PATH, swift)[1] == [] and problems(SETTINGS_PATH, appkit)[1] == []
     carbon = macho(["/System/Library/Frameworks/Carbon.framework/Versions/A/Carbon"], [], [])
     assert len(problems(SETTINGS_PATH, carbon)[1]) == 1

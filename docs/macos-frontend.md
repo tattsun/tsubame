@@ -536,9 +536,9 @@ Windows settings program does (TSU-84).
   The app quits when its window closes because that window is its first
   scene, and a notification tells it when it comes to the front.
   The import window's open panel names the file types it offers with
-  UniformTypeIdentifiers (plain text and property lists), the one other
-  framework the check allows the settings app alone: it describes types
-  and opens nothing.
+  `UTType` (plain text and property lists), which comes through the Swift
+  overlay `libswiftUniformTypeIdentifiers` that the input method links
+  too: no framework beyond SwiftUI.
 * **Opening it**: `open "/Library/Input Methods/tsubame.app/Contents/Helpers/tsubame Settings.app"`,
   or the Finder. No menu opens it yet (Known gaps).
 
