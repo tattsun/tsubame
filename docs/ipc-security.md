@@ -65,6 +65,23 @@ beside it. `<base>` is the per-user temporary directory on macOS
 (`confstr(_CS_DARWIN_USER_TEMP_DIR)`), `$XDG_RUNTIME_DIR` on Linux, and
 `/tmp` if neither exists.
 
+**How long the path may be.** Both ends give the path to the system in a
+`sockaddr_un`, whose `sun_path` holds 104 bytes on macOS and 108 on Linux,
+the terminating NUL included. A longer path is refused by both ends before
+anything is created (`InvalidEndpoint`): such a host does not start, and a
+host that was to serve the sandboxed endpoint too serves its ordinary one
+and says why in its log, without trying again. On macOS the per-user
+temporary directory alone is 49 bytes in its usual form
+(`/var/folders/xx/<30 characters>/T/`). The directory below it adds
+`tsubame-<uid>-<session>/`, 19 bytes for user id 501 and a six-digit
+session, and the socket's name `host.sock` or `sandboxed-host.sock`: 77
+and 87 bytes, and 98 for the longer one even with a ten-digit user id
+and session. An instance name adds its length and a dash. On macOS the
+sandboxed endpoint has room for about 15 characters of it, the ordinary
+one for all 24. This is why the tests put their directories under `/tmp`
+on macOS: under the temporary directory, the test rigs' sandboxed sockets
+came to about 108 bytes, so the host never opened them (TSU-71).
+
 **The directory** must be a real directory (a symbolic link in its place
 is itself the finding and is not followed), owned by the user, with no
 permission bits for anyone else. The host creates it with mode 0700 if it
@@ -773,7 +790,8 @@ Owner's decision (TSU-21): no signing in this work. What was found out:
 
 ### What is tested, and what is not
 
-Tested in CI (Linux tests run on every push; Windows on the Windows runner):
+Tested in CI (Linux tests run on every push; macOS every night; Windows on
+the Windows runner):
 
 * the allow-list against every request the protocol has, the time budget,
   the share of all sandboxed connections (in simulated time), accept
@@ -842,6 +860,64 @@ timing signal.
    AppContainers (`let_app_containers_identify_this_process`).
 5. Whether the reasoning for B over C holds for how the code will grow,
    and whether the clock call above is rightly not counted against it.
+
+### On macOS
+
+*Added with TSU-71, for the macOS frontend (TSU-8). Written by an AI model
+from the code, the CI runs and Apple's documentation. Nothing about App
+Sandbox below has been tried.*
+
+**What there is.** The sandboxed endpoint is a second socket beside the
+ordinary one (`sandboxed-host.sock`), with the same directory, modes and
+peer checks. The host serves it under the contract of this section, but
+`tsubame-host` opens it on macOS and Linux only when asked
+(`--sandboxed-endpoint`). There it exists so that the contract can be
+tested through a real host. Before TSU-71 those tests had never passed on
+macOS. The test rigs' socket path did not fit in a socket address (see
+[How long the path may be](#unix-macos-and-linux)), so the host never
+opened that endpoint. And since `cargo test` stopped at the first test
+binary that failed, the host's own sandboxed tests never ran on macOS at
+all. The nightly macOS workflow now runs every test binary to the end.
+
+**No application's sandbox reaches an input method on macOS.** On Windows
+the text service is a DLL inside the application, so a Store application's
+AppContainer is the text service's too, and that is what this section is
+about. A macOS input method is a program of its own, which the system
+starts. Applications reach it through the system's text input services
+(InputMethodKit), and their App Sandbox restricts them, not the input
+method. So no macOS client of the host is sandboxed in this section's
+sense. tsubame's own input method is the only frontend there, and an
+ordinary one: it should use the ordinary endpoint, with learning and
+settings, even if it runs in App Sandbox itself. Putting it behind the
+sandboxed endpoint would take learning away from every application on the
+Mac.
+
+**What App Sandbox on the input method changes** (TSU-8; from Apple's
+documentation):
+
+* A sandboxed process has a temporary directory inside its container
+  (Foundation's `temporaryDirectory`). It would not find the host's
+  directory where the host makes it now.
+* Apple's page on the `com.apple.security.application-groups` entitlement
+  lists Unix domain sockets among the ways members of an app group talk to
+  each other, with the requirement that "the path to the socket needs to
+  be in your app group container". Host and input method would then share
+  a group, and `<base>` would be that container,
+  `~/Library/Group Containers/<group id>/`.
+* That path begins with the user's home directory, so its length differs
+  from user to user. For a home `/Users/` plus 8 characters and a group id
+  of 30 characters it is 72 bytes. The present names below it
+  (`tsubame-501-100005/host.sock`) bring that to 100, and to 110 for the
+  sandboxed name. Either the names inside the container get shorter (the
+  user is implied by the home directory; the session is not, and must
+  stay), or bind and connect pass a longer address. The same page allows
+  the socket's name up to `SOCK_MAXADDRLEN` (255 bytes, two of them the
+  address's header), which is more than `sockaddr_un` holds, so that
+  would mean a larger buffer of the transport's own on macOS.
+* The checks of this document stay as they are inside the container.
+  Being in the group is what lets the input method reach the socket. Who
+  is on the other end is still decided by the directory's owner and mode
+  and by the peer's audit token.
 
 ## Messages
 
@@ -1455,7 +1531,8 @@ outlives it:
 
 ## What is tested, and where
 
-`cargo test` runs these on every CI run. "Second user" tests run the test
+`cargo test` runs these on every CI run (on macOS: every night, and on
+demand, in `macos.yml`). "Second user" tests run the test
 binary again as another account through `sudo`; "other integrity level"
 tests run it again with a copy of the process token at a lowered level.
 
@@ -1469,6 +1546,7 @@ tests run it again with a copy of the process token at a lowered level.
 | Data directory and files: modes, narrowing of wider modes, symbolic links refused, atomic replacement leaves no temporary file | run | run | n/a |
 | Data directory: owner and access-control list (exactly one entry, the user's), an existing open directory is closed | n/a | n/a | run |
 | Directory and socket modes, symbolic links, non-sockets, stale socket, lock | run | run | n/a |
+| A socket path as long as a socket address holds works; one byte longer is refused by both ends before anything is created; the real host's endpoints fit in the system's per-user directory | run | run | n/a |
 | A deleted socket: the listener notices, can still be closed, and leaves a replacement alone; the host exits and the next one starts | run | run | n/a |
 | Connecting to a host that has stopped accepting times out | run | n/a (refused at once) | not tested |
 | Second user: cannot reach the socket; rejected by credentials when permissions are opened; directory or socket owned by someone else is refused | run | run | n/a |
