@@ -1634,7 +1634,12 @@ shares):
   besides the DLLs the rest of the package uses, the program imports
   `comctl32`, `comdlg32`, `dwmapi` and `uxtheme`, all part of Windows, which
   the package's import check now allows. The manifest asks for version 6 of
-  the common controls, which the task dialogs need.
+  the common controls, for the list view and the scroll bars in today's
+  look. The questions (deleting, forgetting, clearing) are windows of the
+  program's own, not Windows' task dialogs: the first task dialog of a
+  process starts a part of the common controls (DirectUI) that once kept
+  the program from answering for more than 40 s on a busy CI runner
+  (TSU-81, [ci.md](ci.md#a-program-that-stops-answering)).
 
 ### Choosing the look (TSU-53)
 
@@ -2527,7 +2532,10 @@ look at it, both written by the same AI model as the windows.
   chosen in the list as a click chooses it, shows its own sections and no
   others; and Ctrl+Tab, pressed as keys when the window is in the
   foreground, moves to the next page, which the log says was skipped
-  otherwise); word
+  otherwise); the list of spellings (as many rows as the host has; a
+  search narrows them; the Delete key asks, in a window of the program's
+  own with the question's text and its two buttons, and yes makes the
+  host forget the row); word
   registration with a
   selection on standard input (the word field holds it; registering adds
   the word to the host's user dictionary); the dictionary tool (as many
@@ -2549,7 +2557,8 @@ look at it, both written by the same AI model as the windows.
   pane and named a field by its contents). It fails on a control that can
   be reached or operated but has no name, and on a field named only by
   what is in it rather than by its label. It photographs the windows, also
-  with `--theme dark`. Then it tries to set the display to 200% (through
+  with `--theme dark`, and in each look the question the Delete key asks
+  (`settings-learned-confirm*`, answered no). Then it tries to set the display to 200% (through
   an undocumented call that Windows' Settings app makes, after raising the
   display's resolution if 200% is not offered at the current one) or, if
   the display does not offer 200% at any resolution, to the largest scale
@@ -2583,8 +2592,8 @@ read, nobody listened); dark mode chosen in Windows' own settings (it is
 forced with `--theme`); high contrast beyond the screenshots (that the
 controls are still named in it is checked, that they are easy to see is
 for a person); a window moved to a monitor with
-another DPI; the file dialogs and the confirmation dialogs (exporting,
-deleting, clearing learning); the welcome started by the text service
+another DPI; the file dialogs and the other questions (exporting,
+deleting words, clearing learning); the welcome started by the text service
 itself (the mark is set before the probe runs, so that it stays out of the
 typing tests; the program is started directly instead); a right click on
 the real taskbar (the probe calls the item's method; that Windows 11 passes
