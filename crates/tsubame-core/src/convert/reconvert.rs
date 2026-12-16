@@ -233,7 +233,7 @@ impl Session {
                     }
                     _ => Vec::new(),
                 };
-                let mut changes = self.learn_changes(user, text, original);
+                let mut changes = self.learn_changes(user, text, original, chosen);
                 let counted = user.count_choices(&changes, chosen.then_some(&about[..]));
                 changes.extend(counted);
                 // Converted again with what was learned, for the class of
@@ -294,8 +294,15 @@ impl Session {
     }
 
     /// Learns from the stretches in which `text` differs from `original`,
-    /// both spellings of the current reading.
-    fn learn_changes(&mut self, user: &Arc<UserData>, text: &str, original: &str) -> Vec<Change> {
+    /// both spellings of the current reading. `choice`: the user chose
+    /// `text`, as for [`Session::commit_chosen`].
+    fn learn_changes(
+        &mut self,
+        user: &Arc<UserData>,
+        text: &str,
+        original: &str,
+        choice: bool,
+    ) -> Vec<Change> {
         let (Some((_, chosen)), Some((_, before))) = (self.path_of(text), self.path_of(original))
         else {
             return Vec::new();
@@ -323,7 +330,7 @@ impl Session {
                     ..word.clone()
                 });
             }
-            let (_, step, _) = part.learn(user, &wanted, None);
+            let (_, step, _) = part.learn(user, &wanted, None, choice);
             changes.extend(step);
         }
         changes

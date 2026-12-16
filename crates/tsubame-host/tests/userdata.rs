@@ -16,7 +16,9 @@ use tsubame_host::userdata::{
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
-use tsubame_ipc::proto::{ErrorCode, FixedPhrase, LessonKind, ListedLesson, UserEntry, Want};
+use tsubame_ipc::proto::{
+    Chosen, ErrorCode, FixedPhrase, LessonKind, ListedLesson, UserEntry, Want,
+};
 use tsubame_ipc::settings::PRIVATE;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -44,10 +46,12 @@ fn best(client: &Client, reading: &str) -> String {
     composition.candidates[0].text.clone()
 }
 
-/// Types `reading` and commits `text` for it.
+/// Types `reading` and commits `text` for it, chosen from the candidates
+/// as a frontend marks it (a reading of one kana is learned only from a
+/// choice).
 fn commit(client: &Client, reading: &str, text: &str) {
     client.set_reading(reading, Want::BEST).unwrap();
-    client.commit(text).unwrap();
+    client.commit_chosen(text, Chosen::List).unwrap();
 }
 
 fn entry(reading: &str, word: &str, pos: &str) -> UserEntry {
@@ -162,8 +166,8 @@ fn special_candidates_are_committed_and_learned_as_in_one_process() {
         let got: Vec<String> = composition.candidates.into_iter().map(|c| c.text).collect();
         assert_eq!(got, core, "{reading} before committing {text}");
         assert!(core.iter().any(|c| c == text), "{reading}: no {text}");
-        client.commit(text).unwrap();
-        session.commit(text);
+        client.commit_chosen(text, Chosen::List).unwrap();
+        session.commit_chosen(text, None);
         core
     };
 
@@ -259,7 +263,9 @@ fn what_was_learned_is_saved_privately_and_survives_a_restart() {
         && exists(&fixture, DICTIONARY_FILE)
         && exists(&fixture, HISTORY_FILE)));
     let learned = file(&fixture, LEARNING_FILE).unwrap();
-    assert!(learned.starts_with("#tsubame-learning\t3\n"), "{learned}");
+    // Chosen once: what a file from before choices were counted means, so
+    // the file keeps that version.
+    assert!(learned.starts_with("#tsubame-learning\t1\n"), "{learned}");
     assert!(learned.contains("ねこ\tネコ\t"), "{learned}");
     assert_eq!(saved_entries(&fixture).unwrap(), "つばめ\t燕\t名詞\t\n");
     #[cfg(unix)]

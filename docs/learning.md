@@ -43,7 +43,7 @@ have put first for the same reading.
   displayed). The user accepted what they saw; that says nothing about
   the spellings it passed over, and they may not have looked. The commit
   still goes into the input history, and renews the lessons of its
-  readings (below). Until TSU-94 such a commit was compared with the
+  words (below). Until TSU-94 such a commit was compared with the
   converter's first choice like any other, so an Enter on the model's
   rewrite, or on a word left in kana, taught the converter to avoid its
   own choice and each of its runners-up in turn
@@ -56,6 +56,16 @@ have put first for the same reading.
   smallest change that would have made the converter right. The step is
   repeated against the new first choice, at most four times, until the
   committed text comes first.
+* The reading written out in kana as it was typed (F6, F7, or the kana
+  candidate) takes one step against the converter's first choice, and
+  one against what was shown where that was another (since TSU-94). Where
+  the dictionaries have no word in kana for the stretch, no lesson can
+  make the kana cheaper, and the steps above went on from one first
+  choice to the next: one commit left every runner-up passed over,
+  spellings the user never saw, and the kana still lost. The user said
+  that what they saw first was wrong, nothing more. A stretch the
+  dictionaries spell only kana by kana is learned as a word (below), and
+  carries its own lesson.
 * A correction is a full one (since TSU-94). Before the step, the lessons
   that favoured what was on screen over the committed text, on the pairs
   where the two differ, are cancelled (`LearningParams::cancel_contrary`):
@@ -129,15 +139,24 @@ the dictionary either. What committing one teaches depends on its kind:
 `の`, `です`): they are in nearly every sentence, and one correction in which
 `は` lost to `歯` must not make every later `は` dearer. The word chosen
 instead still carries its half. Single characters the dictionaries only pass
-through (digits, symbols) carry none either.
+through (digits, symbols) carry none either. A reading of one character
+(`じ`, `わ`) is learned only from a commit the frontend marked as the
+user's choice ([How sure a lesson is](#how-sure-a-lesson-is)): a lone `じ`
+left in kana, or committed over `時` by a frontend that does not say, is
+too little to hold against `時`, and pieces of one kana are in nearly
+every reading.
 
 **Decay.** Time is counted in commits, not on a clock. A lesson loses half
-its weight every 20,000 commits *since it was last used*; committing any
-word with that reading renews every lesson about the reading. A preference
-in daily use never fades; a one-off choice does, and is dropped when it no
-longer matters. Until TSU-94 a lesson in use faded all the same: a renewal
-comes once a lesson is 64 commits behind, so that ordinary typing does not
-rewrite the file, and each renewal kept what had faded in those 64.
+its weight every 20,000 commits *since it was last used*. Committing a word
+renews the lesson of that spelling of its reading, and only that one
+(since TSU-94): a spelling the user passed over fades unless they pass it
+over again. Before, committing any word with a reading renewed every
+lesson about the reading, so the rows one commit left behind stayed while
+the user went on writing the reading. A preference in daily use never
+fades; a one-off choice does, and is dropped when it no longer matters.
+Until TSU-94 a lesson in use faded all the same: a renewal comes once a
+lesson is 64 commits behind, so that ordinary typing does not rewrite the
+file, and each renewal kept what had faded in those 64.
 
 **Size.** At most 20,000 pairs. Beyond that the weakest (after decay) are
 dropped. A lesson is two short strings and two numbers, so the file is
@@ -186,7 +205,7 @@ as any lesson is.
 sandboxed application (a Store application, the Start menu's search box,
 Settings, a low-integrity process; they reach the host through an endpoint
 of their own) changes nothing that is kept: no lesson, no learned word, no
-renewal of the lessons about its reading, and no entry in the input
+renewal of the lessons of its words, and no entry in the input
 history ([suggestions.md](suggestions.md#sandboxed-applications)). That includes the commit of a
 reconversion, however much of it the user changed, and a number form or
 symbol chosen there. What was learned elsewhere

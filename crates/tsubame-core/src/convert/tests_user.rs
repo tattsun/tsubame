@@ -712,7 +712,9 @@ fn a_learned_choice_comes_first_where_words_can_carry_it() {
             if reads_twice || unknown {
                 continue;
             }
-            let report = session.commit(&chosen.text);
+            // Chosen, as from the candidates (a reading of one kana is
+            // learned only from a choice).
+            let report = session.commit_chosen(&chosen.text, None);
             assert!(report.recognized);
             session.set_left_context("");
             session.set_reading(reading);
@@ -931,8 +933,8 @@ fn particles_in_kana_carry_no_lesson() {
         let user = UserData::with_params(Arc::clone(&dict), params);
         let mut session = Session::with_user_data(Arc::clone(&user));
         assert_eq!(best(&mut session, "きょうは"), "今日は");
-        // The user means the tooth, this once.
-        let report = session.commit("今日歯");
+        // The user means the tooth, this once, and chooses it.
+        let report = session.commit_chosen("今日歯", None);
         assert!(report.recognized && report.learned > 0);
         assert_eq!(best(&mut session, "きょうは"), "今日歯");
         lessons(&user)
@@ -1353,7 +1355,76 @@ fn correcting_what_another_lane_showed_is_a_lesson() {
 }
 
 #[test]
-fn a_lesson_in_use_does_not_fade() {
+fn a_reading_chosen_in_kana_passes_over_the_first_choices_only() {
+    let dict = mini_dict();
+    let pairs = |kana: &str, shown: Option<&str>| {
+        let user = UserData::with_params(Arc::clone(&dict), no_fading());
+        let mut session = Session::with_user_data(Arc::clone(&user));
+        assert_eq!(best(&mut session, "にわとり"), "鶏");
+        session.commit_chosen(kana, shown);
+        let mut pairs: Vec<(String, String)> = lessons(&user)
+            .into_iter()
+            .map(|(reading, surface, _, _)| (reading, surface))
+            .collect();
+        pairs.sort();
+        pairs
+    };
+    let pair = |reading: &str, surface: &str| (reading.to_string(), surface.to_string());
+    // No word of the dictionary is written にわ or とり in kana, so no lesson
+    // can make the hiragana cheaper. Steps until it came first went on from
+    // one first choice to the next: one commit left 鶏, 庭, 鳥, 取り and 二
+    // passed over, and 鶏 was still first. One step now, against the
+    // converter's first choice, and one against what another lane showed.
+    assert_eq!(pairs("にわとり", None), [pair("にわとり", "鶏")]);
+    assert_eq!(
+        pairs("にわとり", Some("庭鳥")),
+        [
+            pair("とり", "鳥"),
+            pair("にわ", "庭"),
+            pair("にわとり", "鶏")
+        ]
+    );
+    // In katakana the stretch is learned as a word, which carries the
+    // lesson.
+    assert_eq!(
+        pairs("ニワトリ", None),
+        [pair("にわとり", "ニワトリ"), pair("にわとり", "鶏")]
+    );
+    // Any other spelling is stepped until it comes first, as before.
+    assert_eq!(
+        pairs("二羽取り", None),
+        [
+            pair("とり", "取り"),
+            pair("にわ", "二羽"),
+            pair("にわとり", "鶏")
+        ]
+    );
+}
+
+#[test]
+fn a_reading_of_one_kana_is_learned_only_from_a_choice() {
+    let dict = mini_dict();
+    let user = UserData::with_params(Arc::clone(&dict), no_fading());
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    // A plain commit of another spelling of わ, over 輪 on screen (an
+    // older frontend, or Enter on what the user typed over): nothing.
+    session.set_reading("わ");
+    let report = session.commit_shown("羽", Some("輪"));
+    assert!(report.recognized);
+    assert_eq!(report.learned, 0);
+    assert_eq!(user.lesson_count(), 0);
+    // The same text chosen is learned.
+    session.set_reading("わ");
+    assert!(session.commit_chosen("羽", Some("輪")).learned > 0);
+    assert!(weight(&user, "わ", "羽") < 0 && weight(&user, "わ", "輪") > 0);
+    // A longer reading is learned from a plain commit too.
+    session.set_reading("はし");
+    assert!(session.commit_shown("箸", Some("橋")).learned > 0);
+    assert!(weight(&user, "はし", "箸") < 0);
+}
+
+#[test]
+fn a_lesson_in_use_does_not_fade_and_one_passed_over_does() {
     let dict = mini_dict();
     let params = LearningParams {
         half_life: 100,
@@ -1367,7 +1438,9 @@ fn a_lesson_in_use_does_not_fade() {
     assert!(learned < 0 && weight(&user, "はし", "橋") > 0);
     // The user goes on writing 箸 as it is shown (and other things), for
     // twenty half-lives. Until TSU-94 every renewal kept what had faded
-    // since the last one, and the lesson was gone.
+    // since the last one, and the lesson was gone. The lesson against 橋
+    // is not renewed (it was, with every commit of はし, until TSU-94),
+    // and fades away.
     for _ in 0..1000 {
         session.set_reading("はし");
         session.commit_shown("箸", Some("箸"));
@@ -1378,6 +1451,6 @@ fn a_lesson_in_use_does_not_fade() {
     // renewal).
     let kept = weight(&user, "はし", "箸");
     assert!(kept.abs() * 10 >= learned.abs() * 9, "{kept} of {learned}");
-    assert!(weight(&user, "はし", "橋") > 0);
+    assert_eq!(weight(&user, "はし", "橋"), 0);
     assert_eq!(best(&mut session, "はし"), "箸");
 }
