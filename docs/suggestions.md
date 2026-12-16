@@ -748,4 +748,6 @@ Not verified:
   up (the probe moves a control and changes a margin, in one rich edit
   control), and programs whose message loop does not deliver the timer
   (the probe stands in for one by handling no message).
-* Anything on macOS. There is no macOS frontend.
+* Anything on macOS. The macOS input method, work in progress, shows the
+  suggestions in its candidate window once that exists; nothing has been
+  tried there.

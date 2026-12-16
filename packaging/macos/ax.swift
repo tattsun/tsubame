@@ -5,9 +5,8 @@
 //                                    active one)
 //     ax press <bundle id> <title>   press the button with that title in a
 //                                    window of the app, waiting up to 10 s
-//                                    for it to appear
-//     ax dump <bundle id>            the texts and buttons of the app's
-//                                    dialogs and sheets
+//                                    for it to appear; prints the texts
+//                                    around it first (what a dialog says)
 //
 // macOS asks the user before it enables an input method that is not its
 // own, in a dialog of System Settings; `ax press com.apple.systempreferences
@@ -90,40 +89,57 @@ case ("press", 3):
             button = element
             return true
         }
-        if let button {
-            let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
-            guard result == .success else { fail("pressing \(title): AXError \(result.rawValue)") }
+        guard let target = button else {
+            usleep(100_000)
+            continue
+        }
+        // What the dialog says: the texts under the button's parent, or
+        // under its parent's parent.
+        var around = target
+        for _ in 0..<3 {
+            guard let raw = attribute(around, kAXParentAttribute),
+                CFGetTypeID(raw) == AXUIElementGetTypeID()
+            else { break }
+            around = raw as! AXUIElement
+            var texts: [String] = []
+            _ = walk(around, depth: 6) { element in
+                if string(element, kAXRoleAttribute) == kAXStaticTextRole,
+                    let value = string(element, kAXValueAttribute), !value.isEmpty
+                {
+                    texts.append(value)
+                }
+                return texts.count >= 10
+            }
+            if !texts.isEmpty {
+                print("ax: the dialog says: " + texts.joined(separator: " | "))
+                break
+            }
+        }
+        let result = AXUIElementPerformAction(target, kAXPressAction as CFString)
+        if result == .success {
             print("ax: pressed \(title)")
             exit(0)
         }
-        usleep(100_000)
+        // A button some dialogs do not let be pressed this way: a click
+        // in its middle instead.
+        guard let position = attribute(target, kAXPositionAttribute),
+            let size = attribute(target, kAXSizeAttribute)
+        else { fail("pressing \(title): AXError \(result.rawValue), and it has no frame") }
+        var origin = CGPoint.zero
+        var extent = CGSize.zero
+        AXValueGetValue(position as! AXValue, .cgPoint, &origin)
+        AXValueGetValue(size as! AXValue, .cgSize, &extent)
+        let middle = CGPoint(x: origin.x + extent.width / 2, y: origin.y + extent.height / 2)
+        let source = CGEventSource(stateID: .hidSystemState)
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: middle,
+                mouseButton: .left)?.post(tap: .cghidEventTap)
+            usleep(50_000)
+        }
+        print("ax: AXPress said \(result.rawValue); clicked \(title) at \(Int(middle.x)), \(Int(middle.y))")
+        exit(0)
     }
     fail("no button \(title) in \(arguments[1])")
-case ("dump", 2):
-    // Only what is in dialogs and sheets: System Settings' own window
-    // holds hundreds of texts.
-    var lines: [String] = []
-    func dump(_ element: AXUIElement, depth: Int, inDialog: Bool) {
-        guard depth > 0, lines.count < 100 else { return }
-        let role = string(element, kAXRoleAttribute) ?? ""
-        let subrole = string(element, kAXSubroleAttribute) ?? ""
-        var dialog = inDialog
-        if role == kAXSheetRole || (role == kAXWindowRole && subrole != kAXStandardWindowSubrole) {
-            dialog = true
-            lines.append("\(role) \(subrole): \(string(element, kAXTitleAttribute) ?? "")")
-        }
-        if dialog, role == kAXStaticTextRole, let value = string(element, kAXValueAttribute) {
-            lines.append("  text: \(value)")
-        }
-        if dialog, role == kAXButtonRole {
-            lines.append("  button: \(string(element, kAXTitleAttribute) ?? "")")
-        }
-        for child in children(element) {
-            dump(child, depth: depth - 1, inDialog: dialog)
-        }
-    }
-    dump(app(arguments[1]), depth: 14, inDialog: false)
-    print(lines.isEmpty ? "ax: no dialog" : lines.joined(separator: "\n"))
 default:
     fail("usage: see the comment at the top of ax.swift", 2)
 }

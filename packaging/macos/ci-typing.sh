@@ -1,7 +1,8 @@
 #!/bin/bash
 # CI, on a macOS runner: installs tsubame.app for the runner's user, enables
-# and selects it, and types through it, first into text-probe (a window of
-# its own that writes down what it holds), then into TextEdit:
+# and selects it, and types through it, first into TextEdit, then into
+# text-probe (a window of its own that writes down what it holds, the
+# marked text included):
 #
 #   ci-typing.sh <tsubame.app> <evidence folder>
 #
@@ -13,7 +14,7 @@
 # minutes, error -1712).
 #
 # Changes the user's input methods and launch agents: for CI runners only.
-# Exit status 0 only if text-probe ends up with the converted text.
+# Exit status 0 only if both end up with the converted text.
 set -uo pipefail
 
 app=$1
@@ -72,37 +73,65 @@ PLIST
 codesign --force --sign - "$probe"
 
 step "register and enable"
+began=$(date -u '+%Y-%m-%d %H:%M:%S')
 "$tools/tis" register "$installed"
 "$tools/tis" list "$TSUBAME_BUNDLE_ID"
 # The input method itself: its modes cannot be selected while it is
-# disabled (TISSelectInputSource says -50). Enabling it does not enable
-# it: macOS asks the user first, in a dialog of System Settings, which
-# is answered here.
+# disabled (TISSelectInputSource says -50). Asking for it does not enable
+# it: macOS asks the user first, in a dialog of System Settings ("Allow
+# "tis" to enable "tsubame"?"), which is answered here.
+enabled() { "$tools/tis" list "$TSUBAME_BUNDLE_ID" | grep -q "^$TSUBAME_BUNDLE_ID mode=- enabled=true"; }
 "$tools/tis" enable "$TSUBAME_BUNDLE_ID"
 sleep 1
-"$tools/ax" dump com.apple.systempreferences || true
 shot enable-dialog
 "$tools/ax" press com.apple.systempreferences Allow
-sleep 1
+wait_for 100 enabled || echo "the input method is still not enabled"
 for mode in Japanese Roman; do
   "$tools/tis" enable "$TSUBAME_BUNDLE_ID.$mode"
 done
 "$tools/tis" list "$TSUBAME_BUNDLE_ID"
 
+step "TextEdit"
+# First, because macOS starts the input method only when an application
+# activates it, and the first start takes a while (a new program, a new
+# sandbox container).
+document="$tools/typing.txt"
+: > "$document"
+open -a TextEdit "$document"
+sleep 2
+"$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese"
+"$tools/tis" current
+selected=$(date +%s)
+if wait_for 600 running; then
+  echo "the input method is running, $(($(date +%s) - selected)) s after it was selected: $(pgrep -lx tsubame)"
+else
+  echo "the input method is not running, 60 s after it was selected"
+fi
+sleep 1
+textedit() {
+  "$tools/ax" text com.apple.TextEdit || echo "(TextEdit's text could not be read)"
+}
+"$tools/type-keys" nihongo
+sleep 0.5
+echo "    after nihongo: $(textedit)"
+shot textedit-marked
+"$tools/type-keys" space
+sleep 0.5
+echo "    after Space: $(textedit)"
+"$tools/type-keys" return
+sleep 0.5
+text=$(textedit)
+echo "    after Return: $text"
+shot textedit
+[ "$text" = "日本語" ]
+in_textedit=$?
+
 step "text-probe"
 open -n "$probe" --args "$state"
 wait_for 100 probe_has "key=true" || echo "text-probe's window did not become the key window"
-"$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese"
-"$tools/tis" current
-if wait_for 100 running; then
-  echo "the input method is running: $(pgrep -lx tsubame)"
-else
-  echo "the input method is not running"
-fi
 sleep 0.5
 show
 shot probe-start
-
 step "type nihongo"
 "$tools/type-keys" nihongo
 wait_for 30 probe_has "marked=にほんご"
@@ -119,36 +148,23 @@ wait_for 30 probe_has "marked="
 show
 shot probe-committed
 probe_has "text=日本語" && probe_has "marked="
-typed=$?
-
-step "TextEdit"
-document="$tools/typing.txt"
-: > "$document"
-open -a TextEdit "$document"
-sleep 3
-"$tools/tis" current
-"$tools/type-keys" nihongo space return
-sleep 1
-shot textedit
-if text=$("$tools/ax" text com.apple.TextEdit); then
-  echo "TextEdit has: $text"
-else
-  echo "TextEdit's text could not be read"
-fi
+in_probe=$?
 
 step "the host"
 "$here/agent.sh" status || true
 
 step "the log"
-log show --last 5m --style compact \
-  --predicate 'process == "tsubame" OR process == "tsubame-host" OR eventMessage CONTAINS "tsubame"' \
-  2> /dev/null | grep -v -e com.apple.networkextension -e appinstallation | tail -n 80 || true
+# Of tsubame's own processes, from the start of this script, kept with the
+# evidence; the input method's part here.
+log show --start "$began" --style compact \
+  --predicate 'process == "tsubame" OR process == "tsubame-host"' \
+  > "$evidence/log.txt" 2> /dev/null || true
+grep -v 'tsubame-host\[' "$evidence/log.txt" | tail -n 40
 find "$HOME/Library/Logs/DiagnosticReports" -name 'tsubame*' -newer "$app" 2> /dev/null | head
 
 step "result"
-if [ "$typed" -eq 0 ]; then
-  echo "typed nihongo, Space, Return into text-probe: it holds 日本語"
-else
+[ "$in_textedit" -eq 0 ] && echo "TextEdit: typed nihongo, Space, Return; it holds 日本語" ||
+  echo "TextEdit does not hold 日本語"
+[ "$in_probe" -eq 0 ] && echo "text-probe: typed nihongo, Space, Return; it holds 日本語" ||
   echo "text-probe does not hold 日本語"
-fi
-exit "$typed"
+[ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ]

@@ -35,8 +35,10 @@ found here and not by the first person who switches.
   roadmap intends. *Engine* means the core, the engine host and the
   command-line tool; *Win* means the Windows text service, which is a test
   build that **no person has used yet** ([windows-frontend.md](windows-frontend.md)).
-  **There is no macOS frontend, so on macOS every feature is missing**
-  whatever this column says about the engine. Where this column needs more
+  **The macOS input method is work in progress** that no person has used
+  ([macos-frontend.md](macos-frontend.md)): on macOS a feature is there
+  only where [section 8](#8-environments-on-macos) says so, whatever this
+  column says about the engine. Where this column needs more
   than a few words, the cell holds the mark and links to a note under its
   table.
 
@@ -119,7 +121,9 @@ second milestone builds them, as far as automation can tell (nobody has used
 it): the rows below say what exists now, and
 [windows-frontend.md](windows-frontend.md) what was and was not verified.
 
-On macOS there is nothing to switch to yet.
+On macOS there is nothing to switch to yet: the input method types,
+converts and commits on a CI runner, has no candidate window yet, and no
+person has used it ([section 8](#8-environments-on-macos)).
 
 ## 1. Input methods and key bindings
 
@@ -612,24 +616,26 @@ menu's search box is where many people type the first Japanese of the day.
 
 ## 8. Environments on macOS
 
-tsubame has no macOS input method yet (work on it has started: TSU-8,
-[macos-frontend.md](macos-frontend.md)). The engine host builds and its
-tests run on macOS in CI, every night and not on pull requests; it can run
-as a per-user launchd agent and serve tsubame's sandboxed input method
-through a Mach service, checked on macOS 15 and 26. This table records
-what the input method will be measured against.
+tsubame's macOS input method is work in progress (TSU-8,
+[macos-frontend.md](macos-frontend.md)) and no person has used it. On
+GitHub's macOS 26 runner, CI installs it, enables it and types into
+TextEdit through it: typing, converting with Space and committing with
+Return work there. It runs in App Sandbox and reaches the engine host,
+a per-user launchd agent, through a Mach service. Its candidate window is
+not there yet. These jobs run every night and on demand, not on pull
+requests. This table records what the input method is measured against.
 
 | Feature | macOS built-in | Google / Mozc on macOS | Notes for tsubame | Sources |
 |---|---|---|---|---|
-| An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ❌ **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R-readme |
+| An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ◐ typing, converting and committing work on CI's runner; no person has used it; no candidate window yet. **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R-readme |
 | Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 7), on unless a setting switches it off; the Windows frontend uses it; a macOS frontend would too. **Not in sandboxed applications**: refused to sandboxed connections until its timer and pushes are charged to their time budget ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)) | A-live-conversion; R-readme, R-live-conversion |
-| 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ |  | A-character-type; Z `mac/mozc_imk_input_controller.mm` |
-| Input modes in the menu bar | ✅ | ✅ five modes |  | A-input-modes; Z `mac/Info.plist` |
+| 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ | ◐ the keys switch Japanese input off and on (tested in the core); pressing one twice does nothing more | A-character-type; Z `mac/mozc_imk_input_controller.mm` |
+| Input modes in the menu bar | ✅ | ✅ five modes | ✅ five modes with Apple's mode ids, names in Japanese and English, icons; switching from the menu and showing a mode changed by a key (the menu's names seen on CI; the rest tested in the core) | A-input-modes; Z `mac/Info.plist` |
 | An input source per document | ✅ | ❓ |  | A-mac-user-guide |
 | Windows-style keys for people who use both systems | ✅ one switch | ✅ keymap presets |  | A-settings; Z `data/keymap/` |
 | Apple silicon | ❓ not stated | Mozc ✅ universal build. Product: the help page still says it runs under Rosetta; press reports from February 2026 say it is native now | the host builds and runs on Apple silicon in CI; proposed: Apple silicon only for the beta ([macos-frontend.md](macos-frontend.md#proposed-decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); g-arm-reports |
 | Supported versions | — | Mozc: macOS 12 and later. Product help: 11 and later | macOS 26 is the last release for Intel Macs; proposed: macOS 15 and later ([macos-frontend.md](macos-frontend.md#proposed-decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); Q-macos-26-4 |
-| Password fields | ❓ | ❓ no handling in the source | the protocol has secure input | Z `mac/` |
+| Password fields | ❓ | ❓ no handling in the source | the input method composes privately when it becomes active while macOS has secure input on (a password field, or an application's secure keyboard entry): nothing is learned or kept. Not tried in a password field | Z `mac/` |
 | VoiceOver, dark mode of the candidate window | ❓ | ❓ none found in the renderer |  | Z `renderer/mac/` |
 | User dictionary on all devices | ✅ iCloud | ❌ | deliberately not | A-user-dictionary |
 
@@ -729,13 +735,15 @@ guide; the sample code and notes about packaging date from 2005 to 2008.
 | The Mac App Store is not an option: Apple's developer support has said so for input methods (2020, repeated in April 2026). Its rules require sandboxing and forbid installing into shared locations. The keyboard-extension rules in the App Review Guidelines are for iOS. | Apple's answer | Q-app-review (2026-10-16), Q-forum-134115 |
 | Sandboxing is therefore not required. A sandboxed InputMethodKit application is possible with an exception entitlement for registering its connection name; one open-source input method does it that way, another ships unsandboxed. | observed practice | Q-sandbox-exceptions (2017, archived), Q-open-source-imes |
 | Build universal binaries. macOS 26 is the last release for Intel Macs; macOS 27 runs on Apple silicon only. The current Xcode builds for macOS 12 and later. Apple publishes no support lifecycle. | recommended; facts | Q-macos-26-4 (undated) |
-| Whether an InputMethodKit input method needs a privacy permission (Input Monitoring, Accessibility), and what happens to it in password fields, is ❓: no Apple page says. | — | — |
+| Enabling an input method that does not come with macOS asks the user, in System Settings, whether to allow the program that enabled it ("The developer of the input source will be able to access anything you type with this input source"). The input method itself needed no privacy permission (Input Monitoring, Accessibility) to receive keys. What happens to it in password fields is ❓: no Apple page says. | observed on a CI runner (macOS 26); no Apple page found | R-macos-frontend (2026-12-16) |
 
 For tsubame the consequences are: a signing identity is needed on both
 systems before anything can be distributed; on macOS the engine host is a
-launchd agent of the user, and the input method, which is to run in App
+launchd agent of the user, and the input method, which runs in App
 Sandbox, reaches it through the agent's Mach service
-([macos-frontend.md](macos-frontend.md));
+([macos-frontend.md](macos-frontend.md)); an installer that enables the
+input method makes macOS ask the user first, so the testing guide has the
+user add it in System Settings ([macos-testing.md](macos-testing.md));
 and the Windows candidate window follows the rules above (TSU-22) except
 one: it does not yet keep out from under the touch keyboard.
 
@@ -1151,6 +1159,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | R-ipc-security | [ipc-security.md](ipc-security.md) |
 | R-learning | [learning.md](learning.md) |
 | R-live-conversion | [live-conversion.md](live-conversion.md) |
+| R-macos-frontend | [macos-frontend.md](macos-frontend.md#what-ci-checks): what CI's macOS runners showed, read by an AI model from the jobs' logs and screenshots |
 | R-msix | [msix.md](msix.md): an experiment on the CI runner on 2026-12-11, written and read by an AI model |
 | R-readme | The top-level README until December 2026, whose sections are now [architecture.md](architecture.md), [development.md](development.md), [benchmarks.md](benchmarks.md), [supply-chain.md](supply-chain.md) and [roadmap.md](roadmap.md); and the README for users since then ([Japanese](../README.md), [English](../README.en.md)) |
 | R-reconversion | [reconversion.md](reconversion.md) |

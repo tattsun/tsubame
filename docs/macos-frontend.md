@@ -8,13 +8,16 @@ page describes the parts that exist, the decisions behind them, and what CI
 checks. It grows with the work (TSU-8).
 
 > **Status.** Work in progress, written by an AI model without access to a
-> Mac. What exists: the engine host as a per-user launchd agent, the Mach
-> service through which tsubame's sandboxed input method reaches it, and
-> the checks of what each process may reach. Not yet: the input method
-> itself, its candidate window, a package. Everything below was exercised
-> on GitHub's macOS 15 and macOS 26 runners (Apple silicon) by the
-> `frontend` job of [`macos.yml`](../.github/workflows/macos.yml); no
-> person has run any of it on a Mac.
+> Mac. What exists: the input method, in App Sandbox, over a Rust core; the
+> engine host as a per-user launchd agent, and the Mach service through
+> which the input method reaches it; the checks of what each process may
+> reach and link; a package to try it by hand
+> ([macos-testing.md](macos-testing.md)). On GitHub's macOS 26 runner
+> (Apple silicon), CI installs it, enables it, and types `nihongo`, Space,
+> Return into TextEdit, which ends up with 日本語. Not yet: its candidate
+> window, an installer, a signature. Everything below was exercised by
+> the `frontend` job of [`macos.yml`](../.github/workflows/macos.yml);
+> no person has run any of it on a Mac.
 
 ## Shape
 
@@ -102,7 +105,7 @@ A key, step by step:
 
 | Event | What the core does |
 |---|---|
-| The input method becomes active in an application | starts a new composition in the mode the menu shows; if the application has secure input on (a password field), the composition is private: nothing typed there is learned or kept |
+| The input method becomes active in an application | starts a new composition in the mode the menu shows; if macOS has secure input on at that moment (`IsSecureEventInputEnabled`: a password field has the keyboard, or an application has turned on secure keyboard entry), it is private: nothing typed is learned or kept |
 | It stops being active, or the application ends the composition | commits what is shown |
 | The user chooses a mode in the menu | switches to it; switching to 英数 commits what is shown |
 | A candidate in the candidate window is clicked | chooses it |
@@ -210,13 +213,30 @@ the bundle in `/Library/Input Methods`, into `/Library/LaunchAgents`:
 
 ```text
 tsubame.app/Contents/
-    Info.plist                    the input method's (with the input method)
+    Info.plist                    the input method's, with its five modes
     MacOS/tsubame                 the input method, in App Sandbox
     MacOS/tsubame-host            the engine host
     MacOS/tsubame-infer           the inference program
     Resources/tsubame.dic         the dictionary
     Resources/models/<model>.gguf the language model, if installed
+    Resources/*.tiff              the modes' icons
+    Resources/{ja,en}.lproj/      the names of the input method and its modes
 ```
+
+* **Building**: [`build-bundle.sh`](../packaging/macos/build-bundle.sh)
+  `<folder> --dict <file> [--infer <program>] [--model <file>]` builds the
+  Rust parts for `aarch64-apple-darwin` with macOS 15 as the deployment
+  target, compiles the Swift layer against the core's static library
+  (with `-dead_strip`, see [What CI checks](#what-ci-checks)), draws the
+  icons and writes `Info.plist` from
+  [`Info.plist.in`](../packaging/macos/Info.plist.in).
+  [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) `<app> [identity]`
+  signs every program with its own entitlements file and the hardened
+  runtime, inside out, then the bundle: ad hoc by default, with a
+  Developer ID when one is named. An installer (TSU-85) wraps the two.
+* **Trying it by hand**: [`install.sh`](../packaging/macos/install.sh) and
+  [`uninstall.sh`](../packaging/macos/uninstall.sh), for one user, without
+  administrator rights ([macos-testing.md](macos-testing.md)).
 
 * **Names**: [`packaging/macos/ids.sh`](../packaging/macos/ids.sh). The
   bundle's identifier contains `.inputmethod.`, which macOS requires of an
@@ -247,6 +267,12 @@ These are proposals for the owner to confirm.
   binaries ([parity.md](parity.md#macos)); Intel Macs on macOS 15 and 26
   can be added later (GitHub has Intel runners for both).
 * **The input method finds the host through its Mach service**, as above.
+* **macOS stays out of pull-request CI for now.** Hosted macOS runners are
+  often not available (on 2026-12-16 one of the two jobs of a run waited
+  more than ten minutes for one), and a run of the `frontend` job
+  takes about seven minutes on each. A pull request that changes macOS
+  code links an on-demand run of it (`gh workflow run macos.yml --ref
+  <branch> -f only=frontend`); the whole of `macos.yml` runs every night.
 
 ## What CI checks
 
@@ -259,12 +285,39 @@ and on demand (`-f only=frontend`):
 | `tsubame-ipc/tests/service_macos.rs` | a host told to serve a name launchd does not keep for it says so once and serves its socket; a frontend asking a name nobody serves finds no host |
 | `tsubame-host/tests/launchd.rs` (with `TSUBAME_TEST_LAUNCHD=1`) | a launchd job in the runner's graphical login session serves its Mach service and its socket from one host; killed, the host is started again by the next lookup (about ten seconds later, launchd's limit) |
 | [`check-sandbox.sh`](../packaging/macos/check-sandbox.sh) | a program in a bundle signed ad hoc with the input method's entitlements runs in App Sandbox, reaches the host through the Mach service, and is refused the host's socket and a TCP listener on the loopback interface, both of which are reached from outside the sandbox; whether the inference sandbox can be applied inside App Sandbox (it cannot) |
+| The bundle: [`build-bundle.sh`](../packaging/macos/build-bundle.sh), [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) | the input method compiles with the runner's Xcode (warnings are errors), the bundle is signed and its signature verifies |
+| [`check-macho-imports.py`](../scripts/check-macho-imports.py) `--cross-check --minos 15.0` | the counterpart of the Windows import check: each program links only the libraries on its list (exact names; the Swift runtime by pattern, since Xcode 16.4 and 26 link ten different overlays), imports no networking function or class (getaddrinfo, NSURLSession, Network.framework, CFSocket, ... ), names none in its bytes, and needs no macOS newer than 15.0; what the script reads agrees with `otool -L` and `nm -u`. Its examples run on Linux with the other self-tests |
+| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) (not yet a failing check) | the bundle installed in the runner user's `~/Library/Input Methods`, registered, enabled and selected through the Text Input Sources API; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; screenshots of each step |
 
-Found on the way: App Sandbox does not start a program outside a bundle.
-Signed ad hoc with the same entitlements but without an `Info.plist`, the
-probe stopped at launch with `SIGTRAP`; the crash report's reason was
-"Unable to get bundle identifier because Info.plist from code signature
-information has no value for kCFBundleIdentifierKey".
+Found on the way:
+
+* **App Sandbox does not start a program outside a bundle.** Signed ad
+  hoc with the same entitlements but without an `Info.plist`, the probe
+  stopped at launch with `SIGTRAP`; the crash report's reason was "Unable
+  to get bundle identifier because Info.plist from code signature
+  information has no value for kCFBundleIdentifierKey".
+* **swiftc does not dead-strip.** The first bundle's input method
+  imported `getaddrinfo`, `fork` and `posix_spawn`: the linker had kept
+  all of Rust's standard library that the core's static library holds.
+  The import check refused it; `-dead_strip`, which rustc passes for its
+  own programs, removed them.
+* **Enabling an input method asks the user.** `TISEnableInputSource`
+  returns at once without enabling it, and System Settings asks: "Allow
+  "tis" to enable "tsubame"? The developer of the input source will be
+  able to access anything you type with this input source. This could
+  include sensitive information such as your credit card number or home
+  address." (Don't Allow, Allow). Until then the modes cannot be
+  selected (`TISSelectInputSource` says -50). The runners give the
+  Accessibility permission, so CI answers it.
+* **The input method itself needs no permission.** No dialog appeared for
+  it, and it received the keys typed into TextEdit.
+* **The first start of the input method takes a while.** Selected while
+  the test window was active, it was not running ten seconds later, and
+  the keys went to the window unconverted; by the time TextEdit was
+  opened, it was. CI now waits for it.
+* **Apple events need a consent nobody gives on a runner**: `osascript`
+  telling TextEdit to make a document waited two minutes and failed
+  (-1712). CI sends none.
 
 The runners' shells are in the user's graphical login session (`launchctl
 managername` says `Aqua`), which is what the launchd test and the sandbox
@@ -273,6 +326,14 @@ Xcode 16.4 (Swift 6.1), macOS 26.7.3 with Xcode 26.6 (Swift 6.3).
 
 ## Known gaps
 
+* **InputMethodKit keeps every controller it has made.** It is reported
+  to make a new controller each time it gets a new connection object for
+  an application, which happens when Caps Lock is toggled, and never to
+  release the old ones (from another developer's study of the framework;
+  not checked here). tsubame's controllers hold no state, and the session
+  takes the application from each event it is given, so an old
+  controller costs memory and nothing else. How much, and the input
+  method's memory in general, is still to be measured on a Mac.
 * **The service checks the user and the session, not the code signature**
   of the program asking. A program of the same user could ask for a
   connection as the input method does, as it can connect to the socket.

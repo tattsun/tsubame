@@ -24,9 +24,10 @@ a conversion phrase by phrase. The engine host runs the neural lane too:
 the model lives in a separate process with reduced rights, and its results
 are pushed to frontends that ask for them. A first Windows frontend exists
 as a test build ([`docs/windows-testing.md`](windows-testing.md)); it
-has not been used by a person yet, and there is no macOS frontend. What you
-can run everywhere is the command-line tool, the engine host and the
-benchmarks.
+has not been used by a person yet. A macOS input method is in progress
+([`docs/macos-frontend.md`](macos-frontend.md)): it types, converts and
+commits on a CI runner, and no person has used it either. What you can run
+everywhere is the command-line tool, the engine host and the benchmarks.
 
 ## Milestones
 
