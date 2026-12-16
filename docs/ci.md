@@ -153,6 +153,22 @@ Latency of the dictionary lane has no limit.
 | Special conversions: the expected candidate among the first ten | 100% | 100% | none |
 | Learning with verification, KNB dev: gain of learning added to verification | at least +0.5 points | +1.25 (82 fixed, 55 broken) | 0.75 points (16 sentences) |
 | Learning, lane off: the host's answers that differ from one process (without; with learning) | exactly 0 | 0 | none |
+| Recovery from wrong commits, IT sentences: another candidate chosen, right again after one correction | at least 75% | 83.3% (30 of 36) | 8.3 points (3 sentences) |
+| The same, AJIMEE-Bench | at least 85% | 91.5% (43 of 47) | 6.5 points (3 sentences) |
+| Recovery from wrong commits, AJIMEE-Bench: a wrong display corrected at once, right within one correction | at least 87% | 100% (8 of 8) | 13 points (1 sentence) |
+| The same, KNB dev | at least 57% | 67.9% (19 of 28) | 10.9 points (3 sentences) |
+| Recovery from wrong commits, AJIMEE-Bench: a wrong display committed as shown, right within one correction | at least 88% | 100% (9 of 9) | 12 points (1 sentence) |
+| The same, KNB dev | at least 55% | 65.5% (19 of 29) | 10.5 points (3 sentences) |
+| The same, KNB dev: pairs learned from the commit as shown (mean) | exactly 0 | 0 | none |
+
+The limits on [recovery from wrong commits](learning.md#wrong-commits)
+were set from one run each (the first of the benchmark, on an EPYC 7763;
+for a display committed as shown, the run of TSU-94's change that it
+teaches nothing, on a Xeon 6973P-C), with room for about three sentences
+each; the sets of eight and nine on AJIMEE-Bench have room for one. They say whether a correction is still learned after a
+choice the user changed their mind about. The case of the reading
+committed in hiragana has no limit yet: what it measures is the fault
+being fixed (see [learning.md](learning.md#wrong-commits)).
 
 The two limits on the marks of [unsure
 phrases](live-conversion.md#unsure-phrases) keep them rare and worth

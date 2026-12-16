@@ -65,9 +65,9 @@ they do not have) is first added as a *learned word*, so that the lesson is
 about that word and not about single kana. The same happens to a word that
 was added to the reading by the neural lane (`Session::add_word`) and then
 committed, where the commit teaches at all: a commit of what was shown adds
-no word either (a stretch the model left in kana would become one). Learned words have a fixed cost. They are stored with the
-lessons, and dropped when they have not been used for four half-lives
-(below).
+no word either (a stretch the model left in kana would become one).
+Learned words have a fixed cost. They are stored with the lessons, and
+dropped when they have not been used for four half-lives (below).
 
 **The class of a learned word** is the one it had in the text that taught
 it, where it had one of its own. A word the neural lane added has the class
@@ -744,6 +744,14 @@ What this says, and does not:
   the moment each update arrives. The two runs since, on two different
   processors, agree in every figure of the table: evidence that the
   figures now repeat, from two runs.
+* Since TSU-94 a commit of what was shown teaches nothing. Here that is
+  every sentence the model got right: before, each taught the dictionary
+  lane the model's choice. In the run of that change ([run
+  49855369915](https://github.com/tattsun/tsubame/actions/runs/49855369915),
+  on a Xeon 6973P-C) verification and learning gave 1270, 80 sentences
+  fixed and 54 broken against verification, where 1271 (82 and 55) was
+  recorded before: those lessons were worth about one sentence. The rows
+  without verification are unchanged.
 
 ## Wrong commits
 
@@ -782,6 +790,60 @@ work in [`it-loanwords.json`](../crates/tsubame-cli/benchdata/it-loanwords.json)
 sentences and their references by an AI model and not checked by a
 person), the first 60 sentences of AJIMEE-Bench, and, for wrong displays
 only, the first 80 of the KNB dev set.
+
+### What it found
+
+From the run on the change that added the benchmark ([run
+49851868426](https://github.com/tattsun/tsubame/actions/runs/49851868426),
+on an EPYC 7763). A choice over a right display, for the sentences displayed
+right with nothing learned (38 of 38 IT sentences, 51 of 60 AJIMEE-Bench
+sentences). "Right again" counts the sentences whose display followed the
+choice; "pairs" is the mean number of (reading, spelling) pairs remembered
+after the first choice:
+
+| Set, the choice | Played | Followed after 1 | After 2 | Not followed | Right again after 1 correction | 2 | 3 | Not after 3 | Pairs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| IT, the reading in hiragana | 38 | 26 | 5 | 7 | 3 | 1 | 0 | 27 | 8.7 |
+| IT, another candidate | 38 | 36 | 0 | 2 | 30 | 2 | 3 | 1 | 2.0 |
+| AJIMEE-Bench, the reading in hiragana | 51 | 34 | 7 | 10 | 7 | 2 | 2 | 30 | 18.1 |
+| AJIMEE-Bench, another candidate | 51 | 42 | 5 | 4 | 43 | 0 | 1 | 3 | 3.1 |
+
+A wrong display, for the sentences displayed wrong with nothing learned
+and displayed the same when typed again (9 and 8 of the 9 on AJIMEE-Bench,
+29 and 28 of the 29 on KNB dev). "Right at once" is a display that came
+right with no correction:
+
+| Set, case | Played | Right at once | After 1 correction | 2 | 3 | Not after 3 | Pairs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| AJIMEE-Bench, committed as shown, then corrected | 9 | 0 | 6 | 1 | 0 | 2 | 3.1 |
+| AJIMEE-Bench, corrected at once | 8 | 0 | 8 | 0 | 0 | 0 | 5.2 |
+| KNB dev, committed as shown, then corrected | 29 | 0 | 16 | 0 | 1 | 12 | 2.7 |
+| KNB dev, corrected at once | 28 | 0 | 19 | 0 | 0 | 9 | 3.0 |
+
+What this says:
+
+* **A sentence committed once in hiragana mostly stays in hiragana.** The
+  display follows the choice in four sentences of five. After that, three
+  corrections bring the right spelling back in one sentence of eight on
+  the IT set and one of four on AJIMEE-Bench. The choice leaves 9 to 18
+  pairs behind, from the words of the whole sentence, where another
+  candidate leaves 2 or 3. The pairs a correction does not reach stay, and
+  the model does not overrule what the user taught (["The model does not
+  overrule the user"](#with-the-neural-lane)).
+* **Another candidate is undone by one correction** in five sentences of
+  six on the IT set and eleven of twelve on AJIMEE-Bench.
+* **A wrong display committed as shown cost a later correction** on KNB
+  dev: 16 of 29 right after one correction, against 19 of 28 corrected at
+  once. Committing what was shown taught it, so the correction had more to
+  undo. On AJIMEE-Bench the sets are too small to tell. Since a commit of
+  what was shown teaches nothing (TSU-94, [run
+  49855369915](https://github.com/tattsun/tsubame/actions/runs/49855369915)
+  on a Xeon 6973P-C), it costs nothing: 19 of 29 on KNB dev and 9 of 9 on
+  AJIMEE-Bench, and no pair is left behind by the commit as shown.
+
+CI has limits on another candidate, on a wrong display corrected at once,
+and on one committed as shown ([ci.md](ci.md#limits)). The hiragana case
+has none yet.
 
 ## Limits, and what is wrong with this design
 
