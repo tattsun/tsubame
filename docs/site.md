@@ -68,7 +68,7 @@ privacy line. The page, top to bottom:
    settled right less often than those without:
    [live-conversion.md](live-conversion.md#changed-phrases)), so nothing
    in the section says the AI made the text correct, and it says the AI
-   can be wrong. It went up with the first release that has the feature.
+   can be wrong. It went up with v0.3.0, the first release that has it.
 4. **「かんたん 3 ステップ」**: download and open; the SmartScreen warning,
    drawn, with 「詳細情報」 and 「実行」 marked 1 and 2; choosing tsubame with
    Windows key + Space. Then the Smart App Control note in plain words.
