@@ -30,15 +30,16 @@ tools=$(mktemp -d /tmp/tsubame-typing.XXXXXX)
 state="$tools/probe.txt"
 
 step() { echo "--- $*"; }
-# wait_for <tenths of a second> <command...>: until the command succeeds.
+# wait_for <tenths of a second> <command...>: until the command succeeds,
+# for that long (to the second) however long each try takes.
 wait_for() {
-  local tenths=$1
+  local end=$((SECONDS + ($1 + 9) / 10 + 1))
   shift
-  for ((i = 0; i < tenths; i++)); do
+  while :; do
     "$@" && return 0
+    [ "$SECONDS" -ge "$end" ] && return 1
     sleep 0.1
   done
-  return 1
 }
 probe_has() { grep -qxF "$1" "$state" 2> /dev/null; }
 running() { pgrep -x tsubame > /dev/null; }
@@ -219,18 +220,37 @@ cat > "$page" << 'PAGE'
 <meta charset="utf-8">
 <title>tsubame</title>
 <textarea id="text" rows="4" cols="40" autofocus></textarea>
-<script>document.getElementById("text").focus()</script>
+<script>
+// The text area's text in the window's title too, which ax reads where
+// a browser's accessibility tree of the page is slow to come (Chrome).
+const text = document.getElementById("text");
+text.focus();
+document.title = "tsubame:";
+text.addEventListener("input", () => { document.title = "tsubame: " + text.value; });
+</script>
 PAGE
 front_is() { [ "$("$tools/ax" front)" = "$1" ]; }
 # A text field or text area has the keyboard focus in the application.
 text_focused() { "$tools/ax" focus "$1" 2> /dev/null | grep -q '^AXText'; }
-held() { "$tools/ax" text "$1" 2>&1 | awk 'NF { last = $0 } END { print last }'; }
-# type_into <name> <bundle id> <shot>: types and says whether 日本語 is
-# in the application's focused field afterwards.
+# held <bundle id> [title]: the last line of the focused field's text, or
+# with "title", the window's title (the page puts its text there).
+held() {
+  if [ "${2:-}" = title ]; then
+    "$tools/ax" title "$1" 2>&1
+  else
+    "$tools/ax" text "$1" 2>&1 | awk 'NF { last = $0 } END { print last }'
+  fi
+}
+page_ready() { "$tools/ax" title "$1" 2> /dev/null | grep -q '^tsubame:'; }
+# type_into <name> <bundle id> <shot> [title]: types and says whether 日本語
+# is in the application's focused field afterwards; with "title", in the
+# title of its window, which the test page keeps equal to its text area.
 type_into() {
-  local name=$1 id=$2 shot_name=$3 text
+  local name=$1 id=$2 shot_name=$3 how=${4:-} text
   wait_for 150 front_is "$id" || echo "    $name is not the active application: $("$tools/ax" front)"
-  if ! wait_for 150 text_focused "$id"; then
+  if [ "$how" = title ]; then
+    wait_for 150 page_ready "$id" || echo "    the page is not there: $(held "$id" title)"
+  elif ! wait_for 150 text_focused "$id"; then
     echo "    no text field has the focus in $name: $("$tools/ax" focus "$id" 2>&1)"
     "$tools/ax" click "$id" AXTextArea
     wait_for 50 text_focused "$id" || echo "    still none"
@@ -238,18 +258,26 @@ type_into() {
   # Typed at once, the first keys were lost or reached the application
   # unconverted.
   sleep 2
-  echo "    the focus: $("$tools/ax" focus "$id" 2>&1); the input source: $("$tools/tis" current)"
+  if [ "$how" = title ]; then
+    echo "    the title: $(held "$id" title); the input source: $("$tools/tis" current)"
+  else
+    echo "    the focus: $("$tools/ax" focus "$id" 2>&1); the input source: $("$tools/tis" current)"
+  fi
   "$tools/type-keys" nihongo
   sleep 1
   shot "$shot_name-nihongo"
-  echo "    after nihongo: $(held "$id")"
+  echo "    after nihongo: $(held "$id" "$how")"
   "$tools/type-keys" space
   sleep 1
-  echo "    after Space: $(held "$id")"
+  echo "    after Space: $(held "$id" "$how")"
   "$tools/type-keys" return
   sleep 1
   shot "$shot_name"
-  text=$("$tools/ax" text "$id" 2>&1)
+  if [ "$how" = title ]; then
+    text=$(held "$id" title)
+  else
+    text=$("$tools/ax" text "$id" 2>&1)
+  fi
   echo "    $name has: $(printf '%s' "$text" | tail -n 3)"
   case "$text" in
     *日本語*) return 0 ;;
@@ -265,7 +293,7 @@ kill_tree() {
   kill -CONT "$1" 2> /dev/null
 }
 # bounded <seconds> <command...>: the command, stopped if it takes longer.
-# The last run's part for Google Chrome did not end in 26 minutes.
+# A run's part for Google Chrome once did not end in 26 minutes.
 bounded() {
   local limit=$1 pid guard status
   shift
@@ -307,10 +335,11 @@ chrome() {
   # you want to open it?" before the first start, and `open` waits for the
   # answer. A runner's copy only: the mark is removed.
   if xattr "$chrome_app" | grep -qx com.apple.quarantine; then
-    echo "    it is marked as downloaded from the internet; removing the mark"
+    local began_removing=$SECONDS
     xattr -dr com.apple.quarantine "$chrome_app" 2> /dev/null ||
       sudo -n xattr -dr com.apple.quarantine "$chrome_app" ||
       echo "    could not remove it"
+    echo "    it was marked as downloaded from the internet; removing the mark took $((SECONDS - began_removing)) s"
   fi
   # `open` is not waited for, in case it asks all the same.
   open -na "Google Chrome" --args --no-first-run --no-default-browser-check \
@@ -324,7 +353,9 @@ chrome() {
     # CoreServicesUIAgent, which does not become the active application.
     "$tools/ax" press com.apple.coreservices.uiagent Open || true
   fi
-  type_into Chrome com.google.Chrome chrome
+  # Asked through the Accessibility API, it did not say that the page's
+  # text area has the focus, which it has: the window's title instead.
+  type_into Chrome com.google.Chrome chrome title
   status=$?
   if kill -0 "$opener" 2> /dev/null; then
     echo "    open has not returned"
@@ -334,7 +365,7 @@ chrome() {
 }
 step "Google Chrome (built on Chromium, as Electron applications are)"
 if [ -d "/Applications/Google Chrome.app" ]; then
-  bounded 120 chrome
+  bounded 150 chrome
   in_chrome=$?
 else
   echo "    not installed on this runner"

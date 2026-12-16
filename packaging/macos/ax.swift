@@ -11,6 +11,7 @@
 //                                    window of the app, waiting up to 10 s
 //                                    for it to appear; prints the texts
 //                                    around it first (what a dialog says)
+//     ax title <bundle id>           the title of the app's focused window
 //     ax click <bundle id> <role>    click the middle of the first element
 //                                    with that role (AXTextArea, ...),
 //                                    waiting up to 10 s for it to appear
@@ -125,6 +126,21 @@ case ("focus", 1), ("focus", 2):
     }
     print([kAXRoleAttribute, kAXSubroleAttribute, kAXDescriptionAttribute]
         .compactMap { string(element, $0) }.filter { !$0.isEmpty }.joined(separator: " "))
+case ("title", 2):
+    // A window's title is the app's own, there even while a browser has not
+    // built the accessibility tree of the page in it.
+    let root = app(arguments[1])
+    for _ in 0..<30 {
+        if let raw = attribute(root, kAXFocusedWindowAttribute) ?? attribute(root, kAXMainWindowAttribute),
+            CFGetTypeID(raw) == AXUIElementGetTypeID(),
+            let title = string(raw as! AXUIElement, kAXTitleAttribute)
+        {
+            print(title)
+            exit(0)
+        }
+        usleep(100_000)
+    }
+    fail("no window with a title in \(arguments[1])")
 case ("text", 1), ("text", 2):
     let root = app(arguments.count == 2 ? arguments[1] : nil)
     var why = "no focused element"
