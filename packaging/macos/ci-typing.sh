@@ -21,8 +21,10 @@
 # and かな switch Japanese input off and on there, a window that is slow
 # to say where the text is while it handles a key gets every key, one
 # that answers with values that cannot be does not end the input method,
-# and one with secure input on gets every key as it was typed, with
-# nothing composed or learned.
+# one with secure input on gets every key as it was typed, with nothing
+# composed or learned, and of two that type into the input method
+# themselves, the one in App Sandbox has nothing learned or suggested and
+# the one outside it has what it typed learned.
 #
 # TSUBAME_CLI: the command-line tool, for the host's counts of what it
 # learned (without it they are not compared).
@@ -88,6 +90,24 @@ cat > "$probe/Contents/Info.plist" << PLIST
 </plist>
 PLIST
 codesign --force --sign - "$probe"
+# The same probe in App Sandbox, as an application from the App Store is;
+# it may write below /private/tmp, where its file goes.
+boxed="$tools/text-probe-sandboxed.app"
+cp -R "$probe" "$boxed"
+plutil -replace CFBundleIdentifier -string "$TSUBAME_BUNDLE_ID.text-probe-sandboxed" \
+  "$boxed/Contents/Info.plist"
+cat > "$tools/boxed.entitlements" << 'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key><true/>
+  <key>com.apple.security.temporary-exception.files.absolute-path.read-write</key>
+  <array><string>/private/tmp/</string></array>
+</dict>
+</plist>
+PLIST
+codesign --force --sign - --entitlements "$tools/boxed.entitlements" "$boxed"
 
 step "register and enable"
 began=$(date -u '+%Y-%m-%d %H:%M:%S')
@@ -693,6 +713,113 @@ in_secure=$?
 pkill -f "$secure_first" || true
 pkill -f "$secure_later" || true
 
+# Two text-probes that also type into the input method themselves: keys
+# they make and give their own input context, which the input method gets
+# as it gets a person's (security review of 2026-12-16, M2). An application
+# could so have tsubame suggest what was typed in other applications, or
+# teach the host what to offer everywhere. In App Sandbox, as on Windows
+# in an AppContainer, the host keeps nothing and suggests nothing; outside
+# it, it learns as usual. The one outside first commits a phrase typed by
+# key events, so that its own keys can find it among the suggestions.
+fed_state=
+fed_has() { grep -qxF "$1" "$fed_state" 2> /dev/null; }
+fed_matches() { grep -qxE "$1" "$fed_state" 2> /dev/null; }
+fed_value() { sed -n "s/^$1=//p" "$fed_state"; }
+fed_select() {
+  "$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese" > /dev/null 2>&1
+  wait_for 20 fed_has "source=$TSUBAME_BUNDLE_ID.Japanese"
+}
+# fed_window <app>: opens it in self mode, writing to $fed_state; its pid.
+fed_window() {
+  open -n "$1" --args "$fed_state" self
+  if ! wait_for 100 fed_has "key=true"; then
+    echo "    its window did not become the key window, or it could not write its file" >&2
+    return 1
+  fi
+  fed_select || echo "    tsubame is not the window's input source ($(fed_value source))" >&2
+  pgrep -f "$fed_state" | head -n 1
+}
+# fed_keys <pid>: has it type s a k a n a w o Tab itself; what is marked.
+fed_keys() {
+  kill -USR2 "$1"
+  wait_for 50 fed_matches "fed=[01]{9}" || echo "    its own keys were not all given" >&2
+  sleep 0.5
+  fed_value marked
+}
+fed_probe() {
+  local pid before after phrase marked failed=0
+  if [ -z "$cli" ]; then
+    echo "    no TSUBAME_CLI: what the host learned cannot be told"
+    return 1
+  fi
+
+  echo "    outside App Sandbox"
+  fed_state="$tools/self-probe.txt"
+  pid=$(fed_window "$probe") || return 1
+  before=$(learned)
+  "$tools/type-keys" sakanawotaberu space return
+  wait_for 30 fed_matches "text=.+" && wait_for 30 fed_has "marked="
+  phrase=$(fed_value text)
+  after=$(learned)
+  echo "    sakanawotaberu, Space, Return gave $phrase; the host: $(echo $before) before, $(echo $after) after"
+  if [ -z "$phrase" ] || [ "$after" = "$before" ]; then
+    echo "    the host learned nothing in an application outside App Sandbox"
+    failed=1
+  fi
+  marked=$(fed_keys "$pid")
+  echo "    its own keys s a k a n a w o Tab: taken $(fed_value fed), marked: ${marked:-nothing}"
+  if [ -n "$marked" ]; then
+    echo "    M2: the input method converts keys an application makes itself"
+  else
+    echo "    M2: the input method did not convert keys the application made itself"
+  fi
+  [ -n "$phrase" ] && [ "$marked" = "$phrase" ] &&
+    echo "    M2: and Tab took the phrase typed before from the suggestions"
+  sed 's/^/      /' "$fed_state"
+  shot self-probe
+  kill "$pid" 2> /dev/null
+
+  echo "    in App Sandbox"
+  fed_state="$tools/boxed-probe.txt"
+  pid=$(fed_window "$boxed") || return 1
+  before=$(learned)
+  "$tools/type-keys" benkyou space return
+  if wait_for 30 fed_has "text=勉強" && wait_for 30 fed_has "marked="; then
+    echo "    benkyou, Space, Return gave 勉強"
+  else
+    echo "    benkyou, Space, Return did not give 勉強: $(fed_value text)"
+    failed=1
+  fi
+  marked=$(fed_keys "$pid")
+  after=$(learned)
+  echo "    its own keys s a k a n a w o Tab: taken $(fed_value fed), marked: ${marked:-nothing}"
+  if [ -n "$phrase" ] && [ "$marked" = "$phrase" ]; then
+    echo "    the phrase typed in the other application was suggested here"
+    failed=1
+  fi
+  if [ "$after" = "$before" ]; then
+    echo "    the host learned nothing here: $(echo $after)"
+  else
+    echo "    the host's counts changed here: $(echo $before) before, $(echo $after) after"
+    failed=1
+  fi
+  if [ -d "$HOME/Library/Containers/$TSUBAME_BUNDLE_ID.text-probe-sandboxed" ]; then
+    echo "    it ran in App Sandbox: its container exists"
+  else
+    echo "    it has no container: it did not run in App Sandbox"
+    failed=1
+  fi
+  sed 's/^/      /' "$fed_state"
+  shot sandboxed-probe
+  kill "$pid" 2> /dev/null
+  return "$failed"
+}
+step "applications that type into the input method themselves"
+bounded 120 fed_probe
+in_fed=$?
+pkill -f "$tools/self-probe.txt" || true
+pkill -f "$tools/boxed-probe.txt" || true
+
 step "the host"
 "$here/agent.sh" status || true
 
@@ -725,6 +852,10 @@ find "$HOME/Library/Logs/DiagnosticReports" -name 'tsubame*' -newer "$app" 2> /d
 slow=$(sed -n 's/.*took \([0-9]*\) ms to say where the text is.*/\1/p' "$evidence/log.txt" | sort -n)
 echo "    answers slower than 20 ms to where the text is: $(printf '%s\n' "$slow" | grep -c .)$(
   [ -n "$slow" ] && echo "; in ms: $(echo $slow)")"
+# The input method logs, once for each application, whether it found it
+# in App Sandbox (ClientSandbox.swift).
+echo "    the applications typed into, and whether they are in App Sandbox:"
+sed -n 's/.*tsubame: \(.* (process .*): .*\)$/\1/p' "$evidence/log.txt" | sort -u | sed 's/^/      /'
 
 step "result"
 [ "$in_textedit" -eq 0 ] && echo "TextEdit: typed nihongo, Space, Return; it holds 日本語" ||
@@ -743,6 +874,8 @@ step "result"
   echo "an application that answers with values that cannot be ended the input method, or conversion after it"
 [ "$in_secure" -eq 0 ] && echo "with secure input on, keys went to the application as typed, and nothing was composed or learned" ||
   echo "with secure input on, something was composed or learned, or keys did not arrive as typed"
+[ "$in_fed" -eq 0 ] && echo "in App Sandbox nothing was learned, and nothing typed elsewhere was suggested; outside it the host learned" ||
+  echo "in App Sandbox something was learned or suggested, or outside it nothing was learned"
 [ "$in_process_name" -eq 0 ] && echo "install.sh's pattern finds the input method's process" ||
   echo "install.sh's pattern does not find the input method's process"
 for app in terminal safari chrome; do
@@ -751,6 +884,7 @@ for app in terminal safari chrome; do
 done
 [ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ] &&
   [ "$in_modes" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
-  [ "$in_hostile" -eq 0 ] && [ "$in_secure" -eq 0 ] && [ "$in_process_name" -eq 0 ] &&
+  [ "$in_hostile" -eq 0 ] && [ "$in_secure" -eq 0 ] && [ "$in_fed" -eq 0 ] &&
+  [ "$in_process_name" -eq 0 ] &&
   [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&
   [ "$in_chrome" -eq 0 ]

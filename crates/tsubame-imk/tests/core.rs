@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tsubame_core::{DictionarySource, MozcSource, build_to_file};
 use tsubame_frontend::{HostEngine, SpanStyle};
 use tsubame_host::{Host, HostOptions};
-use tsubame_imk::core::Core;
+use tsubame_imk::core::{Core, Place};
 use tsubame_imk::keys::{Keyboard, code, flags};
 use tsubame_imk::modes;
 use tsubame_imk::reply::Reply;
@@ -42,8 +42,9 @@ struct Rig {
     marked: String,
     /// The mode the client was last told.
     mode: &'static str,
-    /// Whether secure input is on, as the Swift layer asks for each key.
-    secure: bool,
+    /// Where the keys are typed: whether secure input is on, as the Swift
+    /// layer asks for each key, and whether the application is sandboxed.
+    place: Place,
 }
 
 impl Drop for Rig {
@@ -82,7 +83,11 @@ impl Rig {
             host
         });
         let mut options = LinkOptions::new(endpoint);
-        options.settings = vec![HostEngine::update_setting()];
+        // As the input method asks (`ffi::link_options`).
+        options.settings = vec![
+            HostEngine::update_setting(),
+            HostEngine::suggestion_setting(),
+        ];
         let mut rig = Rig {
             dir,
             _host: host,
@@ -90,13 +95,22 @@ impl Rig {
             document: String::new(),
             marked: String::new(),
             mode: modes::DIRECT,
-            secure: false,
+            place: Place::default(),
         };
         let reply = rig
             .core
-            .activate(Some(modes::HIRAGANA), false, Instant::now());
+            .activate(Some(modes::HIRAGANA), Place::default(), Instant::now());
         rig.apply(&reply, None);
         rig
+    }
+
+    /// A new client, in `place`.
+    fn activate(&mut self, place: Place) {
+        self.place = place;
+        let reply = self
+            .core
+            .activate(Some(modes::HIRAGANA), place, Instant::now());
+        self.apply(&reply, None);
     }
 
     /// Does what the Swift layer does with a reply; `typed` is the
@@ -126,7 +140,7 @@ impl Rig {
         let now = Instant::now();
         let reply = self
             .core
-            .key(code, modifiers, chars, Keyboard::Other, self.secure, now);
+            .key(code, modifiers, chars, Keyboard::Other, self.place, now);
         let typed = if modifiers & flags::COMMAND == 0 {
             chars.chars().next().filter(|c| !c.is_control())
         } else {
@@ -276,7 +290,7 @@ fn leaving_the_client_commits_what_is_shown() {
     // The next client starts with nothing composed.
     let reply = rig
         .core
-        .activate(Some(modes::HIRAGANA), false, Instant::now());
+        .activate(Some(modes::HIRAGANA), Place::default(), Instant::now());
     assert!(reply.marked.is_none());
     rig.type_keys("ne");
     rig.enter();
@@ -287,11 +301,10 @@ fn leaving_the_client_commits_what_is_shown() {
 fn with_secure_input_on_keys_go_to_the_client_as_they_are() {
     let mut rig = Rig::new();
     // A password field: secure input is on when it is entered.
-    rig.secure = true;
-    let reply = rig
-        .core
-        .activate(Some(modes::HIRAGANA), true, Instant::now());
-    rig.apply(&reply, None);
+    rig.activate(Place {
+        secure: true,
+        sandboxed: false,
+    });
     rig.type_keys("neko");
     let reply = rig.space();
     assert!(!reply.eaten);
@@ -303,7 +316,7 @@ fn with_secure_input_on_keys_go_to_the_client_as_they_are() {
     assert_eq!(rig.mode, modes::HIRAGANA);
 
     // Off again (the password typed): the next key converts.
-    rig.secure = false;
+    rig.place.secure = false;
     rig.type_keys("neko");
     assert_eq!(rig.marked, "ねこ");
     rig.space();
@@ -318,7 +331,7 @@ fn secure_input_that_comes_on_while_composing_drops_the_composition() {
     assert_eq!(rig.marked, "ね");
     // A terminal's password prompt: no new activation, only the next key
     // says that secure input is on.
-    rig.secure = true;
+    rig.place.secure = true;
     let reply = rig.press(letter_code('k'), 0, "k");
     assert!(!reply.eaten);
     assert!(reply.changed && reply.marked.is_none() && reply.commit.is_none());
@@ -326,9 +339,64 @@ fn secure_input_that_comes_on_while_composing_drops_the_composition() {
     assert_eq!(rig.document, "ko");
     assert_eq!(rig.marked, "");
 
-    rig.secure = false;
+    rig.place.secure = false;
     rig.type_keys("ne");
     assert_eq!(rig.marked, "ね");
+}
+
+/// The suggestions in a reply.
+fn suggested(reply: &Reply) -> Vec<String> {
+    reply
+        .suggestions
+        .as_ref()
+        .map(|list| list.items.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn in_a_sandboxed_application_nothing_is_suggested_or_learned() {
+    let mut rig = Rig::new();
+    let sandboxed = Place {
+        secure: false,
+        sandboxed: true,
+    };
+    rig.activate(sandboxed);
+    // Conversion works as usual.
+    rig.type_keys("nih");
+    let reply = rig.press(letter_code('o'), 0, "o");
+    assert_eq!(rig.marked, "にほ");
+    assert!(suggested(&reply).is_empty(), "{:?}", suggested(&reply));
+    rig.press(code::ESCAPE, 0, "\u{1b}");
+    rig.press(code::ESCAPE, 0, "\u{1b}");
+    assert_eq!(rig.marked, "");
+    // ネコ chosen and committed there teaches the host nothing.
+    rig.type_keys("neko");
+    rig.space();
+    rig.space();
+    assert_eq!(rig.marked, "ネコ");
+    rig.enter();
+    assert_eq!(rig.document, "ネコ");
+
+    // Elsewhere, the first candidate is still the dictionary's, and the
+    // dictionary's words are suggested.
+    let finish = rig.core.finish(Instant::now());
+    rig.apply(&finish, None);
+    rig.activate(Place::default());
+    rig.type_keys("neko");
+    rig.space();
+    assert_eq!(rig.marked, "猫", "nothing was learned in the sandbox");
+    rig.space();
+    rig.enter();
+    assert_eq!(rig.document, "ネコネコ");
+    rig.type_keys("nih");
+    let reply = rig.press(letter_code('o'), 0, "o");
+    assert!(!suggested(&reply).is_empty());
+    rig.press(code::ESCAPE, 0, "\u{1b}");
+    rig.press(code::ESCAPE, 0, "\u{1b}");
+    // What is chosen there is learned (so the test above can fail).
+    rig.type_keys("neko");
+    rig.space();
+    assert_eq!(rig.marked, "ネコ", "learned outside the sandbox");
 }
 
 #[test]

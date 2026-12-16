@@ -20,7 +20,7 @@ use tsubame_ipc::transport::Endpoint;
 #[cfg(target_os = "macos")]
 use tsubame_ipc::transport::signing;
 
-use crate::core::Core;
+use crate::core::{Core, Place};
 use crate::keys::Keyboard;
 use crate::reply::Reply;
 
@@ -147,16 +147,55 @@ pub unsafe extern "C" fn tsubame_start(service: *const c_char, host_code: *const
 
 /// `activateServer`: a client is typed into, in input mode `mode` (null if
 /// unknown); `secure`: secure input is on (nothing is composed or sent to
-/// the host).
+/// the host); `sandboxed`: the client runs in App Sandbox, or that could
+/// not be told (nothing is kept, nothing suggested).
 ///
 /// # Safety
 ///
 /// `mode` is null or a NUL-terminated string that outlives the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tsubame_activate(mode: *const c_char, secure: bool) -> *mut c_char {
+pub unsafe extern "C" fn tsubame_activate(
+    mode: *const c_char,
+    secure: bool,
+    sandboxed: bool,
+) -> *mut c_char {
     // SAFETY: as the caller promises.
     let mode = unsafe { text(mode) };
-    with_core(|core, now| core.activate(mode, secure, now))
+    let place = Place { secure, sandboxed };
+    with_core(|core, now| core.activate(mode, place, now))
+}
+
+/// Whether process `pid` runs in a sandbox, as the kernel says
+/// (`sandbox_check` with no operation): 1 if it does, 0 if it does not,
+/// -1 if it cannot be told (no such process, or the question is refused).
+/// Does no I/O beyond the question; any thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn tsubame_sandboxed(pid: i32) -> i32 {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::c_int;
+        unsafe extern "C" {
+            /// `<sandbox.h>`, in libSystem: variadic, for the filter's
+            /// argument, which `SANDBOX_FILTER_NONE` (0) has none of.
+            fn sandbox_check(pid: c_int, operation: *const c_char, filter: c_int, ...) -> c_int;
+        }
+        if pid <= 0 {
+            return -1;
+        }
+        // SAFETY: a null operation asks whether the process is sandboxed
+        // at all; nothing is read through the pointer, and no filter
+        // argument follows SANDBOX_FILTER_NONE.
+        match unsafe { sandbox_check(pid, std::ptr::null(), 0) } {
+            0 => 0,
+            1 => 1,
+            _ => -1,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        -1
+    }
 }
 
 /// `deactivateServer` and `commitComposition`: commit what is shown.
@@ -173,8 +212,9 @@ pub extern "C" fn tsubame_terminated() -> *mut c_char {
 
 /// A key press: the event's `keyCode`, `modifierFlags.rawValue`, the
 /// characters with Shift and Caps Lock applied, whether the keyboard is a
-/// JIS one, and whether secure input is on (asked for every key: it can
-/// come on while a client is typed into).
+/// JIS one, whether secure input is on (asked for every key: it can come
+/// on while a client is typed into), and whether the client runs in App
+/// Sandbox (as for [`tsubame_activate`]).
 ///
 /// # Safety
 ///
@@ -186,11 +226,13 @@ pub unsafe extern "C" fn tsubame_key(
     chars: *const c_char,
     jis: bool,
     secure: bool,
+    sandboxed: bool,
 ) -> *mut c_char {
     // SAFETY: as the caller promises.
     let chars = unsafe { text(chars) }.unwrap_or("");
     let keyboard = if jis { Keyboard::Jis } else { Keyboard::Other };
-    with_core(|core, now| core.key(code, modifiers, chars, keyboard, secure, now))
+    let place = Place { secure, sandboxed };
+    with_core(|core, now| core.key(code, modifiers, chars, keyboard, place, now))
 }
 
 /// Called once the client has had a key (queued on the main thread after

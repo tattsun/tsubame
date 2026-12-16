@@ -60,17 +60,19 @@ enum Core {
         return tsubame_start(service, hostCode)
     }
 
-    static func activate(mode: String?, secure: Bool) -> Reply? {
-        guard let mode = mode else { return take(tsubame_activate(nil, secure)) }
-        return mode.withCString { take(tsubame_activate($0, secure)) }
+    static func activate(mode: String?, secure: Bool, sandboxed: Bool) -> Reply? {
+        guard let mode = mode else { return take(tsubame_activate(nil, secure, sandboxed)) }
+        return mode.withCString { take(tsubame_activate($0, secure, sandboxed)) }
     }
 
     static func finish() -> Reply? { take(tsubame_finish()) }
 
     static func terminated() -> Reply? { take(tsubame_terminated()) }
 
-    static func key(code: UInt16, modifiers: UInt64, chars: String, jis: Bool, secure: Bool) -> Reply? {
-        take(tsubame_key(code, modifiers, chars, jis, secure))
+    static func key(
+        code: UInt16, modifiers: UInt64, chars: String, jis: Bool, secure: Bool, sandboxed: Bool
+    ) -> Reply? {
+        take(tsubame_key(code, modifiers, chars, jis, secure, sandboxed))
     }
 
     static func afterKey() -> Reply? { take(tsubame_after_key()) }
