@@ -318,7 +318,11 @@ on a wrong phrase), and Ctrl+. opens the candidates of the next one with what
 the model would have written first ([live-conversion.md](live-conversion.md#unsure-phrases));
 the CI probe's pictures show the dashed line in Edge, Notepad and a plain
 edit control, and none in a rich edit control, which draws it like the
-dotted one.
+dotted one. A phrase the model changed from the dictionary's draft is
+underlined in blue (protocol 11, TSU-86; no colour in high contrast), and
+in its candidate list the model's candidate has a ✦
+([live-conversion.md](live-conversion.md#changed-phrases)); neither is in
+the macOS frontend yet.
 Measured by simulated typing (with typos,
 Backspace, caret moves and candidate choices) and by typing through the
 host; **typed with by nobody**. Win: the frontend shows it while typing when

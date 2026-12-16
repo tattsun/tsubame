@@ -43,6 +43,16 @@ const MAX_OUTSTANDING: usize = 8;
 /// An order older than this is taken to have been dropped by the lane.
 const FORGET_ORDER_AFTER: Duration = Duration::from_secs(2);
 
+/// Which marks a live composition's display carries, as far as the user's
+/// settings and the frontend's protocol version allow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Marks {
+    /// What the model was unsure of (protocol 10, `live.unsure`).
+    pub(crate) unsure: bool,
+    /// What the model changed (protocol 11).
+    pub(crate) model_changed: bool,
+}
+
 /// What the user's settings say about live conversion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Chosen {
@@ -260,12 +270,17 @@ pub(crate) struct Composing {
     /// has `live.unsure` on and the frontend speaks protocol 10, which has
     /// the mark. Set when the composition starts.
     pub(crate) unsure: bool,
+    /// Whether the display marks what the model changed: the frontend
+    /// speaks protocol 11, which has the mark. Set when the composition
+    /// starts.
+    pub(crate) model_changed: bool,
 }
 
 impl Composing {
-    pub(crate) fn new(config: Option<Config>, verification: bool, unsure: bool) -> Composing {
+    pub(crate) fn new(config: Option<Config>, verification: bool, marks: Marks) -> Composing {
         Composing {
-            unsure: unsure && config.is_some(),
+            unsure: marks.unsure && config.is_some(),
+            model_changed: marks.model_changed && config.is_some(),
             policy: config.map(|config| Live::new(config, verification)),
             seq: 0,
             last_key: None,
@@ -373,7 +388,14 @@ mod tests {
 
     #[test]
     fn answers_are_matched_to_their_orders() {
-        let mut composing = Composing::new(Some(Config::steady()), true, true);
+        let mut composing = Composing::new(
+            Some(Config::steady()),
+            true,
+            Marks {
+                unsure: true,
+                model_changed: true,
+            },
+        );
         let start = Instant::now();
         composing.ordered(1, start);
         composing.ordered(2, start + Duration::from_millis(10));

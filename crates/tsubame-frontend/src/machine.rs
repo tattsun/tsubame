@@ -1165,6 +1165,41 @@ impl Conversion {
             .collect()
     }
 
+    /// How the model wrote each segment, where it changed the
+    /// dictionary's conversion: in the live composition this conversion
+    /// was opened from, the segment covers pieces whose edges are its own
+    /// and one of them is marked as the model's change. `None` for every
+    /// other segment, and for every segment of any other conversion.
+    fn model_texts(&self) -> Vec<Option<String>> {
+        let Some(live) = &self.live else {
+            return vec![None; self.segments.len()];
+        };
+        let changes = live.model_changed();
+        let mut at = 0;
+        self.segments
+            .iter()
+            .map(|segment| {
+                let (start, end) = (at, at + segment.chars());
+                at = end;
+                if !changes.iter().any(|&(from, to)| from < end && start < to) {
+                    return None;
+                }
+                live.shown_between(start, end)
+            })
+            .collect()
+    }
+
+    /// Which segments show what the model wrote where it changed the
+    /// dictionary's conversion ([`Conversion::model_texts`]): not those the
+    /// user has given another candidate, or other edges.
+    fn model_changed(&self) -> Vec<bool> {
+        self.model_texts()
+            .into_iter()
+            .zip(&self.segments)
+            .map(|(model, segment)| model.is_some_and(|model| model == segment.text()))
+            .collect()
+    }
+
     /// Whether the segments still add up to the reading.
     fn adds_up(&self) -> bool {
         !self.segments.is_empty()
@@ -1268,30 +1303,49 @@ impl Live {
     /// The spans to display and where the caret is in them, in characters:
     /// the pieces in order, the pending keys at the caret.
     fn spans(&self) -> (Vec<Span>, usize) {
-        fn push(spans: &mut Vec<Span>, text: String, style: SpanStyle) {
+        let (spans, _, caret) = self.marked_spans();
+        (spans, caret)
+    }
+
+    /// [`Live::spans`], with one flag per span: it shows what the model
+    /// changed.
+    fn marked_spans(&self) -> (Vec<Span>, Vec<bool>, usize) {
+        fn push(
+            spans: &mut Vec<Span>,
+            marks: &mut Vec<bool>,
+            text: String,
+            style: SpanStyle,
+            changed: bool,
+        ) {
             if text.is_empty() {
                 return;
             }
             match spans.last_mut() {
-                Some(last) if last.style == style && style == SpanStyle::Input => {
+                Some(last) if last.style == style && style == SpanStyle::Input && !changed => {
                     last.text.push_str(&text);
                 }
-                _ => spans.push(Span { text, style }),
+                _ => {
+                    spans.push(Span { text, style });
+                    marks.push(changed);
+                }
             }
         }
         let caret = self.caret();
         let pending = &self.display.pending;
         let mut spans: Vec<Span> = Vec::new();
+        let mut marks: Vec<bool> = Vec::new();
         let mut at = 0;
         let mut shown = 0;
         let mut caret_at = None;
         for ((text, kana), piece) in self.texts().into_iter().zip(&self.display.pieces) {
             let chars = usize::from(piece.chars);
-            // What the model was unsure of is marked, also where it is
-            // written as its own reading.
-            let style = if piece.unsure && piece.state != PieceState::Kana {
+            // What the model was unsure of, or changed, is marked, also
+            // where it is written as its own reading.
+            let converted = piece.state != PieceState::Kana;
+            let changed = piece.model_changed && converted;
+            let style = if piece.unsure && converted {
                 SpanStyle::Unsure
-            } else if kana {
+            } else if kana && !changed {
                 SpanStyle::Input
             } else {
                 SpanStyle::Converted
@@ -1300,16 +1354,32 @@ impl Live {
                 // The caret is inside a word (shown as kana, as the host
                 // shows a word the caret is in).
                 let split = caret - at;
-                push(&mut spans, text.chars().take(split).collect(), style);
-                push(&mut spans, pending.clone(), SpanStyle::Input);
+                let (before, after) = (
+                    text.chars().take(split).collect(),
+                    text.chars().skip(split).collect(),
+                );
+                push(&mut spans, &mut marks, before, style, changed);
+                push(
+                    &mut spans,
+                    &mut marks,
+                    pending.clone(),
+                    SpanStyle::Input,
+                    false,
+                );
                 caret_at = Some(shown + split + count(pending));
-                push(&mut spans, text.chars().skip(split).collect(), style);
+                push(&mut spans, &mut marks, after, style, changed);
             } else {
                 if caret_at.is_none() && at == caret {
-                    push(&mut spans, pending.clone(), SpanStyle::Input);
+                    push(
+                        &mut spans,
+                        &mut marks,
+                        pending.clone(),
+                        SpanStyle::Input,
+                        false,
+                    );
                     caret_at = Some(shown + count(pending));
                 }
-                push(&mut spans, text, style);
+                push(&mut spans, &mut marks, text, style, changed);
             }
             at += chars;
             shown = spans.iter().map(|span| count(&span.text)).sum();
@@ -1317,11 +1387,59 @@ impl Live {
         let caret_at = match caret_at {
             Some(caret_at) => caret_at,
             None => {
-                push(&mut spans, pending.clone(), SpanStyle::Input);
+                push(
+                    &mut spans,
+                    &mut marks,
+                    pending.clone(),
+                    SpanStyle::Input,
+                    false,
+                );
                 spans.iter().map(|span| count(&span.text)).sum()
             }
         };
-        (spans, caret_at)
+        (spans, marks, caret_at)
+    }
+
+    /// The stretches of the reading the model changed, in characters, in
+    /// order: converted pieces marked as such, side by side ones together.
+    fn model_changed(&self) -> Vec<(usize, usize)> {
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        let mut at = 0;
+        for piece in &self.display.pieces {
+            let end = at + usize::from(piece.chars);
+            if piece.model_changed && piece.state != PieceState::Kana {
+                match out.last_mut() {
+                    Some(last) if last.1 == at => last.1 = end,
+                    _ => out.push((at, end)),
+                }
+            }
+            at = end;
+        }
+        out
+    }
+
+    /// What the display shows for characters `start..end` of the reading,
+    /// if pieces begin at `start` and end at `end`.
+    fn shown_between(&self, start: usize, end: usize) -> Option<String> {
+        let mut at = 0;
+        let mut text = None::<String>;
+        for piece in &self.display.pieces {
+            if at == start {
+                text = Some(String::new());
+            }
+            let next = at + usize::from(piece.chars);
+            if let Some(text) = &mut text {
+                text.push_str(&piece.text);
+            }
+            if next == end {
+                return text;
+            }
+            if next > end {
+                return None;
+            }
+            at = next;
+        }
+        None
     }
 
     /// The stretches of the reading the model was unsure of, in
@@ -1959,6 +2077,49 @@ impl Machine {
             selected: segment.selected,
             more: segment.more.is_some(),
         })
+    }
+
+    /// Which spans of [`Machine::preedit`] show what the language model
+    /// changed (one flag per span, in order): the phrases of a live
+    /// composition whose text the model wrote otherwise than the
+    /// dictionary (protocol 11), and in a conversion opened from one the
+    /// segments that still show what the model wrote there. The
+    /// frontend draws them with a mark of their own.
+    pub fn model_changed(&self) -> Option<Vec<bool>> {
+        let marks = match &self.state {
+            State::Idle => return None,
+            State::Composing(_) => vec![false],
+            State::Converting(conversion) => conversion.model_changed(),
+            State::Live(live) => match live.suggestion() {
+                Some(_) => vec![false],
+                None => live.marked_spans().1,
+            },
+        };
+        Some(marks)
+    }
+
+    /// While the candidate window is open: which entry of the page that
+    /// [`Machine::candidates`] gives is the language model's, for a
+    /// segment where the model changed the dictionary's conversion (see
+    /// [`Machine::model_changed`]). It stays the model's while the user
+    /// looks at the others, and is `None` on a page without it.
+    pub fn model_candidate(&self) -> Option<usize> {
+        let State::Converting(conversion) = &self.state else {
+            return None;
+        };
+        conversion.listing?;
+        let model = conversion
+            .model_texts()
+            .into_iter()
+            .nth(conversion.focus)??;
+        let segment = conversion.segments.get(conversion.focus)?;
+        let first = segment.selected / PAGE_SIZE * PAGE_SIZE;
+        let last = (first + PAGE_SIZE).min(segment.candidates.len());
+        segment
+            .candidates
+            .get(first..last)?
+            .iter()
+            .position(|candidate| *candidate == model)
     }
 
     /// The suggestions to display under the composition, if there are any.
