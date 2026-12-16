@@ -194,8 +194,13 @@ before publishing. On the owner's own machine, never in CI.
      `publisher` only with signing on (the script shows it: is it the
      name in the certificate?);
    - the manifest's `sequence` (when it was written) is between a day
-     before the draft was made and now, and above the sequence of the
-     manifest of the release published last;
+     before the release's date on GitHub and now, and above the sequence
+     of the manifest of the release published last. That date
+     (`createdAt`) is the date of the tagged commit, not when the draft
+     was made: for v0.2.0, 17:29:56 UTC on 2026-12-15, the merge commit's
+     time, while the draft was made at 23:21. So the earliest sequence
+     accepted is a day before the commit, which may be well before the
+     draft;
    - each installer has the manifest's name, size and SHA-256, and is in
      `SHA256SUMS`;
    - GitHub's provenance of each installer **and of the manifest**:
