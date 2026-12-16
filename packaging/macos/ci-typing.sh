@@ -486,6 +486,20 @@ fi
 step "the host"
 "$here/agent.sh" status || true
 
+step "the input method's sandbox"
+# App Sandbox makes a program's container when it first starts it: the
+# input method that was typed through ran in App Sandbox (the signature's
+# entitlements are compared with tsubame.entitlements by sign-bundle.sh,
+# and check-inference.sh asks the kernel about the running process).
+container="$HOME/Library/Containers/$TSUBAME_BUNDLE_ID"
+if [ -d "$container" ]; then
+  echo "    its container exists: $container"
+  in_sandbox=0
+else
+  echo "    it has no container ($container): it did not run in App Sandbox"
+  in_sandbox=1
+fi
+
 step "the log"
 # Of tsubame's own processes, from the start of this script, kept with the
 # evidence; the input method's part here.
@@ -511,6 +525,8 @@ step "result"
   echo "the candidate window was not as expected"
 [ "$in_modes" -eq 0 ] && echo "英数 and かな switched Japanese input off and on" ||
   echo "英数 and かな did not do what they should"
+[ "$in_sandbox" -eq 0 ] && echo "the input method ran in App Sandbox" ||
+  echo "the input method did not run in App Sandbox"
 [ "$in_slow" -eq 0 ] && echo "an application slow to answer while it handles a key got every key, soon" ||
   echo "an application slow to answer while it handles a key did not get every key soon"
 for app in terminal safari chrome; do
@@ -518,5 +534,6 @@ for app in terminal safari chrome; do
   [ "${!status_var}" -eq 0 ] && echo "$app: 日本語 typed and committed" || echo "$app: 日本語 not found"
 done
 [ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ] &&
-  [ "$in_modes" -eq 0 ] && [ "$in_slow" -eq 0 ] && [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&
+  [ "$in_modes" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
+  [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&
   [ "$in_chrome" -eq 0 ]
