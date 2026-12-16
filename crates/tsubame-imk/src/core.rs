@@ -41,6 +41,19 @@ pub struct Core {
     /// The text given to the last [`Core::reconvert`], for turning the
     /// machine's range of characters into the client's UTF-16 range.
     reconverting: Option<Surrounding>,
+    /// Whether secure input was on at the last activation or key.
+    secure: bool,
+}
+
+/// What may be done while secure input is on (`secure`) or off: while it
+/// is on, as in a password field on Windows, nothing is composed, no key
+/// is eaten and nothing is sent to the host.
+fn policy(secure: bool) -> Policy {
+    if secure {
+        Policy::Disabled
+    } else {
+        Policy::Normal
+    }
 }
 
 impl Core {
@@ -54,6 +67,7 @@ impl Core {
             keys: UserKeys::new(),
             polling_until: None,
             reconverting: None,
+            secure: false,
         }
     }
 
@@ -69,16 +83,20 @@ impl Core {
 
     /// A client became the one typed into (`activateServer`), in the input
     /// mode it is in (`None` if the Swift layer does not know it), with
-    /// what may be done there: [`Policy::Private`] while secure input is
-    /// on (nothing is learned), [`Policy::Normal`] otherwise. Any
-    /// composition of the previous client should have been finished with
-    /// [`Core::finish`].
-    pub fn activate(&mut self, mode: Option<&str>, policy: Policy, now: Instant) -> Reply {
-        let mut out = self.machine.enter(policy, &mut self.engine);
+    /// secure input on (`secure`: a password field, or a program that asks
+    /// for it, such as a terminal at a password prompt) or off. While it
+    /// is on, nothing is composed and nothing is sent to the host
+    /// ([`Policy::Disabled`]). Any composition of the previous client
+    /// should have been finished with [`Core::finish`].
+    pub fn activate(&mut self, mode: Option<&str>, secure: bool, now: Instant) -> Reply {
+        self.secure = secure;
+        let mut out = self.machine.enter(policy(secure), &mut self.engine);
         if let Some(chosen) = mode.and_then(modes::parse) {
             merge(&mut out, self.machine.choose_mode(chosen, &mut self.engine));
         }
-        self.refresh_keys(now);
+        if !secure {
+            self.refresh_keys(now);
+        }
         self.reply(out, now)
     }
 
@@ -98,15 +116,37 @@ impl Core {
         self.reply(out, now)
     }
 
-    /// A key was pressed ([`keys::translate`] says what it is for).
+    /// A key was pressed ([`keys::translate`] says what it is for), with
+    /// secure input on (`secure`) or off. Secure input can come on or go
+    /// off while the client is typed into (a terminal's password prompt):
+    /// a change counts as a new activation, and a composition under way
+    /// when it comes on is dropped, not committed.
     pub fn key(
         &mut self,
         code: u16,
         modifiers: u64,
         chars: &str,
         keyboard: Keyboard,
+        secure: bool,
         now: Instant,
     ) -> Reply {
+        let mut entered = Outcome::default();
+        if secure != self.secure {
+            self.secure = secure;
+            entered = self.machine.enter(policy(secure), &mut self.engine);
+        }
+        let mut out = self.key_outcome(code, modifiers, chars, keyboard);
+        merge(&mut out, entered);
+        self.reply(out, now)
+    }
+
+    fn key_outcome(
+        &mut self,
+        code: u16,
+        modifiers: u64,
+        chars: &str,
+        keyboard: Keyboard,
+    ) -> Outcome {
         let wants_kana = self.machine.wants_kana();
         let event = match keys::translate(code, modifiers, chars, keyboard, wants_kana) {
             Translated::Key(event) => event,
@@ -114,26 +154,25 @@ impl Core {
                 // The application's shortcut, after the composition.
                 let mut out = self.machine.finish(&mut self.engine);
                 out.eaten = false;
-                return self.reply(out, now);
+                return out;
             }
-            Translated::Other => return self.reply(Outcome::default(), now),
+            Translated::Other => return Outcome::default(),
         };
         if !self.machine.would_eat(&event) {
             self.machine.key_passed(&event, &mut self.engine);
-            return self.reply(Outcome::default(), now);
+            return Outcome::default();
         }
-        let out = self.machine.key_down(&event, &mut self.engine);
-        self.reply(out, now)
+        self.machine.key_down(&event, &mut self.engine)
     }
 
     /// Once the client has had the key: what a key's release does on
     /// Windows (InputMethodKit reports no releases). The machine asks for
     /// an engine again if it had none, and the user's key table is asked
-    /// for, at most once a second.
+    /// for, at most once a second; neither while secure input is on.
     pub fn after_key(&mut self, now: Instant) -> Reply {
         self.machine.key_up(&mut self.engine);
         let mut out = Outcome::default();
-        if self.refresh_keys(now) {
+        if !self.secure && self.refresh_keys(now) {
             out.mode_changed = true;
         }
         self.reply(out, now)

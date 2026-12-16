@@ -68,19 +68,23 @@ enum Core {
 
     static func terminated() -> Reply? { take(tsubame_terminated()) }
 
-    static func key(code: UInt16, modifiers: UInt64, chars: String, jis: Bool) -> Reply? {
-        take(tsubame_key(code, modifiers, chars, jis))
+    static func key(code: UInt16, modifiers: UInt64, chars: String, jis: Bool, secure: Bool) -> Reply? {
+        take(tsubame_key(code, modifiers, chars, jis, secure))
     }
 
     static func afterKey() -> Reply? { take(tsubame_after_key()) }
 
     static func poll() -> Reply? { take(tsubame_poll()) }
 
-    static func choose(_ index: Int) -> Reply? { take(tsubame_choose(UInt32(index))) }
+    static func choose(_ index: Int) -> Reply? {
+        guard let index = UInt32(exactly: index) else { return nil }
+        return take(tsubame_choose(index))
+    }
 
     static func selectMode(_ mode: String) -> Reply? { take(tsubame_select_mode(mode)) }
 
     static func reconvert(_ text: String, start: Int, end: Int) -> Reply? {
-        take(tsubame_reconvert(text, UInt32(start), UInt32(end)))
+        guard let start = UInt32(exactly: start), let end = UInt32(exactly: end) else { return nil }
+        return take(tsubame_reconvert(text, start, end))
     }
 }

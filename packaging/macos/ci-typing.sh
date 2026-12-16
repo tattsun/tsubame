@@ -17,8 +17,14 @@
 # Changes the user's input methods and launch agents: for CI runners only.
 # Exit status 0 only if every application ends up with the converted
 # text, the candidate window opens under the phrase in text-probe, 英数
-# and かな switch Japanese input off and on there, and a window that is
-# slow to say where the text is while it handles a key gets every key.
+# and かな switch Japanese input off and on there, a window that is slow
+# to say where the text is while it handles a key gets every key, one
+# that answers with values that cannot be does not end the input method,
+# and one with secure input on gets every key as it was typed, with
+# nothing composed or learned.
+#
+# TSUBAME_CLI: the command-line tool, for the host's counts of what it
+# learned (without it they are not compared).
 set -uo pipefail
 
 app=$1
@@ -76,6 +82,15 @@ cat > "$probe/Contents/Info.plist" << PLIST
 </plist>
 PLIST
 codesign --force --sign - "$probe"
+# The secure input windows are applications of their own (see below).
+secure_app="$tools/text-probe-secure.app"
+secure_later_app="$tools/text-probe-secure-later.app"
+for copy in "$secure_app" "$secure_later_app"; do
+  cp -R "$probe" "$copy"
+  plutil -replace CFBundleIdentifier -string "$TSUBAME_BUNDLE_ID.$(basename "$copy" .app)" \
+    "$copy/Contents/Info.plist"
+  codesign --force --sign - "$copy"
+done
 
 step "register and enable"
 began=$(date -u '+%Y-%m-%d %H:%M:%S')
@@ -370,6 +385,68 @@ bounded 120 slow_probe
 in_slow=$?
 pkill -f "$slow_state" || true
 
+# A third text-probe, which answers the input method with values that
+# cannot be: line rectangles that are not finite, inverted, or taller than
+# any screen, to every question of where the text is; selections that
+# overflow, start before the text or have a negative length, to the
+# question of the selection while Control-Shift-R (reconversion) is
+# handled. The input method must go on running, the same process, and
+# convert what is typed next.
+hostile_state="$tools/hostile-probe.txt"
+hostile_has() { grep -qxF "$1" "$hostile_state" 2> /dev/null; }
+hostile_ends_with() { grep -qx "text=.*$1" "$hostile_state" 2> /dev/null && hostile_has "marked="; }
+hostile_probe() {
+  local before after given failed=0
+  open -n "$probe" --args "$hostile_state" hostile
+  if ! wait_for 100 hostile_has "key=true"; then
+    echo "    its window did not become the key window"
+    return 1
+  fi
+  sleep 0.5
+  before=$(pgrep -x tsubame)
+  "$tools/type-keys" neko space space
+  wait_for 30 hostile_has "marked=ネコ" || wait_for 10 hostile_has "marked=猫"
+  sleep 0.5
+  echo "    the candidate window: $(sed -n 's/^candidate=//p' "$hostile_state")"
+  shot hostile-probe-candidates
+  "$tools/type-keys" return
+  wait_for 30 hostile_has "marked="
+  # Reconversion at the cursor, once for each selection; Escape, in case
+  # one did start a reconversion.
+  "$tools/type-keys" ctrl+shift+r
+  sleep 0.5
+  "$tools/type-keys" ctrl+shift+r
+  sleep 0.5
+  "$tools/type-keys" ctrl+shift+r
+  sleep 0.5
+  "$tools/type-keys" escape
+  sleep 0.5
+  "$tools/type-keys" nihongo space return
+  if wait_for 50 hostile_ends_with "日本語"; then
+    echo "    after that, nihongo, Space, Return gave 日本語"
+  else
+    echo "    after that, nihongo, Space, Return did not give 日本語:"
+    sed 's/^/      /' "$hostile_state"
+    failed=1
+  fi
+  after=$(pgrep -x tsubame)
+  if [ -n "$before" ] && [ "$before" = "$after" ]; then
+    echo "    the input method is the same process ($before)"
+  else
+    echo "    the input method was process ${before:-none} before, ${after:-none} after"
+    failed=1
+  fi
+  read -r selections lines <<< "$(sed -n 's/^hostile=//p' "$hostile_state")"
+  echo "    given to the input method: ${selections:-?} selections and ${lines:-?} line rectangles that cannot be"
+  shot hostile-probe
+  cp "$hostile_state.stacks" "$evidence/hostile-probe-stacks.txt" 2> /dev/null || true
+  return "$failed"
+}
+step "an application that answers with values that cannot be"
+bounded 120 hostile_probe
+in_hostile=$?
+pkill -f "$hostile_state" || true
+
 terminal() {
   open -a Terminal
   type_into Terminal com.apple.Terminal terminal focus text || return 1
@@ -483,6 +560,138 @@ else
   in_chrome=0
 fi
 
+# Two more text-probes, with secure input on as a password field has it.
+# The first turns it on in the middle of a composition, as when a password
+# field takes the focus while something is being typed; the second has it
+# on when its window opens. While it is on, the keys must reach the window
+# as they were typed, nothing may be marked, and the host must learn
+# nothing: its counts of what it learned and of the input history (through
+# the command-line tool) stay as they were.
+secure_first="$tools/secure-probe.txt"
+secure_later="$tools/secure-later-probe.txt"
+cli=${TSUBAME_CLI:-}
+secure_has() { grep -qxF "$1" "$secure_state" 2> /dev/null; }
+marks() { sed -n 's/^marks=//p' "$secure_state"; }
+learned() {
+  [ -n "$cli" ] || return 0
+  { "$cli" learning status; "$cli" suggest status; } 2>&1 | grep -E '^(learned|history entries)'
+}
+# What the window holds while secure input is on depends on more than
+# tsubame: macOS takes a Japanese input source away when secure input comes
+# on, and selects an ASCII one (seen on both runners). So the test selects
+# tsubame again while secure input is on, as a person could from the input
+# menu, and says whether macOS let it: only then do the keys reach
+# tsubame's own check (it asks for every key, and composes, sends and
+# learns nothing while secure input is on). Once secure input is off again,
+# macOS did not give that window to the input method again even with
+# tsubame selected, nor a later window of the same application (no
+# activateServer in the log, seen on both runners; Terminal, Safari and
+# Chrome after it were given it). So each case is an application of its
+# own, and the one that needs the input method comes first.
+secure_source() { sed -n 's/^source=//p' "$secure_state"; }
+secure_matches() { grep -qxE "$1" "$secure_state" 2> /dev/null; }
+gone() { ! kill -0 "$1" 2> /dev/null; }
+secure_show() { echo "    $1: the input source is $(secure_source), $(grep -E '^(text|marked)=' "$secure_state" | tr '\n' ' ')"; }
+# select_tsubame: asks for tsubame's Japanese mode; whether it is the
+# window's input source a moment later.
+select_tsubame() {
+  "$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese" > /dev/null 2>&1
+  wait_for 20 secure_has "source=$TSUBAME_BUNDLE_ID.Japanese"
+}
+# secure_window <app> <mode>: opens a copy of text-probe that writes to
+# $secure_state; its pid.
+secure_window() {
+  open -n "$1" --args "$secure_state" "$2"
+  if ! wait_for 100 secure_has "key=true"; then
+    echo "    its window did not become the key window" >&2
+    return 1
+  fi
+  pgrep -f "$secure_state" | head -n 1
+}
+# secure_typed <what> <text pattern> <marks before> <learned before>: the
+# keys typed with secure input on reached the window as typed (the whole
+# text matches the pattern), nothing is marked or was marked since, and the
+# host's counts did not change.
+secure_typed() {
+  if wait_for 30 secure_matches "text=$2" && secure_has "marked=" && [ "$(marks)" = "$3" ] &&
+    [ "$(learned)" = "$4" ]; then
+    echo "    on, $1: reached the window as typed through $(secure_source), nothing marked or learned"
+  else
+    secure_show "on, $1: not as typed, or something was marked or learned"
+    echo "      the host: $(echo $4) before, $(echo $(learned)) after"
+    return 1
+  fi
+}
+secure_probe() {
+  local pid start failed=0 reached=no
+  [ -n "$cli" ] || echo "    no TSUBAME_CLI: the host's counts are not compared"
+
+  echo "    on in the middle of a composition"
+  secure_state=$secure_later
+  pid=$(secure_window "$secure_later_app" secure-later) || return 1
+  select_tsubame || echo "    tsubame is not the window's input source ($(secure_source))"
+  "$tools/type-keys" nihongo space return
+  if wait_for 30 secure_has "text=日本語" && secure_has "marked="; then
+    echo "    off: nihongo, Space, Return gave 日本語"
+  else
+    secure_show "off: nihongo, Space, Return did not give 日本語"
+    failed=1
+  fi
+  "$tools/type-keys" neko
+  wait_for 30 secure_has "marked=ねこ" || { secure_show "off: neko is not marked as ねこ"; failed=1; }
+  kill -USR1 "$pid"
+  wait_for 30 secure_has "secure=true" || echo "    secure input did not come on"
+  sleep 0.5
+  # Whatever became of ねこ, typed while secure input was off: committed
+  # when macOS took the input source away (the usual end of a composition
+  # when the input method is switched), or dropped by tsubame at the next
+  # key if it is still the input source.
+  secure_show "secure input on with ねこ marked"
+  [ "$(secure_source)" = "$TSUBAME_BUNDLE_ID.Japanese" ] && reached=yes
+  start=$(learned)
+  local before
+  before=$(marks)
+  "$tools/type-keys" a
+  secure_typed a "日本語(ねこ|猫|ネコ)?a" "$before" "$start" || failed=1
+  if select_tsubame; then
+    echo "    tsubame could be selected again while secure input was on"
+    reached=yes
+  else
+    echo "    macOS kept $(secure_source) while secure input was on"
+  fi
+  "$tools/type-keys" kasa
+  secure_typed kasa "日本語(ねこ|猫|ネコ)?akasa" "$before" "$start" || failed=1
+  sed 's/^/      /' "$secure_state"
+  shot secure-later-probe
+  kill "$pid" 2> /dev/null
+  wait_for 50 gone "$pid" || echo "    its process did not end"
+
+  echo "    on when the window opens"
+  secure_state=$secure_first
+  pid=$(secure_window "$secure_app" secure) || return 1
+  sleep 0.5
+  start=$(learned)
+  echo "    secure input on: $(sed -n 's/^secure=//p' "$secure_state"); the input source macOS chose: $(secure_source); the host: $(echo $start)"
+  if select_tsubame; then
+    echo "    tsubame could be selected again while secure input was on"
+    reached=yes
+  else
+    echo "    macOS kept $(secure_source) while secure input was on"
+  fi
+  "$tools/type-keys" kasa
+  secure_typed kasa kasa 0 "$start" || failed=1
+  sed 's/^/      /' "$secure_state"
+  shot secure-probe
+  kill "$pid" 2> /dev/null
+  echo "    tsubame was the input source with secure input on: $reached"
+  return "$failed"
+}
+step "an application with secure input on"
+bounded 150 secure_probe
+in_secure=$?
+pkill -f "$secure_first" || true
+pkill -f "$secure_later" || true
+
 step "the host"
 "$here/agent.sh" status || true
 
@@ -529,11 +738,16 @@ step "result"
   echo "the input method did not run in App Sandbox"
 [ "$in_slow" -eq 0 ] && echo "an application slow to answer while it handles a key got every key, soon" ||
   echo "an application slow to answer while it handles a key did not get every key soon"
+[ "$in_hostile" -eq 0 ] && echo "an application that answers with values that cannot be did not end the input method" ||
+  echo "an application that answers with values that cannot be ended the input method, or conversion after it"
+[ "$in_secure" -eq 0 ] && echo "with secure input on, keys went to the application as typed, and nothing was composed or learned" ||
+  echo "with secure input on, something was composed or learned, or keys did not arrive as typed"
 for app in terminal safari chrome; do
   status_var="in_$app"
   [ "${!status_var}" -eq 0 ] && echo "$app: 日本語 typed and committed" || echo "$app: 日本語 not found"
 done
 [ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ] &&
   [ "$in_modes" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
+  [ "$in_hostile" -eq 0 ] && [ "$in_secure" -eq 0 ] &&
   [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&
   [ "$in_chrome" -eq 0 ]

@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use tsubame_frontend::{HostEngine, Policy};
+use tsubame_frontend::HostEngine;
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::transport::Endpoint;
 
@@ -125,7 +125,8 @@ pub unsafe extern "C" fn tsubame_start(service: *const c_char) -> bool {
 }
 
 /// `activateServer`: a client is typed into, in input mode `mode` (null if
-/// unknown); `secure`: secure input is on (nothing is learned).
+/// unknown); `secure`: secure input is on (nothing is composed or sent to
+/// the host).
 ///
 /// # Safety
 ///
@@ -134,12 +135,7 @@ pub unsafe extern "C" fn tsubame_start(service: *const c_char) -> bool {
 pub unsafe extern "C" fn tsubame_activate(mode: *const c_char, secure: bool) -> *mut c_char {
     // SAFETY: as the caller promises.
     let mode = unsafe { text(mode) };
-    let policy = if secure {
-        Policy::Private
-    } else {
-        Policy::Normal
-    };
-    with_core(|core, now| core.activate(mode, policy, now))
+    with_core(|core, now| core.activate(mode, secure, now))
 }
 
 /// `deactivateServer` and `commitComposition`: commit what is shown.
@@ -155,8 +151,9 @@ pub extern "C" fn tsubame_terminated() -> *mut c_char {
 }
 
 /// A key press: the event's `keyCode`, `modifierFlags.rawValue`, the
-/// characters with Shift and Caps Lock applied, and whether the keyboard
-/// is a JIS one.
+/// characters with Shift and Caps Lock applied, whether the keyboard is a
+/// JIS one, and whether secure input is on (asked for every key: it can
+/// come on while a client is typed into).
 ///
 /// # Safety
 ///
@@ -167,11 +164,12 @@ pub unsafe extern "C" fn tsubame_key(
     modifiers: u64,
     chars: *const c_char,
     jis: bool,
+    secure: bool,
 ) -> *mut c_char {
     // SAFETY: as the caller promises.
     let chars = unsafe { text(chars) }.unwrap_or("");
     let keyboard = if jis { Keyboard::Jis } else { Keyboard::Other };
-    with_core(|core, now| core.key(code, modifiers, chars, keyboard, now))
+    with_core(|core, now| core.key(code, modifiers, chars, keyboard, secure, now))
 }
 
 /// Called once the client has had a key (queued on the main thread after

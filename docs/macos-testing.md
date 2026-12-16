@@ -108,9 +108,19 @@ Studio Code, Slack, Discord, ...):
   with macOS: Control+J, K, L and ; also convert what is typed to
   hiragana, katakana, full-width and half-width letters. This package has
   no way to choose other keys (Microsoft IME's or ATOK's) yet.
-* A password field in Safari: typing there should work, and nothing typed
-  there should be learned. macOS may switch to a Latin input source by
-  itself in password fields.
+* A password field in Safari: what you type should go in as it is,
+  never converted, and nothing typed there should be learned. The same
+  in Terminal with Secure Keyboard Entry on (in the Terminal menu): while
+  it is on, tsubame converts nothing. Please note whether that is only in
+  Terminal or in every application while Terminal is open. If tsubame
+  ever stops converting everywhere, an application may have left secure
+  input on; `ioreg -l -w 0 | grep SecureInput` may name its process. When secure
+  input comes on, macOS switches to a Latin input source by itself, and
+  on CI it did not switch back to tsubame when secure input went off.
+  Please note whether you have to choose tsubame again in the input menu
+  after a password field, and whether tsubame converts again in that
+  application's other windows (on CI it did not, until another
+  application was used).
 * The candidate window with dark mode on, on a second display, near the
   bottom and the right edge of the screen, and with VoiceOver on
   (Command+F5): whether it is easy to read, appears next to the text, and
