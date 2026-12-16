@@ -605,9 +605,15 @@ struct Mark {
 }
 
 fn marks_of(pieces: &[Piece]) -> Vec<Mark> {
+    runs_of(pieces, |piece| piece.unsure)
+}
+
+/// The runs of pieces that are `marked`, as [`marks_of`] gives those under
+/// unsure phrases.
+fn runs_of(pieces: &[Piece], marked: impl Fn(&Piece) -> bool) -> Vec<Mark> {
     let mut marks: Vec<Mark> = Vec::new();
     let mut previous_end = None;
-    for piece in pieces.iter().filter(|piece| piece.unsure) {
+    for piece in pieces.iter().filter(|piece| marked(piece)) {
         match marks.last_mut() {
             Some(mark) if previous_end == Some(piece.start) => {
                 mark.end = piece.end;
@@ -1257,6 +1263,11 @@ pub struct Totals {
     pub marks_withdrawn: usize,
     pub marks_rewritten: usize,
     pub marks_at_end: usize,
+    /// Lines under what the model changed, when the sentence ended; the
+    /// sentences that had one, and of those the ones that settled right.
+    pub changes_at_end: usize,
+    pub sentences_changed: usize,
+    pub sentences_changed_right: usize,
 }
 
 impl Totals {
@@ -1499,6 +1510,12 @@ pub(crate) fn measure(
     totals.correct_at_enter += usize::from(item.expected.contains(&at_enter.planned));
     totals.unseen_at_enter += usize::from(at_enter.displayed != at_enter.planned);
     totals.correct_settled += usize::from(item.expected.contains(&settled));
+    let changes = runs_of(&last.pieces, |piece| piece.model_changed).len();
+    totals.changes_at_end += changes;
+    if changes > 0 {
+        totals.sentences_changed += 1;
+        totals.sentences_changed_right += usize::from(item.expected.contains(&settled));
+    }
     if let Some(offline) = offline {
         totals.has_offline = true;
         totals.same_as_offline += usize::from(settled == offline);
@@ -1936,7 +1953,8 @@ pub fn trace<S: Scorer>(
                 let open = if piece.state == State::Kana { "(" } else { "" };
                 let close = if piece.state == State::Kana { ")" } else { "" };
                 let unsure = if piece.unsure { "~" } else { "" };
-                format!("{open}{}{mark}{unsure}{close}", piece.text)
+                let changed = if piece.model_changed { "^" } else { "" };
+                format!("{open}{}{mark}{unsure}{changed}{close}", piece.text)
             })
             .collect::<Vec<_>>()
             .join(" ");
@@ -2101,18 +2119,24 @@ fn notes_on(label: &str, totals: &Totals, typist: Typist) -> Vec<String> {
 /// how many went with their text; and per 100 sentences, how many were
 /// left at the end.
 pub(crate) fn marks_note(label: &str, totals: &Totals) -> Option<String> {
-    if totals.marks_shown == 0 && totals.marks_at_end == 0 {
+    if totals.marks_shown == 0 && totals.marks_at_end == 0 && totals.changes_at_end == 0 {
         return None;
     }
     let keys = totals.keys.max(1) as f64;
     let per_key = |count: usize| 100.0 * count as f64 / keys;
+    let sentences = totals.sentences.max(1) as f64;
     Some(format!(
         "{label}: unsure marks per 100 keys: {:.2} shown, {:.2} taken away while their text \
-         stayed, {:.2} gone with their text; {:.1} per 100 sentences at the end",
+         stayed, {:.2} gone with their text; {:.1} per 100 sentences at the end; lines under \
+         what the model changed: {:.1} per 100 sentences at the end, in {} sentences, {} of \
+         them right",
         per_key(totals.marks_shown),
         per_key(totals.marks_withdrawn),
         per_key(totals.marks_rewritten),
-        100.0 * totals.marks_at_end as f64 / totals.sentences.max(1) as f64,
+        100.0 * totals.marks_at_end as f64 / sentences,
+        100.0 * totals.changes_at_end as f64 / sentences,
+        totals.sentences_changed,
+        totals.sentences_changed_right,
     ))
 }
 
@@ -2159,6 +2183,7 @@ mod tests {
             state,
             settled: false,
             unsure: false,
+            model_changed: false,
         }
     }
 

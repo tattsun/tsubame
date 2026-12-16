@@ -99,8 +99,9 @@ use crate::com::{
 use crate::edit::{self, Atoms, Doc, same_context};
 use crate::elements::{self, Act, Element, Kind, OnAct};
 use crate::guids::{
-    CLSID_TSUBAME, DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, DISPLAY_UNSURE,
-    PRESERVED_ADD_WORD, PRESERVED_ALT_GRAVE, PRESERVED_ALT_IME_ON, PRESERVED_KANJI,
+    CLSID_TSUBAME, DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_FOCUSED_MODEL, DISPLAY_INPUT,
+    DISPLAY_MODEL, DISPLAY_MODEL_UNSURE, DISPLAY_UNSURE, PRESERVED_ADD_WORD, PRESERVED_ALT_GRAVE,
+    PRESERVED_ALT_IME_ON, PRESERVED_KANJI,
 };
 use crate::modebar::{self, Action, ModeButton};
 use crate::ticker::{Alarm, Ticker};
@@ -710,6 +711,9 @@ fn register_atoms() -> Atoms {
         converted: atom(&DISPLAY_CONVERTED),
         focused: atom(&DISPLAY_FOCUSED),
         unsure: atom(&DISPLAY_UNSURE),
+        model: atom(&DISPLAY_MODEL),
+        model_unsure: atom(&DISPLAY_MODEL_UNSURE),
+        focused_model: atom(&DISPLAY_FOCUSED_MODEL),
     }
 }
 
@@ -821,7 +825,9 @@ fn caret_rectangle() -> Option<RECT> {
 
 /// What the candidate window lists.
 enum Listed {
-    Candidates(CandidatePage),
+    /// A page of candidates, and which of them is the language model's
+    /// (`Machine::model_candidate`).
+    Candidates(CandidatePage, Option<usize>),
     Suggestions(SuggestionList),
 }
 
@@ -829,7 +835,7 @@ enum Listed {
 /// candidate window every candidate, on all pages.
 fn whole_list(machine: &Machine, listed: &Listed) -> Option<elements::List> {
     Some(match listed {
-        Listed::Candidates(_) => {
+        Listed::Candidates(..) => {
             let whole = machine.candidate_list()?;
             elements::List {
                 kind: Kind::Candidates,
@@ -2798,7 +2804,10 @@ impl Core {
                 .filter(|doc| same_context(&doc.context, context));
             let focused = state.is_focus(context);
             let preedit = if focused {
-                state.machine.preedit()
+                state.machine.preedit().map(|preedit| {
+                    let model = state.machine.model_changed().unwrap_or_default();
+                    (preedit, model)
+                })
             } else {
                 None
             };
@@ -2871,13 +2880,13 @@ impl Core {
 
         let mut failed = false;
         match (&preedit, focused) {
-            (Some(preedit), true) => {
+            (Some((preedit, model)), true) => {
                 if doc.is_none() {
                     doc = self.open(ec, context);
                 }
                 let shown = doc
                     .as_ref()
-                    .is_some_and(|open| edit::render(ec, open, preedit, atoms).is_ok());
+                    .is_some_and(|open| edit::render(ec, open, preedit, model, atoms).is_ok());
                 if !shown {
                     // The composition is unusable (the application ended
                     // it without telling, perhaps). Try once with a new
@@ -2889,7 +2898,7 @@ impl Core {
                     doc = self.open(ec, context);
                     failed = !doc
                         .as_ref()
-                        .is_some_and(|open| edit::render(ec, open, preedit, atoms).is_ok());
+                        .is_some_and(|open| edit::render(ec, open, preedit, model, atoms).is_ok());
                 }
             }
             // Nothing is being composed here any more.
@@ -2948,7 +2957,7 @@ impl Core {
             let state = &mut *guard;
             let page = if focused && state.foreground {
                 match state.machine.candidates() {
-                    Some(page) => Some(Listed::Candidates(page)),
+                    Some(page) => Some(Listed::Candidates(page, state.machine.model_candidate())),
                     None => state.machine.suggestions().map(Listed::Suggestions),
                 }
             } else {
@@ -3075,7 +3084,9 @@ impl Core {
                 });
                 if let (Some(window), Some(anchor)) = (&window, anchor) {
                     match &page {
-                        Listed::Candidates(page) => window.show(page, anchor, owner),
+                        Listed::Candidates(page, model) => {
+                            window.show(page, *model, anchor, owner);
+                        }
                         Listed::Suggestions(list) => {
                             window.show_suggestions(list, anchor, owner);
                             listed_for = Some(doc.composition.clone());

@@ -483,10 +483,13 @@ summary:
 - the neural lane through the installed host.
 
 The artifact also has the probe's photographs of the mark under a phrase
-the model was unsure of, in the probe's own controls, Edge and Notepad
-(`marks-*.bmp`, with what the probe found in `probe-marks.txt`; see
-[live-conversion.md](live-conversion.md#unsure-phrases)). They are not in the
-summary.
+the model was unsure of and of the line under one it changed, in the
+probe's own controls, Edge and Notepad, and of the changed phrase's list
+with the model's star in light, dark and high contrast (`marks-*.png`,
+with what the probe found in `probe-marks.txt`; see
+[live-conversion.md](live-conversion.md#unsure-phrases) and
+[#changed-phrases](live-conversion.md#changed-phrases)). They are not in
+the summary.
 
 These files are UTF-8 without a byte-order mark. The step "Text under
 evidence is UTF-8" fails on one that is not, and the top of `windows.yml`

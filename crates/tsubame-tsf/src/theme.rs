@@ -115,7 +115,8 @@ pub fn current() -> Theme {
     theme
 }
 
-fn high_contrast() -> bool {
+/// Whether high contrast is on now.
+pub fn high_contrast() -> bool {
     let mut info = HIGHCONTRASTW {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()
