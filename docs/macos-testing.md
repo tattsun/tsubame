@@ -145,7 +145,9 @@ Studio Code, Slack, Discord, ...):
   input comes on, macOS switches to a Latin input source by itself, and
   on CI it did not switch back to tsubame when secure input went off.
   Please note whether you have to choose tsubame again in the input menu
-  after a password field.
+  after a password field, and whether tsubame converts again in that
+  application's other windows (on CI it did not, until another
+  application was used).
 * The candidate window with dark mode on, on a second display, near the
   bottom and the right edge of the screen, and with VoiceOver on
   (Command+F5): whether it is easy to read, appears next to the text, and
