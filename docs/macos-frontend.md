@@ -310,17 +310,21 @@ model on the processor, one thread), measured with `tsubame bench typing
 
 | | macOS 15 | macOS 26 |
 |---|---|---|
-| until the lane is ready, first start (of which: hashing the model, loading it) | 1.19 s (616 ms, 112 ms) | 2.04 s (782 ms, 259 ms) |
-| the same, second start | 875 ms | 1.88 s |
-| memory when ready: inference process; engine host (a dictionary of 13 entries) | 168.7 MiB; 3.3 MiB | 168.0 MiB; 3.2 MiB |
-| key to verified result, median; 95th percentile | 21.9 ms; 42.3 ms | 47.3 ms; 100.4 ms |
-| the same, one key every 120 ms with two busy threads beside it | 32.4 ms; 77.8 ms | 69.0 ms; 217.9 ms |
-| one key through the host, median, lane idle; lane verifying | 30 µs; 64 µs | 46 µs; 95 µs |
-| longest verification (the limit is 500 ms) | 104 ms | 368 ms |
-| after the typing test (about 185 verifications): inference process resident, processor time | 141 MB, 6.6 s | 141 MB, 7.5 s |
+| until the lane is ready, first start (of which: hashing the model, loading it) | 1.18 s (571 ms, 149 ms) | 918 ms (415 ms, 90 ms) |
+| the same, second start | 972 ms | 918 ms |
+| memory when ready: inference process; engine host (a dictionary of 13 entries) | 169.0 MiB; 3.3 MiB | 167.9 MiB; 3.2 MiB |
+| key to verified result, median; 95th percentile | 22.0 ms; 38.3 ms | 18.7 ms; 33.8 ms |
+| the same, one key every 120 ms | 24.4 ms; 56.7 ms | 25.6 ms; 44.8 ms |
+| the same, with two busy threads beside it | 48.2 ms; 120.2 ms | 31.9 ms; 87.7 ms |
+| processor time per key typed, one key every 120 ms: inference process; engine host | 14.8 ms; under 0.5 ms | 13.5 ms; under 0.5 ms |
+| one key through the host, median, lane idle; lane verifying | 17 µs; 63 µs | 30 µs; 57 µs |
+| longest verification (the limit is 500 ms) | 162 ms | 123 ms |
+| after the typing test (24 verifications): inference process resident, processor time | 141 MB, 1.7 s | 149 MB, 1.5 s |
 
-The runners are shared virtual machines; a Mac of a person's own is to be
-measured ([macos-testing.md](macos-testing.md)). The model adds 70 MiB to
+The runners are shared virtual machines: an earlier run of the same
+programs took up to twice as long (2.04 s to the first start on macOS 26,
+100 ms at the 95th percentile). A Mac of a person's own is to be measured
+([macos-testing.md](macos-testing.md)). The model adds 70 MiB to
 the bundle (79 MB in all) and the testers' package is 96 MB with the full
 dictionary.
 
