@@ -218,6 +218,8 @@ pub enum T {
     LivePresetHelpMac,
     NeuralHowToGetMac,
     DictionaryEmptyMac,
+    ImportIntroMac,
+    ImportHowMac,
 }
 
 impl T {
@@ -530,8 +532,19 @@ impl T {
             T::NeuralHowToGetMac => {
                 "言語モデルが入っていません。言語モデルの入ったパッケージを入れ直すと使えます。"
             }
-            // No import on the Mac yet: Windows' text points to it.
-            T::DictionaryEmptyMac => "まだ単語が登録されていません。「追加」で登録できます。",
+            T::DictionaryEmptyMac => {
+                "まだ単語が登録されていません。「取り込み」で、macOS の日本語入力やほかの IME に\
+                 登録した単語を取り込めます。"
+            }
+            T::ImportIntroMac => {
+                "macOS の日本語入力やほかの IME に登録した単語を、tsubame のユーザー辞書に取り込みます。\
+                 まず、その IME で単語をファイルに書き出してください。"
+            }
+            T::ImportHowMac => {
+                "macOS の日本語入力: 入力メニューの「ユーザ辞書を編集」で単語を選び(すべてなら Command + A)、\
+                 Control キーを押しながらクリックして「書き出す」を選びます。「ユーザ辞書.plist」という\
+                 ファイルができます。"
+            }
         }
     }
 }
@@ -1059,6 +1072,12 @@ pub fn open_error(lang: Lang, error: OpenError) -> &'static str {
         (Lang::Ja, OpenError::Read(ReadError::Unsupported(OtherFormat::Kotoeri))) => {
             "ことえりの辞書の形式です。まだ取り込めません。"
         }
+        (Lang::Ja, OpenError::Read(ReadError::BinaryPlist)) => {
+            "バイナリ形式の plist ファイルです。macOS のユーザ辞書は、書き出したときの XML 形式のファイルなら取り込めます。"
+        }
+        (Lang::Ja, OpenError::Read(ReadError::NotReplacements)) => {
+            "plist ファイルですが、macOS のユーザ辞書(テキスト置換)を書き出したものとして読めません。"
+        }
     }
 }
 
@@ -1070,8 +1089,10 @@ pub fn import_summary(lang: Lang, file: &ImportFile) -> Vec<String> {
     let encoding = file.encoding.map(|e| e.name()).unwrap_or("?");
     let from = match file.source {
         Some(Source::MicrosoftIme) => "、Microsoft IME の形式",
+        Some(Source::MacTextReplacements) => "、macOS のユーザ辞書の形式",
         _ => "",
     };
+    let mac = file.source == Some(Source::MacTextReplacements);
     lines.push(format!(
         "取り込める単語: {} 語({encoding}{from})",
         number(file.entries.len())
@@ -1095,11 +1116,28 @@ pub fn import_summary(lang: Lang, file: &ImportFile) -> Vec<String> {
         } else {
             ""
         };
+        lines.push(if mac {
+            format!(
+                "単語として読めない項目が {} 件あり、取り込みません({} 番目{more})。",
+                number(file.invalid_lines),
+                shown.join("、")
+            )
+        } else {
+            format!(
+                "単語として読めない行が {} 行あり、取り込みません({} 行目{more})。",
+                number(file.invalid_lines),
+                shown.join("、")
+            )
+        });
+    }
+    if file.latin_readings > 0 {
         lines.push(format!(
-            "単語として読めない行が {} 行あり、取り込みません({} 行目{more})。",
-            number(file.invalid_lines),
-            shown.join("、")
+            "読みが半角の英数字や記号だけの項目が {} 件あります。英語の入力で使う置き換えなので、取り込みません。",
+            number(file.latin_readings)
         ));
+    }
+    if mac && !file.entries.is_empty() {
+        lines.push("品詞は書かれていないため、すべて名詞として登録します。".to_string());
     }
     for (from, to, n) in &file.renamed {
         lines.push(format!(
@@ -2314,6 +2352,39 @@ mod tests {
         for t in [T::SettingsTitle, T::Connecting, T::Retry] {
             said.push(t.get(Lang::Ja).to_string());
         }
+        // The import window.
+        for t in [
+            T::DictionaryEmptyMac,
+            T::ImportIntroMac,
+            T::ImportHowMac,
+            T::ImportHowGoogle,
+            T::ImportHowMicrosoft,
+            T::ImportNoFile,
+            T::ImportNothing,
+        ] {
+            said.push(t.get(Lang::Ja).to_string());
+        }
+        for t in [
+            T::Import,
+            T::ImportChooseFile,
+            T::ImportContents,
+            T::ImportProgress,
+            T::ImportStart,
+            T::ImportStop,
+        ] {
+            said.push(mac_label(t.get(Lang::Ja)));
+        }
+        for error in [
+            OpenError::Io(std::io::ErrorKind::NotFound),
+            OpenError::Read(ReadError::TooLarge),
+            OpenError::Read(ReadError::NotText),
+            OpenError::Read(ReadError::Unsupported(OtherFormat::Atok)),
+            OpenError::Read(ReadError::Unsupported(OtherFormat::Kotoeri)),
+            OpenError::Read(ReadError::BinaryPlist),
+            OpenError::Read(ReadError::NotReplacements),
+        ] {
+            said.push(open_error(Lang::Ja, error).to_string());
+        }
         said
     }
 
@@ -2358,6 +2429,31 @@ mod tests {
         assert!(
             mac_updates(Lang::Ja, "0.3.0").starts_with("インストールされているバージョン: 0.3.0\n")
         );
+    }
+
+    #[test]
+    fn a_macos_export_is_summed_up_in_items() {
+        let text = "<plist><array>\
+            <dict><key>shortcut</key><string>つばめ</string><key>phrase</key><string>燕</string></dict>\
+            <dict><key>shortcut</key><string>omw</string><key>phrase</key><string>On my way!</string></dict>\
+            <dict/></array></plist>";
+        let file = tsubame_core::user::import::read(text.as_bytes()).unwrap();
+        assert_eq!(
+            import_summary(Lang::Ja, &file),
+            [
+                "取り込める単語: 1 語(UTF-8、macOS のユーザ辞書の形式)",
+                "単語として読めない項目が 1 件あり、取り込みません(3 番目)。",
+                "読みが半角の英数字や記号だけの項目が 1 件あります。英語の入力で使う置き換えなので、取り込みません。",
+                "品詞は書かれていないため、すべて名詞として登録します。",
+            ]
+        );
+        for error in [ReadError::BinaryPlist, ReadError::NotReplacements] {
+            let said = open_error(Lang::Ja, OpenError::Read(error));
+            assert!(said.contains("plist"), "{said}");
+            for banned in ["—", "ではなく", "..."] {
+                assert!(!said.contains(banned), "{banned} in {said}");
+            }
+        }
     }
 
     #[test]

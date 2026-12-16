@@ -291,3 +291,80 @@ fn the_dictionary_and_the_lists_go_through_the_host() {
     let view = app.learned(List::Spellings, None, false);
     assert!(view.contains("\"title\":\"変換で覚えたこと\""), "{view}");
 }
+
+#[test]
+fn an_export_of_the_macs_user_dictionary_is_imported_through_the_host() {
+    let rig = Rig::new();
+    let typist = rig.client();
+    let mut app = App::new(Some(rig.endpoint.clone()), None);
+    app.refresh();
+
+    // What macOS writes when the user dictionary is exported, as the
+    // people who posted one describe it (tsubame_core::user::plist): one
+    // word, one English replacement, which is not taken, and one item
+    // without a reading.
+    let file = rig.dir.join("ユーザ辞書.plist");
+    std::fs::write(
+        &file,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n<array>\n\
+         \t<dict>\n\t\t<key>phrase</key>\n\t\t<string>雀</string>\n\
+         \t\t<key>shortcut</key>\n\t\t<string>すずめ</string>\n\t</dict>\n\
+         \t<dict>\n\t\t<key>phrase</key>\n\t\t<string>On my way!</string>\n\
+         \t\t<key>shortcut</key>\n\t\t<string>omw</string>\n\t</dict>\n\
+         \t<dict>\n\t\t<key>phrase</key>\n\t\t<string>読みのない語</string>\n\t</dict>\n\
+         </array>\n</plist>\n",
+    )
+    .unwrap();
+    let view = app.import_open(&file, "ユーザ辞書.plist");
+    assert!(
+        view.contains("取り込める単語: 1 語(UTF-8、macOS のユーザ辞書の形式)"),
+        "{view}"
+    );
+    assert!(view.contains("単語として読めない項目が 1 件"), "{view}");
+    assert!(
+        view.contains("読みが半角の英数字や記号だけの項目が 1 件"),
+        "{view}"
+    );
+    assert!(view.contains("\"canStart\":true"), "{view}");
+
+    app.import_start();
+    let mut view = app.import_step();
+    for _ in 0..10 {
+        if view.contains("\"running\":false") {
+            break;
+        }
+        view = app.import_step();
+    }
+    assert!(
+        view.contains("1 語を追加しました。0 語はすでに登録されていました。"),
+        "{view}"
+    );
+    assert!(view.contains("\"failed\":false"), "{view}");
+    let entries = typist.entries().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        (
+            entries[0].reading.as_str(),
+            entries[0].word.as_str(),
+            entries[0].pos.as_str()
+        ),
+        ("すずめ", "雀", "名詞")
+    );
+    // The page counts it.
+    assert!(app.view().contains("1 語"), "{}", app.view());
+
+    // Again: already there.
+    app.import_open(&file, "ユーザ辞書.plist");
+    app.import_start();
+    let view = app.import_step();
+    assert!(
+        view.contains("0 語を追加しました。1 語はすでに登録されていました。"),
+        "{view}"
+    );
+
+    app.close_import();
+    assert!(app.import_view().contains("\"file\":null"));
+}

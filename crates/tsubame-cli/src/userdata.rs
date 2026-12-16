@@ -91,6 +91,7 @@ pub fn render(file: &ImportFile, name: &str) -> String {
     let mut out = String::new();
     let from = match file.source {
         Some(Source::MicrosoftIme) => ", exported by Microsoft IME",
+        Some(Source::MacTextReplacements) => ", macOS text replacements",
         _ => "",
     };
     let encoding = file.encoding.map(Encoding::name).unwrap_or("?");
@@ -118,11 +119,23 @@ pub fn render(file: &ImportFile, name: &str) -> String {
         } else {
             ""
         };
+        let (what, at) = if file.source == Some(Source::MacTextReplacements) {
+            ("items", "item")
+        } else {
+            ("lines", "line")
+        };
         let _ = writeln!(
             out,
-            "  {} lines are not entries and are left out (line {}{more})",
+            "  {} {what} are not entries and are left out ({at} {}{more})",
             file.invalid_lines,
             shown.join(", ")
+        );
+    }
+    if file.latin_readings > 0 {
+        let _ = writeln!(
+            out,
+            "  {} text replacements have a reading of ASCII only (for typing in English) and are left out",
+            file.latin_readings
         );
     }
     if !file.renamed.is_empty() {

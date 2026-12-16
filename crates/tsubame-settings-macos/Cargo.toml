@@ -19,11 +19,12 @@ tsubame-ipc = { path = "../tsubame-ipc" }
 # What the pages hold, what each item does and every text: the Windows
 # program's model, with the Mac's pages and texts (`System::MacOs`).
 tsubame-settings = { path = "../tsubame-settings" }
+# The entries of a dictionary file being imported (`UserEntry`).
+tsubame-core = { path = "../tsubame-core" }
 
 [dev-dependencies]
 # The tests change settings through a real engine host running inside the
 # test process.
-tsubame-core = { path = "../tsubame-core" }
 tsubame-host = { path = "../tsubame-host" }
 
 [lints]

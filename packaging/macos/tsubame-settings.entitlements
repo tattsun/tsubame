@@ -3,10 +3,11 @@
 <!--
   The settings app (tsubame.app/Contents/Helpers/tsubame Settings.app),
   which shows and changes the user's settings through the engine host.
-  App Sandbox, and no entitlement for the network, for files or for
-  devices: it can open no file outside its own container and connect to
-  nothing but the engine host. What each process of tsubame may do, and
-  how CI checks it: docs/macos-frontend.md.
+  App Sandbox, and no entitlement for the network or for devices. Of the
+  user's files it may read the one the user chooses in the open panel
+  to import a dictionary from, and no other; it writes none. It connects
+  to nothing but the engine host. What each process of tsubame may do,
+  and how CI checks it: docs/macos-frontend.md.
 -->
 <plist version="1.0">
 <dict>
@@ -22,5 +23,11 @@
   <array>
     <string>io.github.tattsun.tsubame.host</string>
   </array>
+  <!--
+    The file the user chooses to import (辞書の取り込み), read only, while
+    the app holds the open panel's grant. No other file opens through it.
+  -->
+  <key>com.apple.security.files.user-selected.read-only</key>
+  <true/>
 </dict>
 </plist>

@@ -11,7 +11,8 @@
 //!  "columns": ["読み", "単語", "品詞", "コメント"],
 //!  "rows": [{"reading": "つばめ", "word": "燕", "pos": "名詞", "comment": ""}],
 //!  "count": "1 語", "empty": "", "message": null, "failed": false,
-//!  "add": "追加…", "edit": "変更…", "delete": "削除", "close": "閉じる",
+//!  "add": "追加…", "edit": "変更…", "delete": "削除",
+//!  "importLabel": "取り込み…", "close": "閉じる",
 //!  "cancel": "キャンセル", "form": {…}}
 //! ```
 //!
@@ -67,12 +68,12 @@ pub fn list(number: u32) -> Option<List> {
 }
 
 /// A Windows window's title as a Mac window has it: without " - tsubame".
-fn title(text: T) -> &'static str {
+pub(crate) fn title(text: T) -> &'static str {
     let title = text.get(LANG);
     title.strip_suffix(" - tsubame").unwrap_or(title)
 }
 
-fn label(text: T) -> String {
+pub(crate) fn label(text: T) -> String {
     text::mac_label(text.get(LANG))
 }
 
@@ -250,6 +251,7 @@ impl App {
         root.string("add", &label(T::Add))
             .string("edit", &label(T::Edit))
             .string("delete", &label(T::Delete))
+            .string("importLabel", &label(T::Import))
             .string("close", T::Close.get(LANG))
             .string("cancel", T::Cancel.get(LANG))
             .object("form", |form| {

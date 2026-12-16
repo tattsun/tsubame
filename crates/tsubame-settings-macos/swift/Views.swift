@@ -108,6 +108,7 @@ struct ItemRow: View {
         switch item.id {
         case "action:add-word": return ("word", nil)
         case "action:dictionary": return ("dictionary", nil)
+        case "action:import": return ("import", nil)
         case "action:show-spellings": return ("learned", 0)
         case "action:show-words": return ("learned", 1)
         case "action:show-history": return ("learned", 2)

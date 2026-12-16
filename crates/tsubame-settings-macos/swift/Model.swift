@@ -18,6 +18,9 @@ final class Model {
     /// The list of what was learned that its window shows, and which one.
     private(set) var learned: LearnedScreen?
     private(set) var learnedList = 0
+    /// The import window, while it is open.
+    private(set) var importing: ImportScreen?
+    @ObservationIgnored private var importOpen = false
     /// The last call to the core; the next one waits for it.
     @ObservationIgnored private var last: Task<Void, Never>?
     /// The observer of the app coming to the front, once watched.
@@ -164,6 +167,75 @@ final class Model {
         Task {
             if let learned = await perform({ Core.forget(list: list, rows: rows) }) {
                 self.learned = learned
+            }
+            await reread()
+        }
+    }
+
+    // The import window.
+
+    func openImport() {
+        importOpen = true
+        Task {
+            let screen = await perform { Core.importView() }
+            show(screen)
+        }
+    }
+
+    /// What the core said, while the window is open.
+    private func show(_ screen: ImportScreen?) {
+        if importOpen, let screen { importing = screen }
+    }
+
+    /// Reads the file the user chose in the open panel. App Sandbox lets
+    /// the app read it while the panel's grant is held.
+    func openImportFile(_ url: URL) {
+        let path = url.path(percentEncoded: false)
+        let name = url.lastPathComponent
+        let granted = url.startAccessingSecurityScopedResource()
+        Task {
+            let screen = await perform { Core.importOpen(path: path, name: name) }
+            if granted { url.stopAccessingSecurityScopedResource() }
+            show(screen)
+        }
+    }
+
+    /// Adds the file's entries a step at a time, each its own call, so
+    /// that the stop button and the other windows get their turn between
+    /// them. Then the pages and the dictionary tool are read again.
+    func startImport() {
+        Task {
+            var screen = await perform { Core.importStart() }
+            while let now = screen, now.running {
+                show(now)
+                screen = await perform { Core.importStep() }
+            }
+            show(screen)
+            await reread()
+            if dictionary != nil,
+                let dictionary = await perform({ Core.dictionary(query: nil, reload: true) })
+            {
+                self.dictionary = dictionary
+            }
+        }
+    }
+
+    func stopImport() {
+        Task {
+            let screen = await perform { Core.importStop() }
+            show(screen)
+        }
+    }
+
+    /// The import window closed: a running import stops, and the core
+    /// forgets the file's entries.
+    func closeImport() {
+        importOpen = false
+        importing = nil
+        Task {
+            _ = await perform { () -> Bool? in
+                Core.closeImport()
+                return true
             }
             await reread()
         }

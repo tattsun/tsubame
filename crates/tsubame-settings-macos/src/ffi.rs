@@ -10,6 +10,7 @@
 
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -319,6 +320,63 @@ pub unsafe extern "C" fn tsubame_settings_forget(
 pub extern "C" fn tsubame_settings_close_learned() {
     let closed = with_app_saying(|app| {
         app.close_learned();
+        String::new()
+    });
+    // SAFETY: it came from `with_app_saying`, and is freed once.
+    unsafe { tsubame_settings_free(closed) };
+}
+
+/// The import window as it is (opened if it was not).
+#[unsafe(no_mangle)]
+pub extern "C" fn tsubame_settings_import() -> *mut c_char {
+    with_app_saying(App::import_view)
+}
+
+/// Reads the dictionary file at `path`, which the user chose (the caller
+/// holds the open panel's grant meanwhile), called `name` in the window.
+/// The import window after it.
+///
+/// # Safety
+///
+/// Each argument is null or a NUL-terminated string that outlives the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tsubame_settings_import_open(
+    path: *const c_char,
+    name: *const c_char,
+) -> *mut c_char {
+    // SAFETY: as the caller promises.
+    let (path, name) = unsafe { (text(path), text(name)) };
+    let Some(path) = path else {
+        return std::ptr::null_mut();
+    };
+    let name = name.unwrap_or(path);
+    with_app_saying(|app| app.import_open(Path::new(path), name))
+}
+
+/// Starts adding the file's entries; the import window after it.
+#[unsafe(no_mangle)]
+pub extern "C" fn tsubame_settings_import_start() -> *mut c_char {
+    with_app_saying(App::import_start)
+}
+
+/// Adds the next entries of a running import; the import window after it.
+#[unsafe(no_mangle)]
+pub extern "C" fn tsubame_settings_import_step() -> *mut c_char {
+    with_app_saying(App::import_step)
+}
+
+/// Stops a running import; the import window after it.
+#[unsafe(no_mangle)]
+pub extern "C" fn tsubame_settings_import_stop() -> *mut c_char {
+    with_app_saying(App::import_stop)
+}
+
+/// The import window closed: a running import stops, and the core forgets
+/// the file's entries.
+#[unsafe(no_mangle)]
+pub extern "C" fn tsubame_settings_close_import() {
+    let closed = with_app_saying(|app| {
+        app.close_import();
         String::new()
     });
     // SAFETY: it came from `with_app_saying`, and is freed once.
