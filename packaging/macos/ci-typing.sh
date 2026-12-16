@@ -222,13 +222,31 @@ cat > "$page" << 'PAGE'
 <script>document.getElementById("text").focus()</script>
 PAGE
 front_is() { [ "$("$tools/ax" front)" = "$1" ]; }
+# A text field or text area has the keyboard focus in the application.
+text_focused() { "$tools/ax" focus "$1" 2> /dev/null | grep -q '^AXText'; }
+held() { "$tools/ax" text "$1" 2>&1 | tail -n 1; }
 # type_into <name> <bundle id> <shot>: types and says whether 日本語 is
 # in the application's focused field afterwards.
 type_into() {
   local name=$1 id=$2 shot_name=$3 text
-  wait_for 100 front_is "$id" || echo "    $name is not the active application: $("$tools/ax" front)"
+  wait_for 150 front_is "$id" || echo "    $name is not the active application: $("$tools/ax" front)"
+  if ! wait_for 150 text_focused "$id"; then
+    echo "    no text field has the focus in $name: $("$tools/ax" focus "$id" 2>&1)"
+    "$tools/ax" click "$id" AXTextArea
+    wait_for 50 text_focused "$id" || echo "    still none"
+  fi
+  # Typed at once, the first keys were lost or reached the application
+  # unconverted.
+  sleep 2
+  echo "    the focus: $("$tools/ax" focus "$id" 2>&1); the input source: $("$tools/tis" current)"
+  "$tools/type-keys" nihongo
   sleep 1
-  "$tools/type-keys" nihongo space return
+  shot "$shot_name-nihongo"
+  echo "    after nihongo: $(held "$id")"
+  "$tools/type-keys" space
+  sleep 1
+  echo "    after Space: $(held "$id")"
+  "$tools/type-keys" return
   sleep 1
   shot "$shot_name"
   text=$("$tools/ax" text "$id" 2>&1)
@@ -238,22 +256,57 @@ type_into() {
     *) return 1 ;;
   esac
 }
+# kill_tree <pid>: the process and every process it started.
+kill_tree() {
+  local child
+  kill -STOP "$1" 2> /dev/null
+  for child in $(pgrep -P "$1"); do kill_tree "$child"; done
+  kill -TERM "$1" 2> /dev/null
+  kill -CONT "$1" 2> /dev/null
+}
+# bounded <seconds> <command...>: the command, stopped if it takes longer.
+# The last run's part for Google Chrome did not end in 26 minutes.
+bounded() {
+  local limit=$1 pid guard status
+  shift
+  "$@" &
+  pid=$!
+  (sleep "$limit" && kill_tree "$pid") > /dev/null 2>&1 &
+  guard=$!
+  wait "$pid"
+  status=$?
+  kill_tree "$guard"
+  wait "$guard" 2> /dev/null
+  [ "$status" -ge 128 ] && echo "    stopped after $limit s"
+  return "$status"
+}
 
+terminal() {
+  open -a Terminal
+  type_into Terminal com.apple.Terminal terminal
+}
 step "Terminal"
-open -a Terminal
-type_into Terminal com.apple.Terminal terminal
+bounded 90 terminal
 in_terminal=$?
 
+safari() {
+  open -a Safari "$page"
+  type_into Safari com.apple.Safari safari
+}
 step "Safari"
-open -a Safari "$page"
-type_into Safari com.apple.Safari safari
+bounded 90 safari
 in_safari=$?
 
-step "Google Chrome (built on Chromium, as Electron applications are)"
-if [ -d "/Applications/Google Chrome.app" ]; then
+chrome() {
+  echo "    opening it"
   open -na "Google Chrome" --args --no-first-run --no-default-browser-check \
     --user-data-dir="$tools/chrome" "$page"
+  echo "    opened"
   type_into Chrome com.google.Chrome chrome
+}
+step "Google Chrome (built on Chromium, as Electron applications are)"
+if [ -d "/Applications/Google Chrome.app" ]; then
+  bounded 120 chrome
   in_chrome=$?
 else
   echo "    not installed on this runner"

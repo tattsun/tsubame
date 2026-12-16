@@ -277,6 +277,10 @@ jobs:
       # checks"; what it cannot check is listed there too).
       - name: Installing it and typing through it
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        # Each application's part has a limit of its own; this one keeps the
+        # job's time for the evidence and the package (a step over its
+        # limit fails, and the steps below still run).
+        timeout-minutes: 12
         run: packaging/macos/ci-typing.sh target/bundle/tsubame.app target/evidence
       - name: Keep the bundle and what the typing showed
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
