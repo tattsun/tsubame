@@ -1,0 +1,211 @@
+# The macOS frontend
+
+tsubame on macOS is to be an input method built on InputMethodKit: an
+application bundle in `~/Library/Input Methods` (or `/Library/Input
+Methods`) that macOS starts when the user selects it, and that talks to the
+same engine host over the same protocol as the Windows text service. This
+page describes the parts that exist, the decisions behind them, and what CI
+checks. It grows with the work (TSU-8).
+
+> **Status.** Work in progress, written by an AI model without access to a
+> Mac. What exists: the engine host as a per-user launchd agent, the Mach
+> service through which tsubame's sandboxed input method reaches it, and
+> the checks of what each process may reach. Not yet: the input method
+> itself, its candidate window, a package. Everything below was exercised
+> on GitHub's macOS 15 and macOS 26 runners (Apple silicon) by the
+> `frontend` job of [`macos.yml`](../.github/workflows/macos.yml); no
+> person has run any of it on a Mac.
+
+## Shape
+
+```text
+ any application          tsubame.app/Contents/MacOS/
+┌────────────────┐       ┌────────────────────────┐        ┌───────────────────┐        ┌─────────────────┐
+│ text input     │ keys  │ tsubame                │ socket │ tsubame-host      │  pipe  │ tsubame-infer   │
+│ system         ├──────►│ the input method       │ pair   │ the engine host   ├───────►│ the language    │
+│ (InputMethod-  │◄──────┤ App Sandbox: no        │◄──────►│ a launchd agent   │        │ model; its own  │
+│  Kit)          │ text  │ network, no files      │        │ of the user       │        │ sandbox: only   │
+└────────────────┘       └───────────┬────────────┘        └─────────▲─────────┘        │ computation     │
+                                     │ looks up the Mach service     │                  └─────────────────┘
+                                     └──────────► launchd ───────────┘
+                                                  (starts the host, passes the request)
+```
+
+The command-line tools (`tsubame`, `tsubame-host status`) are not
+sandboxed and keep using the host's socket, as on Linux
+([ipc-security.md](ipc-security.md#unix-macos-and-linux)).
+
+## What each process may do
+
+| Process | Started by | Confinement | It may | It may not |
+|---|---|---|---|---|
+| `tsubame`, the input method | macOS, when the user selects tsubame | App Sandbox, with [`tsubame.entitlements`](../packaging/macos/tsubame.entitlements): no entitlement for the network, for files or for devices | register its InputMethodKit connection; look up the host's Mach service (one name each, as temporary exceptions); use its own container | connect to anything on the network, the loopback interface included (refused, checked); connect to the host's socket (refused, checked); open files outside its container (App Sandbox's rule; not probed) |
+| `tsubame-host`, the engine host | launchd, at login and whenever its Mach service is looked up while it is not running | none beyond the user's own rights; the hardened runtime once it is signed with a Developer ID ([`tsubame-host.entitlements`](../packaging/macos/tsubame-host.entitlements) is empty) | read the dictionary and the model in the bundle, keep the user's data ([user-data.md](user-data.md)), start the inference program, serve its socket and the Mach service | nothing is taken away by the system; it has no network code ([ipc-security.md](ipc-security.md#the-rule)) |
+| `tsubame-infer`, the inference program | the engine host | the pure-computation sandbox, applied by the program itself before it reads anything ([ipc-security.md](ipc-security.md#the-inference-process)) | compute on the model and the pipe it was given | open, read or examine any file; make any socket; start or inspect a process |
+
+### Why the host is not in App Sandbox
+
+A process started by a sandboxed process inherits its sandbox, and macOS
+does not let a sandboxed process apply a second one. The probe of the
+sandbox check (below) tries: inside App Sandbox, the inference program's
+own sandbox is refused (`sandbox initialization failed: Operation not
+permitted`, on both runners). App Sandbox allows more than pure
+computation (the container's files, for one), so a sandboxed host would
+leave the inference process, the one that runs a model published by
+others on what is typed, with more rights than it has now. The host
+stays outside App Sandbox, and the process that is most exposed stays
+the most confined.
+
+## How the input method reaches the host
+
+App Sandbox lets a process connect to a Unix socket only inside its own
+container or an app group container. The host's socket is in the user's
+temporary directory, and the sandbox refuses it (checked). An app group
+container was not chosen: its name starts with the Team ID of the
+developer account that signs the application, which this public
+repository does not hold, and the socket's path there would depend on the
+length of the user's home directory, while a socket address holds 103
+bytes.
+
+Instead the host also serves a **Mach service**, declared by the launchd
+job that runs it (`MachServices`). launchd keeps the name in the user's
+graphical login session and starts the host when the name is looked up.
+The input method's entitlements allow it to look up exactly that name
+(`com.apple.security.temporary-exception.mach-lookup.global-name`); no
+other is needed.
+
+1. The input method sends a message to the service: `{tsubame: 1}`, the
+   version of this exchange.
+2. The host checks that the sender is the same user in the same login
+   session as itself (`xpc_connection_get_euid`, `xpc_connection_get_asid`),
+   makes a new socket pair, keeps one end as a connection like one accepted
+   on its socket, and answers with the other: `{socket: <descriptor>}`. A
+   sender it refuses gets `{refused: <reason>}` and nothing else, and its
+   connection is cancelled.
+3. The input method checks the service's process the same way, then the
+   socket's other end with `LOCAL_PEERTOKEN`, exactly as it would check the
+   host behind the socket, and speaks the ordinary protocol over it.
+
+The connection is on the ordinary endpoint, with the ordinary rules: the
+input method is tsubame's own program, not an application's. (The
+sandboxed endpoint exists for Windows, where the text service runs inside
+every application, sandboxed ones included. On macOS no application's
+sandbox reaches the input method, which is a process of its own.)
+
+The request is made in a thread of its own. Connecting waits only as long
+as the caller allows (the link's connect deadline, a few milliseconds to
+keep typing fluid); an answer that comes later is kept for the next
+attempt, and a request with no answer after two seconds is given up.
+
+Who else could take the name: only a launchd job of the same user, in the
+same login session, can declare it. A program of the same user could load
+such a job while tsubame's is not loaded; that is the same user at the same
+level, which ipc-security.md does not defend against
+([The rule](ipc-security.md#the-rule)). It would get what the input method
+sends, as a program of the same user can already in many other ways.
+
+Code: `crates/tsubame-ipc/src/transport/unix/service.rs` (both sides),
+`Endpoint::with_service`, and `tsubame-host serve --mach-service <name>`.
+
+## The launchd agent
+
+The host runs as a launchd agent of the user, `io.github.tattsun.tsubame.host`
+([`ids.sh`](../packaging/macos/ids.sh) holds the names). Its property list,
+as [`agent.sh`](../packaging/macos/agent.sh) writes it:
+
+| Key | Value | Why |
+|---|---|---|
+| `ProgramArguments` | `tsubame-host serve --quiet --mach-service <label>` | the dictionary (`Contents/Resources/tsubame.dic`) and the model (`Contents/Resources/models/`) are found in the bundle the host is in; no log, as on Windows |
+| `MachServices` | the label | the name the input method looks up |
+| `RunAtLoad` | true | started at login, so that the first key typed does not wait for the dictionary |
+| `ProcessType` | `Interactive` | what is typed waits for it: launchd does not hold it back as a background job |
+| `LimitLoadToSessionType` | `Aqua` | only in the graphical login, not in an SSH session |
+| `KeepAlive` | not set | a host that has stopped is started again by the next lookup, whatever stopped it |
+
+launchd starts a job at most once in ten seconds. A host that dies within
+ten seconds of its start is started again ten seconds after that start:
+10.1 to 10.2 s in the test that kills it a moment after starting it.
+
+By hand: `packaging/macos/agent.sh install [<tsubame.app>]` writes
+`~/Library/LaunchAgents/io.github.tattsun.tsubame.host.plist` and loads it
+(`launchctl bootstrap gui/<uid>`); `agent.sh status` and `agent.sh
+uninstall` do what they say. `launchctl bootout
+gui/$(id -u)/io.github.tattsun.tsubame.host` stops it from any shell of
+the user, an SSH login included. An installer writes the same list, for
+the bundle in `/Library/Input Methods`, into `/Library/LaunchAgents`:
+`agent.sh plist <tsubame-host>` prints it.
+
+## The bundle
+
+```text
+tsubame.app/Contents/
+    Info.plist                    the input method's (with the input method)
+    MacOS/tsubame                 the input method, in App Sandbox
+    MacOS/tsubame-host            the engine host
+    MacOS/tsubame-infer           the inference program
+    Resources/tsubame.dic         the dictionary
+    Resources/models/<model>.gguf the language model, if installed
+```
+
+* **Names**: [`packaging/macos/ids.sh`](../packaging/macos/ids.sh). The
+  bundle's identifier contains `.inputmethod.`, which macOS requires of an
+  input method.
+* **Entitlements**: one file per program in `packaging/macos/`. Only the
+  input method has any.
+* **Signing**: CI signs ad hoc. A Developer ID signature with the hardened
+  runtime, notarization and the package are made by the project's owner
+  with these entitlements files; no Team ID or certificate name is in the
+  repository.
+
+## Proposed decisions
+
+These are proposals for the owner to confirm.
+
+* **macOS 15 (Sequoia) and later.** Apple's security releases from
+  September to December 2026 are for macOS 15, 26 and 27; the last one for
+  macOS 14 was 14.8.9, on 6 August 2026
+  ([Apple security releases](https://support.apple.com/en-us/100100)).
+  GitHub's oldest macOS runner is macOS 15, so it is the oldest version CI
+  can test. The current Xcode builds for macOS 12 and later; nothing in
+  tsubame needs more than 15 so far.
+* **Apple silicon only, for the beta.** macOS 27 runs only on Apple
+  silicon, and macOS 26 is the last release for Intel Macs. The runners
+  that test tsubame are Apple silicon, and the neural lane's speed on an
+  Intel Mac's processor has not been measured. A universal build would
+  double the build of the inference program. Apple recommends universal
+  binaries ([parity.md](parity.md#macos)); Intel Macs on macOS 15 and 26
+  can be added later (GitHub has Intel runners for both).
+* **The input method finds the host through its Mach service**, as above.
+
+## What CI checks
+
+The `frontend` job of `macos.yml`, on macOS 15 and macOS 26, every night
+and on demand (`-f only=frontend`):
+
+| Check | What it shows |
+|---|---|
+| Unit tests of the Mach service (`tsubame-ipc`, `transport::unix::service`) | a request gets one end of a socket pair, the host the other, both pass the peer check, the descriptor is not inherited by programs started later; a sender of another login session or version gets nothing; a name nobody serves is "not running" |
+| `tsubame-ipc/tests/service_macos.rs` | a host told to serve a name launchd does not keep for it says so once and serves its socket; a frontend asking a name nobody serves finds no host |
+| `tsubame-host/tests/launchd.rs` (with `TSUBAME_TEST_LAUNCHD=1`) | a launchd job in the runner's graphical login session serves its Mach service and its socket from one host; killed, the host is started again by the next lookup (about ten seconds later, launchd's limit) |
+| [`check-sandbox.sh`](../packaging/macos/check-sandbox.sh) | a program in a bundle signed ad hoc with the input method's entitlements runs in App Sandbox, reaches the host through the Mach service, and is refused the host's socket and a TCP listener on the loopback interface, both of which are reached from outside the sandbox; whether the inference sandbox can be applied inside App Sandbox (it cannot) |
+
+Found on the way: App Sandbox does not start a program outside a bundle.
+Signed ad hoc with the same entitlements but without an `Info.plist`, the
+probe stopped at launch with `SIGTRAP`; the crash report's reason was
+"Unable to get bundle identifier because Info.plist from code signature
+information has no value for kCFBundleIdentifierKey".
+
+The runners' shells are in the user's graphical login session (`launchctl
+managername` says `Aqua`), which is what the launchd test and the sandbox
+check need. The runner images at the time of writing: macOS 15.8.3 with
+Xcode 16.4 (Swift 6.1), macOS 26.7.3 with Xcode 26.6 (Swift 6.3).
+
+## Known gaps
+
+* **The service checks the user and the session, not the code signature**
+  of the program asking. A program of the same user could ask for a
+  connection as the input method does, as it can connect to the socket.
+  Requiring tsubame's signature would be the next step up, as for the
+  socket ([ipc-security.md](ipc-security.md#known-gaps)).
+* **What else App Sandbox refuses the input method** is Apple's default
+  profile; the check probes the socket, the network and the container.

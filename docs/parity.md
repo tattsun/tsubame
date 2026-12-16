@@ -612,10 +612,12 @@ menu's search box is where many people type the first Japanese of the day.
 
 ## 8. Environments on macOS
 
-tsubame has no macOS frontend. The engine host builds and its tests run on
-macOS in CI (every night, not on pull requests, until work on the frontend
-starts); that is all. This table records what a frontend would be
-measured against.
+tsubame has no macOS input method yet (work on it has started: TSU-8,
+[macos-frontend.md](macos-frontend.md)). The engine host builds and its
+tests run on macOS in CI, every night and not on pull requests; it can run
+as a per-user launchd agent and serve tsubame's sandboxed input method
+through a Mach service, checked on macOS 15 and 26. This table records
+what the input method will be measured against.
 
 | Feature | macOS built-in | Google / Mozc on macOS | Notes for tsubame | Sources |
 |---|---|---|---|---|
@@ -625,8 +627,8 @@ measured against.
 | Input modes in the menu bar | ✅ | ✅ five modes |  | A-input-modes; Z `mac/Info.plist` |
 | An input source per document | ✅ | ❓ |  | A-mac-user-guide |
 | Windows-style keys for people who use both systems | ✅ one switch | ✅ keymap presets |  | A-settings; Z `data/keymap/` |
-| Apple silicon | ❓ not stated | Mozc ✅ universal build. Product: the help page still says it runs under Rosetta; press reports from February 2026 say it is native now | the host builds for Apple silicon in CI | Z `docs/build_mozc_in_osx.md`; G-help (166752); g-arm-reports |
-| Supported versions | — | Mozc: macOS 12 and later. Product help: 11 and later | macOS 26 is the last release for Intel Macs | Z `docs/build_mozc_in_osx.md`; G-help (166752); Q-macos-26-4 |
+| Apple silicon | ❓ not stated | Mozc ✅ universal build. Product: the help page still says it runs under Rosetta; press reports from February 2026 say it is native now | the host builds and runs on Apple silicon in CI; proposed: Apple silicon only for the beta ([macos-frontend.md](macos-frontend.md#proposed-decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); g-arm-reports |
+| Supported versions | — | Mozc: macOS 12 and later. Product help: 11 and later | macOS 26 is the last release for Intel Macs; proposed: macOS 15 and later ([macos-frontend.md](macos-frontend.md#proposed-decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); Q-macos-26-4 |
 | Password fields | ❓ | ❓ no handling in the source | the protocol has secure input | Z `mac/` |
 | VoiceOver, dark mode of the candidate window | ❓ | ❓ none found in the renderer |  | Z `renderer/mac/` |
 | User dictionary on all devices | ✅ iCloud | ❌ | deliberately not | A-user-dictionary |
@@ -730,8 +732,10 @@ guide; the sample code and notes about packaging date from 2005 to 2008.
 | Whether an InputMethodKit input method needs a privacy permission (Input Monitoring, Accessibility), and what happens to it in password fields, is ❓: no Apple page says. | — | — |
 
 For tsubame the consequences are: a signing identity is needed on both
-systems before anything can be distributed; on macOS the engine host should
-be started by launchd as [ipc-security.md](ipc-security.md) already plans;
+systems before anything can be distributed; on macOS the engine host is a
+launchd agent of the user, and the input method, which is to run in App
+Sandbox, reaches it through the agent's Mach service
+([macos-frontend.md](macos-frontend.md));
 and the Windows candidate window follows the rules above (TSU-22) except
 one: it does not yet keep out from under the touch keyboard.
 

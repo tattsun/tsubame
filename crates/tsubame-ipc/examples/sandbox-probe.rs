@@ -1,6 +1,7 @@
-//! macOS: what a program of tsubame in App Sandbox can reach. CI signs this
-//! program with the input method's sandbox entitlements and runs it
-//! (`packaging/macos/check-sandbox.sh`): the host must be reachable
+//! macOS: what a program of tsubame in App Sandbox can reach. CI puts this
+//! program into an application bundle signed with the input method's
+//! sandbox entitlements and runs it (`packaging/macos/check-sandbox.sh`;
+//! App Sandbox needs the bundle's identifier): the host must be reachable
 //! through its Mach service, and neither its socket nor the network may
 //! be.
 //!

@@ -122,6 +122,17 @@ wait while the listener's queue is full, which is what a host that has
 stopped accepting looks like. The frontend connects without blocking and
 gives up at its deadline. macOS refuses such a connection at once.
 
+**On macOS, also a Mach service.** tsubame's input method runs in App
+Sandbox, which refuses it the socket. The host started by the launchd
+agent also serves the Mach service the agent's job declares
+(`--mach-service`). The input method looks it up and gets one end of a new
+socket pair; the host keeps the other as if it had accepted it. Both
+check that the other process is the same user in the same audit session
+(`xpc_connection_get_euid`, `xpc_connection_get_asid`) before anything
+else, and the input method then checks the socket's other end with
+`LOCAL_PEERTOKEN` as above. The same protocol and rules follow. Details,
+and what CI checks: [macos-frontend.md](macos-frontend.md#how-the-input-method-reaches-the-host).
+
 ## Windows
 
 **Where.** `\\.\pipe\tsubame-host-<user SID>-<session id>-<m|h>`. The name
@@ -1394,9 +1405,10 @@ outlives it:
 
 * **Unix descriptors without close-on-exec.** A host started by a frontend
   inherits descriptors the application opened without `O_CLOEXEC`. On
-  macOS the host should be started by `launchd` as a per-user agent rather
-  than by the frontend, which removes the question; that belongs to the
-  macOS frontend work.
+  macOS the installed host is a `launchd` agent, started by launchd and
+  never by a frontend ([macos-frontend.md](macos-frontend.md#the-launchd-agent)),
+  which removes the question there; it remains for a host started by the
+  command-line tools.
 * **The Linux session check is best-effort.** It reads `/proc` for a
   process id obtained a moment earlier, and means nothing on kernels
   without audit support.
@@ -1430,8 +1442,10 @@ outlives it:
   exercised with an elevated process behind an ordinary host's pipe.
 * **The macOS temporary-directory cleaner** has not been observed against
   a host that runs for days. The host marks its files as used and exits
-  if they disappear all the same, but the better arrangement is the one
-  in the first item of this list: a `launchd` agent.
+  if they disappear all the same. The input method does not depend on
+  them: it reaches the host through the agent's Mach service, which no
+  cleaner touches, and launchd starts a new host if the old one exits.
+  The socket matters there only to the command-line tools.
 * **Crash dumps** may contain what was being typed, and now also what was
   learned.
 * **The user's data is not encrypted.** It is protected by file permissions
@@ -1488,6 +1502,7 @@ tests run it again with a copy of the process token at a lowered level.
 | The real inference program: refuses a file that is not the model, bad arguments, and being started by hand | run | run | run |
 | The real inference program with the real model, through the host (benchmark smoke run) | run | run | run (also from the installed package, by the elevated programs' host and by a host started from an ordinary program) |
 | The messages between host and inference process: codec tests, fuzz seeds | run | run | run |
+| The Mach service: a socket pair handed over and checked at both ends; a sender of another session or version refused; a name launchd does not keep reported; a launchd job serving it, killed and started again; a program in App Sandbox with the input method's entitlements reaches the host through it and is refused the socket and the network | n/a | run (the `frontend` job of `macos.yml`, macOS 15 and 26) | n/a |
 
 Not tested anywhere, because the CI runners cannot produce the situation
 or no test was written for it: a second login session; a real Store

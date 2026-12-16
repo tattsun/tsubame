@@ -28,11 +28,11 @@
 //! `docs/ipc-security.md`.
 //!
 //! On macOS an endpoint can also name a *Mach service* that launchd keeps
-//! for the host ([`Endpoint::with_service`]). The host serves it beside its
-//! socket, and hands each process of the same user and session that asks
-//! one end of a fresh socket pair; the protocol is the same. That is how
-//! tsubame's own programs that run in App Sandbox, which may not connect
-//! to the socket, reach the host (`docs/macos-frontend.md`).
+//! for the host (`Endpoint::with_service`, macOS only). The host serves it
+//! beside its socket, and hands each process of the same user and session
+//! that asks one end of a fresh socket pair; the protocol is the same. That
+//! is how tsubame's own programs that run in App Sandbox, which may not
+//! connect to the socket, reach the host (`docs/macos-frontend.md`).
 //!
 //! The API is the same on every platform: [`Listener::bind`] and
 //! [`Listener::accept`] for the host, [`Connection::connect`] for a

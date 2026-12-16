@@ -14,9 +14,9 @@
 //! is what treats its clients differently.
 //!
 //! On macOS an endpoint may also name a Mach service
-//! ([`Endpoint::with_service`]): the host then serves it beside the socket,
+//! (`Endpoint::with_service`): the host then serves it beside the socket,
 //! and a frontend gets its connection from it, for the sandboxed programs
-//! of tsubame that cannot reach the socket ([`service`]).
+//! of tsubame that cannot reach the socket (`service`).
 //!
 //! `<base>` is the per-user temporary directory on macOS
 //! (`_CS_DARWIN_USER_TEMP_DIR`), `$XDG_RUNTIME_DIR` on Linux, and `/tmp` if

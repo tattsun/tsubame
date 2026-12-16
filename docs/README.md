@@ -26,6 +26,10 @@ are in English.
 - [architecture.md](architecture.md): the goals, the two lanes (dictionary
   and language model), what is where in the repository, the engine host,
   and how the dictionary lane and the neural lane work inside.
+- [macos-frontend.md](macos-frontend.md): the macOS input method, in
+  progress: the engine host as a launchd agent, how the sandboxed input
+  method reaches it, what each process may do, the bundle, the proposed
+  minimum version and processors, what CI checks.
 - [windows-frontend.md](windows-frontend.md): the Windows text service:
   keys and documents, the candidate window, input modes, kana input, the
   settings program, sandboxed applications, ARM64, what has been verified.

@@ -5,9 +5,9 @@
 #   check-sandbox.sh <tsubame-host> <sandbox-probe> <dictionary>
 #
 # It loads the engine host as a launchd job under the agent's real name
-# (ids.sh), signs a copy of the probe (crates/tsubame-ipc/examples/
-# sandbox-probe.rs) ad hoc with the input method's real entitlements
-# (tsubame.entitlements), and runs it. Inside the sandbox the probe must
+# (ids.sh), puts the probe (crates/tsubame-ipc/examples/sandbox-probe.rs)
+# into a minimal application bundle signed ad hoc with the input method's
+# real entitlements (tsubame.entitlements), and runs it. Inside the sandbox the probe must
 # reach the host through its Mach service, and be refused the host's
 # socket and a TCP listener on the loopback interface. Outside it, the
 # same socket and listener are reached, so that a refusal inside is the
@@ -172,7 +172,9 @@ PY
 
 # Inside: the probe in an application bundle, as the input method is,
 # signed ad hoc with the input method's entitlements under an identifier of
-# its own (its container is named after it).
+# its own (its container is named after it). Outside a bundle App Sandbox
+# does not start at all: it needs the bundle identifier from an Info.plist,
+# and stops the program at launch without one.
 app="$work/sandbox-probe.app"
 mkdir -p "$app/Contents/MacOS"
 cp "$probe" "$app/Contents/MacOS/sandbox-probe"
@@ -203,52 +205,13 @@ codesign --force --sign - --entitlements "$entitlements" "$app"
 codesign --display --verbose=2 "$app" 2>&1 | grep -E '^(Identifier|Format|Signature|TeamIdentifier)='
 codesign --display --entitlements - "$app"
 
-# For comparison, not checked: the same program on its own, outside a
-# bundle.
-cp "$probe" "$work/sandbox-probe"
-codesign --force --sign - --identifier "$TSUBAME_BUNDLE_ID.sandbox-probe-alone" \
-  --entitlements "$entitlements" "$work/sandbox-probe"
-echo "--- inside the sandbox, the program on its own (not checked)"
+echo "--- inside the sandbox"
 since=$(date '+%Y-%m-%d %H:%M:%S')
-touch "$work/started"
-if ! "$work/sandbox-probe" --service "$TSUBAME_HOST_LABEL" --socket "$socket" --tcp "$port"; then
-  explain sandbox-probe "$since"
-fi
-
-echo "--- inside the sandbox, in a bundle"
-since=$(date '+%Y-%m-%d %H:%M:%S')
-sleep 1
 touch "$work/started"
 status=0
 "$app/Contents/MacOS/sandbox-probe" --service "$TSUBAME_HOST_LABEL" --socket "$socket" --tcp "$port" || status=$?
 if [ "$status" -ne 0 ]; then
   explain sandbox-probe "$since"
-  # What else stops it, for the record: App Sandbox alone, without the
-  # two exceptions; and the input method's entitlements with the hardened
-  # runtime that a Developer ID signature needs.
-  cat > "$work/sandbox-only.entitlements" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>com.apple.security.app-sandbox</key>
-  <true/>
-</dict>
-</plist>
-PLIST
-  for variant in "sandbox-only:$work/sandbox-only.entitlements:" "runtime:$entitlements:runtime"; do
-    IFS=: read -r label file options <<< "$variant"
-    codesign --force --sign - --entitlements "$file" ${options:+--options "$options"} "$app"
-    echo "--- for comparison ($label)"
-    since=$(date '+%Y-%m-%d %H:%M:%S')
-    sleep 1
-    touch "$work/started"
-    if "$app/Contents/MacOS/sandbox-probe" --service "$TSUBAME_HOST_LABEL" --socket "$socket" --tcp "$port"; then
-      echo "($label: all checks as required)"
-    else
-      explain sandbox-probe "$since"
-    fi
-  done
   echo "check-sandbox: FAILED (status $status)" >&2
   exit 1
 fi
