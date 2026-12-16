@@ -1,8 +1,9 @@
 //! Embeds `windows/tsubame-settings.manifest` into `tsubame-settings.exe`
 //! when building for Windows with Microsoft's linker (or LLVM's, which
 //! understands the same options). Without the manifest Windows would give
-//! the program version 5 of the common controls, which has no task dialogs,
-//! and treat it as unaware of DPI.
+//! the program version 5 of the common controls, which have none of
+//! today's themes (the list view and the scroll bars take them, see
+//! `src/win/theme.rs`), and treat it as unaware of DPI.
 //!
 //! And tsubame's icon, the swallow: Explorer and the Start menu's shortcuts
 //! show it for the program, and its windows load it (`src/win/mod.rs`).

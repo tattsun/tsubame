@@ -42,6 +42,10 @@ on:
         description: "Delete in the settings' list of spellings this many times, with tsubame and with the US keyboard (TSU-81); empty for none"
         type: string
         default: ""
+      read-dump:
+        description: "Instead of everything else: read the dumps in this evidence artifact (its number) of an earlier run with Microsoft's debugger and symbol server; empty for none"
+        type: string
+        default: ""
 
 # Read-only token, no secrets: safe to run on pull requests from forks.
 permissions:
@@ -79,6 +83,7 @@ env:
 jobs:
   com-declarations:
     name: COM declarations match Microsoft's bindings
+    if: ${{ inputs.read-dump == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -111,6 +116,7 @@ jobs:
 
   frontend:
     name: build, install, type through it (Windows)
+    if: ${{ inputs.read-dump == '' }}
     runs-on: windows-latest
     # Longer only when the Delete key is repeated on request (below).
     timeout-minutes: ${{ inputs.repeat-delete != '' && 150 || 40 }}
@@ -276,6 +282,11 @@ jobs:
           # tsubame-infer.exe contains llama.cpp.
           cp third_party/llama.cpp/LICENSE "$out/licenses/LLAMA-CPP-LICENSE.txt"
           cp docs/windows-testing.md docs/windows-frontend.md "$out/docs/"
+          # The symbols of the x64 programs, beside the package and not in
+          # it: what `read-dump` names tsubame's frames in a dump with.
+          mkdir -p dist/tsubame-windows-symbols
+          cp "$x64/tsubame_settings.pdb" "$x64/tsubame_tsf.pdb" "$x64/tsubame_host.pdb" \
+            "$x64/tsubame_update.pdb" dist/tsubame-windows-symbols/
           {
             echo "commit $COMMIT"
             echo "workflow run $GITHUB_RUN_ID"
@@ -1246,6 +1257,16 @@ jobs:
           path: dist/tsubame-windows
           if-no-files-found: error
           retention-days: 30
+      # Before the evidence, as the package: `read-dump` takes the newest
+      # of each uploaded before the evidence it reads.
+      - name: Upload the symbols
+        if: ${{ !cancelled() && hashFiles('dist/tsubame-windows-symbols/*.pdb') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tsubame-windows-symbols
+          path: dist/tsubame-windows-symbols
+          if-no-files-found: error
+          retention-days: 30
       # What a tester installs with a double click: the installer, without
       # the model (fetch-model.ps1 is installed with it).
       - name: Upload the installer
@@ -1262,4 +1283,114 @@ jobs:
         with:
           name: windows-probe-evidence
           path: evidence
+          retention-days: 30
+
+  # On request (`-f read-dump=<artifact number>`), instead of the jobs above:
+  # the dumps in an evidence artifact of an earlier run of this workflow
+  # (`<name>-hang.dmp`, which the settings checker writes when the program
+  # stops answering; TSU-81), read with Microsoft's console debugger from
+  # the runner's Windows SDK and Microsoft's symbol server, which names the
+  # frames inside Windows' own DLLs. tsubame's own frames are named with the
+  # symbols that run uploaded with its package (`tsubame-windows-symbols`).
+  # Nothing of that run is built or run here: only this run's own script,
+  # the debugger and data (scripts/read-dump.ps1). The dump, the package
+  # and the symbols stay in this job: only the debugger's text is kept
+  # (artifact `dump-reading`).
+  read-dump:
+    name: read a dump with the debugger (on request)
+    if: ${{ inputs.read-dump != '' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      # To download artifacts of another run of this repository.
+      actions: read
+    steps:
+      - name: Find the run of the dump, its package and its symbols
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ inputs.read-dump }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          case "$ARTIFACT" in
+            '' | *[!0-9]*) echo "error: read-dump takes an artifact's number, not '$ARTIFACT'" >&2; exit 1 ;;
+          esac
+          api() { gh api "repos/$REPOSITORY/$1" "${@:2}"; }
+          # Archives as they are: gh refuses a response with terminal
+          # escape sequences in it. curl does not send the token on to the
+          # address it is redirected to.
+          fetch() {
+            curl --fail --silent --show-error --location --retry 3 --output "$2" \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPOSITORY/$1"
+          }
+          name="$(api "actions/artifacts/$ARTIFACT" --jq .name)"
+          created="$(api "actions/artifacts/$ARTIFACT" --jq .created_at)"
+          run="$(api "actions/artifacts/$ARTIFACT" --jq .workflow_run.id)"
+          if [ "$name" != windows-probe-evidence ]; then
+            echo "error: artifact $ARTIFACT is $name, not the evidence of this workflow" >&2
+            exit 1
+          fi
+          # Only a run of this repository's own code: a pull request from a
+          # fork can have a branch named like any of ours, and its artifacts
+          # are its own.
+          from="$(api "actions/runs/$run" --jq .head_repository.full_name)"
+          if [ "$from" != "$REPOSITORY" ]; then
+            echo "error: run $run built $from's code, not this repository's" >&2
+            exit 1
+          fi
+          workflow="$(api "actions/runs/$run" --jq .path)"
+          if [ "$workflow" != .github/workflows/windows.yml ]; then
+            echo "error: run $run is of $workflow, not of this workflow" >&2
+            exit 1
+          fi
+          head="$(api "actions/runs/$run" --jq .head_sha)"
+          event="$(api "actions/runs/$run" --jq .event)"
+          # The package and the symbols of the same attempt: the newest of
+          # each uploaded before the evidence (the job uploads them first).
+          newest() {
+            api "actions/runs/$run/artifacts?per_page=100" \
+              --jq "[.artifacts[] | select(.name == \"$1\" and .created_at <= \"$created\")] | sort_by(.created_at) | last | .id // empty"
+          }
+          package="$(newest tsubame-windows)"
+          symbols="$(newest tsubame-windows-symbols)"
+          if [ -z "$package" ]; then
+            echo "error: run $run has no package uploaded before its evidence" >&2
+            exit 1
+          fi
+          echo "run $run ($event), commit $head; evidence $ARTIFACT, package $package, symbols ${symbols:-none}"
+          if [ -z "$symbols" ]; then
+            echo "no symbols: the run is from before they were uploaded, so tsubame's frames stay unnamed"
+          fi
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          mkdir -p "$temp/dump"
+          fetch "actions/artifacts/$ARTIFACT/zip" "$temp/dump/evidence.zip"
+          fetch "actions/artifacts/$package/zip" "$temp/dump/package.zip"
+          if [ -n "$symbols" ]; then
+            fetch "actions/artifacts/$symbols/zip" "$temp/dump/symbols.zip"
+          fi
+      # This run's script, nothing else.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/read-dump.ps1
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Read the dumps
+        shell: powershell
+        run: |
+          $dump = Join-Path $env:RUNNER_TEMP 'dump'
+          Expand-Archive -Path "$dump\evidence.zip" -DestinationPath "$dump\evidence"
+          Expand-Archive -Path "$dump\package.zip" -DestinationPath "$dump\package"
+          if (Test-Path "$dump\symbols.zip") { Expand-Archive -Path "$dump\symbols.zip" -DestinationPath "$dump\pdb" }
+          & .\scripts\read-dump.ps1 -Evidence "$dump\evidence" -Package "$dump\package" `
+            -Pdbs "$dump\pdb" -Symbols "$dump\symbols" -Out (Join-Path $env:RUNNER_TEMP 'dump-reading')
+          exit $LASTEXITCODE
+      - name: Keep the debugger's text
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dump-reading
+          path: ${{ runner.temp }}/dump-reading
+          if-no-files-found: warn
           retention-days: 30
