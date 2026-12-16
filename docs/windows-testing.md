@@ -1086,6 +1086,18 @@ Please try, in Notepad and in a browser at least:
     The setting `live.unsure` (the settings window's 入力 page) switches
     the marks off. There are none without the model, in password fields,
     in private mode or in sandboxed applications.
+1. **The blue line under what the model changed** (with the model
+    installed): type `totemokireinajidesune`. The dictionary writes 地;
+    the model writes 字, which should get a blue underline (dashed if the
+    model also hesitated over it). Press Space, move to the phrase with 字
+    with →, and press Space again to open its list: the model's candidate
+    should have a small ✦ at the right end of its row. Does the line tell you anything, or is it in the
+    way? Is the ✦ clear in light mode, dark mode and high contrast? In
+    which programs is the line blue, and in which an ordinary black line?
+    It should go away when you choose another candidate for the phrase and
+    when you commit. There is none in high contrast (the line has the
+    ordinary colour there), without the model, in password fields, in
+    private mode or in sandboxed applications.
 
 Afterwards `settings reset live` puts the default back (on).
 

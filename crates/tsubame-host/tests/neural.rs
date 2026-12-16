@@ -158,6 +158,10 @@ fn main() {
             "a_phrase_the_model_was_unsure_of_is_marked_where_the_lane_runs",
             a_phrase_the_model_was_unsure_of_is_marked_where_the_lane_runs,
         ),
+        (
+            "a_phrase_the_model_changed_is_marked_for_a_frontend_that_reads_the_flag",
+            a_phrase_the_model_changed_is_marked_for_a_frontend_that_reads_the_flag,
+        ),
     ];
     // Arguments that are not options select tests by substring, as with
     // the standard harness.
@@ -1805,4 +1809,117 @@ fn a_phrase_the_model_was_unsure_of_is_marked_where_the_lane_runs() {
     }
     client.cancel().unwrap();
     settings.set_setting("private", "off").unwrap();
+}
+
+/// The dictionary writes 猫 for ねこ, the stand-in ネコ: a live composition
+/// shows ネコ marked as the model's change, 魚 (where the two agree)
+/// without a mark. A frontend of protocol 10 gets the same text unmarked,
+/// and where the lane does not run nothing is the model's.
+fn a_phrase_the_model_changed_is_marked_for_a_frontend_that_reads_the_flag() {
+    let fixture = Fixture::new();
+    let _host = learning_host(&fixture, lane(&fixture, "normal"));
+    let client = fixture.client();
+    wait_for_state(&client, NeuralState::Ready);
+    client.set_setting("live", "on").unwrap();
+    client
+        .set_setting("live.policy", "steady,burst=off,pause=200,patience=5000")
+        .unwrap();
+    client.set_learning(false).unwrap();
+    let changed = |display: &Display| display.pieces.iter().any(|piece| piece.model_changed);
+    let verified = |text: &'static str| {
+        move |display: &Display| {
+            display.text() == text && display.pieces[0].state == PieceState::Verified
+        }
+    };
+    let type_keys = |client: &Client, keys: &str| {
+        for key in keys.chars() {
+            client.edit(Edit::Insert(key.to_string())).unwrap();
+        }
+    };
+
+    type_keys(&client, "neko");
+    let shown = pushed_display(&client, verified("ネコ"));
+    assert!(shown.pieces[0].model_changed, "{:?}", shown.pieces);
+    // Not unsure: the two marks are apart.
+    assert!(!shown.pieces[0].unsure, "{:?}", shown.pieces);
+    client.cancel().unwrap();
+    type_keys(&client, "sakana");
+    let shown = pushed_display(&client, verified("魚"));
+    assert!(!changed(&shown), "{:?}", shown.pieces);
+    client.cancel().unwrap();
+    // The unsure marks switched off leave this one alone.
+    client.set_setting("live.unsure", "off").unwrap();
+    type_keys(&client, "neko");
+    let shown = pushed_display(&client, verified("ネコ"));
+    assert!(changed(&shown), "{:?}", shown.pieces);
+    client.cancel().unwrap();
+    client.set_setting("live.unsure", "").unwrap();
+
+    // A frontend of protocol 10 cannot read the flag and is never sent it.
+    let mut old = tsubame_ipc::inline::InlineClient::connect_up_to(
+        &fixture.endpoint,
+        InlineOptions {
+            call_timeout: WAIT,
+            connect_timeout: WAIT,
+        },
+        10,
+    )
+    .unwrap();
+    assert_eq!(old.protocol_version(), 10);
+    for key in "neko".chars() {
+        old.edit(Edit::Insert(key.to_string())).unwrap();
+    }
+    let mut found = None;
+    assert!(wait_for(WAIT, || {
+        while let Some(display) = old.poll_display() {
+            if verified("ネコ")(&display) {
+                found = Some(display);
+            }
+        }
+        found.is_some()
+    }));
+    assert!(!changed(&found.unwrap()));
+    drop(old);
+
+    // The client the Windows text service uses speaks 11 and gets it.
+    let mut inline = tsubame_ipc::inline::InlineClient::connect(
+        &fixture.endpoint,
+        InlineOptions {
+            call_timeout: WAIT,
+            connect_timeout: WAIT,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        inline.protocol_version(),
+        tsubame_ipc::proto::MODEL_CHANGED_VERSION
+    );
+    for key in "neko".chars() {
+        inline.edit(Edit::Insert(key.to_string())).unwrap();
+    }
+    let mut found = None;
+    assert!(wait_for(WAIT, || {
+        while let Some(display) = inline.poll_display() {
+            if verified("ネコ")(&display) {
+                found = Some(display);
+            }
+        }
+        found.is_some()
+    }));
+    assert!(changed(&found.unwrap()));
+    drop(inline);
+
+    // In secure input the model is asked nothing: the dictionary's draft,
+    // and nothing is the model's.
+    client.configure(Setting::SecureInput(true)).unwrap();
+    type_keys(&client, "neko");
+    let shown = pushed_display(&client, |display| display.text() != "ねこ");
+    assert_eq!(shown.text(), "猫");
+    assert!(!changed(&shown));
+    std::thread::sleep(Duration::from_millis(300));
+    while let Some(display) = client.take_display() {
+        assert!(!changed(&display));
+    }
+    client.cancel().unwrap();
+    client.configure(Setting::SecureInput(false)).unwrap();
 }

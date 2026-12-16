@@ -42,9 +42,10 @@ use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EntryList,
     ErrorCode, FixedPhrase, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_FRAME_LEN, MAX_LISTED,
     MAX_PHRASES, MAX_READING_BYTES, MAX_SUGGESTION_BYTES, MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION,
-    PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList, PieceState, Reconversion, Reply, Request,
-    Segment, Setting, SettingValue, Status, Suggestion, SuggestionSource, SuggestionStatus,
-    TextList, TextPage, UNSURE_VERSION, Update, UpdateSource, UserDataStatus, UserEntry, Want,
+    MODEL_CHANGED_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList, PieceState,
+    Reconversion, Reply, Request, Segment, Setting, SettingValue, Status, Suggestion,
+    SuggestionSource, SuggestionStatus, TextList, TextPage, UNSURE_VERSION, Update, UpdateSource,
+    UserDataStatus, UserEntry, Want,
 };
 use tsubame_ipc::settings::{ROMAJI_TABLE, Suggest};
 use tsubame_ipc::transport::Connection;
@@ -52,7 +53,7 @@ use tsubame_neural::Verified;
 
 use crate::event::{CloseReason, Event};
 use crate::late::JobSpec;
-use crate::live::{Chosen, Composing};
+use crate::live::{Chosen, Composing, Marks};
 use crate::neural::{LiveOrder, NeuralRequest};
 use crate::sandbox::{self, Application, Budget};
 use crate::settings::Refused;
@@ -1005,6 +1006,10 @@ impl State {
             .and_then(|composing| composing.policy.as_ref())
             .filter(|policy| policy.reading() == reading);
         let unsure = self.live.as_ref().is_some_and(|composing| composing.unsure);
+        let model_changed = self
+            .live
+            .as_ref()
+            .is_some_and(|composing| composing.model_changed);
         let pieces = match policy {
             Some(policy) => policy
                 .pieces()
@@ -1014,6 +1019,7 @@ impl State {
                     state: piece_state(piece.state),
                     settled: piece.settled,
                     unsure: unsure && piece.unsure,
+                    model_changed: model_changed && piece.model_changed,
                     text: piece.text,
                 })
                 .collect(),
@@ -1023,6 +1029,7 @@ impl State {
                 state: PieceState::Kana,
                 settled: false,
                 unsure: false,
+                model_changed: false,
                 text: reading.clone(),
             }],
         };
@@ -1120,9 +1127,13 @@ impl State {
         if self.live.is_none() {
             let chosen = live_chosen(shared);
             let config = shared.live.config_for_new_composition(&chosen);
-            // The marks need a frontend that knows the flag.
-            let unsure = chosen.unsure && self.version.is_some_and(|v| v >= UNSURE_VERSION);
-            self.live = Some(Composing::new(config, self.verification(shared), unsure));
+            // The marks need a frontend that knows their flags.
+            let version = self.version.unwrap_or(0);
+            let marks = Marks {
+                unsure: chosen.unsure && version >= UNSURE_VERSION,
+                model_changed: version >= MODEL_CHANGED_VERSION,
+            };
+            self.live = Some(Composing::new(config, self.verification(shared), marks));
         }
         let core = self.core.as_mut().expect("the core was just created");
         let saved = (self.base.clone(), core.composer.clone(), self.after.clone());

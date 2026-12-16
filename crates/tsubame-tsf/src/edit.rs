@@ -71,6 +71,28 @@ pub struct Atoms {
     pub focused: u32,
     /// Converted, and the model was unsure of it.
     pub unsure: u32,
+    /// Converted, and the model changed it.
+    pub model: u32,
+    /// Converted, the model changed it and was unsure of it.
+    pub model_unsure: u32,
+    /// The focused segment, and the model changed it.
+    pub focused_model: u32,
+}
+
+impl Atoms {
+    /// The attribute of a span of `style`, `model` if it shows what the
+    /// language model changed.
+    pub fn of(&self, style: SpanStyle, model: bool) -> u32 {
+        match (style, model) {
+            (SpanStyle::Input, false) => self.input,
+            (SpanStyle::Converted, false) => self.converted,
+            (SpanStyle::Focused, false) => self.focused,
+            (SpanStyle::Unsure, false) => self.unsure,
+            (SpanStyle::Input | SpanStyle::Converted, true) => self.model,
+            (SpanStyle::Unsure, true) => self.model_unsure,
+            (SpanStyle::Focused, true) => self.focused_model,
+        }
+    }
 }
 
 /// A composition tsubame started in a document.
@@ -522,7 +544,15 @@ fn exact_part(
 
 /// Makes the composition show `preedit`: its text, the display attribute of
 /// each span, and the cursor where the preedit has it.
-pub fn render(ec: u32, doc: &Doc, preedit: &Preedit, atoms: Atoms) -> Result<(), HRESULT> {
+/// `model` has a flag per span of `preedit`: it shows what the language
+/// model changed (`Machine::model_changed`). Missing flags count as false.
+pub fn render(
+    ec: u32,
+    doc: &Doc,
+    preedit: &Preedit,
+    model: &[bool],
+    atoms: Atoms,
+) -> Result<(), HRESULT> {
     let text = utf16(&preedit.text());
     let range = set_text(ec, doc, &text)?;
     // The attributes are decoration: a failure here leaves the text right
@@ -533,17 +563,16 @@ pub fn render(ec: u32, doc: &Doc, preedit: &Preedit, atoms: Atoms) -> Result<(),
             property.Clear(ec, range.as_raw());
         }
         let mut at = 0;
-        for span in &preedit.spans {
+        for (index, span) in preedit.spans.iter().enumerate() {
             let len = span.text.encode_utf16().count();
-            let atom = match span.style {
-                SpanStyle::Input => atoms.input,
-                SpanStyle::Converted => atoms.converted,
-                SpanStyle::Focused => atoms.focused,
-                SpanStyle::Unsure => {
-                    trace::count(Counter::UnsureDrawn);
-                    atoms.unsure
-                }
-            };
+            let changed = model.get(index).copied().unwrap_or(false);
+            if span.style == SpanStyle::Unsure {
+                trace::count(Counter::UnsureDrawn);
+            }
+            if changed {
+                trace::count(Counter::ModelDrawn);
+            }
+            let atom = atoms.of(span.style, changed);
             if atom != 0
                 && let Ok(part) = sub_range(ec, &range, at, at + len)
             {

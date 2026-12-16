@@ -1,4 +1,4 @@
-//! The tsubame IPC protocol, versions 1 to 10: message types and limits.
+//! The tsubame IPC protocol, versions 1 to 11: message types and limits.
 //!
 //! The normative description is `docs/ipc-protocol.md`; this module and
 //! [`codec`] are its implementation. Everything here is plain data and safe
@@ -17,11 +17,14 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 10;
+pub const PROTOCOL_VERSION: u16 = 11;
 /// The first protocol version whose [`DisplayPiece`] may be
 /// [`DisplayPiece::unsure`]: the host sets the flag only on a connection
 /// that agreed on this version or a later one.
 pub const UNSURE_VERSION: u16 = 10;
+/// The first protocol version whose [`DisplayPiece`] may be
+/// [`DisplayPiece::model_changed`], as for [`UNSURE_VERSION`].
+pub const MODEL_CHANGED_VERSION: u16 = 11;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -566,6 +569,12 @@ pub struct DisplayPiece {
     /// marks it. Only ever set on a converted piece, and only on a
     /// connection of protocol 10 or later ([`UNSURE_VERSION`]).
     pub unsure: bool,
+    /// Protocol 11. The language model changed it: the dictionary's own
+    /// conversion wrote this part of the reading otherwise, and the
+    /// frontend marks it. Only ever set on a piece the model verified
+    /// ([`PieceState::Verified`]), and only on a connection of protocol 11
+    /// or later ([`MODEL_CHANGED_VERSION`]).
+    pub model_changed: bool,
     /// What to show.
     pub text: String,
 }
@@ -577,6 +586,7 @@ impl fmt::Debug for DisplayPiece {
             .field("state", &self.state)
             .field("settled", &self.settled)
             .field("unsure", &self.unsure)
+            .field("model_changed", &self.model_changed)
             .field("text", &Size(&self.text))
             .finish()
     }
@@ -1979,6 +1989,7 @@ mod tests {
                     state: PieceState::Draft,
                     settled: false,
                     unsure: false,
+                    model_changed: false,
                     text: SECRET.to_string(),
                 }],
                 suggestions: vec![Suggestion {
