@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use crate::channel::{Channel, MemoryChannel, memory_pair};
 use crate::oracle::OracleScorer;
 use crate::remote::{Fault, RemoteOptions, RemoteScorer, StartError};
-use crate::scorer::{CompleteRequest, Disagreement, Score, ScoreError, ScoreRequest, Scorer};
+use crate::scorer::{
+    Canceller, CompleteRequest, Completion, Disagreement, Score, ScoreError, ScoreRequest, Scorer,
+};
 use crate::serve::{self, ServeEnd};
 use crate::testutil::dictionary;
 use crate::wire::{
@@ -40,7 +42,9 @@ fn quick() -> RemoteOptions {
 }
 
 /// Runs `scorer` as the inference process would, on a thread.
-fn served(scorer: OracleScorer) -> (RemoteScorer<MemoryChannel>, thread::JoinHandle<ServeEnd>) {
+fn served<S: Scorer + Send + 'static>(
+    scorer: S,
+) -> (RemoteScorer<MemoryChannel>, thread::JoinHandle<ServeEnd>) {
     let (host, process) = memory_pair();
     let server = thread::spawn(move || {
         let mut scorer = scorer;
@@ -162,9 +166,56 @@ fn a_deadline_ends_the_call_and_the_process_lets_go() {
     assert!(matches!(server.join().unwrap(), ServeEnd::Closed));
 }
 
+/// [`OracleScorer`], with a first call that takes `first` and every later
+/// one `then`, noticing cancellation as the oracle does.
+struct Paced {
+    oracle: OracleScorer,
+    first: Option<Duration>,
+    then: Duration,
+}
+
+impl Paced {
+    fn wait(&mut self) -> Result<(), ScoreError> {
+        let until = Instant::now() + self.first.take().unwrap_or(self.then);
+        let canceller = self.oracle.canceller();
+        while Instant::now() < until {
+            if canceller.is_cancelled() {
+                return Err(ScoreError::Cancelled);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+}
+
+impl Scorer for Paced {
+    fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
+        self.wait()?;
+        self.oracle.score(request)
+    }
+
+    fn complete(&mut self, request: &CompleteRequest) -> Result<Completion, ScoreError> {
+        self.wait()?;
+        self.oracle.complete(request)
+    }
+
+    fn canceller(&self) -> Canceller {
+        self.oracle.canceller()
+    }
+}
+
 #[test]
 fn the_time_of_the_last_pass_is_what_the_next_is_expected_to_take() {
-    let (mut remote, server) = served(OracleScorer::new().with_delay(Duration::from_millis(60)));
+    // The pass that runs out of time would take 30 s, so that it does
+    // however late this thread is woken. One of 60 ms against a deadline of
+    // 20 ms did not always: a test thread that was not woken within those
+    // 40 ms found the answer there before it looked at the deadline (twice
+    // in five nights on the macOS runners).
+    let (mut remote, server) = served(Paced {
+        oracle: OracleScorer::new(),
+        first: Some(Duration::from_millis(60)),
+        then: Duration::from_secs(30),
+    });
     assert_eq!(remote.expected_pass(), None, "nothing measured yet");
     remote.score(&score_request("きょう", "今日")).unwrap();
     let expected = remote.expected_pass().unwrap();

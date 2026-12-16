@@ -26,8 +26,7 @@ impl TestEndpoint {
         let name = format!("t{}x{n}", std::process::id());
         let endpoint = Endpoint::new().with_instance(&name).unwrap();
         if cfg!(unix) {
-            // Short, because socket paths are limited to about 100 bytes.
-            let dir = std::env::temp_dir().join(format!("tsb{}x{n}", std::process::id()));
+            let dir = socket_base().join(format!("tsb{}x{n}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             TestEndpoint {
                 endpoint: endpoint.with_base_dir(&dir),
@@ -47,6 +46,19 @@ impl Drop for TestEndpoint {
         if let Some(dir) = &self.dir {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+}
+
+/// Where the tests put the directories their sockets go in. A Unix
+/// socket's path must be shorter than 104 bytes on macOS (108 on Linux),
+/// and the transport adds a directory and a file name of its own below it.
+/// macOS's per-user temporary directory takes about half of that by
+/// itself, so the tests use `/tmp` there.
+pub fn socket_base() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
     }
 }
 

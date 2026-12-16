@@ -13,15 +13,17 @@ use tsubame_frontend::{
     CandidatePage, Engine, EngineError, HostEngine, Key, KeyEvent, Machine, Outcome, Phase, Policy,
     Reach, SpanStyle, Surrounding,
 };
+use tsubame_host::event::Event;
 use tsubame_host::late::StubLateSource;
 use tsubame_host::{Host, HostOptions};
+use tsubame_ipc::client::{Client, ClientError, ClientOptions};
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, Display, Edit, EngineState, EnterMode, FixedPhrase,
     PhraseList, PieceState, Reconversion, Segment, SettingValue, TextPage, Update, UpdateSource,
     UserDataStatus, Want,
 };
-use tsubame_ipc::transport::Endpoint;
+use tsubame_ipc::transport::{Endpoint, TransportError};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -516,8 +518,7 @@ impl Rig {
     pub fn without_host() -> Rig {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let pid = std::process::id();
-        // Short, because Unix socket paths are limited to about 100 bytes.
-        let dir = std::env::temp_dir().join(format!("tsf{pid}x{n}"));
+        let dir = socket_base().join(format!("tsf{pid}x{n}"));
         std::fs::create_dir_all(&dir).unwrap();
         // The user switched live conversion off ([`Rig::fresh_user`]).
         Rig::user_dir(&dir)
@@ -689,7 +690,14 @@ impl Rig {
     pub fn start_host(&mut self) {
         assert!(self.host.is_none());
         let mut options = HostOptions::new(self.endpoint.clone(), &self.dictionary);
-        options.events = None;
+        // Why the sandboxed endpoint could not be opened, if it could not.
+        let unavailable = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&unavailable);
+        options.events = Some(Arc::new(move |event: &Event| {
+            if let Event::SandboxedUnavailable { reason } = event {
+                heard.lock().unwrap().push(*reason);
+            }
+        }));
         // A user dictionary and learning of its own, so that the tests can
         // see what a commit teaches.
         options.user_data.dir = Some(self.dir.join("user"));
@@ -706,13 +714,22 @@ impl Rig {
             // That endpoint opens after the ordinary one.
             let sandboxed = self.endpoint.clone().sandboxed();
             let deadline = Instant::now() + Duration::from_secs(30);
-            while tsubame_ipc::client::Client::connect(
-                &sandboxed,
-                tsubame_ipc::client::ClientOptions::default(),
-            )
-            .is_err()
-            {
-                assert!(Instant::now() < deadline, "the sandboxed endpoint opens");
+            loop {
+                let error = match Client::connect(&sandboxed, ClientOptions::default()) {
+                    Ok(_) => break,
+                    Err(error) => error,
+                };
+                // A path the system cannot take will not become one.
+                let lasting = matches!(
+                    error,
+                    ClientError::Connect(TransportError::InvalidEndpoint(_))
+                );
+                assert!(
+                    !lasting && Instant::now() < deadline,
+                    "the sandboxed endpoint opens ({error}; the host said {:?}; it is {})",
+                    unavailable.lock().unwrap(),
+                    describe(&sandboxed),
+                );
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
@@ -799,11 +816,8 @@ impl Rig {
     /// set` does: over a connection of its own.
     #[allow(dead_code)]
     pub fn set_setting(&self, name: &str, value: &str) {
-        let client = tsubame_ipc::client::Client::connect(
-            &self.endpoint,
-            tsubame_ipc::client::ClientOptions::default(),
-        )
-        .expect("the host is there");
+        let client =
+            Client::connect(&self.endpoint, ClientOptions::default()).expect("the host is there");
         client.set_setting(name, value).expect("the host takes it");
     }
 
@@ -1154,7 +1168,6 @@ impl Rig {
     /// The whole list of the whole of `reading` as the host gives it, page
     /// by page, to a client of its own (not the machine's connection).
     pub fn host_list(&self, reading: &str) -> Vec<String> {
-        use tsubame_ipc::client::{Client, ClientOptions};
         let client =
             Client::connect(&self.endpoint, ClientOptions::default()).expect("the host answers");
         client
@@ -1187,6 +1200,35 @@ impl Drop for Rig {
             host.shutdown();
         }
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Where the rigs put their directories, which hold the host's sockets. A
+/// Unix socket's path must be shorter than 104 bytes on macOS (108 on
+/// Linux), and the transport adds a directory and a file name of its own
+/// below it. macOS's per-user temporary directory takes about half of that
+/// by itself, so the rigs use `/tmp` there.
+fn socket_base() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+/// Where `endpoint` is, for a failure message: on Unix the socket's path
+/// and its length.
+fn describe(endpoint: &Endpoint) -> String {
+    #[cfg(unix)]
+    {
+        match tsubame_ipc::transport::socket_path(endpoint) {
+            Ok(path) => format!("{} ({} bytes)", path.display(), path.as_os_str().len()),
+            Err(error) => error.to_string(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        format!("{endpoint:?}")
     }
 }
 

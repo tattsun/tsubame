@@ -42,8 +42,7 @@ impl Rig {
     fn with_user_data(user_data: bool) -> Rig {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let pid = std::process::id();
-        // Short: Unix socket paths are limited to about 100 bytes.
-        let dir = std::env::temp_dir().join(format!("tss{pid}x{n}"));
+        let dir = socket_base().join(format!("tss{pid}x{n}"));
         std::fs::create_dir_all(&dir).unwrap();
         let endpoint = Endpoint::new()
             .with_instance(&format!("s{pid}x{n}"))
@@ -79,6 +78,19 @@ impl Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Where the rigs put their directories, which hold the host's
+/// sockets. A Unix socket's path must be shorter than 104 bytes on macOS
+/// (108 on Linux), and the transport adds a directory and a file name of
+/// its own below it. macOS's per-user temporary directory takes about half
+/// of that by itself, so they use `/tmp` there.
+fn socket_base() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
     }
 }
 
