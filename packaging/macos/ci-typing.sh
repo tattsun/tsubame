@@ -301,9 +301,18 @@ bounded 90 safari
 in_safari=$?
 
 chrome() {
-  local front opener status
-  # The last run's `open` did not return in 120 s: it is not waited for.
-  echo "    its extended attributes: $(xattr "/Applications/Google Chrome.app" | tr '\n' ' ')"
+  local front opener status chrome_app="/Applications/Google Chrome.app"
+  # The runner's image downloaded it, and it is still marked so: macOS asks
+  # "“Google Chrome” is an app downloaded from the Internet. Are you sure
+  # you want to open it?" before the first start, and `open` waits for the
+  # answer. A runner's copy only: the mark is removed.
+  if xattr "$chrome_app" | grep -qx com.apple.quarantine; then
+    echo "    it is marked as downloaded from the internet; removing the mark"
+    xattr -dr com.apple.quarantine "$chrome_app" 2> /dev/null ||
+      sudo -n xattr -dr com.apple.quarantine "$chrome_app" ||
+      echo "    could not remove it"
+  fi
+  # `open` is not waited for, in case it asks all the same.
   open -na "Google Chrome" --args --no-first-run --no-default-browser-check \
     --user-data-dir="$tools/chrome" "$page" > "$evidence/open-chrome.txt" 2>&1 &
   opener=$!
@@ -311,9 +320,9 @@ chrome() {
     front=$("$tools/ax" front)
     echo "    after 20 s, the active application is $front"
     shot chrome-opening
-    # A question before it opens (an application from the internet, say):
-    # what it says, and Open if it has that button.
-    "$tools/ax" press "$front" Open || true
+    # The question above, if it is still asked: its window belongs to
+    # CoreServicesUIAgent, which does not become the active application.
+    "$tools/ax" press com.apple.coreservices.uiagent Open || true
   fi
   type_into Chrome com.google.Chrome chrome
   status=$?

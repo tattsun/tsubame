@@ -398,6 +398,15 @@ all but the time from a key to the screen):
   lost, or reach it unconverted (seen on CI, above). Whether a person
   typing at once sees it, and whether macOS or tsubame drops them, is not
   known yet.
+* **Terminal can lose keys typed quickly.** On CI's macOS 26 runner,
+  once, Terminal kept 「にh」 from `nihongo`, Space, Return, even after the
+  wait above. The input method's log shows a pause of about a second
+  each time it had asked Terminal where the text is (for the candidate
+  window), and the keys typed during those pauses never reached it.
+  Safari paused the same way once and passed the keys on afterwards; the
+  test window and TextEdit answered at once. Not explained yet. The next
+  things to try: timing that question in the input method, and asking it
+  after the key has been handled instead of while handling it.
 * **InputMethodKit keeps every controller it has made.** It is reported
   to make a new controller each time it gets a new connection object for
   an application, which happens when Caps Lock is toggled, and never to
