@@ -28,32 +28,52 @@ let named: [String: CGKeyCode] = [
 /// key is held for 10 ms of it.
 let gap = useconds_t(max(20, Int(ProcessInfo.processInfo.environment["TYPE_KEYS_GAP_MS"] ?? "") ?? 50)) * 1000
 
-let modifiers: [String: CGEventFlags] = [
-    "ctrl": .maskControl, "shift": .maskShift, "alt": .maskAlternate, "cmd": .maskCommand,
+/// The modifier keys, with their places on the keyboard and their flags.
+let modifiers: [String: (code: CGKeyCode, flag: CGEventFlags)] = [
+    "ctrl": (0x3B, .maskControl), "shift": (0x38, .maskShift),
+    "alt": (0x3A, .maskAlternate), "cmd": (0x37, .maskCommand),
 ]
 
-func press(_ code: CGKeyCode, flags: CGEventFlags = []) {
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write("type-keys: \(message)\n".data(using: .utf8)!)
+    exit(2)
+}
+
+/// Posts one key going down or up, then waits 10 ms. `flags` are the
+/// modifiers held with it, when there are any.
+func post(_ code: CGKeyCode, down: Bool, flags: CGEventFlags? = nil) {
     let source = CGEventSource(stateID: .hidSystemState)
-    for down in [true, false] {
-        guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else {
-            FileHandle.standardError.write("type-keys: no event\n".data(using: .utf8)!)
-            exit(1)
-        }
-        if !flags.isEmpty {
-            event.flags = flags
-        }
-        event.post(tap: .cghidEventTap)
-        usleep(10_000)
+    guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else {
+        fail("no event")
+    }
+    if let flags {
+        event.flags = flags
+    }
+    event.post(tap: .cghidEventTap)
+    usleep(10_000)
+}
+
+/// Presses `code` with the modifier keys `held`, as a person would: each
+/// modifier key goes down before it and comes up after it. A key event
+/// that only carries the flags leaves them held for every key after it,
+/// in every application, until a modifier key comes up.
+func press(_ code: CGKeyCode, with held: [(code: CGKeyCode, flag: CGEventFlags)] = []) {
+    var flags: CGEventFlags = []
+    for modifier in held {
+        flags.insert(modifier.flag)
+        post(modifier.code, down: true, flags: flags)
+    }
+    post(code, down: true, flags: held.isEmpty ? nil : flags)
+    post(code, down: false, flags: held.isEmpty ? nil : flags)
+    for modifier in held.reversed() {
+        flags.remove(modifier.flag)
+        post(modifier.code, down: false, flags: flags)
     }
     usleep(gap - 20_000)
 }
 
 if !CGPreflightPostEventAccess() {
     print("type-keys: this program may not post events (Accessibility); trying anyway")
-}
-func fail(_ message: String) -> Never {
-    FileHandle.standardError.write("type-keys: \(message)\n".data(using: .utf8)!)
-    exit(2)
 }
 
 for word in CommandLine.arguments.dropFirst() {
@@ -64,22 +84,26 @@ for word in CommandLine.arguments.dropFirst() {
     if word.contains("+") {
         var parts = word.split(separator: "+").map(String.init)
         let key = parts.removeLast()
-        var flags: CGEventFlags = []
-        for part in parts {
-            guard let flag = modifiers[part] else { fail("no modifier \(part)") }
-            flags.insert(flag)
+        let held = parts.map { part in
+            guard let modifier = modifiers[part] else { fail("no modifier \(part)") }
+            return modifier
         }
         guard let code = named[key] ?? (key.count == 1 ? letters[Character(key)] : nil) else {
             fail("no key \(key)")
         }
-        press(code, flags: flags)
+        press(code, with: held)
         continue
     }
     for letter in word {
-        guard let code = letters[letter] else {
-            FileHandle.standardError.write("type-keys: no key for \(letter)\n".data(using: .utf8)!)
-            exit(2)
-        }
+        guard let code = letters[letter] else { fail("no key for \(letter)") }
         press(code)
     }
+}
+
+let stillHeld = CGEventSource.flagsState(.hidSystemState)
+    .intersection([.maskControl, .maskShift, .maskAlternate, .maskCommand])
+if !stillHeld.isEmpty {
+    FileHandle.standardError.write(
+        "type-keys: modifier keys are still held after typing (flags \(String(stillHeld.rawValue, radix: 16)))\n"
+            .data(using: .utf8)!)
 }
