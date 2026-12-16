@@ -531,9 +531,10 @@ waiting, most likely for code to be read from the disk: Windows Update's
 installer (`TiWorker`) was using a processor core of the runner two minutes
 later. Below the task
 dialog the stack was the list's key notification and tsubame's handler of
-it; no other thread of the program was doing anything. Every later task
-dialog of a process skips that start-up, which is why `-f repeat-delete`,
-whose questions came after the first one, never saw it. The questions are
+it; no other thread of the program was doing anything. Each attempt of
+`-f repeat-delete` has a program of its own, so that start-up ran every
+time, but always after the run's first question: the code it reads was in
+memory by then, which would be why none of them stopped. The questions are
 now windows of the program's own (`crates/tsubame-settings/src/win/question.rs`),
 which need nothing the program's other windows have not loaded. Its unit
 tests answer a question with each button, Escape and Enter, and check that
