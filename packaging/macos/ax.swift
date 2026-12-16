@@ -3,6 +3,7 @@
 //     ax text [<bundle id>]          the text of the focused text field or
 //                                    text area of an app (default: the
 //                                    active one)
+//     ax front                       the bundle id of the active app
 //     ax press <bundle id> <title>   press the button with that title in a
 //                                    window of the app, waiting up to 10 s
 //                                    for it to appear; prints the texts
@@ -66,16 +67,28 @@ if !AXIsProcessTrusted() {
 }
 let arguments = Array(CommandLine.arguments.dropFirst())
 switch (arguments.first ?? "", arguments.count) {
+case ("front", 1):
+    print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
 case ("text", 1), ("text", 2):
     let root = app(arguments.count == 2 ? arguments[1] : nil)
-    guard let raw = attribute(root, kAXFocusedUIElementAttribute),
-        CFGetTypeID(raw) == AXUIElementGetTypeID()
-    else { fail("no focused element") }
-    let element = raw as! AXUIElement
-    guard let text = string(element, kAXValueAttribute) else {
-        fail("the focused \(string(element, kAXRoleAttribute) ?? "element") has no text")
+    // Chromium-based apps build their accessibility tree only when asked,
+    // and not at once: up to 3 s.
+    AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    var why = "no focused element"
+    for _ in 0..<30 {
+        if let raw = attribute(root, kAXFocusedUIElementAttribute),
+            CFGetTypeID(raw) == AXUIElementGetTypeID()
+        {
+            let element = raw as! AXUIElement
+            if let text = string(element, kAXValueAttribute) {
+                print(text)
+                exit(0)
+            }
+            why = "the focused \(string(element, kAXRoleAttribute) ?? "element") has no text"
+        }
+        usleep(100_000)
     }
-    print(text)
+    fail(why)
 case ("press", 3):
     let root = app(arguments[1])
     let title = arguments[2]

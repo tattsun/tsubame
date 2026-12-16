@@ -1,8 +1,9 @@
 #!/bin/bash
 # CI, on a macOS runner: installs tsubame.app for the runner's user, enables
-# and selects it, and types through it, first into TextEdit, then into
-# text-probe (a window of its own that writes down what it holds, the
-# marked text included):
+# and selects it, and types through it: into TextEdit, into text-probe (a
+# window of its own that writes down what it holds, the marked text and
+# the candidate window included), into Terminal, Safari and, if the
+# runner has it, Google Chrome:
 #
 #   ci-typing.sh <tsubame.app> <evidence folder>
 #
@@ -14,8 +15,9 @@
 # minutes, error -1712).
 #
 # Changes the user's input methods and launch agents: for CI runners only.
-# Exit status 0 only if both end up with the converted text, and the
-# candidate window opens under the phrase in text-probe.
+# Exit status 0 only if every application ends up with the converted
+# text, the candidate window opens under the phrase in text-probe, and
+# 英数 and かな switch Japanese input off and on there.
 set -uo pipefail
 
 app=$1
@@ -191,6 +193,73 @@ show
 probe_has "text=日本語ネコ" && probe_has "candidate=" && [ "$placed" -eq 0 ]
 in_window=$?
 
+step "modes: 英数, abc, かな, neko, Space, Return"
+# 英数 switches Japanese input off (the keys reach the window as they
+# are), かな on again.
+"$tools/type-keys" eisu
+sleep 0.3
+echo "    after 英数: $(sed -n 's/^source=//p' "$state")"
+"$tools/type-keys" abc kana
+sleep 0.3
+echo "    after かな: $(sed -n 's/^source=//p' "$state")"
+"$tools/type-keys" neko space return
+# 猫, or ネコ if the choice above was learned.
+modes_done() { grep -qxE 'text=日本語ネコabc(猫|ネコ)' "$state"; }
+wait_for 30 modes_done
+show
+modes_done
+in_modes=$?
+
+# Applications other than tsubame's own window: nihongo, Space, Return
+# into the field that has the focus, read back through the Accessibility
+# API. A web page with a text area for the browsers.
+page="$tools/page.html"
+cat > "$page" << 'PAGE'
+<!doctype html>
+<meta charset="utf-8">
+<title>tsubame</title>
+<textarea id="text" rows="4" cols="40" autofocus></textarea>
+<script>document.getElementById("text").focus()</script>
+PAGE
+front_is() { [ "$("$tools/ax" front)" = "$1" ]; }
+# type_into <name> <bundle id> <shot>: types and says whether 日本語 is
+# in the application's focused field afterwards.
+type_into() {
+  local name=$1 id=$2 shot_name=$3 text
+  wait_for 100 front_is "$id" || echo "    $name is not the active application: $("$tools/ax" front)"
+  sleep 1
+  "$tools/type-keys" nihongo space return
+  sleep 1
+  shot "$shot_name"
+  text=$("$tools/ax" text "$id" 2>&1)
+  echo "    $name has: $(printf '%s' "$text" | tail -n 3)"
+  case "$text" in
+    *日本語*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+step "Terminal"
+open -a Terminal
+type_into Terminal com.apple.Terminal terminal
+in_terminal=$?
+
+step "Safari"
+open -a Safari "$page"
+type_into Safari com.apple.Safari safari
+in_safari=$?
+
+step "Google Chrome (built on Chromium, as Electron applications are)"
+if [ -d "/Applications/Google Chrome.app" ]; then
+  open -na "Google Chrome" --args --no-first-run --no-default-browser-check \
+    --user-data-dir="$tools/chrome" "$page"
+  type_into Chrome com.google.Chrome chrome
+  in_chrome=$?
+else
+  echo "    not installed on this runner"
+  in_chrome=0
+fi
+
 step "the host"
 "$here/agent.sh" status || true
 
@@ -210,4 +279,12 @@ step "result"
   echo "text-probe does not hold 日本語"
 [ "$in_window" -eq 0 ] && echo "the candidate window opened under the phrase, and Return chose ネコ from it" ||
   echo "the candidate window was not as expected"
-[ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ]
+[ "$in_modes" -eq 0 ] && echo "英数 and かな switched Japanese input off and on" ||
+  echo "英数 and かな did not do what they should"
+for app in terminal safari chrome; do
+  status_var="in_$app"
+  [ "${!status_var}" -eq 0 ] && echo "$app: 日本語 typed and committed" || echo "$app: 日本語 not found"
+done
+[ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ] &&
+  [ "$in_modes" -eq 0 ] && [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&
+  [ "$in_chrome" -eq 0 ]
