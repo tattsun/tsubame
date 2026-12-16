@@ -22,6 +22,13 @@ The nightly runs start between 17:00 and 18:30 UTC and take at most about 40
 minutes (the job through the engine host), so their results are there well
 before the morning check at 22:00 UTC (07:00 in Japan).
 
+`macos.yml` is the only place where the workspace's tests and the neural
+lane's run on macOS. Its test steps therefore run every test binary even
+after one has failed (`--no-fail-fast`). Without that, from 2026-12-11 on,
+one failing binary in the frontend kept the tests of the host, the IPC
+layer, the settings and every crate after them from running on macOS at
+all (TSU-71).
+
 In `ci.yml`, a pull request gets every job, except that the job
 `neural lane (ubuntu-latest)` stops after its tests, smoke runs and clippy,
 and `neural lane through the engine host` is skipped. Everything else is the
