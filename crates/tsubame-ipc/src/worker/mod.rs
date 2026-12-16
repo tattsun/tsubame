@@ -30,7 +30,7 @@
 //! | | by the host, before the worker runs | by the worker, in [`lockdown`] |
 //! |---|---|---|
 //! | Windows | an AppContainer of its own with no capabilities, less privileged than most (low integrity; only what is shared with every *restricted* AppContainer can be opened, nothing that is the user's own or merely readable by every user, nor what is shared with ordinary AppContainers only; no socket at all, since Windows will not start its sockets library for it; its profile deleted before it runs, so no place of its own to write to), mitigation policies (no win32k calls, no dynamic code, no child processes, no legacy extension points, only images Microsoft signed and none remote or low-labelled, strict handle checks), job object (no child processes, at most [`MEMORY_LIMIT`] of memory, no clipboard or other desktop access, killed when the host exits), an access list that lets no other process open it or its threads, below-normal priority | checks that it is in a less privileged AppContainer without capabilities, at low integrity, under those policies and in a job, and refuses to run otherwise |
-//! | macOS | — | `sandbox_init` with the system's pure-computation profile: no file can be opened, no socket created, no process started; lower priority; no core dump |
+//! | macOS | ends it if its footprint goes past [`MEMORY_LIMIT`] (looked at every [`MEMORY_CHECK`]) | `sandbox_init` with the system's pure-computation profile: no file can be opened, no socket created, no process started, no Mach service looked up; then checks that the kernel says it is sandboxed and that the root folder cannot be examined, and refuses to run otherwise; lower priority; no core dump |
 //! | Linux | — | no new privileges, not dumpable; at most [`MEMORY_LIMIT`] of data; Landlock: no file can be opened, no TCP, no signals or abstract sockets outside the process; seccomp: no sockets, no `open`, no `exec`, no `fork`, no `ptrace`, no changing a file's mode, times or attributes, no mounts, nothing done to another process's limits or priority; lower priority; no core dump |
 //!
 //! What this does *not* do is listed in `docs/ipc-security.md`: on Windows
@@ -65,8 +65,27 @@ use std::fmt;
 use std::fs::File;
 use std::io;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::transport::Connection;
+
+/// The workers this process has started and not yet reaped, by process
+/// id. None of these ids can be another process's: an id is not given to
+/// a new process until its parent has reaped the one that had it, and a
+/// worker leaves this list before it is reaped.
+static LIVE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn live() -> MutexGuard<'static, Vec<u32>> {
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether `pid` is a worker this process started and has not reaped. The
+/// transport refuses such a peer: a worker gets its pipe and nothing else,
+/// whatever it asks for. (On macOS its sandbox already refuses it the
+/// host's Mach service; this holds if that ever changes.)
+pub fn is_live_worker(pid: u32) -> bool {
+    live().contains(&pid)
+}
 
 /// What [`lockdown`] reports as being in force, as bits. The exact meaning
 /// per operating system is in the module documentation.
@@ -94,15 +113,21 @@ pub mod restriction {
 /// The most memory a worker may have of its own (Windows: committed
 /// private memory, a limit of its job; Linux: its data, `RLIMIT_DATA`,
 /// which counts the heap and private writable mappings and not the model
-/// file, mapped read-only). Past it, allocations fail and the worker ends;
-/// the host notices and starts another. Measured for the model of
-/// 2026-12 on Linux: about 37 MB of private memory in use and at most
-/// 111 MB of data on four threads after 120 verifications, so a gigabyte
-/// leaves room for growth and still keeps a worker that runs away from
-/// taking the machine's memory with it. A larger model asks for a new
-/// measurement. Not on macOS, where the limit does not hold for mapped
-/// memory.
+/// file, mapped read-only; macOS: its footprint, the memory it has written
+/// to, compressed or not, and not the model file). Past it, allocations
+/// fail and the worker ends (Windows, Linux), or the host ends it within
+/// [`MEMORY_CHECK`] (macOS, which enforces no such limit itself:
+/// `RLIMIT_DATA` does not hold for mapped memory there). The host notices
+/// and starts another. Measured for the model of 2026-12 on Linux: about
+/// 37 MB of private memory in use and at most 111 MB of data on four
+/// threads after 120 verifications, so a gigabyte leaves room for growth
+/// and still keeps a worker that runs away from taking the machine's
+/// memory with it. A larger model asks for a new measurement.
 pub const MEMORY_LIMIT: u64 = 1 << 30;
+
+/// How often the host looks at a worker's footprint, on macOS.
+#[cfg(target_os = "macos")]
+pub const MEMORY_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// A worker process, as its parent sees it.
 pub struct Worker {
@@ -139,6 +164,10 @@ impl Worker {
             ));
         }
         let (inner, channel) = sys::Worker::spawn(program, args, file)?;
+        let pid = inner.pid();
+        live().push(pid);
+        #[cfg(target_os = "macos")]
+        sys::watch_memory(pid);
         Ok((Worker { inner }, channel))
     }
 
@@ -154,12 +183,22 @@ impl Worker {
 
     /// Whether the process has ended (and, on Unix, has been reaped).
     pub fn has_exited(&mut self) -> bool {
-        self.inner.has_exited()
+        // Held while it is reaped, so that no other thread takes the id for
+        // the worker's after that.
+        let mut live = live();
+        let exited = self.inner.has_exited();
+        if exited {
+            let pid = self.inner.pid();
+            live.retain(|&other| other != pid);
+        }
+        exited
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        let pid = self.inner.pid();
+        live().retain(|&other| other != pid);
         self.inner.kill();
         self.inner.reap();
     }

@@ -320,13 +320,6 @@ jobs:
           mkdir -p target/evidence
           tar -czf target/evidence/tsubame-app.tar.gz --exclude '*.gguf' \
             -C target/bundle tsubame.app
-      # What the inference program's sandbox does when a process tries:
-      # the worker probe reads, writes, connects, listens and starts a
-      # program after the lockdown that tsubame-infer applies before it
-      # reads anything, and once without it (docs/ipc-security.md).
-      - name: The inference sandbox, tried from inside
-        if: success() || failure()
-        run: cargo test --release --locked -p tsubame-ipc --test worker -- --nocapture
       # The end-to-end test: the bundle installed for the runner's user,
       # enabled and selected, and typed through in TextEdit, a test window
       # of its own (marked text, the candidate window, 英数 and かな),
@@ -349,6 +342,19 @@ jobs:
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         timeout-minutes: 5
         run: packaging/macos/check-inference.sh target/evidence
+      # What the inference program's sandbox does when a process tries:
+      # the worker probe reads, writes, connects, listens, starts a program,
+      # looks up Mach services (the installed agent's included) after the
+      # lockdown that tsubame-infer applies before it reads anything, and
+      # once without it; a worker that takes ever more memory is ended by
+      # the host (docs/ipc-security.md). After the typing test, while the
+      # agent it installed still serves its Mach service.
+      - name: The inference sandbox, tried from inside
+        if: success() || failure()
+        run: |
+          . packaging/macos/ids.sh
+          TSUBAME_TEST_HOST_SERVICE=$TSUBAME_HOST_LABEL \
+            cargo test --release --locked -p tsubame-ipc --test worker -- --nocapture
       # What the lane costs, with the bundle's own programs: the host's
       # start-up, the memory of both processes, a key to its verified
       # result, and keys while the model is busy (none, or two busy

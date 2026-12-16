@@ -292,14 +292,15 @@ impl Inbox {
     }
 
     /// Makes a connection for a sender that passed the checks, or says why
-    /// not.
+    /// not. Who asks is checked first: a stranger learns nothing, not even
+    /// that its version is not this one.
     fn hand_out(&self, version: u64, sender: Identity) -> Result<UnixStream, u64> {
-        if version != VERSION {
-            return Err(REFUSED_VERSION);
-        }
         if let Err(why) = check_peer(&self.own, &sender) {
             self.push(Handed::Rejected(why));
             return Err(REFUSED_PEER);
+        }
+        if version != VERSION {
+            return Err(REFUSED_VERSION);
         }
         let (ours, theirs) = UnixStream::pair().map_err(|_| REFUSED_FAILED)?;
         if self.push(Handed::Connection(ours, sender)) {
@@ -821,6 +822,13 @@ mod tests {
             REFUSED_VERSION
         );
         assert!(inbox.take().is_none());
+        // Who asks is checked before the version: a stranger does not learn
+        // that its version is another one.
+        assert_eq!(
+            inbox.hand_out(VERSION + 1, stranger).unwrap_err(),
+            REFUSED_PEER
+        );
+        assert!(matches!(inbox.take(), Some(Handed::Rejected(_))));
         drop(inbox);
         // A listener that is gone hands out nothing.
         assert_eq!(

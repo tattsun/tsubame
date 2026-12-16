@@ -70,17 +70,23 @@ pub(super) struct Identity {
     pub uid: u32,
     /// Login (audit) session id, if the kernel assigns one.
     pub session: Option<u32>,
-    /// Process id, for diagnostics.
+    /// Process id: for diagnostics, and to refuse this process's own
+    /// workers.
     pub pid: Option<u32>,
 }
 
-/// The rule: same user, same login session.
+/// The rule: same user, same login session; and never a worker this
+/// process started, which gets its pipe and nothing else
+/// ([`crate::worker::is_live_worker`]).
 pub(super) fn check_peer(own: &Identity, peer: &Identity) -> Result<(), &'static str> {
     if peer.uid != own.uid {
         return Err("the peer runs as a different user");
     }
     if peer.session != own.session {
         return Err("the peer belongs to a different login session");
+    }
+    if peer.pid.is_some_and(crate::worker::is_live_worker) {
+        return Err("the peer is a worker this process started");
     }
     Ok(())
 }
@@ -1181,6 +1187,30 @@ mod tests {
         );
         // Without session ids on either side only the user id is compared.
         assert!(check_peer(&identity(501, None), &identity(501, None)).is_ok());
+    }
+
+    #[test]
+    fn a_worker_of_this_process_is_refused_until_it_is_reaped() {
+        let own = identity(501, Some(100_007));
+        let (mut worker, _channel) =
+            crate::worker::Worker::spawn(Path::new("/bin/sleep"), &["30".into()], None).unwrap();
+        let peer = Identity {
+            pid: Some(worker.pid()),
+            ..own
+        };
+        assert_eq!(
+            check_peer(&own, &peer),
+            Err("the peer is a worker this process started")
+        );
+        // Ended but not reaped: the id is still the worker's.
+        worker.kill();
+        assert_eq!(
+            check_peer(&own, &peer),
+            Err("the peer is a worker this process started")
+        );
+        drop(worker);
+        // Reaped: the id may be another process's now.
+        assert!(check_peer(&own, &peer).is_ok());
     }
 
     #[test]
