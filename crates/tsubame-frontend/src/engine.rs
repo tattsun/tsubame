@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use tsubame_ipc::client::{ClientError, LinkState};
 use tsubame_ipc::inline::{InlineClient, Link, LinkOptions};
 use tsubame_ipc::proto::{
-    CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase, PhraseList,
-    Reconversion, Request, Setting, SettingValue, TextPage, Update, Want,
+    CandidateList, Chosen, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase,
+    PhraseList, Reconversion, Request, Setting, SettingValue, TextPage, Update, Want,
 };
 
 /// Why the engine did not do what it was asked.
@@ -115,6 +115,14 @@ pub trait Engine {
 
     /// `COMMIT`: `text` was inserted into the document.
     fn commit(&mut self, text: &str) -> Result<(), EngineError>;
+
+    /// `COMMIT_CHOSEN` (12): `text` was inserted into the document, and the
+    /// user chose it (`how`) rather than accepted what was shown. An
+    /// engine that cannot say so commits it plainly.
+    fn commit_chosen(&mut self, text: &str, how: Chosen) -> Result<(), EngineError> {
+        let _ = how;
+        self.commit(text)
+    }
 
     /// `CANCEL`: the composition was abandoned.
     fn cancel(&mut self) -> Result<(), EngineError>;
@@ -220,6 +228,9 @@ pub struct HostEngine {
     asked: Option<Instant>,
     /// Told of every request that failed.
     on_failure: Option<fn(Failure)>,
+    /// The connection the host's version was asked on, and what it said
+    /// (`None`: it did not answer).
+    version: Option<(u64, Option<String>)>,
 }
 
 /// Shortest time between two questions to a host that is not ready. The
@@ -234,6 +245,7 @@ impl HostEngine {
             link: Link::new(options),
             asked: None,
             on_failure: None,
+            version: None,
         }
     }
 
@@ -258,6 +270,34 @@ impl HostEngine {
     /// asking what the host has learned).
     pub fn link_mut(&mut self) -> &mut Link {
         &mut self.link
+    }
+
+    /// The version of tsubame the host on the current connection is, as
+    /// its `STATUS` says (every protocol version has it, for sandboxed
+    /// processes too). Asked the first time this is called on a
+    /// connection, and kept for it: a new host (after an update, say) is
+    /// asked again. `None` while there is no connection, and on one whose
+    /// host did not answer. Never connects.
+    pub fn host_version(&mut self) -> Option<&str> {
+        if self.link.state() != LinkState::Connected {
+            return None;
+        }
+        let connection = self.link.generation();
+        if self
+            .version
+            .as_ref()
+            .is_none_or(|(on, _)| *on != connection)
+        {
+            let said = match self.link.with(Instant::now(), |client| client.status()) {
+                Ok(status) => Some(status.host_version),
+                Err(error) => {
+                    self.failed(Failure::of(&error));
+                    None
+                }
+            };
+            self.version = Some((connection, said));
+        }
+        self.version.as_ref().and_then(|(_, said)| said.as_deref())
     }
 
     /// The setting that makes the host push better candidates for a
@@ -367,6 +407,11 @@ impl Engine for HostEngine {
 
     fn commit(&mut self, text: &str) -> Result<(), EngineError> {
         self.call(|client| client.commit(text))
+    }
+
+    fn commit_chosen(&mut self, text: &str, how: Chosen) -> Result<(), EngineError> {
+        // A host before protocol 12 is sent a plain commit.
+        self.call(|client| client.commit_chosen(text, how))
     }
 
     fn cancel(&mut self) -> Result<(), EngineError> {

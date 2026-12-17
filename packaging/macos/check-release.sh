@@ -23,6 +23,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ids.sh"
 macos="$app/Contents/MacOS"
 host="$macos/tsubame-host"
+settings="$app/$TSUBAME_SETTINGS_APP"
+settings_program="$settings/Contents/MacOS/tsubame-settings"
 problems=0
 
 problem() {
@@ -37,6 +39,7 @@ esac
 [ -x "$host" ] || { echo "check-release.sh: no engine host at $host" >&2; exit 2; }
 
 codesign --verify --strict --verbose=2 "$app" || problem "the bundle's signature does not verify"
+codesign --verify --strict --verbose=2 "$settings" || problem "the settings app's signature does not verify"
 
 # Each program: the team's Developer ID, the hardened runtime, a timestamp,
 # its identifier.
@@ -45,10 +48,13 @@ expected_id() {
     tsubame) echo "$TSUBAME_BUNDLE_ID" ;;
     tsubame-host) echo "$TSUBAME_HOST_ID" ;;
     tsubame-infer) echo "$TSUBAME_INFER_ID" ;;
+    tsubame-settings) echo "$TSUBAME_SETTINGS_ID" ;;
     *) echo "" ;;
   esac
 }
-for program in "$macos"/*; do
+[ -x "$settings_program" ] || problem "the settings app is missing ($TSUBAME_SETTINGS_APP)"
+for program in "$macos"/* "$settings_program"; do
+  [ -e "$program" ] || continue
   name=$(basename "$program")
   shown=$(codesign --display --verbose=4 "$program" 2>&1)
   want=$(expected_id "$name")
@@ -79,12 +85,18 @@ built_for_team() {
 first=$("$host" signing | head -n 1)
 [ "$first" = "team      $team" ] || problem "the host was not built for team $team (it says: $first)"
 built_for_team "$macos/tsubame" || problem "the input method was not built for team $team"
+# The settings app's requirement of the host, as the input method's.
+built_for_team "$settings_program" || problem "the settings app was not built for team $team"
 
 # The input method's pin of the host is the host in the bundle.
 pinned=$(/usr/libexec/PlistBuddy -c "Print :TsubameHostCodeHash" "$app/Contents/Info.plist" 2> /dev/null)
 actual=$(codesign --display --verbose=3 "$host" 2>&1 | sed -n 's/^CDHash=//p')
 [ -n "$pinned" ] && [ "$pinned" = "$actual" ] ||
   problem "the Info.plist's TsubameHostCodeHash ($pinned) is not the host's ($actual)"
+# And the settings app's.
+pinned=$(/usr/libexec/PlistBuddy -c "Print :TsubameHostCodeHash" "$settings/Contents/Info.plist" 2> /dev/null)
+[ -n "$pinned" ] && [ "$pinned" = "$actual" ] ||
+  problem "the settings app's TsubameHostCodeHash ($pinned) is not the host's ($actual)"
 
 python3 -I -B "$here/check-entitlements.py" "$app" > /dev/null || problem "the entitlements are not exactly the files'"
 

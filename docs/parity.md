@@ -145,7 +145,7 @@ person has used it ([section 8](#8-environments-on-macos)).
 | Customising the romaji table | ❓ no editor found in the current IME; sec.: the previous version has one | ✅ an editor with import and export | ❌ a fixed table | ◐ [note](#row-romaji-table) | P2 | M-supportblog-new-ime, m-mynavi-series; Z `gui/config_dialog/roman_table_editor.cc`, `generic_table_editor.cc`; A-romaji-table; R-user-data, R-source `tsubame-core/src/romaji.rs`, `tsubame-host/src/romaji.rs` |
 | Punctuation style (`、。` or `，．`) | ✅ sec.: four combinations | ✅ four combinations | ✅ a choice of pairs | ◐ only with a romaji table of the user's (`tsubame romaji import`) | P2 | m-atmarkit-settings, M-learn-japanese-ime; Z `protocol/config.proto`; A-settings |
 | Bracket and middle-dot style, `¥` or `\` | ❓ | ✅ symbol style; yen sign on macOS only | ◐ what the `/` and `¥` keys type | ◐ brackets and middle dot only with a romaji table of the user's; `\` is always `￥` | P3 | Z `protocol/config.proto`; A-settings |
-| A mode indicator: an icon in the taskbar or menu bar that shows あ or A, with a menu | ✅ tray icon and right-click menu (modes, IME Pad, add word, settings, private mode); あ カ Ａ ｶ A for the five modes (sec.) | ✅ tray item on Windows; five input modes in the macOS input menu | ✅ input menu; since macOS 14 an indicator at the insertion point | ◐ [note](#row-mode-indicator) | **P1** | M-ime-support, M-learn-japanese-ime; m-fujitsu-faq; Z `win32/tip/tip_lang_bar.cc`, `win32/tip/tip_lang_bar_menu.cc`, `mac/Info.plist`; A-mac-user-guide, A-developer-docs; R-windows-frontend, R-windows-testing |
+| A mode indicator: an icon in the taskbar or menu bar that shows あ or A, with a menu | ✅ tray icon and right-click menu (modes, IME Pad, add word, settings, private mode); あ カ Ａ ｶ A for the five modes (sec.) | ✅ tray item on Windows; five input modes in the macOS input menu, and 設定を開く… there | ✅ input menu; since macOS 14 an indicator at the insertion point | ◐ [note](#row-mode-indicator) | **P1** | M-ime-support, M-learn-japanese-ime; m-fujitsu-faq; Z `win32/tip/tip_lang_bar.cc`, `win32/tip/tip_lang_bar_menu.cc`, `mac/Info.plist`; A-mac-user-guide, A-developer-docs; R-windows-frontend, R-windows-testing |
 | Which mode a program starts in, and remembering it | ◐ a Windows 8.1 document: the mode belongs to each thread and starts off; nothing newer found | ◐ follows the Windows setting for per-thread or global mode | ✅ an option to remember the input source of each document | ◐ [note](#row-starting-mode) | **P1** | M-mode-per-thread; Z `win32/tip/tip_thread_context.cc`; A-mac-user-guide; R-windows-frontend |
 | A mode-change notice near the cursor or on screen | ❌ sec.: not in the current IME (the previous version has one) | ✅ Windows only | ✅ the switcher appears near the insertion point | ❌ | P3 | m-hp-faq; Z `renderer/win32/indicator_window.cc`; A-input-modes |
 | Touch keyboard (12-key flick, 50-on) and handwriting panel | ✅ | ◐ asks Windows for its Japanese touch layout; Microsoft does not let third parties supply their own | — | ❌ nothing implemented, never tried | P2 | M-touch-keyboard, M-blog-2021-input; Z `win32/tip/tip_preferred_touch_keyboard.cc`; P-imes |
@@ -239,7 +239,11 @@ settings (greyed in elevated and sandboxed programs), opened as Mozc opens
 its own; no modes or private mode in the menu. tsubame's own icon, the
 swallow, is its brand icon in the list of input methods (an icon resource
 of the DLL, named at registration); the probe calls the item, nobody has
-seen it on a real taskbar
+seen it on a real taskbar. Mac: the five modes in the input menu, and
+under them tsubame's item 設定を開く…, which opens the settings app (CI
+chooses it through the Accessibility API on its runners); word
+registration and the dictionary tool are buttons in the settings app,
+not items of the menu
 
 <a id="row-starting-mode"></a>**Which mode a program starts in, and
 remembering it**: Win: a thread starts in direct input unless Windows' own
@@ -472,7 +476,7 @@ after the search) and were built as one.
 | Hiding an unwanted word (抑制単語) | ❓ | ✅ | ❌ built-in entries cannot be deleted | ✅ engine | — | Z `protocol/user_dictionary_storage.proto`; A-user-dictionary; R-user-data |
 | Import from Google Japanese Input / Mozc | ❓ | ✅ | ❌ not mentioned | ✅ command line | — | Z `client/user_dictionary/user_dictionary_importer.h`; R-user-data |
 | Import from Microsoft IME | ✅ its own text format (sec.: tab-separated; UTF-16LE with the export dialog's "Unicode" box ticked, Shift-JIS without; its import takes those two) | ✅ the text format (recognised by its `!Microsoft IME` header; UTF-16, UTF-8 or Shift-JIS), and directly from the installed IME at first run | ❌ not mentioned | ◐ [note](#row-import-microsoft-ime) | **P1** | m-atmarkit-import, m-maywork-blog; Z `client/user_dictionary/user_dictionary_importer.cc`, `data/rules/third_party_pos_map.def`, `gui/base/msime_user_dictionary_importer.cc`; G-help (166752); R-user-data |
-| Import from ATOK, Kotoeri, Gboard, macOS's property list | ❓ | ✅ ATOK, Kotoeri, Gboard | ✅ its own property list and text format | ❌ ATOK's and Kotoeri's files are recognised and refused by name | P2 | Z `client/user_dictionary/user_dictionary_importer.h`; A-user-dictionary, A-words-from-file |
+| Import from ATOK, Kotoeri, Gboard, macOS's property list | ❓ | ✅ ATOK, Kotoeri, Gboard | ✅ its own property list and text format | ◐ macOS's property list ([note](#row-import-macos)); ATOK's and Kotoeri's files are recognised and refused by name | P2 | Z `client/user_dictionary/user_dictionary_importer.h`; A-user-dictionary, A-words-from-file, a-km-replacements; R-user-data |
 | Export | ✅ sec.: 一覧の出力 | ✅ | ✅ | ✅ `tsubame userdict list`, in Mozc's format | — | m-hp-faq; Z `gui/dictionary_tool/dictionary_tool.cc`; A-user-dictionary; R-user-data |
 | Several user dictionaries | ❓ | ✅ up to 100 | ◐ the user dictionary plus additional dictionaries | ❌ one | P3 | Z `client/user_dictionary/user_dictionary_storage.cc`; A-settings |
 | Switching system dictionaries on and off | ✅ | ✅ a checkbox per kind | ◐ additional dictionaries | ❌ | P3 | M-ime-support; G-help (166765); A-settings |
@@ -518,7 +522,22 @@ Microsoft's part-of-speech names given Google's as Mozc maps them (two verb
 types that Mozc folds into their rows are kept), the rest reported and
 treated as nouns. Win: also a window that says what the file
 holds before importing, with progress and a report, offered once after
-installation. **Never tried with a real export**
+installation. Mac: the same window in the settings app (辞書と学習 and the
+dictionary tool), with the file chosen in the open panel. **Never tried
+with a real export**
+
+<a id="row-import-macos"></a>**Import from macOS's user dictionary**: the
+file macOS writes when the user dictionary is exported (`ユーザ辞書.plist`,
+or `Text Substitutions.plist` when macOS is in English): an XML property
+list whose items hold the reading as `shortcut` and the word as `phrase`.
+Every word becomes a noun (the file has no part of speech); items whose
+reading is ASCII only (replacements for typing in English, such as `omw`)
+are left out and counted; a binary property list is refused by name. In
+the macOS settings app's import window, the Windows one and
+`tsubame userdict import`. The file's name and how to export it are from
+Apple's guide (A-user-dictionary); its shape is from excerpts on a forum
+(a-km-replacements). **Nobody on the project has seen a real export**: the
+tests use files written to match
 
 Why the top tier: adding a name or a term of one's trade is among the first
 things a user does with an input method, and it has to be possible without a
@@ -529,7 +548,7 @@ dictionary has to come along in one step.
 
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| Learning from the user's choices | ✅ | ✅ candidate order and phrase boundaries | ✅ | ✅ engine, per reading and spelling; measured (+3.4 points in a simulation, see [benchmarks.md](benchmarks.md#learning-from-commits)). What was shown and committed unchanged (Enter on a live conversion or on the model's rewrite) teaches nothing ([learning.md](learning.md#the-model)). Boundaries are not learned | — | M-ime-support; Z `rewriter/user_segment_history_rewriter.cc`, `rewriter/user_boundary_history_rewriter.cc`; A-settings; R-readme, R-learning |
+| Learning from the user's choices | ✅ | ✅ candidate order and phrase boundaries | ✅ | ✅ engine, per reading and spelling; measured (+3.4 points in a simulation, see [benchmarks.md](benchmarks.md#learning-from-commits)). What was shown and committed unchanged (Enter on a live conversion or on the model's rewrite) teaches nothing ([learning.md](learning.md#the-model)). A spelling the user replaced with a choice (from the candidates, or with F6 to F10) is not brought back by the language model; the one chosen in its place is held against the model after two choices and only comes first after one ([learning.md](learning.md#how-sure-a-lesson-is)). The frontends say which commits were chosen (protocol 12) from the code Windows and macOS share; the macOS frontend needs no change of its own. Boundaries are not learned | — | M-ime-support; Z `rewriter/user_segment_history_rewriter.cc`, `rewriter/user_boundary_history_rewriter.cc`; A-settings; R-readme, R-learning |
 | Switching learning off | ✅ | ✅ three levels, one of them "use but do not add" | ❓ only private mode and reset are documented | ✅ engine, command line and the settings window (on, off, clear) | — | M-ime-support; G-help (166765); A-settings; R-windows-frontend, R-user-data |
 | Clearing what was learned | ✅ 入力履歴の消去 | ✅ | ✅ "Reset" | ✅ engine, command line and the settings window: what was learned (辞書と学習) and the input history (サジェスト), each with its button | — | M-policy-eaime; G-help (166765); A-settings; R-user-data |
 | Removing one learned item | ✅ Ctrl+Delete; sec.: the dictionary tool lists learned words | ✅ Ctrl+Delete on a suggestion | ❓ | ✅ [note](#row-removing-learned-item) | — | M-ime-support, m-mynavi-series; Z `data/keymap/ms-ime.tsv`; R-ipc-protocol, R-suggestions, R-user-data |
@@ -647,7 +666,8 @@ not on pull requests. This table records what the input method is measured again
 | 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ | ◐ the keys switch Japanese input off and on (tested in the core); pressing one twice does nothing more | A-character-type; Z `mac/mozc_imk_input_controller.mm` |
 | Input modes in the menu bar | ✅ | ✅ five modes | ✅ five modes with Apple's mode ids, names in Japanese and English, icons; switching from the menu and showing a mode changed by a key (the menu's names seen on CI; the rest tested in the core) | A-input-modes; Z `mac/Info.plist` |
 | An input source per document | ✅ | ❓ |  | A-mac-user-guide |
-| Windows-style keys for people who use both systems | ✅ one switch | ✅ keymap presets |  | A-settings; Z `data/keymap/` |
+| Windows-style keys for people who use both systems | ✅ one switch | ✅ keymap presets | ✅ key presets: ことえり's keys by default, Microsoft IME's or ATOK's on the settings app's キー操作 page or with `tsubame keys preset` | A-settings; Z `data/keymap/` |
+| A settings screen | ✅ in System Settings | ✅ the same dialog as on Windows, from the input menu | ◐ [note](#row-mac-settings) | A-settings; Z `gui/config_dialog/`; R-macos-frontend |
 | Apple silicon | ❓ not stated | Mozc ✅ universal build. Product: the help page still says it runs under Rosetta; press reports from February 2026 say it is native now | the host builds and runs on Apple silicon in CI; decided: Apple silicon only for the beta ([macos-frontend.md](macos-frontend.md#decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); g-arm-reports |
 | Supported versions | — | Mozc: macOS 12 and later. Product help: 11 and later | macOS 26 is the last release for Intel Macs; decided: macOS 15 and later ([macos-frontend.md](macos-frontend.md#decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); Q-macos-26-4 |
 | Password fields | ❓ | ❓ no handling in the source | while macOS has secure input on (a password field, or an application's secure keyboard entry, such as a terminal at a password prompt), macOS itself selects an ASCII input source, and does not select tsubame again when it goes off (seen on CI on both macOS versions), so the keys do not reach tsubame. If tsubame is selected again while it is on, it asks for every key, composes nothing and sends nothing to the host: the keys go to the application as typed, as in a Windows password field. Tested on CI with a window that has secure input on when it opens and one that turns it on in the middle of a composition; not tried in a real password field | Z `mac/` |
@@ -655,29 +675,52 @@ not on pull requests. This table records what the input method is measured again
 | VoiceOver, dark mode of the candidate window | ❓ | ❓ none found in the renderer | ◐ tsubame's own window: the system's colours (light and dark), a list labelled for VoiceOver, the selected candidate announced. Not tried with either | Z `renderer/mac/` |
 | User dictionary on all devices | ✅ iCloud | ❌ | deliberately not | A-user-dictionary |
 
+<a id="row-mac-settings"></a>**A settings screen on macOS**: the settings
+app, 「tsubame の設定」, in App Sandbox inside the input method's bundle
+([macos-frontend.md](macos-frontend.md#the-settings-app)), with the Windows
+program's pages that apply and their texts: romaji or kana input; the key
+preset; live conversion (on and off, the preset, what Enter does);
+suggestions (on and off, how many, from which character, the sources) and
+the size of the input history; the user dictionary (adding a word, and the
+dictionary tool: searching, changing and deleting words) and learning on
+and off; importing a dictionary file (macOS's own user dictionary,
+Microsoft IME's and Google's export) from the file chosen in the open
+panel; how much was learned, the lists of it with forgetting, and where
+the data is kept; what keeps the data safe; the language model's state;
+the version, and how to install a new one. It opens from 設定を開く…
+in the input menu. Seen by automation only: CI opens and photographs
+every page and those windows on its runners, and opens the app from the
+input menu.
+Nobody has chosen a file in the import window's open panel yet: CI tests
+the import through the app's core and a host, and only opens the panel.
+Not yet: exporting the
+dictionary; the romaji table and the user's own key table; private mode, and clearing the input history and
+what was learned (TSU-89, after the beta); opening the data folder;
+looking for updates (tsubame on macOS makes no connection: a new version
+is installed by hand)
+
 ### What the macOS beta lacks next to the Windows beta
 
 The epic's contract asks for what the Windows beta offers on macOS as
-well. This list compares the macOS package (the input method, the engine
-host and the inference program, [macos-installer.md](macos-installer.md))
-with the Windows MSI. It was made on 2026-12-16 by an AI reading the code
-and the documents (TSU-85); nobody has checked it on a Mac. TSU-84 builds
-the settings app, which closes the first item and gives the others a place
-to live. The list is kept here only: the README and the official site say
-which features only the Windows version has, and list no gaps (the
-owner's decision, 2026-12-17).
+well. This list compares the macOS package (the input method, its
+settings app, the engine host and the inference program,
+[macos-installer.md](macos-installer.md)) with the Windows MSI. It was
+made on 2026-12-16 by an AI reading the code and the documents (TSU-85);
+nobody has checked it on a Mac. On 2026-12-17 TSU-84 (also an AI) took
+out what the settings app ([above](#row-mac-settings)) has, and shortened
+the rest to what is still missing. The list is kept here only: the README and the
+official site say which features only the Windows version has, and list
+no gaps (the owner's decision, 2026-12-17).
 
 | Gap on macOS | What the Windows beta has | Where it stands |
 |---|---|---|
-| No settings app, and no command-line tool in the package: no setting can be changed | the settings window, nine pages | TSU-84 |
-| The keys are ことえり's only | Microsoft IME's (the default), ATOK's and ことえり's, chosen on the キー操作 page | the host's preset is honoured ([`core.rs`](../crates/tsubame-imk/src/core.rs)); nothing sets it on macOS ([macos-testing.md](macos-testing.md)) |
-| Words cannot be added, edited or imported; no import offer at first use | the dictionary tool, the import window, the offer, Ctrl+F7 and the indicator's menu | the host uses the words already in the user dictionary; the input menu has no items of its own, and F7 converts to katakana there ([`keys.rs`](../crates/tsubame-imk/src/keys.rs)) |
-| Learning cannot be switched off or cleared, and there is no 覚えたこと page | the switch, clearing, the lists of what was learned | it learns ([macos-frontend.md](macos-frontend.md#applications-in-app-sandbox)) |
-| No 安全のしくみ page | the page | TSU-84 |
+| No command-line tool in the package | `tools\tsubame.exe` | the package holds the input method, its settings app, the engine host and the inference program |
+| No import offer at first use, and no key or menu item that adds a word | the offer, Ctrl+F7 and the indicator's menu | the settings app adds, changes, deletes and imports words (macOS's own user dictionary included); the input menu's only item of its own is 設定を開く…, and F7 converts to katakana ([`keys.rs`](../crates/tsubame-imk/src/keys.rs)) |
+| What was learned cannot be cleared all at once | clearing | TSU-89, after the beta; the settings app switches learning off and on, and 覚えたこと's lists forget single entries |
 | Unsure phrases have no dashed underline (TSU-77), and phrases the model changed have no mark (TSU-86) | both | the host sends the unsure style; the input method draws it as ordinary converted text ([`Session.swift`](../crates/tsubame-imk/swift/Session.swift)); it does not draw the model's mark either ([section 2](#2-conversion-and-editing)) |
-| Live conversion's settings cannot be changed, and no macOS test checks live conversion | on by default, with its settings | the host's setting applies as on Windows; the input method's tests switch it off |
-| Suggestions have no settings, and the input history cannot be cleared | on and off, how many, from which character, the sources, clearing | suggestions are shown in the candidate window (checked on CI) |
-| Kana input cannot be switched on | the `input.method` setting, or Alt+ImeOn | the keys are translated for JIS and US keyboards (unit tests only) |
+| No macOS test types with live conversion on | on by default, checked by automation | the settings app's 入力 page changes its settings, and the host applies them as on Windows; the input method's tests switch it off |
+| The input history cannot be cleared all at once | clearing | TSU-89, after the beta; the settings app's サジェスト page has the suggestions' settings, its 入力履歴 list deletes single entries, and suggestions are shown in the candidate window (checked on CI) |
+| No key switches to kana input, and kana input has been tried in unit tests only | Alt+ImeOn | the settings app's 全般 page switches it on; the keys are translated for JIS and US keyboards |
 | No private mode | a switch, and the fields a program marks private | macOS has no such field mark that tsubame reads; secure input (password fields) is handled ([above](#8-environments-on-macos)) |
 | No automatic updates | the updater | decided: none in the first beta ([updater.md](updater.md#macos)); a newer package installs over the older one and keeps the user's data ([macos-installer.md](macos-installer.md)) |
 | No script that collects what a bug report needs | `diagnose.ps1` | `tsubame-host status` shows the host's state |
@@ -691,7 +734,7 @@ owner's decision, 2026-12-17).
 | Signed code | signed by Microsoft | ❓ not confirmed for Windows; the macOS build has signing and hardened-runtime steps | signed by Apple | ❌ unsigned: not loaded where Smart App Control is on, warnings elsewhere. On macOS, a release's bundle is built by CI for the owner's team and left unsigned; the owner signs it with a Developer ID, packages, notarizes and staples it on their own Mac with a script from the repository, which first checks the files' provenance; not released yet. CI's packages for testers are development builds signed ad hoc, with a provenance attestation from the nightly run | **P1** | Z `mac/tweak_installer_files.py`; P-smart-app-control; R-windows-testing |
 | Appears in the user's keyboards after installing; can be made the default | default for Japanese | ✅ enables its profile; a first-run dialog offers to make it the default | — | ◐ the installer enables it for the user who installs it (`InstallLayoutOrTip`); other users add it in Settings; nothing offers to make it the default | P2 | Z `win32/custom_action/custom_action.cc`, `gui/post_install_dialog/`; R-installer, R-windows-frontend, R-windows-testing |
 | Brings the previous input method's dictionary along at first run | — | ✅ Microsoft IME's user dictionary | — | ◐ [note](#row-previous-dictionary) | **P1** | G-help (166752); R-windows-frontend, R-user-data |
-| Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ◐ a program of its own, installed by the MSI: if the machine's answer is yes, once a day (or *Check now* on the settings window's 更新 page) it asks this project's GitHub Releases for a signed update manifest and installs a newer release with no window, dictionary and model included; nothing identifying is sent. Releases offer updates since v0.1.0 (2026-12-14), with a signed update manifest; while the installers are not code-signed it checks the manifest's signature and the installer's size and SHA-256, not an Authenticode signature. No Group Policy template yet (the policy value works). On macOS none in the first beta: a newer package is installed by hand ([updater.md](updater.md#macos)) | P2 | M-supportblog-new-ime; Z `docs/about_branding.md`; R-updater, R-windows-testing |
+| Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ◐ a program of its own, installed by the MSI: if the machine's answer is yes, once a day (or *Check now* on the settings window's 更新 page) it asks this project's GitHub Releases for a signed update manifest and installs a newer release with no window, dictionary and model included; nothing identifying is sent. Releases offer updates since v0.1.0 (2026-12-14), with a signed update manifest; while the installers are not code-signed it checks the manifest's signature and the installer's size and SHA-256, not an Authenticode signature. Programs that were open keep the earlier text service until they are restarted: the 更新 page names them (asked of Restart Manager, this user's programs in this session only, nothing kept), and in versions after v0.3.0 the first list such a program shows says so in two lines, which Narrator reads (TSU-96); Windows only, since on macOS the input method is a process of its own. No Group Policy template yet (the policy value works). On macOS none in the first beta: a newer package is installed by hand ([updater.md](updater.md#macos)) | P2 | M-supportblog-new-ime; Z `docs/about_branding.md`; R-updater, R-windows-testing |
 | Uninstalling | — | ✅ | — | ✅ in Settings > Apps (the MSI), tested by automation; running programs keep the DLL until they exit, and it is deleted when Windows next starts | P2 | Z `win32/installer/installer_64bit.wxs`; R-installer, R-windows-testing |
 | A settings screen | ✅ four pages in Windows Settings | ✅ a dialog with six tabs | ✅ in System Settings | ◐ [note](#row-settings-screen) | **P1** | M-ime-support, m-atmarkit-settings; Z `gui/config_dialog/`; A-settings; R-windows-frontend |
 | Management by an organisation | ✅ Group Policy (about ten policies that apply to the Japanese IME) and MDM | ❓ no policy templates found; an ordinary MSI | ❓ no documented keys | ❌ | P2 | M-policy-eaime, M-policy-textinput; Z `win32/installer/`; A-developer-docs |
@@ -720,7 +763,8 @@ model; updates. The tables are read from
 and written to files, with a description of a file before it is used; there
 is no editor for single rules or keys. A live conversion policy in full
 (`live.policy`) stays on the command line. Fewer settings than Google's six
-tabs (no punctuation style, no per-mode switches)
+tabs (no punctuation style, no per-mode switches). On macOS: [the
+settings app](#row-mac-settings)
 
 <a id="row-japanese-interface"></a>**Help and settings in Japanese**: the
 settings program and the indicator's menu are in Japanese (all their text in
@@ -1152,6 +1196,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | A-user-dictionary | User dictionary (`jpim10228`) |
 | A-welcome | Welcome (`welcome`) |
 | A-words-from-file | Adding words from a text file (`jpim10226`) |
+| a-km-replacements | Keyboard Maestro forum: [importing Apple's text replacements](https://forum.keyboardmaestro.com/t/is-there-an-automated-way-to-import-apple-keyboard-text-replacement-shortcuts-into-km/19648) (excerpts of the exported file: `phrase` and `shortcut` keys with string values, `&amp;` escaped), 2022-01-20 and 2022-03-20 |
 | a-macfan | Mac Fan: [Japanese input on High Sierra](https://macfan.book.mynavi.jp/article/m88495/), 2018-02-16 |
 | a-mynavi-kanji | Mynavi: [looking up kanji on a Mac](https://news.mynavi.jp/article/20250205-iphone_mac/), 2025-02-05 |
 | a-pcwatch-mac | PC Watch: [macOS Japanese input](https://pc.watch.impress.co.jp/docs/column/macinfo/1412151.html), 2022-05-27 |

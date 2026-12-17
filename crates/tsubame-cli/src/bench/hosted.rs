@@ -34,8 +34,8 @@ use tsubame_core::romaji::kana_to_romaji;
 use tsubame_core::{Dictionary, LearningParams, RomajiTable};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
 use tsubame_ipc::proto::{
-    Composition, EngineState, ErrorCode, MAX_CANDIDATES, NeuralState, NeuralStatus, Setting,
-    Update, Want,
+    Chosen, Composition, EngineState, ErrorCode, MAX_CANDIDATES, NeuralState, NeuralStatus,
+    Setting, Update, Want,
 };
 use tsubame_ipc::transport::{Endpoint, TransportError};
 
@@ -1377,15 +1377,16 @@ fn simulate(
             };
             let correct = item.expected.contains(&output);
             // As in the in-process benchmark: a right conversion is
-            // accepted, a wrong one corrected to what the user meant.
-            let committed = if correct {
-                output.clone()
-            } else {
-                item.expected[item.expected.len() - 1].clone()
-            };
-            out.run.outcomes[index] = learning::Outcome { correct, output };
+            // accepted, a wrong one corrected to what the user meant, which
+            // the user chooses (from the candidates, as a frontend says).
             let started = Instant::now();
-            call("commit", client.commit(&committed))?;
+            if correct {
+                call("commit", client.commit(&output))?;
+            } else {
+                let committed = &item.expected[item.expected.len() - 1];
+                call("commit", client.commit_chosen(committed, Chosen::List))?;
+            }
+            out.run.outcomes[index] = learning::Outcome { correct, output };
             out.run.commit_seconds += started.elapsed().as_secs_f64();
         }
         out.run.lessons += call("user data", control.user_data())?.lessons as usize;

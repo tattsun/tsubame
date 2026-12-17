@@ -17,8 +17,8 @@ use crate::host::Neural;
 use crate::import::{OpenError, Outcome};
 use crate::learned::{Column as ListColumn, List, Mark};
 use crate::settings::{
-    Action, Choice, Count, Item, LaneSummary, LastCheck, ModelSafety, Safety, Settings, Toggle,
-    Updates,
+    Action, Choice, Count, Item, LaneSummary, LastCheck, ModelSafety, Safety, Settings, System,
+    Toggle, Updates,
 };
 use crate::table::{self, ExportError, InUse, Report, RomajiWhy, Table};
 use crate::word::FormError;
@@ -206,6 +206,20 @@ pub enum T {
     TableFormatNote,
     KeyTableNothingToExport,
     TableNotChanged,
+    // The macOS settings app's own (`System::MacOs`): what it says where
+    // the Windows text would be untrue on a Mac, and its own few texts.
+    GroupVersion,
+    SafetySecureInput,
+    Connecting,
+    Retry,
+    InputMethodHelpMac,
+    KeyPresetHelpMac,
+    LiveHelpMac,
+    LivePresetHelpMac,
+    NeuralHowToGetMac,
+    DictionaryEmptyMac,
+    ImportIntroMac,
+    ImportHowMac,
 }
 
 impl T {
@@ -491,6 +505,46 @@ impl T {
             }
             T::KeyTableNothingToExport => "自分のキー設定がないため、書き出すものがありません。",
             T::TableNotChanged => "何も変わっていません。",
+
+            T::GroupVersion => "バージョン",
+            T::SafetySecureInput => "パスワード欄",
+            T::Connecting => "エンジンに接続しています。",
+            T::Retry => "もう一度接続する",
+            // The input method asks the host for these when it becomes
+            // active in an application and after a key, at most once a
+            // second (crates/tsubame-imk/src/core.rs, `refresh_keys`).
+            T::InputMethodHelpMac => {
+                "かな入力では、日本語キーボードのキーに書かれたかなを入力します。開いているアプリでも、\
+                 次に入力するときから使われます。"
+            }
+            T::KeyPresetHelpMac => {
+                "変換や確定などに使うキーを、どの IME に合わせるかを選びます。標準では、macOS の日本語入力に\
+                 合わせたキー(ことえり)を使います。開いているアプリでも、次に入力するときから使われます。"
+            }
+            T::LiveHelpMac => {
+                "入力している間に、かなを漢字かな混じりに変えて表示します。Space を押すと、表示している\
+                 ものを文節ごとに変換し直して候補から選べます。自分で選んだものが書き換えられることは\
+                 ありません。既定ではオンです。オフにすると、Space を押したときだけ変換します。"
+            }
+            T::LivePresetHelpMac => {
+                "標準では、入力している語は、次の語を入力し始めるか手を止めると変換されます。"
+            }
+            T::NeuralHowToGetMac => {
+                "言語モデルが入っていません。言語モデルの入ったパッケージを入れ直すと使えます。"
+            }
+            T::DictionaryEmptyMac => {
+                "まだ単語が登録されていません。「取り込み」で、macOS の日本語入力やほかの IME に\
+                 登録した単語を取り込めます。"
+            }
+            T::ImportIntroMac => {
+                "macOS の日本語入力やほかの IME に登録した単語を、tsubame のユーザー辞書に取り込みます。\
+                 まず、その IME で単語をファイルに書き出してください。"
+            }
+            T::ImportHowMac => {
+                "macOS の日本語入力: 入力メニューの「ユーザ辞書を編集」で単語を選び(すべてなら Command + A)、\
+                 Control キーを押しながらクリックして「書き出す」を選びます。「ユーザ辞書.plist」という\
+                 ファイルができます。"
+            }
         }
     }
 }
@@ -670,6 +724,143 @@ pub fn item_help(lang: Lang, item: Item) -> Option<&'static str> {
     }
 }
 
+/// The label of a settings item as `system`'s window shows it. The Mac's
+/// windows have no access keys, write no colon after a label beside its
+/// control, and end the name of a button that opens a window with "…"
+/// ([`mac_label`]).
+pub fn item_label_on(lang: Lang, system: System, item: Item) -> String {
+    match (system, item) {
+        (System::Windows, _) => item_label(lang, item).to_string(),
+        // Private mode is not on the Mac yet: the card is about password
+        // fields alone.
+        (System::MacOs, Item::Safety(Safety::Private)) => {
+            T::SafetySecureInput.get(lang).to_string()
+        }
+        (System::MacOs, _) => mac_label(item_label(lang, item)),
+    }
+}
+
+/// A label of the Windows program as a Mac's window writes it: without its
+/// access key (`(&K)`, or `&` before the letter), without a colon at its
+/// end, and with "…" for a closing "...".
+pub fn mac_label(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut rest = label;
+    while let Some(at) = rest.find("(&") {
+        let after = &rest[at + 2..];
+        let mut chars = after.chars();
+        if let (Some(key), Some(')')) = (chars.next(), chars.next()) {
+            out.push_str(&rest[..at]);
+            rest = &after[key.len_utf8() + 1..];
+        } else {
+            // Not an access key in parentheses: the `&` goes below.
+            out.push_str(&rest[..at + 2]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    let mut out = out.replace('&', "");
+    if let Some(start) = out.strip_suffix("...") {
+        out = format!("{start}…");
+    }
+    while out.ends_with(':') || out.ends_with('：') {
+        out.pop();
+    }
+    out
+}
+
+/// The explanation under a settings item in `system`'s window, if it has
+/// one: the Windows text, or the Mac's where that one says what only
+/// Windows does.
+pub fn item_help_on(lang: Lang, system: System, item: Item) -> Option<&'static str> {
+    if system == System::Windows {
+        return item_help(lang, item);
+    }
+    let mac = match item {
+        Item::Choice(Choice::InputMethod) => T::InputMethodHelpMac,
+        Item::Choice(Choice::KeyPreset) => T::KeyPresetHelpMac,
+        Item::Toggle(Toggle::LiveConversion) => T::LiveHelpMac,
+        Item::Choice(Choice::LivePreset) => T::LivePresetHelpMac,
+        _ => return item_help(lang, item),
+    };
+    Some(mac.get(lang))
+}
+
+/// What a card of [`Safety`] says now in `system`'s window. On the Mac,
+/// macOS confines the model, nothing of tsubame goes on the network, and
+/// the card on password fields has no private mode yet.
+pub fn safety_on(lang: Lang, system: System, safety: Safety, settings: &Settings) -> String {
+    let Lang::Ja = lang;
+    match (system, safety) {
+        (System::MacOs, Safety::Model) if settings.model_safety() == ModelSafety::Confined => {
+            "言語モデルは、macOS の仕組みでネットにつながらない状態にして動かしています。\
+             ファイルへの書き込みや、ほかのプログラムの起動もできません。"
+                .to_string()
+        }
+        (System::MacOs, Safety::Network) => {
+            "macOS 版の tsubame は、ネットにつながりません。更新の確認もしないため、\
+             新しいバージョンは自分で入れます(「更新」のページ)。"
+                .to_string()
+        }
+        // macOS's secure input: the input method composes nothing and
+        // sends nothing to the host while it is on (docs/macos-frontend.md).
+        (System::MacOs, Safety::Private) => {
+            "パスワード欄など、macOS が入力を保護している間は、tsubame は変換をせず、\
+             入力した内容を何も覚えません。"
+                .to_string()
+        }
+        _ => self::safety(lang, safety, settings),
+    }
+}
+
+/// The neural lane's state in one line, in `system`'s window.
+pub fn neural_state_on(lang: Lang, system: System, neural: Option<&Neural>) -> String {
+    let said = neural_state(lang, neural);
+    match system {
+        System::Windows => said,
+        System::MacOs => said.replace("tsubame-infer.exe", "tsubame-infer"),
+    }
+}
+
+/// How to get the language model, said while there is none. On Windows
+/// the window shows the command after it ([`fetch_model_command`]); the
+/// Mac's package has the model in it.
+pub fn neural_how_to_get(lang: Lang, system: System) -> &'static str {
+    match system {
+        System::Windows => T::NeuralHowToGet,
+        System::MacOs => T::NeuralHowToGetMac,
+    }
+    .get(lang)
+}
+
+/// What a window says when a request to the host failed, in `system`'s
+/// terms.
+pub fn host_error_on(lang: Lang, system: System, error: HostError) -> &'static str {
+    match (lang, system, error) {
+        // On Windows an elevated host keeps no user data; the Mac has none.
+        (Lang::Ja, System::MacOs, HostError::NoUserData) => {
+            "接続したエンジンは利用者のデータ(ユーザー辞書と学習)を扱っていません。"
+        }
+        // The launchd agent starts the installed host at login.
+        (Lang::Ja, System::MacOs, HostError::TooOld) => {
+            "動いているエンジン(tsubame-host)が古く、この操作に対応していません。\
+             ログアウトしてログインし直すと、新しいエンジンが起動します。"
+        }
+        _ => host_error(lang, error),
+    }
+}
+
+/// The 更新 page of the macOS settings app: the installed version, and how
+/// to update by hand, since macOS has no automatic updates yet.
+pub fn mac_updates(lang: Lang, installed: &str) -> String {
+    let Lang::Ja = lang;
+    format!(
+        "インストールされているバージョン: {installed}\n\
+         新しいバージョンは、tsubame のサイト(https://tattsun.github.io/tsubame/)から\
+         ダウンロードして、インストーラーを開くと入ります。設定と覚えたことは、そのまま残ります。"
+    )
+}
+
 /// The text of a count, with its value (`None`: not known).
 pub fn count(lang: Lang, count: Count, value: Option<u32>) -> String {
     let value = value.map_or_else(|| "—".to_string(), |v| number(v as usize));
@@ -681,13 +872,15 @@ pub fn count(lang: Lang, count: Count, value: Option<u32>) -> String {
 }
 
 /// The state of automatic updates, a few lines: the installed version,
-/// who decides, and what the updater last found (`None`: not read yet).
+/// the programs that still run an older one, who decides, and what the
+/// updater last found (`None`: not read yet).
 pub fn updates_state(lang: Lang, updates: Option<&Updates>, installed: &str) -> String {
     let Lang::Ja = lang;
     let mut lines = vec![format!("インストールされているバージョン: {installed}")];
     let Some(updates) = updates else {
         return lines.join("\n");
     };
+    lines.extend(older_programs(lang, &updates.older));
     if !updates.installed {
         lines.push(
             "この方法で入れた tsubame には自動更新がありません(インストーラーで入れると使えます)。"
@@ -710,6 +903,22 @@ pub fn updates_state(lang: Lang, updates: Option<&Updates>, installed: &str) -> 
     lines.push(format!("最後の確認: {}", checked_at(last)));
     lines.push(check_found(last));
     lines.join("\n")
+}
+
+/// The lines that name the programs that still run an older version of
+/// the text service (none if there are none).
+pub fn older_programs(lang: Lang, names: &[String]) -> Vec<String> {
+    let Lang::Ja = lang;
+    if names.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        format!(
+            "次のアプリでは前のバージョンの tsubame が動いています: {}",
+            names.join("、")
+        ),
+        "アプリを開き直すと新しいバージョンになります。".to_string(),
+    ]
 }
 
 /// When the updater's last check ended, as the page shows it:
@@ -843,6 +1052,12 @@ pub fn form_error(lang: Lang, error: FormError) -> &'static str {
 }
 
 pub fn edit_error(lang: Lang, error: EditError) -> String {
+    edit_error_on(lang, System::Windows, error)
+}
+
+/// Why an edit did not happen, in `system`'s words for the host's errors
+/// ([`host_error_on`]).
+pub fn edit_error_on(lang: Lang, system: System, error: EditError) -> String {
     match (lang, error) {
         (Lang::Ja, EditError::Gone) => {
             "この単語はもう辞書にありません(ほかのプログラムが削除しました)。".to_string()
@@ -850,12 +1065,12 @@ pub fn edit_error(lang: Lang, error: EditError) -> String {
         (Lang::Ja, EditError::Host(error)) => {
             format!(
                 "変更できませんでした。辞書は元のままです。{}",
-                host_error(lang, error)
+                host_error_on(lang, system, error)
             )
         }
         (Lang::Ja, EditError::Lost(error)) => format!(
             "変更の途中で失敗し、元の単語を戻せませんでした。一覧を確かめてください。{}",
-            host_error(lang, error)
+            host_error_on(lang, system, error)
         ),
     }
 }
@@ -875,6 +1090,12 @@ pub fn open_error(lang: Lang, error: OpenError) -> &'static str {
         (Lang::Ja, OpenError::Read(ReadError::Unsupported(OtherFormat::Kotoeri))) => {
             "ことえりの辞書の形式です。まだ取り込めません。"
         }
+        (Lang::Ja, OpenError::Read(ReadError::BinaryPlist)) => {
+            "バイナリ形式の plist ファイルです。macOS のユーザ辞書は、書き出したときの XML 形式のファイルなら取り込めます。"
+        }
+        (Lang::Ja, OpenError::Read(ReadError::NotReplacements)) => {
+            "plist ファイルですが、macOS のユーザ辞書(テキスト置換)を書き出したものとして読めません。"
+        }
     }
 }
 
@@ -886,8 +1107,10 @@ pub fn import_summary(lang: Lang, file: &ImportFile) -> Vec<String> {
     let encoding = file.encoding.map(|e| e.name()).unwrap_or("?");
     let from = match file.source {
         Some(Source::MicrosoftIme) => "、Microsoft IME の形式",
+        Some(Source::MacTextReplacements) => "、macOS のユーザ辞書の形式",
         _ => "",
     };
+    let mac = file.source == Some(Source::MacTextReplacements);
     lines.push(format!(
         "取り込める単語: {} 語({encoding}{from})",
         number(file.entries.len())
@@ -911,11 +1134,28 @@ pub fn import_summary(lang: Lang, file: &ImportFile) -> Vec<String> {
         } else {
             ""
         };
+        lines.push(if mac {
+            format!(
+                "単語として読めない項目が {} 件あり、取り込みません({} 番目{more})。",
+                number(file.invalid_lines),
+                shown.join("、")
+            )
+        } else {
+            format!(
+                "単語として読めない行が {} 行あり、取り込みません({} 行目{more})。",
+                number(file.invalid_lines),
+                shown.join("、")
+            )
+        });
+    }
+    if file.latin_readings > 0 {
         lines.push(format!(
-            "単語として読めない行が {} 行あり、取り込みません({} 行目{more})。",
-            number(file.invalid_lines),
-            shown.join("、")
+            "読みが半角の英数字や記号だけの項目が {} 件あります。英語の入力で使う置き換えなので、取り込みません。",
+            number(file.latin_readings)
         ));
+    }
+    if mac && !file.entries.is_empty() {
+        lines.push("品詞は書かれていないため、すべて名詞として登録します。".to_string());
     }
     for (from, to, n) in &file.renamed {
         lines.push(format!(
@@ -1675,6 +1915,7 @@ mod tests {
             policy: None,
             installed: true,
             last: LastCheck::parse("checked 2026-12-12T10:00:00Z\noutcome up-to-date\n"),
+            older: Vec::new(),
         });
         let said = safety(Lang::Ja, Safety::Network, &settings);
         assert!(said.starts_with(first));
@@ -1806,6 +2047,7 @@ mod tests {
                 last: LastCheck::parse(&format!(
                     "checked 2026-12-12T10:00:00Z\noutcome {outcome}\nversion 0.1.1\n"
                 )),
+                older: vec!["Microsoft Edge".to_string(), "メモ帳".to_string()],
             };
             said.push(updates_state(Lang::Ja, Some(&updates), "0.1.0"));
         }
@@ -2058,5 +2300,246 @@ mod tests {
             used.dedup();
             assert_eq!(used.len(), before, "{window:?}");
         }
+    }
+
+    /// Everything the macOS settings app shows of the model, in the states
+    /// the host reports.
+    fn said_on_the_mac() -> Vec<String> {
+        use crate::settings::{System, items_on, pages};
+        let mac = System::MacOs;
+        let host = Reporting::new();
+        let mut said: Vec<String> = Vec::new();
+        for page in pages(mac) {
+            said.push(page.title.get(Lang::Ja).to_string());
+            for group in page.groups {
+                said.push(group.title.get(Lang::Ja).to_string());
+            }
+        }
+        for item in items_on(mac) {
+            // Counts, cards and the like have their text instead.
+            let label = item_label_on(Lang::Ja, mac, item);
+            if !label.is_empty() {
+                said.push(label);
+            }
+            said.extend(item_help_on(Lang::Ja, mac, item).map(str::to_string));
+            if let Item::Choice(choice) = item {
+                for value in choice.values() {
+                    said.push(choice_value(Lang::Ja, choice, value).to_string());
+                }
+            }
+        }
+        for state in [
+            NeuralState::Ready,
+            NeuralState::Paused,
+            NeuralState::Starting,
+            NeuralState::NoSandbox,
+            NeuralState::NoModel,
+            NeuralState::NoRuntime,
+            NeuralState::Off,
+        ] {
+            host.state.set(state);
+            for restrictions in [0, restriction::REQUIRED] {
+                host.restrictions.set(restrictions);
+                let mut settings = Settings::new();
+                settings.refresh(&host);
+                settings.set_data_dir(Some(
+                    "/Users/someone/Library/Application Support/tsubame".into(),
+                ));
+                for item in items_on(mac) {
+                    if let Item::Safety(safety) = item {
+                        said.push(safety_on(Lang::Ja, mac, safety, &settings));
+                    }
+                }
+                said.push(neural_state_on(Lang::Ja, mac, settings.neural()));
+                said.push(learned_sizes(Lang::Ja, &settings));
+            }
+        }
+        for error in [
+            HostError::NotRunning,
+            HostError::NoUserData,
+            HostError::Starting,
+            HostError::TooOld,
+            HostError::Lost,
+            HostError::Other,
+        ] {
+            said.push(host_error_on(Lang::Ja, mac, error).to_string());
+        }
+        for count in [Count::Entries, Count::Lessons, Count::History] {
+            said.push(super::count(Lang::Ja, count, Some(1234)));
+        }
+        said.push(neural_how_to_get(Lang::Ja, mac).to_string());
+        said.push(mac_updates(Lang::Ja, "0.3.0"));
+        for t in [T::SettingsTitle, T::Connecting, T::Retry] {
+            said.push(t.get(Lang::Ja).to_string());
+        }
+        // The import window.
+        for t in [
+            T::DictionaryEmptyMac,
+            T::ImportIntroMac,
+            T::ImportHowMac,
+            T::ImportHowGoogle,
+            T::ImportHowMicrosoft,
+            T::ImportNoFile,
+            T::ImportNothing,
+        ] {
+            said.push(t.get(Lang::Ja).to_string());
+        }
+        for t in [
+            T::Import,
+            T::ImportChooseFile,
+            T::ImportContents,
+            T::ImportProgress,
+            T::ImportStart,
+            T::ImportStop,
+        ] {
+            said.push(mac_label(t.get(Lang::Ja)));
+        }
+        for error in [
+            OpenError::Io(std::io::ErrorKind::NotFound),
+            OpenError::Read(ReadError::TooLarge),
+            OpenError::Read(ReadError::NotText),
+            OpenError::Read(ReadError::Unsupported(OtherFormat::Atok)),
+            OpenError::Read(ReadError::Unsupported(OtherFormat::Kotoeri)),
+            OpenError::Read(ReadError::BinaryPlist),
+            OpenError::Read(ReadError::NotReplacements),
+        ] {
+            said.push(open_error(Lang::Ja, error).to_string());
+        }
+        said
+    }
+
+    /// The owner's wording rule, and nothing that is true of Windows only
+    /// (Store apps, PowerShell, signing in again, the Alt+あ key, Explorer,
+    /// running as administrator).
+    #[test]
+    fn the_mac_says_nothing_of_windows_and_follows_the_wording_rule() {
+        for text in said_on_the_mac() {
+            assert!(!text.is_empty());
+            for banned in ["—", "――", "ではなく", "閉じ込", "仕切り", "&", "..."] {
+                assert!(!text.contains(banned), "{banned} in {text}");
+            }
+            for windows in [
+                "Windows",
+                "ストア",
+                "PowerShell",
+                ".exe",
+                "サインイン",
+                "Alt+",
+                "エクスプローラー",
+                "管理者として",
+                "tsubame live policy",
+                "プライベート モード",
+            ] {
+                assert!(!text.contains(windows), "{windows} in {text}");
+            }
+        }
+        let mac = System::MacOs;
+        let host = Reporting::new();
+        let mut settings = Settings::new();
+        settings.refresh(&host);
+        assert!(
+            safety_on(Lang::Ja, mac, Safety::Model, &settings)
+                .starts_with("言語モデルは、macOS の仕組みで")
+        );
+        assert_eq!(
+            safety(Lang::Ja, Safety::Model, &settings),
+            safety_on(Lang::Ja, System::Windows, Safety::Model, &settings)
+        );
+        assert!(safety_on(Lang::Ja, mac, Safety::Network, &settings).contains("つながりません"));
+        assert!(
+            mac_updates(Lang::Ja, "0.3.0").starts_with("インストールされているバージョン: 0.3.0\n")
+        );
+    }
+
+    #[test]
+    fn a_macos_export_is_summed_up_in_items() {
+        let text = "<plist><array>\
+            <dict><key>shortcut</key><string>つばめ</string><key>phrase</key><string>燕</string></dict>\
+            <dict><key>shortcut</key><string>omw</string><key>phrase</key><string>On my way!</string></dict>\
+            <dict/></array></plist>";
+        let file = tsubame_core::user::import::read(text.as_bytes()).unwrap();
+        assert_eq!(
+            import_summary(Lang::Ja, &file),
+            [
+                "取り込める単語: 1 語(UTF-8、macOS のユーザ辞書の形式)",
+                "単語として読めない項目が 1 件あり、取り込みません(3 番目)。",
+                "読みが半角の英数字や記号だけの項目が 1 件あります。英語の入力で使う置き換えなので、取り込みません。",
+                "品詞は書かれていないため、すべて名詞として登録します。",
+            ]
+        );
+        for error in [ReadError::BinaryPlist, ReadError::NotReplacements] {
+            let said = open_error(Lang::Ja, OpenError::Read(error));
+            assert!(said.contains("plist"), "{said}");
+            for banned in ["—", "ではなく", "..."] {
+                assert!(!said.contains(banned), "{banned} in {said}");
+            }
+        }
+    }
+
+    #[test]
+    fn mac_labels_have_no_access_keys_colons_or_three_dots() {
+        assert_eq!(mac_label("キー設定(&K):"), "キー設定");
+        assert_eq!(mac_label("ローマ字テーブル(&R)..."), "ローマ字テーブル…");
+        assert_eq!(mac_label("入力を学習する(&L)"), "入力を学習する");
+        assert_eq!(
+            mac_label("ほかの IME の辞書を取り込む(&I)..."),
+            "ほかの IME の辞書を取り込む…"
+        );
+        assert_eq!(mac_label("&Save"), "Save");
+        assert_eq!(mac_label("a (&) b"), "a () b");
+        assert_eq!(mac_label("閉じる"), "閉じる");
+        for t in [
+            T::LearningToggle,
+            T::KeyPresetLabel,
+            T::InputMethodLabel,
+            T::SuggestCountLabel,
+            T::AddWord,
+            T::ImportDictionary,
+        ] {
+            let label = mac_label(t.get(Lang::Ja));
+            assert!(!label.contains('&') && !label.ends_with(':'), "{label}");
+            assert!(!label.contains('(') || label.contains("IME"), "{label}");
+        }
+        assert_eq!(
+            item_label_on(Lang::Ja, System::Windows, Item::Choice(Choice::KeyPreset)),
+            "キー設定(&K):"
+        );
+        assert_eq!(
+            item_label_on(Lang::Ja, System::MacOs, Item::Safety(Safety::Private)),
+            "パスワード欄"
+        );
+    }
+
+    #[test]
+    fn the_updates_page_names_the_programs_that_still_run_an_older_version() {
+        let mut updates = Updates {
+            answer: Some(true),
+            policy: None,
+            installed: true,
+            last: LastCheck::parse(
+                "checked 2026-12-12T10:00:00Z\noutcome updated\nversion 0.4.0\n",
+            ),
+            older: Vec::new(),
+        };
+        let none = updates_state(Lang::Ja, Some(&updates), "0.4.0");
+        assert!(!none.contains("前のバージョン"), "{none}");
+        updates.older = vec!["Microsoft Edge".to_string(), "メモ帳".to_string()];
+        let named = updates_state(Lang::Ja, Some(&updates), "0.4.0");
+        let lines: Vec<&str> = named.lines().collect();
+        assert_eq!(lines[0], "インストールされているバージョン: 0.4.0");
+        assert_eq!(
+            lines[1],
+            "次のアプリでは前のバージョンの tsubame が動いています: Microsoft Edge、メモ帳"
+        );
+        assert_eq!(lines[2], "アプリを開き直すと新しいバージョンになります。");
+        // The rest is as it was.
+        assert_eq!(lines[3..], none.lines().collect::<Vec<_>>()[1..]);
+        // An installation without the updater names them too.
+        let script = Updates {
+            older: vec!["メモ帳".to_string()],
+            ..Updates::default()
+        };
+        assert!(updates_state(Lang::Ja, Some(&script), "0.4.0").contains(": メモ帳"));
+        assert!(older_programs(Lang::Ja, &[]).is_empty());
     }
 }

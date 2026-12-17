@@ -7,9 +7,9 @@
 //! other programs until the user grants it Input Monitoring, and through
 //! an input method's connection it could. So both ends of the Mach service
 //! check the other's code signature (`xpc_connection_set_peer_code_signing_requirement`):
-//! the input method accepts only tsubame's engine host, and the host
-//! accepts only tsubame's own programs (the input method, and its own
-//! `status` command).
+//! the input method and the settings app accept only tsubame's engine
+//! host, and the host accepts only tsubame's own programs (the input
+//! method, the settings app, and its own `status` command).
 //!
 //! **A release** is built with `TSUBAME_TEAM_ID` set to the Team ID of the
 //! Developer ID it is signed with. The Team ID is given at build time on
@@ -33,6 +33,10 @@ pub const INPUT_METHOD_ID: &str = "io.github.tattsun.inputmethod.tsubame";
 /// The engine host's code signing identifier, given by
 /// `packaging/macos/sign-bundle.sh` (`TSUBAME_HOST_ID` in `ids.sh`).
 pub const HOST_ID: &str = "io.github.tattsun.tsubame.host";
+
+/// The settings app's code signing identifier: its bundle identifier
+/// (`TSUBAME_SETTINGS_ID` in `ids.sh`).
+pub const SETTINGS_ID: &str = "io.github.tattsun.tsubame.settings";
 
 /// The inference program's code signing identifier (`TSUBAME_INFER_ID` in
 /// `ids.sh`). Not accepted at either end: it gets its pipe and nothing
@@ -94,9 +98,10 @@ pub fn requirement(identifiers: &[&str]) -> String {
 }
 
 /// What the host requires of the programs that ask its Mach service for a
-/// connection: tsubame's input method, or the host's own `status` command.
+/// connection: tsubame's input method, its settings app, or the host's
+/// own `status` command.
 pub fn client_requirement() -> String {
-    requirement(&[INPUT_METHOD_ID, HOST_ID])
+    requirement(&[INPUT_METHOD_ID, SETTINGS_ID, HOST_ID])
 }
 
 /// What a program of tsubame requires of the Mach service it asks: the
@@ -152,6 +157,10 @@ mod tests {
         assert_eq!(INPUT_METHOD_ID, id("TSUBAME_BUNDLE_ID"));
         assert_eq!(HOST_ID, id("TSUBAME_HOST_ID"));
         assert_eq!(INFER_ID, id("TSUBAME_INFER_ID"));
+        assert_eq!(SETTINGS_ID, id("TSUBAME_SETTINGS_ID"));
+        // macOS takes a bundle whose identifier has this for an input
+        // method.
+        assert!(!SETTINGS_ID.contains(".inputmethod."));
     }
 
     #[test]
@@ -177,6 +186,7 @@ mod tests {
                 assert_eq!(
                     clients,
                     "identifier \"io.github.tattsun.inputmethod.tsubame\" \
+                     or identifier \"io.github.tattsun.tsubame.settings\" \
                      or identifier \"io.github.tattsun.tsubame.host\""
                 );
                 assert!(describe().starts_with("a development build"));

@@ -251,9 +251,14 @@ pub enum Counter {
     /// The candidate window showed a page with the mark of the model's
     /// candidate.
     ModelListed,
+    /// A list got the note that this application runs an older version
+    /// than the engine host (`notice`): at most once per process.
+    NotesShown,
+    /// That note was announced to UI Automation's clients.
+    NotesAnnounced,
 }
 
-const COUNTERS: usize = Counter::ModelListed as usize + 1;
+const COUNTERS: usize = Counter::NotesAnnounced as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -337,6 +342,8 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "unsure_drawn",
     "model_drawn",
     "model_listed",
+    "notes_shown",
+    "notes_announced",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
@@ -612,6 +619,10 @@ pub fn report() -> String {
         pick(&INDICATOR, &["unknown", "absent", "registered"])
     );
     let _ = writeln!(out, "host_stalls={}", STALLS.load(Ordering::Relaxed));
+    // The version this text service says it is, and where the note of an
+    // older version is (`notice`).
+    let _ = writeln!(out, "version={}", crate::notice::OWN_VERSION);
+    let _ = writeln!(out, "note={}", crate::notice::state());
     let _ = writeln!(
         out,
         "theme={}",

@@ -496,8 +496,27 @@ the last check ended and what it found, in Japanese, from the updater's
 `status.txt` (which has the outcome as a word for that); after an update
 "<version> に更新しました。開いていたプログラムは、起動し直すと新しい
 バージョンを使います。" (updated; programs that were open use it after
-they are restarted). The text service shows nothing: an update must not
-interrupt typing.
+they are restarted). Under the installed version the page names the
+programs that still run an earlier version (TSU-96): 「次のアプリでは前の
+バージョンの tsubame が動いています: <names>」 and
+「アプリを開き直すと新しいバージョンになります。」. The window asks
+Windows' Restart Manager which programs have one of the text services an
+update set aside loaded (`x64\` and `x86\tsubame_tsf.dll.old-*`; it asks
+nothing when there are none, which is the case until an update and again
+after a restart) and keeps only this user's programs in this session (same
+session, same user's token, started before the question was asked). A
+program run as administrator is left out: an ordinary settings window
+cannot read whose it is. The
+names are those in the programs' version information (the file's name
+without `.exe` where it has none), never window titles, which can show
+what the user is working on. Nothing is stored or sent: the page asks
+again each time it refreshes (every 2 seconds while the window is open), so
+a program the user restarts leaves the list. The text service tells the
+user too, without interrupting typing: an application that runs an older
+version than the host has two lines under its first list
+([windows-frontend.md](windows-frontend.md#candidate-window)). Text
+services of v0.1.0 to v0.3.0 were made before that note and show nothing,
+so the page is what tells users of those.
 
 If the installation fails, Windows Installer rolls back to the version that
 was there; the updater logs the failure, tries again the next day, and

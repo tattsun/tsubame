@@ -142,7 +142,13 @@ pub fn simulate(
             run.outcomes[index] = Outcome { correct, output };
             if arm.learn || arm.class {
                 let start = Instant::now();
-                let report = session.commit(&committed);
+                // A correction is the author's choice, as a frontend marks
+                // one (the candidates, a conversion key).
+                let report = if correct {
+                    session.commit(&committed)
+                } else {
+                    session.commit_chosen(&committed, None)
+                };
                 run.commit_seconds += start.elapsed().as_secs_f64();
                 run.recognized += usize::from(report.recognized);
                 run.taught += usize::from(report.learned > 0);

@@ -1,6 +1,6 @@
-//! A dictionary file someone brings from another input method: what the
-//! import in the command-line tool and the dictionary tool make of
-//! arbitrary bytes.
+//! A dictionary file someone brings from another input method (macOS's
+//! property list too): what the import in the command-line tool and the
+//! settings programs make of arbitrary bytes.
 //!
 //! Properties: reading never panics and never keeps more than a user
 //! dictionary can hold (the fuzzer's memory limit catches runaway

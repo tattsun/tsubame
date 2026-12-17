@@ -1,8 +1,10 @@
 // Tests of ClientValues.swift, what the input method makes of the values a
-// client application gives it, built with that file alone and run on CI's
-// macOS runners:
+// client application gives it, and of SettingsApp.swift, how it finds the
+// settings app in its bundle, built with those files alone and run on
+// CI's macOS runners:
 //
 //     swiftc -swift-version 5 crates/tsubame-imk/swift/ClientValues.swift \
+//       crates/tsubame-imk/swift/Log.swift crates/tsubame-imk/swift/SettingsApp.swift \
 //       crates/tsubame-imk/swift-tests/main.swift -o client-values-tests
 //     ./client-values-tests
 //
@@ -135,6 +137,55 @@ let between = ClientValues.place(size, under: NSRect(x: -5000, y: 600, width: 2,
 check(finite(between) && screens[0].visible.contains(between), "a line off every screen: on the first (\(between))")
 let none = ClientValues.place(size, under: ordinary, screens: [])
 check(finite(none), "no screen at all: a frame all the same (\(none))")
+
+// MARK: The settings app in the bundle
+
+// A bundle in a folder of its own: the settings app where Info.plist says,
+// and a link to it beside it.
+let files = FileManager.default
+let folder = files.temporaryDirectory.appendingPathComponent("tsubame-tests-\(UUID().uuidString)")
+let bundle = folder.appendingPathComponent("tsubame.app")
+let helpers = bundle.appendingPathComponent("Contents/Helpers")
+let settingsID = "io.github.tattsun.tsubame.settings"
+func app(_ url: URL, identifier: String) {
+    try? files.createDirectory(at: url.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+    let plist: [String: Any] = ["CFBundleIdentifier": identifier, "CFBundlePackageType": "APPL"]
+    (plist as NSDictionary).write(to: url.appendingPathComponent("Contents/Info.plist"), atomically: true)
+}
+app(helpers.appendingPathComponent("tsubame Settings.app"), identifier: settingsID)
+app(helpers.appendingPathComponent("Other.app"), identifier: "com.example.other")
+app(folder.appendingPathComponent("Outside.app"), identifier: settingsID)
+try? files.createSymbolicLink(
+    at: helpers.appendingPathComponent("Link.app"),
+    withDestinationURL: folder.appendingPathComponent("Outside.app"))
+// A second bundle whose Contents/Helpers is a link to the first one's.
+let linked = folder.appendingPathComponent("linked.app")
+try? files.createDirectory(at: linked.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+try? files.createSymbolicLink(at: linked.appendingPathComponent("Contents/Helpers"), withDestinationURL: helpers)
+
+func settings(_ relative: String?, _ identifier: String? = settingsID, in root: URL = bundle) -> (URL?, String) {
+    var info: [String: Any] = [:]
+    if let relative { info["TsubameSettingsApp"] = relative }
+    if let identifier { info["TsubameSettingsID"] = identifier }
+    return SettingsApp.location(info: info, bundle: root)
+}
+let found = settings("Contents/Helpers/tsubame Settings.app").0
+check(
+    found?.path == bundle.resolvingSymlinksInPath().appendingPathComponent("Contents/Helpers/tsubame Settings.app").path,
+    "the settings app in Contents/Helpers is found (\(found?.path ?? "nil"))")
+for relative in [
+    nil, "", "Contents/Helpers/", "Contents/Helpers/tsubame Settings", "Contents/Helpers/.app",
+    "Contents/Helpers/../../Outside.app", "Contents/Helpers/x/../tsubame Settings.app",
+    "Contents/MacOS/tsubame Settings.app", "/Applications/Safari.app", "../Outside.app",
+    "Contents/Helpers/Missing.app", "Contents/Helpers/Other.app", "Contents/Helpers/Link.app",
+] {
+    let (url, why) = settings(relative)
+    check(url == nil && !why.isEmpty, "no settings app for TsubameSettingsApp \(relative ?? "missing") (\(url?.path ?? why))")
+}
+check(settings("Contents/Helpers/tsubame Settings.app", nil).0 == nil, "no settings app without TsubameSettingsID")
+check(settings("Contents/Helpers/tsubame Settings.app", "com.example.other").0 == nil, "no app of another identifier")
+check(settings("Contents/Helpers/tsubame Settings.app", in: linked).0 == nil, "no settings app through a linked Contents/Helpers")
+try? files.removeItem(at: folder)
 
 print("\(checks - failures) of \(checks) checks passed")
 exit(failures == 0 ? 0 : 1)

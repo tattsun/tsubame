@@ -12,7 +12,7 @@ from, and what they cannot see.
 | `CI` (`ci.yml`) | checks every change needs (below) | everything, with the held-out half of the evaluation set | 17:41, everything except the held-out half | `-f measure=in-process`, `through-host` or `both`; `-f measure=contention`, optionally with `-f compare=<ref>`: only typing beside busy threads ([below](#the-lane-beside-busy-threads)) |
 | `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)); `-f compare-live=true`: the same through this one with live conversion off and on; `-f repeat-delete=N`: everything, then the Delete key in the settings' list of spellings N times with tsubame and N times with the US keyboard ([below](#a-program-that-stops-answering)); `-f read-dump=<artifact number>`: instead of everything, the dumps in an earlier run's evidence read with Microsoft's debugger (same place) |
 | `Live conversion study` (`live-study.yml`) | | when the display policy, the verifier or the simulation changes | 17:53 | yes |
-| `Fuzz` (`fuzz.yml`) | 60 s per target, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
+| `Fuzz` (`fuzz.yml`) | 60 s per target, up to four targets a job, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
 | `macOS` (`macos.yml`) | | | 17:17 | yes; `-f only=frontend`: only the macOS frontend's job ([macos-frontend.md](macos-frontend.md#what-ci-checks)) |
 | `Release (Windows)` (`release.yml`) | | | | yes, and on a tag `v*`; a commit on `main` only ([release.md](release.md)) |
 | `MSIX experiment` (`msix-experiment.yml`) | | | | yes, only ([msix.md](msix.md)) |
@@ -58,6 +58,60 @@ Windows icon, `packaging/windows/icon/tsubame.ico`, is what
 `scripts/make-icon.py` draws from the site's mark and holds nothing else
 (`--check`, under a second;
 [windows-frontend.md](windows-frontend.md#the-icon)).
+
+### Pull requests that change only documentation
+
+A pull request that changes nothing but Markdown at the top of the
+repository or under `docs/`, and the site (`site/`), has no code to build
+or test. A first job in `ci.yml` and in `windows.yml`, `what the pull
+request changes`, finds that out
+([`scripts/ci-docs-only.py`](../scripts/ci-docs-only.py)): it compares the
+merge GitHub makes of the pull request into its base with the base. For
+such a pull request the Windows job, the Windows build and tests, the
+neural crates' jobs, the dictionary benchmarks and cargo-deny are
+skipped, and `fmt, clippy, tests (Linux)` runs only the workflow rules,
+the links between the documents and the site, and the icon. GitHub counts
+a skipped job as passed for the checks a merge requires, so the pull
+request is ready once its few short jobs have had a runner. In the test
+pull request (#140) they ran 20 seconds in all; on a full queue the run
+took 10 minutes, the rest waiting for runners.
+
+Anything else changed, a file deleted (the Windows package copies two
+pages of `docs/` into itself), or an answer the script cannot give, and
+everything runs. The job runs on pull requests only, so a push to `main`,
+a nightly run, a run by hand and a release's call of `windows.yml` run
+everything as before. `scripts/check-workflows.py` keeps it that way: the
+answer is only ever read so that an empty one runs everything, and every
+job that waits for it still runs when it is skipped. Since the merge into
+`main` runs everything, a page that broke something the skipped jobs
+would have seen shows there.
+
+The ruleset `Default Branch` requires four checks of a merge into `main`:
+`fmt, clippy, tests (Linux)`, `build + tests (windows-latest)`, `build,
+install, type through it (Windows)` and `licenses + advisories
+(cargo-deny)`. Each is a job's `name:` written without an expression. A
+job that its `if:` skips reports its name as written: when it was `build
++ tests (${{ matrix.os }})`, the skipped job of a test pull request (#140)
+reported that, and the check the ruleset waits for would never have
+come. `scripts/check-workflows.py` fails CI if a required check is not a
+job's `name:` as written; renaming one means changing the ruleset and the
+list in that script together.
+
+## Runners
+
+Every run of every workflow here, from every pull request, branch and
+`main`, shares the runners GitHub gives this repository: 20 Linux and
+Windows jobs at a time, and five macOS jobs among them. A job beyond that
+waits until one ends. From 2026-12-10 to 2026-12-17 all 20 were busy for
+about seven hours in all, jobs were waiting during about fourteen hours, and
+the longest wait for a runner was 104 minutes (the job data of the
+repository's Actions runs; the busiest hours were when several pull
+requests were pushed and merged one after another). So a workflow that
+starts many jobs at once makes every other pull request wait for its
+checks. The fuzzing of a pull request therefore runs its targets in jobs
+of up to four, one after the other in each job, instead of one job per
+target: eleven targets had started eleven jobs at once, more than half
+of the runners, for a minute of fuzzing each.
 
 ## Limits
 
@@ -158,9 +212,9 @@ Latency of the dictionary lane has no limit.
 | Recovery from wrong commits, IT sentences: another candidate chosen, right again after one correction | at least 91% | 100% (37 of 37) | 9 points (3 sentences) |
 | The same, AJIMEE-Bench | at least 89% | 95.8% (46 of 48) | 6.8 points (3 sentences) |
 | Recovery from wrong commits, AJIMEE-Bench: a wrong display corrected at once, right within one correction | at least 87% | 100% (8 of 8) | 13 points (1 sentence) |
-| The same, KNB dev | at least 57% | 67.9% (19 of 28) | 10.9 points (3 sentences) |
+| The same, KNB dev | at least 50% | 60.7% (17 of 28) | 10.7 points (3 sentences) |
 | Recovery from wrong commits, AJIMEE-Bench: a wrong display committed as shown, right within one correction | at least 80% | 90% (9 of 10) | 10 points (1 sentence) |
-| The same, KNB dev | at least 55% | 65.5% (19 of 29) | 10.5 points (3 sentences) |
+| The same, KNB dev | at least 48% | 62.1% (18 of 29) | 14.1 points (4 sentences) |
 | The same, KNB dev: pairs learned from the commit as shown (mean) | exactly 0 | 0 | none |
 
 The limits on [recovery from wrong commits](learning.md#wrong-commits)
@@ -169,7 +223,15 @@ display corrected at once from the first run of the benchmark (EPYC 7763);
 one committed as shown from the change that it teaches nothing (Xeon
 6973P-C); both choices from the change that stops the carry before a word
 kept from the model (EPYC 9V74), which made one correction enough after a
-choice in hiragana. Each has room for about three sentences; the sets of
+choice in hiragana. The two on KNB dev were lowered when a lesson began to
+hold against the model only after the user chose it (TSU-94): they hold
+the figures of that change ([run
+49975633701](https://github.com/tattsun/tsubame/actions/runs/49975633701),
+17 of 28 and 18 of 29 on a Xeon 6975P-C) and those of the same rule under
+the next change ([run
+49975637730](https://github.com/tattsun/tsubame/actions/runs/49975637730),
+15 of 27 and 15 of 28 on an EPYC 7763; that change alone left these
+figures as they were). Each has room for about three sentences; the sets of
 eight to ten wrong displays on AJIMEE-Bench (their number moves with what
 is displayed wrong) have room for one. They say whether a correction is
 still learned after a choice the user changed their mind about.
@@ -544,6 +606,20 @@ phrase's list with the model's star in light, dark and high contrast
 [live-conversion.md](live-conversion.md#unsure-phrases) and
 [#changed-phrases](live-conversion.md#changed-phrases)). They are not in
 the summary.
+
+It also has the note of an application that runs an older version of the
+text service than the host (TSU-96, [windows-frontend.md](windows-frontend.md#candidate-window)):
+the step "An application that runs an older version says so under its
+first list" installs a text service built to say it is 0.1.0 (the
+variable `TSUBAME_TSF_TEST_VERSION`, read only by
+`crates/tsubame-tsf/src/notice.rs`) in place of the real one, and the
+probe's `older` checks the note's text, its help text and the
+notification a screen reader hears, that it stays while light and dark
+are switched and that the next list has none (`older-*.png`,
+`probe-older.txt`, `probe-older-high-contrast.txt`). The real file is put
+back after. The settings program's 更新 page with the applications it
+names is photographed in the installer's upgrade
+([installer.md](installer.md#what-ci-checks)).
 
 These files are UTF-8 without a byte-order mark. The step "Text under
 evidence is UTF-8" fails on one that is not, and the top of `windows.yml`

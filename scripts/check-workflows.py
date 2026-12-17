@@ -44,14 +44,32 @@ review before it was a check:
   this check only a tag showed it: the first tag run of v0.3.0 did not
   start, because windows.yml's `read-dump` job asks for `actions: read`.
   A grant or a request this check cannot read (a flow mapping), and a
-  called workflow it cannot find, are refused.
+  called workflow it cannot find, are refused;
+* a pull request that changes only documentation skips nothing on any
+  other event, and skips nothing when that cannot be told (docs/ci.md,
+  "Pull requests that change only documentation"): the job `changes`
+  that tells it runs on pull requests only; its output `docs-only` is
+  only ever read as `needs.changes.outputs.docs-only != 'true'`, an `&&`
+  term of its expression with no `||` (so an empty output, from a skipped
+  or failed `changes`, runs everything); every job that needs `changes`
+  says `!cancelled()` or `always()` in its `if:` (otherwise GitHub skips
+  it whenever `changes` is skipped: on every push, schedule and release);
+  and release.yml does not use it at all;
+* every check the ruleset requires of a merge into main (REQUIRED_CHECKS
+  below, docs/ci.md) is the `name:` of a job as written, without an
+  expression: a job that its `if:` skips reports that name unexpanded
+  (`build + tests (${{ matrix.os }})`), and the check the ruleset waits
+  for would never be reported;
 * a gate, a job that runs scripts/ci-all-passed.py and so stands for the
   jobs it needs in the checks a pull request waits for (windows.yml's
   `frontend`, which the ruleset requires), runs when one of them failed:
   its `if:` has a `!cancelled()` or `always()` term and no `||`, because a
   check that is skipped counts as passed. It hands them to the script as
   `NEEDS: ${{ toJSON(needs) }}`, and needs every job that needs one of
-  them, all the way down, so that a part added later cannot escape it.
+  them, all the way down, so that a part added later cannot escape it. A
+  job it lets the script find skipped (`--may-be-skipped <job>`) is one it
+  needs and one that runs on pull requests only (`changes`), which every
+  other event skips.
 
 Line-based on purpose (no YAML library on every runner): it reads the
 files as they are written here, two spaces a level, keys unquoted. What it
@@ -361,6 +379,14 @@ def check_gates(name, text):
             )
         if not any(re.match(r"^\s+NEEDS:\s*\$\{\{\s*toJSON\(needs\)\s*\}\}\s*$", line) for line in lines[start:end]):
             problems.append(f"{name}:{start + 1}: gate `{job}` does not hand `NEEDS: ${{{{ toJSON(needs) }}}}` to {GATE_SCRIPT}")
+        for script in (script for _, _, script in run_blocks(lines[start:end]) if GATE_RUN.search(script)):
+            for skipped in re.findall(r"--may-be-skipped\s+(\S+)", script):
+                other = found.get(skipped)
+                condition = key_of_job(lines, *other, "if") if other else None
+                if skipped not in needs or condition is None or bare(value(lines[condition], "if")) != "github.event_name == 'pull_request'":
+                    problems.append(
+                        f"{name}:{start + 1}: gate `{job}` lets `{skipped}` be skipped, which is not a job it needs that runs on pull requests only"
+                    )
         covered = set(needs)
         changed = True
         while changed:
@@ -406,6 +432,13 @@ jobs:
     also = gate.replace("!cancelled() && inputs.read-dump == ''", "always()").replace("needs: [build, tests]", "needs:\n      - build\n      - tests")
     assert check_gates("gate.yml", also) == [], check_gates("gate.yml", also)
     tested = gate.replace("      - run: make\n", "      - run: python3 -I scripts/ci-all-passed.py --self-test\n")
+    pull = gate.replace("jobs:\n", "jobs:\n  changes:\n    if: ${{ github.event_name == 'pull_request' }}\n    steps:\n      - run: true\n").replace(
+        "needs: [build, tests]", "needs: [changes, build, tests]"
+    ).replace("scripts/ci-all-passed.py\n", "scripts/ci-all-passed.py --may-be-skipped changes\n")
+    assert check_gates("gate.yml", pull) == [], check_gates("gate.yml", pull)
+    assert check_gates("gate.yml", pull.replace("github.event_name == 'pull_request'", "github.event_name != 'schedule'")), (
+        "self-test: a gate letting a job be skipped that runs on more than pull requests was not caught"
+    )
     assert check_gates("gate.yml", tested) == [], check_gates("gate.yml", tested)
     bad = {
         "skipped when a part fails, without an `if:`": gate.replace("    if: ${{ !cancelled() && inputs.read-dump == '' }}\n", ""),
@@ -415,6 +448,8 @@ jobs:
         "a part added later": gate.replace("  gate:\n", "  more:\n    needs: tests\n    runs-on: windows-latest\n    steps:\n      - run: make more\n  gate:\n"),
         "nothing to stand for": gate.replace("    needs: [build, tests]\n", ""),
         "another context handed over": gate.replace("toJSON(needs)", "toJSON(jobs)"),
+        "a part let be skipped": gate.replace("scripts/ci-all-passed.py\n", "scripts/ci-all-passed.py --may-be-skipped tests\n"),
+        "a job let be skipped that it does not need": gate.replace("scripts/ci-all-passed.py\n", "scripts/ci-all-passed.py --may-be-skipped other\n"),
     }
     for what, text in bad.items():
         assert check_gates("gate.yml", text), f"self-test: a gate ({what}) was not caught"
@@ -553,6 +588,140 @@ def job_end(lines, at):
     while end < len(lines) and (not lines[end].strip() or indent(lines[end]) >= base):
         end += 1
     return end
+
+
+DOCS_ONLY_READ = "needs.changes.outputs.docs-only != 'true'"
+# The checks the ruleset `Default Branch` requires of a merge into main
+# (docs/ci.md, "Pull requests that change only documentation").
+REQUIRED_CHECKS = (
+    "fmt, clippy, tests (Linux)",
+    "build + tests (windows-latest)",
+    "build, install, type through it (Windows)",
+    "licenses + advisories (cargo-deny)",
+)
+
+
+def check_required(files, required=REQUIRED_CHECKS):
+    """Each required check is some job's `name:` as written."""
+    names = set()
+    for text in files.values():
+        lines = text.splitlines()
+        for job, (start, end) in jobs(lines).items():
+            at = key_of_job(lines, start, end, "name")
+            if at is not None:
+                names.add(value(lines[at], "name"))
+    return [
+        f"required check `{check}` is no job's `name:` as written: a skipped job reports its name unexpanded, and a renamed one reports another"
+        for check in required
+        if check not in names
+    ]
+
+
+def bare(condition):
+    """An `if:` without its `${{ }}`."""
+    text = condition.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    return text.strip()
+
+
+def check_docs_only(name, text):
+    """The rules of the skip for pull requests that change only
+    documentation, broken in one workflow file, as messages."""
+    lines = text.splitlines()
+    problems = []
+    if name.endswith("release.yml"):
+        if "docs-only" in text:
+            problems.append(f"{name}: a release reads `docs-only`; a release skips nothing")
+        return problems
+    for number in outside_scripts(lines):
+        line = lines[number]
+        if "docs-only" not in line:
+            continue
+        defined = value(line, "docs-only")
+        if defined is not None:
+            # The output's own definition: only what the script said.
+            if not re.fullmatch(r"\$\{\{\s*steps\.[\w-]+\.outputs\.docs-only\s*\}\}", defined):
+                problems.append(f"{name}:{number + 1}: `docs-only` is not the output of the step that runs scripts/ci-docs-only.py")
+            continue
+        for expression in EXPRESSION.findall(line) or [line.split(":", 1)[-1]]:
+            terms = [term.strip() for term in expression.split("&&")]
+            if "||" in expression or any("docs-only" in term and term != DOCS_ONLY_READ for term in terms):
+                problems.append(f"{name}:{number + 1}: `docs-only` read otherwise than as an `&&` term `{DOCS_ONLY_READ}`")
+    for job, (start, end) in jobs(lines).items():
+        at = key_of_job(lines, start, end, "needs")
+        needs = value(lines[at], "needs") if at is not None else ""
+        if job == "changes":
+            condition = key_of_job(lines, start, end, "if")
+            if condition is None or bare(value(lines[condition], "if")) != "github.event_name == 'pull_request'":
+                problems.append(f"{name}:{start + 1}: job `changes` runs on more than pull requests")
+            if not any("scripts/ci-docs-only.py" in script for first, _, script in run_blocks(lines) if start < first < end):
+                problems.append(f"{name}:{start + 1}: job `changes` does not run scripts/ci-docs-only.py")
+        listed = at is not None and (
+            "changes" in re.split(r"[\s,\[\]'\"]+", needs)
+            or any(re.match(r"^\s*-\s+changes\s*(?:#.*)?$", other) for other in lines[at + 1 : scalar_end(lines, at)])
+        )
+        if listed:
+            condition = key_of_job(lines, start, end, "if")
+            terms = [term.strip() for term in bare(value(lines[condition], "if")).split("&&")] if condition is not None else []
+            if "||" in "".join(terms) or not ({"!cancelled()", "always()"} & set(terms)):
+                problems.append(f"{name}:{start + 1}: job `{job}` needs `changes` without `!cancelled()` in its `if:`; it would be skipped on every other event")
+    return problems
+
+
+def self_test_docs_only():
+    good = """permissions:
+  contents: read
+jobs:
+  changes:
+    if: ${{ github.event_name == 'pull_request' }}
+    outputs:
+      docs-only: ${{ steps.files.outputs.docs-only }}
+    steps:
+      - id: files
+        run: python3 -I -B scripts/ci-docs-only.py >> "$GITHUB_OUTPUT"
+  lint:
+    needs: changes
+    if: ${{ !cancelled() }}
+    env:
+      CODE: ${{ needs.changes.outputs.docs-only != 'true' }}
+    steps:
+      - if: env.CODE == 'true'
+        run: cargo test
+  build:
+    needs: [changes, lint]
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
+    steps:
+      - run: cargo build
+"""
+    assert check_docs_only("ci.yml", good) == [], check_docs_only("ci.yml", good)
+    read = "needs.changes.outputs.docs-only != 'true'"
+    bad = {
+        "an empty output read as documentation only": good.replace(read, "needs.changes.outputs.docs-only == 'false'", 1),
+        "the read negated": good.replace("!cancelled() && " + read, "!cancelled() && !(" + read + ")"),
+        "an `||` beside it": good.replace("!cancelled() && " + read, "!cancelled() && " + read + " || true"),
+        "changes on every event": good.replace("    if: ${{ github.event_name == 'pull_request' }}\n", ""),
+        "changes on pushes too": good.replace("github.event_name == 'pull_request'", "github.event_name != 'schedule'"),
+        "a job that needs changes without !cancelled()": good.replace("    if: ${{ !cancelled() }}\n", ""),
+        "a job that needs changes in a list, without it": good.replace("!cancelled() && " + read, read),
+        "a constant for an answer": good.replace("${{ steps.files.outputs.docs-only }}", "${{ 'true' }}"),
+        "another script for an answer": good.replace("scripts/ci-docs-only.py", "scripts/other.py"),
+        "a block list of needs, without it": good.replace("    needs: [changes, lint]\n    if: ${{ !cancelled() && ", "    needs:\n      - lint\n      - changes\n    if: ${{ "),
+    }
+    for what, text in bad.items():
+        assert check_docs_only("ci.yml", text), f"self-test: {what} was not caught"
+    assert check_docs_only("release.yml", "jobs:\n  a:\n    if: ${{ needs.changes.outputs.docs-only != 'true' }}\n"), (
+        "self-test: a release reading docs-only was not caught"
+    )
+    named = {"ci.yml": "jobs:\n  build:\n    name: build + tests (windows-latest)\n    runs-on: windows-latest\n"}
+    assert check_required(named, ("build + tests (windows-latest)",)) == []
+    for what, text in {
+        "a name with an expression": named["ci.yml"].replace("(windows-latest)", "(${{ matrix.os }})"),
+        "a renamed job": named["ci.yml"].replace("build + tests", "build and tests"),
+        "a job without a name": named["ci.yml"].replace("    name: build + tests (windows-latest)\n", ""),
+    }.items():
+        assert check_required({"ci.yml": text}, ("build + tests (windows-latest)",)), f"self-test: a required check ({what}) was not caught"
+    print("self-test: every mistake of the documentation-only skip is caught")
 
 
 def self_test():
@@ -767,6 +936,7 @@ jobs:
 def main(arguments):
     if arguments[:1] == ["--self-test"]:
         self_test()
+        self_test_docs_only()
         self_test_gates()
         arguments = arguments[1:]
     workflows = pathlib.Path(".github/workflows")
@@ -787,6 +957,9 @@ def main(arguments):
         return path.read_text(encoding="utf-8") if path.is_file() else None
 
     problems += check_calls(files, find)
+    for name, text in files.items():
+        problems += check_docs_only(name, text)
+    problems += check_required(files)
     for problem in problems:
         print(problem)
     print(f"{len(paths)} workflow(s), {len(problems)} problem(s)")

@@ -106,9 +106,31 @@ pub fn client_options() -> ClientOptions {
 }
 
 pub fn build_dictionary(path: &Path) {
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tsubame-core/tests/fixtures/mozc-mini");
-    let data = MozcSource::new(fixture).load().expect("the fixture loads");
+    build_dictionary_from(&mini_source(), path);
+}
+
+/// Builds the fixture dictionary with `entries` added (lines in its own
+/// format, see its README) to `path`, from a copy of its source next to it.
+pub fn build_dictionary_with(path: &Path, entries: &str) {
+    let source = path.with_extension("source");
+    std::fs::create_dir_all(&source).unwrap();
+    for file in std::fs::read_dir(mini_source()).unwrap() {
+        let file = file.unwrap().path();
+        std::fs::copy(&file, source.join(file.file_name().unwrap())).unwrap();
+    }
+    let words = source.join("dictionary01.txt");
+    let mut text = std::fs::read_to_string(&words).unwrap();
+    text.push_str(entries);
+    std::fs::write(&words, text).unwrap();
+    build_dictionary_from(&source, path);
+}
+
+fn mini_source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../tsubame-core/tests/fixtures/mozc-mini")
+}
+
+fn build_dictionary_from(source: &Path, path: &Path) {
+    let data = MozcSource::new(source).load().expect("the fixture loads");
     build_to_file(data, path).expect("the fixture compiles");
 }
 

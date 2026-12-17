@@ -81,6 +81,30 @@ env:
   TSUBAME_LLAMA_CPU: x86-64-v3
 
 jobs:
+  # As in ci.yml: a pull request that changes only documentation (Markdown
+  # at the top or under docs/, and the site) skips the build, the tests and
+  # the last check below, which GitHub counts as passed for the checks a
+  # merge requires. This job runs on pull requests only: on every other
+  # event, a release's call of this workflow included, it is skipped and
+  # they run as before; if it fails, they run too (docs/ci.md, "Pull
+  # requests that change only documentation").
+  changes:
+    name: what the pull request changes
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.files.outputs.docs-only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge of the pull request into its base, and the base.
+          fetch-depth: 2
+      - name: Files changed against the base
+        id: files
+        run: python3 -I -B scripts/ci-docs-only.py >> "$GITHUB_OUTPUT"
+
   com-declarations:
     name: COM declarations match Microsoft's bindings
     if: ${{ inputs.read-dump == '' }}
@@ -119,7 +143,8 @@ jobs:
   # release.yml, which builds its installer from this package).
   package:
     name: build the package (Windows)
-    if: ${{ inputs.read-dump == '' }}
+    needs: changes
+    if: ${{ !cancelled() && inputs.read-dump == '' && needs.changes.outputs.docs-only != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     outputs:
@@ -313,6 +338,20 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # A text service that says it is 0.1.0 (TSUBAME_TSF_TEST_VERSION, read
+      # by crates/tsubame-tsf/src/notice.rs), so that the host is newer than
+      # it: for the note an application that runs an older version shows
+      # (below). Built after the package is staged, since it takes the place
+      # of the text service in the target directory, which nothing after
+      # this uses; before the Visual C++ runtime is taken away.
+      - name: "Build (x64: a text service that says it is an older version)"
+        env:
+          TSUBAME_TSF_TEST_VERSION: 0.1.0
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p tsubame-tsf --lib
+          cp target/x86_64-pc-windows-msvc/release/tsubame_tsf.dll "$(cygpath -u "$RUNNER_TEMP")/older.dll"
+
       # A freshly installed Windows has no Visual C++ runtime DLLs; this
       # runner has them, like every machine with Visual Studio. A program
       # that imports one cannot be loaded on the fresh machine, and nothing
@@ -422,7 +461,8 @@ jobs:
       # What the tests take from this job besides the package and the
       # installer, kept for a day: the control DLLs, the settings checker,
       # the evaluation items the model is verified with, the two other
-      # installers and, on request, the text service to compare with.
+      # installers, the text service that says it is an older version and,
+      # on request, the text service to compare with.
       - name: Stage what the tests take besides the package
         id: inputs
         if: ${{ !cancelled() && hashFiles('dist/tsubame-windows/tsubame-host.exe') != '' }}
@@ -433,6 +473,7 @@ jobs:
           mkdir -p "$inputs/control"
           cp target/control/needs-runtime.dll target/control/no-register.dll "$inputs/control/"
           cp target/x86_64-pc-windows-msvc/release/tsubame-settings-check.exe data/ajimee/evaluation_items.json "$inputs/"
+          cp "$temp/older.dll" "$inputs/"
           for file in "$temp/installer/earlier.msi" "$temp/installer/broken.msi" "$temp/compare.dll"; do
             if [ -f "$file" ]; then cp "$file" "$inputs/"; fi
           done
@@ -538,6 +579,7 @@ jobs:
           for file in earlier.msi broken.msi; do
             if [ -f "$inputs/$file" ]; then cp "$inputs/$file" "$temp/installer/"; fi
           done
+          cp "$inputs/older.dll" "$temp/"
           if [ -f "$inputs/compare.dll" ]; then cp "$inputs/compare.dll" "$temp/"; fi
 
       # From here to "Put the Visual C++ runtime back", this machine is made
@@ -843,6 +885,52 @@ jobs:
           $summary = "### The settings program`n`n``````n" + ($lines -join "`n") + "`n``````n"
           [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $summary, (New-Object System.Text.UTF8Encoding($false)))
           if ($code -or -not $shortcuts) { exit 1 }
+      # An application that runs an older version of the text service than
+      # the host, as one opened before an update does (TSU-96): the
+      # installed 64-bit text service is swapped by renaming (as in "Time
+      # keys" below) for the one the build job built that says it is 0.1.0
+      # (it comes in windows-test-inputs), and the
+      # probe checks the note under its first list (`older`, see
+      # crates/tsubame-tsf/src/bin/probe.rs): its text, what a screen reader
+      # is told, that it stays while light and dark are switched and that
+      # the next list has none. Then again in a process of its own, in high
+      # contrast. Each is photographed (evidence/older-*.bmp). The installed
+      # file is renamed back; the test one is deleted, or, if a program
+      # still has it loaded, left to the uninstallation of this part, which
+      # sets such files aside. No name here starts with tsubame_tsf.dll.old-, the
+      # installer's, which the settings window looks for.
+      - name: An application that runs an older version says so under its first list
+        if: ${{ !cancelled() && matrix.part == 'installer' && steps.install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+          $dir = "$env:ProgramFiles\tsubame"
+          $dll = "$dir\x64\tsubame_tsf.dll"
+          $test = "$dir\x64\tsubame_tsf.dll.older-test"
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          Rename-Item -LiteralPath $dll -NewName 'tsubame_tsf.dll.this'
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP\older.dll" -Destination $dll
+          $failed = $false
+          try {
+            foreach ($contrast in 'off', 'on') {
+              $extra = @()
+              $name = 'probe-older'
+              if ($contrast -eq 'on') { $extra = @('--high-contrast', 'on'); $name = 'probe-older-high-contrast' }
+              $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\$name.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
+              & "$dir\tools\tsubame-tsf-probe.exe" older --integrity medium --host "$dir\tsubame-host.exe" `
+                  --screenshot "$PWD\evidence\older.bmp" @extra |
+                ForEach-Object { $log.WriteLine($_); $_ }
+              if ($LASTEXITCODE) { $failed = $true }
+              $log.Close()
+            }
+          } finally {
+            Rename-Item -LiteralPath $dll -NewName 'tsubame_tsf.dll.older-test'
+            Rename-Item -LiteralPath "$dir\x64\tsubame_tsf.dll.this" -NewName 'tsubame_tsf.dll'
+            Remove-Item -LiteralPath $test -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $test) { Write-Host 'the test text service is still loaded in a program: the uninstallation sets it aside' }
+          }
+          if ($failed) { exit 1 }
       # The installed host's start, from launch until it converts, against a
       # fixed piece of work timed on the same runner (see `tsubame bench ipc
       # --help`): one pass of FNV-1a over 64 MiB on each of three threads at
@@ -1326,7 +1414,7 @@ jobs:
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
-          & .\scripts\ci-installer-checks.ps1 -Step upgrade -Msi "$PWD\dist\tsubame.msi"
+          & .\scripts\ci-installer-checks.ps1 -Step upgrade -Msi "$PWD\dist\tsubame.msi" -Package "$PWD\dist\tsubame-windows"
           exit $LASTEXITCODE
       - name: "Installer: repair"
         if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
@@ -1420,11 +1508,14 @@ jobs:
   # The check a pull request waits for (the ruleset requires it by this
   # name): it passes only if the build and every part of the tests passed.
   # It runs when one of them failed too (`!cancelled()`): a check that is
-  # skipped counts as passed (scripts/check-workflows.py checks this).
+  # skipped counts as passed (scripts/check-workflows.py checks this). It is
+  # skipped with them for a pull request that changes only documentation;
+  # `changes` runs on pull requests only, so on every other event it may
+  # have been skipped.
   frontend:
     name: build, install, type through it (Windows)
-    needs: [package, tests]
-    if: ${{ !cancelled() && inputs.read-dump == '' }}
+    needs: [changes, package, tests]
+    if: ${{ !cancelled() && inputs.read-dump == '' && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1436,7 +1527,7 @@ jobs:
       - name: The build and every part of the tests passed
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 -I -B scripts/ci-all-passed.py
+        run: python3 -I -B scripts/ci-all-passed.py --may-be-skipped changes
 
   # On request (`-f read-dump=<artifact number>`), instead of the jobs above:
   # the dumps in an evidence artifact of an earlier run of this workflow

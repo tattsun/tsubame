@@ -54,10 +54,39 @@ env:
   MSRV: "1.88.0"
 
 jobs:
+  # What a pull request changes. One that changes only documentation
+  # (Markdown at the top or under docs/, and the site) has no code to build
+  # or test, so the jobs and steps below that do are skipped for it; GitHub
+  # counts a skipped job as passed for the checks a merge requires. The
+  # workflow rules, the links and the icon are checked on every run. On
+  # every other event this job is skipped and everything runs; if it fails,
+  # everything runs too (docs/ci.md, "Pull requests that change only
+  # documentation").
+  changes:
+    name: what the pull request changes
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.files.outputs.docs-only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge of the pull request into its base, and the base.
+          fetch-depth: 2
+      - name: Files changed against the base
+        id: files
+        run: python3 -I -B scripts/ci-docs-only.py >> "$GITHUB_OUTPUT"
+
   lint-and-test:
     name: fmt, clippy, tests (Linux)
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      CODE: ${{ needs.changes.outputs.docs-only != 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,6 +98,7 @@ jobs:
       - name: Workflow rules and the import checks' self-tests
         run: |
           python3 -I scripts/check-workflows.py --self-test
+          python3 -I -B scripts/ci-docs-only.py --self-test
           python3 -I scripts/check-pe-imports.py --self-test
           python3 -I scripts/check-macho-imports.py --self-test
           python3 -I scripts/ci-all-passed.py --self-test
@@ -84,17 +114,22 @@ jobs:
       - name: The Windows icon is the mark, drawn
         run: python3 -I -B scripts/make-icon.py --check
       - name: Install the pinned toolchain
+        if: env.CODE == 'true'
         run: scripts/ci-install-rust.sh
       - name: Format
+        if: env.CODE == 'true'
         run: cargo fmt --all --check
       - name: Clippy
+        if: env.CODE == 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
+        if: env.CODE == 'true'
         run: cargo test --workspace --locked
         env:
           # Enables the access-control tests that need a second user.
           TSUBAME_TEST_SUDO: "1"
       - name: Docs
+        if: env.CODE == 'true'
         run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
@@ -102,6 +137,7 @@ jobs:
       # process without rights. The engine host, which sees every keystroke,
       # must never link it, whatever features are on.
       - name: The host does not link the model runtime
+        if: env.CODE == 'true'
         run: |
           cargo tree --locked -p tsubame-host -e normal,build --all-features > host-tree.txt
           if grep -E 'tsubame-infer|tsubame-cli' host-tree.txt; then
@@ -109,18 +145,20 @@ jobs:
             exit 1
           fi
       - name: Minimum supported Rust version
+        if: env.CODE == 'true'
         run: |
           rustup toolchain install "$MSRV" --profile minimal --no-self-update
           cargo "+$MSRV" check --workspace --all-targets --locked
 
   build-and-test:
-    name: build + tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # A name without an expression: the ruleset requires this check by
+    # name, and a job its `if:` skips reports its name unexpanded
+    # (docs/ci.md, "Pull requests that change only documentation").
+    name: build + tests (windows-latest)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
+    runs-on: windows-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,6 +218,8 @@ jobs:
 
   benchmarks:
     name: accuracy + latency benchmarks
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -403,6 +443,8 @@ jobs:
   # either. Nothing here uses a secret.
   neural:
     name: neural lane (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -916,6 +958,8 @@ jobs:
 
   dependencies:
     name: licenses + advisories (cargo-deny)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

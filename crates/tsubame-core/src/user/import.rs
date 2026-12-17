@@ -1,6 +1,7 @@
 //! Reading a dictionary file that a person brings from another input
 //! method: Microsoft IME's export, Google Japanese Input's (and Mozc's),
-//! or tsubame's own.
+//! macOS's (its text replacements, read in `user/plist.rs`), or
+//! tsubame's own.
 //!
 //! The file is untrusted input. [`read`] is bounded in what it accepts and
 //! in what it keeps, never panics, and refuses rather than guesses when the
@@ -28,6 +29,7 @@ use std::fmt;
 
 use super::cp932;
 use super::dictionary::{Line, LineReader, MAX_ENTRIES, MAX_FILE_BYTES, PosKind, UserEntry};
+use super::plist;
 
 /// How many line numbers of lines that are not entries are kept for the
 /// report. The rest are counted.
@@ -64,6 +66,10 @@ pub enum Source {
     /// Mozc, tsubame, or a file without a header (which Microsoft IME also
     /// accepts).
     Tabbed,
+    /// An XML property list: what macOS writes when its text replacements,
+    /// which are its Japanese user dictionary, are exported
+    /// (`Text Substitutions.plist`).
+    MacTextReplacements,
 }
 
 /// Formats of other input methods that are recognised and not read.
@@ -84,6 +90,12 @@ pub enum ReadError {
     NotText,
     /// A format of another program that tsubame does not read.
     Unsupported(OtherFormat),
+    /// A property list in binary form. macOS exports text replacements as
+    /// XML; only that form is read.
+    BinaryPlist,
+    /// An XML property list that is not a list of text replacements, or
+    /// is not well formed.
+    NotReplacements,
 }
 
 impl fmt::Display for ReadError {
@@ -96,6 +108,10 @@ impl fmt::Display for ReadError {
             }
             ReadError::Unsupported(OtherFormat::Kotoeri) => {
                 "a Kotoeri dictionary, which is not read yet"
+            }
+            ReadError::BinaryPlist => "a binary property list (an export of macOS is XML)",
+            ReadError::NotReplacements => {
+                "a property list that is not an export of macOS text replacements"
             }
         })
     }
@@ -115,10 +131,14 @@ pub struct ImportFile {
     /// Entries after the first [`MAX_ENTRIES`], which no user dictionary
     /// can hold. Not kept.
     pub beyond_limit: usize,
-    /// Lines that are neither an entry, a comment nor empty.
+    /// Lines that are neither an entry, a comment nor empty. In a
+    /// property list, items that are not an entry.
     pub invalid_lines: usize,
     /// Their numbers (from 1), the first [`MAX_REPORTED_LINES`] of them.
     pub invalid_line_numbers: Vec<usize>,
+    /// Text replacements whose reading is ASCII only (`omw` for
+    /// `On my way!`): they are for typing in English. Not kept.
+    pub latin_readings: usize,
     /// Microsoft IME's part-of-speech names that were given another name,
     /// with the name given and the number of entries, in order of first
     /// appearance.
@@ -146,6 +166,7 @@ impl fmt::Debug for ImportFile {
             .field("entries", &self.entries.len())
             .field("beyond_limit", &self.beyond_limit)
             .field("invalid_lines", &self.invalid_lines)
+            .field("latin_readings", &self.latin_readings)
             .field("renamed", &self.renamed.len())
             .field("unmapped", &self.unmapped.len())
             .finish_non_exhaustive()
@@ -158,9 +179,16 @@ pub fn read(bytes: &[u8]) -> Result<ImportFile, ReadError> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(ReadError::TooLarge);
     }
+    if plist::is_binary(bytes) {
+        return Err(ReadError::BinaryPlist);
+    }
     let (text, encoding) = decode(bytes)?;
-    let source = source_of(&text)?;
-    let mut file = parse(&text);
+    let (source, mut file) = if plist::is_xml(&text) {
+        let file = plist::parse(&text).map_err(|_| ReadError::NotReplacements)?;
+        (Source::MacTextReplacements, file)
+    } else {
+        (source_of(&text)?, parse(&text))
+    };
     file.encoding = Some(encoding);
     file.source = Some(source);
     Ok(file)
@@ -638,6 +666,32 @@ mod tests {
         let empty = read(b"").unwrap();
         assert!(empty.entries.is_empty());
         assert_eq!(empty.source, Some(Source::Tabbed));
+    }
+
+    #[test]
+    fn a_macos_export_is_read_as_its_text_replacements() {
+        let text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+            <plist version=\"1.0\"><array>\
+            <dict><key>phrase</key><string>燕</string>\
+            <key>shortcut</key><string>つばめ</string></dict>\
+            </array></plist>\n";
+        let file = read(text.as_bytes()).unwrap();
+        assert_eq!(file.source, Some(Source::MacTextReplacements));
+        assert_eq!(file.encoding, Some(Encoding::Utf8));
+        assert_eq!(file.entries.len(), 1);
+        assert_eq!(file.entries[0].pos, "名詞");
+        // In UTF-16, as an editor may save it again.
+        let file = read(&utf16le_with_bom(text)).unwrap();
+        assert_eq!(file.source, Some(Source::MacTextReplacements));
+        assert_eq!(file.entries.len(), 1);
+        assert_eq!(
+            read(b"<plist><dict></dict></plist>"),
+            Err(ReadError::NotReplacements)
+        );
+        assert_eq!(
+            read(b"bplist00\xd1\x01\x02\x00"),
+            Err(ReadError::BinaryPlist)
+        );
     }
 
     #[test]

@@ -151,7 +151,14 @@ only a person can judge:
   browser): whether a page *Programs are using tsubame* comes, and whether
   *Continue* goes on without closing them; the last page says they use
   the new version after a restart. Is that true when you type in them
-  again, and after you restart them? If you cleared *Check for updates
+  again, and after you restart them? While they still run the older
+  version, the settings window's 更新 page should name them under the
+  installed version, and each should leave that list once you restart it.
+  If the older build is one after v0.3.0, the first candidate or
+  suggestion list you open in such a program should have two lines under
+  it saying it runs the previous version, read out by Narrator, gone once
+  the list closes and not back in that program. Are they easy to
+  understand, and are they in the way? If you cleared *Check for updates
   automatically* when you installed the older build, the box is cleared
   this time too (as a standard user approving with an administrator's
   password, too: CI's account is an administrator).

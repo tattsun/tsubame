@@ -77,11 +77,18 @@ pub fn read(install_dir: Option<&Path>) -> Updates {
     let last = install_dir
         .and_then(|dir| std::fs::read_to_string(dir.join("updates").join("status.txt")).ok())
         .and_then(|text| LastCheck::parse(&text));
+    // The programs that still have an older text service loaded: asked
+    // of Windows only when an update set one aside (win/older.rs).
+    let older = install_dir
+        .and_then(|dir| super::older::running(dir).ok())
+        .map(|older| super::older::names(&older))
+        .unwrap_or_default();
     Updates {
         answer: yes_or_no(answer),
         policy: yes_or_no(dword(POLICY_KEY, "Updates")),
         installed,
         last,
+        older,
     }
 }
 

@@ -136,8 +136,8 @@ Studio Code, Slack, Discord, ...):
   katakana, full-width and half-width letters.
 * The keys are those of ことえり, the Japanese input method that comes
   with macOS: Control+J, K, L and ; also convert what is typed to
-  hiragana, katakana, full-width and half-width letters. This package has
-  no way to choose other keys (Microsoft IME's or ATOK's) yet.
+  hiragana, katakana, full-width and half-width letters. Microsoft IME's
+  or ATOK's keys can be chosen in the settings app (below).
 * TextEdit, Safari and applications from the App Store run in App
   Sandbox, and tsubame learns and suggests there as anywhere else: a
   phrase committed in Terminal should be offered in TextEdit when you
@@ -180,6 +180,21 @@ Studio Code, Slack, Discord, ...):
   `./install.sh --verified` again afterwards to put it back).
 * After a day of use, in Activity Monitor: the memory of `tsubame`,
   `tsubame-host` and `tsubame-infer`.
+* The settings app, 「tsubame の設定」. Open it with 設定を開く… in the
+  input menu while tsubame is selected (nobody has chosen it there by
+  hand yet; CI does it through the Accessibility API), or with
+  `open "/Library/Input Methods/tsubame.app/Contents/Helpers/tsubame Settings.app"`.
+  Each page should show tsubame's current settings, and a change should
+  apply the next time you type (in an application that is already open
+  too). On 辞書と学習, add a word with 単語の登録 and find it in the
+  辞書ツール; on 覚えたこと, the lists should show what you typed, and
+  a row you delete there should not come back in conversions. If you
+  have words in macOS's own user dictionary, export them (input menu →
+  ユーザ辞書を編集, select the words, Control-click, 書き出す) and import
+  the file with ほかの IME の辞書を取り込む…: nobody has tried this with a
+  real export yet. Please note anything that reads wrong, looks wrong in dark mode,
+  or cannot be reached with the keyboard or VoiceOver, and whether you
+  would look for it somewhere else.
 
 When you report a problem, please say: the macOS version, the Mac, the
 application, what you typed, and what you saw (a screenshot helps).
