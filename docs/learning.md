@@ -48,6 +48,16 @@ have put first for the same reading.
   rewrite, or on a word left in kana, taught the converter to avoid its
   own choice and each of its runners-up in turn
   ([Wrong commits](#wrong-commits)).
+* What the neural lane wrote, committed as it was shown: nothing is
+  taught, but where it differs from the converter's first choice, the
+  lessons that made the converter put something else first there are
+  cancelled, as long as they are not the user's own
+  (`Session::commit_verified`, since TSU-94). A lesson the user chose
+  twice or more stays, and so does one that holds against the model
+  ([How sure a lesson is](#how-sure-a-lesson-is)) and any lesson for a
+  word the user registered. The lessons are compared as for a
+  correction (below), on the words in the stretches the model wrote.
+  Undoing the commit puts them back.
 * Different text: the two are compared as paths through the lattice. The
   words only the committed text has are made cheaper, the words only the
   converter's choice has are made dearer, by one step sized so that the
@@ -711,7 +721,9 @@ against each other:
   back for that reading. A commit of the
   verified conversion itself, once the frontend was told it, is a commit
   of what was shown and teaches nothing (since TSU-94; before, it taught
-  the dictionary lane the model's choice).
+  the dictionary lane the model's choice). It only cancels the lessons
+  it contradicts that are not the user's choices ("When it changes",
+  above).
 
 ### How sure a lesson is
 
@@ -771,10 +783,10 @@ dictionary lane wrote it. In a check by an AI agent (the real dictionary
 and model, through the host with live conversion, six short sentences
 with `いらっしゃいますか`), a version 1 file with that lesson at a weight
 of 4,000 put `ッ` in four of the six sentences on v0.3.0, and at 6,000 or
-more in all six; since TSU-94, in none. The dictionary lane keeps such a
-lesson until a correction of its own display cancels it, or until it
-fades: a commit of what the model wrote over it is a commit of what was
-shown, and teaches nothing. A test plays the case through the host
+more in all six; since TSU-94, in none. The first commit of what the
+model wrote over such a lesson cancels it, as the lesson was never a
+choice; until then the dictionary lane writes `ッ` until the model's
+answer arrives, and always with the model off. A test plays the case through the host
 (`an_old_lesson_for_one_kana_does_not_hold_the_lane_back` in
 [`crates/tsubame-host/tests/neural.rs`](../crates/tsubame-host/tests/neural.rs)).
 
@@ -784,7 +796,10 @@ it may still be kana, held back until the next word begins. A commit of
 exactly what was displayed teaches nothing: the user accepted what was on
 screen. That includes the model's rewrites and a reading too short to
 convert, which stays kana (shorter than the policy's `min`, two kana by
-default). While part of it was kana the policy would have converted, not
+default). Where the display has words the model changed
+(`Piece::model_changed`), such a commit cancels the lessons it
+contradicts there that are not the user's choices, as above; a word in
+kana is never one the model changed. While part of it was kana the policy would have converted, not
 even the input history records it (`Session::commit_unlearned`). "What was
 displayed" includes, for half a second after a push, the display that push
 replaced: the frontend looks for pushes every so often, and its commit may

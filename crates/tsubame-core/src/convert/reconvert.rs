@@ -330,7 +330,7 @@ impl Session {
                     ..word.clone()
                 });
             }
-            let (_, step, _) = part.learn(user, &wanted, None, choice);
+            let (_, step, _) = part.learn(user, &wanted, None, choice, None);
             changes.extend(step);
         }
         changes
