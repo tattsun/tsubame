@@ -184,6 +184,10 @@ bench accuracy: top-1 accuracy and character error rate, with 95% intervals
         --no-context      Do not pass the items' left context to the converter
         --failures        List the items that were converted wrongly
         --dump <FILE>     Write one tab-separated line per item to FILE
+        --explain <FILE>  With --neural or --oracle: one tab-separated line per
+                          item with what the model thinks of the result, the
+                          draft and the reference, and a rerank of the
+                          candidates by the model (docs/accuracy-analysis.md)
         --baseline <FILE> Compare item by item with an earlier --dump
         --fail-under <P>  Exit with an error if top-1 accuracy is below P percent
         --now <WHEN>      Convert as if it were this date and time (as for
@@ -872,6 +876,7 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         flag("no-context"),
         flag("failures"),
         value("dump", None),
+        value("explain", None),
         value("baseline", None),
         value("fail-under", None),
         value("now", None),
@@ -924,10 +929,22 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         n_best: args.number("count", 10)?,
         use_context: !args.flag("no-context"),
         // Needed by everything except the bare totals.
-        classify: !summary || args.flag("failures") || args.get("dump").is_some(),
+        classify: !summary
+            || args.flag("failures")
+            || args.get("dump").is_some()
+            || args.get("explain").is_some(),
     };
     let through_host = args.flag("through-host");
     let window = args.flag("window");
+    let explain = args.get("explain");
+    if explain.is_some()
+        && (through_host
+            || window
+            || args.flag("model-alone")
+            || !(args.flag("neural") || args.flag("oracle")))
+    {
+        return Err("`--explain` goes with `--neural` or `--oracle`, in one process".to_string());
+    }
     if window
         && (through_host
             || args.flag("neural")
@@ -1015,6 +1032,10 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         if args.flag("failures") {
             failures = run.render_failures(&items);
         }
+        if let Some(path) = explain {
+            let lines = bench::neural::explain(&dict, &mut verifier, &items, &run, options);
+            std::fs::write(path, lines).map_err(|e| format!("writing {path}: {e}"))?;
+        }
         run.verified
     } else if let Some(mut config) = config {
         // Every hesitation of the model, with its margin: the report of
@@ -1039,6 +1060,10 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
             print!("{}", run.render(true));
             if args.flag("failures") {
                 failures = run.render_failures(&items);
+            }
+            if let Some(path) = explain {
+                let lines = bench::neural::explain(&dict, &mut verifier, &items, &run, options);
+                std::fs::write(path, lines).map_err(|e| format!("writing {path}: {e}"))?;
             }
             run.verified
         }
