@@ -220,6 +220,9 @@ pub struct HostEngine {
     asked: Option<Instant>,
     /// Told of every request that failed.
     on_failure: Option<fn(Failure)>,
+    /// The connection the host's version was asked on, and what it said
+    /// (`None`: it did not answer).
+    version: Option<(u64, Option<String>)>,
 }
 
 /// Shortest time between two questions to a host that is not ready. The
@@ -234,6 +237,7 @@ impl HostEngine {
             link: Link::new(options),
             asked: None,
             on_failure: None,
+            version: None,
         }
     }
 
@@ -258,6 +262,34 @@ impl HostEngine {
     /// asking what the host has learned).
     pub fn link_mut(&mut self) -> &mut Link {
         &mut self.link
+    }
+
+    /// The version of tsubame the host on the current connection is, as
+    /// its `STATUS` says (every protocol version has it, for sandboxed
+    /// processes too). Asked the first time this is called on a
+    /// connection, and kept for it: a new host (after an update, say) is
+    /// asked again. `None` while there is no connection, and on one whose
+    /// host did not answer. Never connects.
+    pub fn host_version(&mut self) -> Option<&str> {
+        if self.link.state() != LinkState::Connected {
+            return None;
+        }
+        let connection = self.link.generation();
+        if self
+            .version
+            .as_ref()
+            .is_none_or(|(on, _)| *on != connection)
+        {
+            let said = match self.link.with(Instant::now(), |client| client.status()) {
+                Ok(status) => Some(status.host_version),
+                Err(error) => {
+                    self.failed(Failure::of(&error));
+                    None
+                }
+            };
+            self.version = Some((connection, said));
+        }
+        self.version.as_ref().and_then(|(_, said)| said.as_deref())
     }
 
     /// The setting that makes the host push better candidates for a

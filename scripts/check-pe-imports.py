@@ -91,6 +91,13 @@ ALLOWED_FOR = {
     # signature (bcrypt), and the Authenticode check of a signed installer
     # (wintrust, and crypt32 for the signer's name).
     "bcrypt.dll": {"tsubame-update.exe"},
+    # The settings program's Updates page names the programs that still
+    # have an older text service loaded after an update: Windows' Restart
+    # Manager says which processes use the files the update set aside, and
+    # each program file's version information gives its name
+    # (crates/tsubame-settings/src/win/older.rs).
+    "rstrtmgr.dll": {"tsubame-settings.exe"},
+    "version.dll": {"tsubame-settings.exe"},
     "crypt32.dll": {"tsubame-update.exe"},
     "winhttp.dll": {"tsubame-update.exe"},
     "wintrust.dll": {"tsubame-update.exe"},

@@ -59,6 +59,7 @@ use std::time::{Duration, Instant};
 
 use tsubame_frontend::machine::{PAGE_SIZE, RECONVERT_CONTEXT_CHARS, Stats};
 use tsubame_frontend::user_keys::UserKeys;
+use tsubame_frontend::version::is_later;
 use tsubame_frontend::{
     CandidatePage, HostEngine, InputMode, Key, KeyEvent, Machine, Missed, Outcome, Phase, Policy,
     Reach, SuggestionList, Surrounding,
@@ -104,6 +105,7 @@ use crate::guids::{
     PRESERVED_ALT_IME_ON, PRESERVED_KANJI,
 };
 use crate::modebar::{self, Action, ModeButton};
+use crate::notice;
 use crate::ticker::{Alarm, Ticker};
 use crate::tools::{self, Tool};
 use crate::trace::{self, Counter, Gauges, Timer};
@@ -2950,7 +2952,7 @@ impl Core {
         focused: bool,
         later: bool,
     ) {
-        let (page, span, window, previous, since, on_pick, announced) = {
+        let (page, span, window, previous, since, on_pick, announced, older) = {
             let Some(mut guard) = self.active() else {
                 return;
             };
@@ -2963,6 +2965,16 @@ impl Core {
             } else {
                 None
             };
+            // Whether this application runs an older version than the
+            // host: the list then has the note that says so, if no list of
+            // the process has had it (`notice`). The host is asked once
+            // per connection, before the first list shown on it.
+            let older = page.is_some()
+                && notice::unseen()
+                && state
+                    .engine
+                    .host_version()
+                    .is_some_and(|host| is_later(host, notice::OWN_VERSION));
             let span = state.machine.preedit().map(|preedit| preedit.focus_utf16());
             let late = state
                 .list_since
@@ -3020,6 +3032,7 @@ impl Core {
                 state.list_since.take(),
                 state.on_pick.clone(),
                 announced,
+                older,
             )
         };
 
@@ -3085,10 +3098,10 @@ impl Core {
                 if let (Some(window), Some(anchor)) = (&window, anchor) {
                     match &page {
                         Listed::Candidates(page, model) => {
-                            window.show(page, *model, anchor, owner);
+                            window.show(page, *model, anchor, owner, older);
                         }
                         Listed::Suggestions(list) => {
-                            window.show_suggestions(list, anchor, owner);
+                            window.show_suggestions(list, anchor, owner, older);
                             listed_for = Some(doc.composition.clone());
                             if let Some(since) = since {
                                 trace::time(Timer::ListWait, since.elapsed());

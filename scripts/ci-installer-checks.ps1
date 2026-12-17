@@ -19,11 +19,16 @@
 #                                   sign-in, in the Start menu; in Program
 #                                   Files whatever the command line says
 #   -Step upgrade   -Msi <package>  a newer build over it while a 64-bit and
-#                                   a 32-bit program have the text service
+#     -Package <dir>                a 32-bit program have the text service
 #                                   loaded and the engine host runs: no
 #                                   program but tsubame's own is stopped, no
 #                                   restart is asked for, the held files are
-#                                   deleted when Windows next starts
+#                                   deleted when Windows next starts; the
+#                                   two programs (ordinary ones, started
+#                                   through the package's probe) are what
+#                                   Restart Manager names for the files set
+#                                   aside, and the settings window's Updates
+#                                   page names them, until they end
 #   -Step repair    -Msi <package>  a repair puts back a missing file and
 #                                   cleans up nothing
 #   -Step installed -Package <dir>  what is installed is the staged package,
@@ -291,18 +296,61 @@ function Test-KeptAtRestart([string]$When) {
 }
 
 # A program that holds a DLL loaded, as a program a user types in holds the
-# text service. Says "loaded" in the marker file once it does.
-function Start-Holder([string]$PowerShell, [string]$Dll, [string]$Marker) {
+# text service. Says "loaded <its process id>" in the marker file once it
+# does. With -Probe, started through the probe's `ordinary` as an ordinary
+# program of this user (medium integrity, not elevated), as the programs
+# a user types in run; the process returned is then the probe's, which
+# ends when the program does.
+function Start-Holder([string]$PowerShell, [string]$Dll, [string]$Marker, [string]$Probe = '') {
     $code = @"
 Add-Type -Namespace Hold -Name Native -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr LoadLibraryW(string name);'
 `$handle = [Hold.Native]::LoadLibraryW('$Dll')
 if (`$handle -eq [IntPtr]::Zero) { Set-Content -LiteralPath '$Marker' -Value ('failed: ' + [Runtime.InteropServices.Marshal]::GetLastWin32Error()) }
-else { Set-Content -LiteralPath '$Marker' -Value 'loaded' }
+else { Set-Content -LiteralPath '$Marker' -Value ('loaded ' + `$PID) }
 Start-Sleep -Seconds 900
 "@
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
-    return Start-Process -FilePath $PowerShell -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) `
-        -PassThru -WindowStyle Hidden
+    $arguments = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)
+    if ($Probe) {
+        return Start-Process -FilePath $Probe -ArgumentList (@('ordinary', $PowerShell) + $arguments) `
+            -PassThru -WindowStyle Hidden
+    }
+    return Start-Process -FilePath $PowerShell -ArgumentList $arguments -PassThru -WindowStyle Hidden
+}
+
+# The process id in a marker that says "loaded <id>", or 0.
+function Get-HolderId([string]$Answer) {
+    if ($Answer -match '^loaded (\d+)$') { return [int]$Matches[1] }
+    return 0
+}
+
+# The programs of this user, in this session, that Restart Manager says
+# have a text service set aside by an update loaded, as the settings
+# program's checker prints them (`--older-apps`, as an ordinary program,
+# as the settings window asks): process id -> name. Written to the
+# evidence as older-apps-<When>.txt.
+function Get-OlderApps([string]$Checker, [string]$When) {
+    $lines = @(& $Checker --older-apps $Dir --integrity medium)
+    $code = $LASTEXITCODE
+    foreach ($line in $lines) { Write-Host "  $line" }
+    Write-Evidence "older-apps-$When.txt" $lines
+    Check ($code -eq 0) "$When, Restart Manager answered the settings program's question (exit code $code)"
+    $named = @{}
+    foreach ($line in $lines) {
+        if ($line -match '^older-apps: (\d+) (.+)$') { $named[[int]$Matches[1]] = $Matches[2] }
+    }
+    return $named
+}
+
+# The checker's pictures (BMP) in the evidence, as PNG.
+function Convert-Pictures {
+    Add-Type -AssemblyName System.Drawing
+    foreach ($file in @(Get-ChildItem -LiteralPath $Evidence -Filter '*.bmp' -ErrorAction SilentlyContinue)) {
+        $image = [System.Drawing.Image]::FromFile($file.FullName)
+        $image.Save(($file.FullName -replace '\.bmp$', '.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+        $image.Dispose()
+        Remove-Item -LiteralPath $file.FullName
+    }
 }
 
 # Up to two minutes: the 32-bit Windows PowerShell takes 20 to 30 seconds on
@@ -1277,11 +1325,23 @@ switch ($Step) {
     }
 
     'upgrade' {
+        if (-not $Package) { throw '-Step upgrade needs -Package' }
+        # The settings program's checker writes UTF-8.
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
         $earlier = @(Get-Products)
-        $marker64 = Join-Path $env:RUNNER_TEMP 'holder64.txt'
-        $marker32 = Join-Path $env:RUNNER_TEMP 'holder32.txt'
+        # In the user's own profile: the holders run as ordinary programs,
+        # which may not write where this elevated script may.
+        $markers = Join-Path $env:LOCALAPPDATA 'tsubame-ci-holders'
+        New-Item -ItemType Directory -Force -Path $markers | Out-Null
+        $marker64 = Join-Path $markers 'holder64.txt'
+        $marker32 = Join-Path $markers 'holder32.txt'
         Remove-Item -LiteralPath $marker64, $marker32 -Force -ErrorAction SilentlyContinue
+        $probe = Join-Path $Package 'tools\tsubame-tsf-probe.exe'
+        # The settings program's checker, built beside the package
+        # (crates/tsubame-settings/src/bin/check.rs).
+        $checker = Join-Path (Get-Location).Path 'target\x86_64-pc-windows-msvc\release\tsubame-settings-check.exe'
         $holders = @()
+        $holding = @()
         $engine = $null
         $other = $null
         try {
@@ -1291,13 +1351,16 @@ switch ($Step) {
             $running = "tsubame.inference.$($other.Id).0"
             New-LeftProfile $running
             $holders += Start-Holder (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
-                (Join-Path $Dir 'x64\tsubame_tsf.dll') $marker64
+                (Join-Path $Dir 'x64\tsubame_tsf.dll') $marker64 $probe
             $holders += Start-Holder (Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe') `
-                (Join-Path $Dir 'x86\tsubame_tsf.dll') $marker32
+                (Join-Path $Dir 'x86\tsubame_tsf.dll') $marker32 $probe
             $answer64 = Wait-Marker $marker64
-            Check ($answer64 -eq 'loaded') "a 64-bit program has the text service loaded ($answer64)"
+            $id64 = Get-HolderId $answer64
+            Check ($id64 -ne 0) "a 64-bit ordinary program has the text service loaded ($answer64)"
             $answer32 = Wait-Marker $marker32
-            Check ($answer32 -eq 'loaded') "a 32-bit program has the text service loaded ($answer32)"
+            $id32 = Get-HolderId $answer32
+            Check ($id32 -ne 0) "a 32-bit ordinary program has the text service loaded ($answer32)"
+            $holding = @($id64, $id32 | Where-Object { $_ -ne 0 })
             $engine = Start-Process -FilePath (Join-Path $Dir 'tsubame-host.exe') -PassThru -WindowStyle Hidden `
                 -ArgumentList @('serve', '--dict', ('"' + (Join-Path $Dir 'tsubame.dic') + '"'), '--quiet')
             Start-Sleep -Seconds 3
@@ -1313,7 +1376,9 @@ switch ($Step) {
             $now = @(Get-Products)
             $expected = Get-ProductCode $Msi
             Check ($now.Count -eq 1 -and $now[0] -eq $expected) "the earlier product ($($earlier -join ', ')) was replaced by the newer ($($now -join ', '))"
-            Check (@($holders | Where-Object { $_.HasExited }).Count -eq 0) 'the programs that had the text service loaded still run'
+            Check (@($holders | Where-Object { $_.HasExited }).Count -eq 0 -and
+                @($holding | Where-Object { -not (Get-Process -Id $_ -ErrorAction SilentlyContinue) }).Count -eq 0) `
+                'the programs that had the text service loaded still run'
             $engine.Refresh()
             Check $engine.HasExited 'the engine host of the earlier version was stopped'
             Test-Registered 'upgraded'
@@ -1339,13 +1404,39 @@ switch ($Step) {
                 Where-Object { $_.Name -like '*.old-*' -and $_.Name -notlike 'tsubame_tsf.dll.old-*' })
             Check ($others.Count -eq 0) "no other file set aside is left ($(($others | ForEach-Object { $_.Name }) -join ', '))"
             Test-KeptAtRestart 'upgraded'
+
+            # What the settings window tells the user (TSU-96): Restart
+            # Manager names the two programs for the files set aside, and
+            # the Updates page shows their name (the description in their
+            # version information, Windows PowerShell's), in the light and
+            # the dark look (settings-updates-older*.png).
+            $named = Get-OlderApps $checker 'upgraded'
+            $both = $id64 -ne 0 -and $id32 -ne 0 -and $named.ContainsKey($id64) -and $named.ContainsKey($id32)
+            Check $both "Restart Manager names both programs that have the earlier text service loaded ($id64, $id32 among: $(@($named.Keys) -join ', '))"
+            $holderName = if ($both) { $named[$id64] } else { 'Windows PowerShell' }
+            $page = @(& $checker --integrity medium --program (Join-Path $Dir 'tsubame-settings.exe') --out $Evidence `
+                --updates-page $holderName)
+            $code = $LASTEXITCODE
+            foreach ($line in $page) { Write-Host "  $line" }
+            Write-Evidence 'updates-page.txt' $page
+            Check ($code -eq 0) "the settings window's Updates page names them (exit code $code)"
+            Convert-Pictures
+            # Once they have ended, they are named no more.
+            foreach ($id in $holding) { try { Stop-Process -Id $id -Force } catch { } }
+            foreach ($holder in $holders) { $holder.WaitForExit(10000) | Out-Null }
+            $named = Get-OlderApps $checker 'after-holders-ended'
+            Check (@($holding | Where-Object { $named.ContainsKey($_) }).Count -eq 0) `
+                "once the programs ended, Restart Manager names neither of them (named: $(@($named.Keys) -join ', '))"
+
             Check (-not (Test-LeftProfile 'tsubame.inference.14.0')) "the installing user's profile left behind by an engine host is gone"
             $other.Refresh()
             Check (-not $other.HasExited) 'a program named as the engine host that runs from elsewhere was left alone'
             Check (Test-LeftProfile $running) 'the profile of an engine host that runs is still there'
             Test-Canary 'upgraded' $links
         } finally {
-            foreach ($holder in $holders) { try { Stop-Process -Id $holder.Id -Force } catch { } }
+            foreach ($id in $holding) { try { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } catch { } }
+            foreach ($holder in $holders) { try { Stop-Process -Id $holder.Id -Force -ErrorAction SilentlyContinue } catch { } }
+            Remove-Item -LiteralPath $markers -Recurse -Force -ErrorAction SilentlyContinue
             if ($engine) { try { Stop-Process -Id $engine.Id -Force -ErrorAction SilentlyContinue } catch { } }
             if ($other) { try { Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue } catch { } }
         }

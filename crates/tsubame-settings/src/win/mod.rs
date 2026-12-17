@@ -19,6 +19,7 @@ mod dictionary;
 mod import;
 mod learned;
 mod look;
+pub(crate) mod older;
 mod question;
 mod settings;
 mod table;
