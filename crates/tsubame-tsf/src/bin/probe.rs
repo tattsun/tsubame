@@ -144,6 +144,7 @@ mod probe {
     use tsubame_frontend::version::is_later;
     use tsubame_frontend::{InputMode, kana_input};
     use tsubame_ipc::client::{Client, ClientError, ClientOptions};
+    use tsubame_ipc::confine::{self, protection};
     use tsubame_ipc::inline::{InlineClient, InlineOptions};
     use tsubame_ipc::proto::{
         Edit, EngineState, EnterMode, ErrorCode, FixedPhrase, NeuralState, Setting, UserDataStatus,
@@ -2037,6 +2038,55 @@ mod probe {
         found
     }
 
+    /// The files of the modules loaded in the process `pid`, its program
+    /// first. A 32-bit program sees only the 32-bit modules of another.
+    fn modules_of(pid: u32) -> Result<Vec<String>, String> {
+        use windows_sys::Win32::Foundation::{ERROR_BAD_LENGTH, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW,
+            TH32CS_SNAPMODULE,
+        };
+        let mut snapshot = INVALID_HANDLE_VALUE;
+        // A process that is loading a module at that moment is answered
+        // with ERROR_BAD_LENGTH; asking again is what Microsoft advises.
+        for _ in 0..10 {
+            // SAFETY: a snapshot of this moment, closed below.
+            snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid) };
+            if snapshot != INVALID_HANDLE_VALUE
+                || std::io::Error::last_os_error().raw_os_error() != Some(ERROR_BAD_LENGTH as i32)
+            {
+                break;
+            }
+        }
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(format!(
+                "its modules could not be listed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let mut found = Vec::new();
+        // SAFETY: the snapshot is live until it is closed at the end; the
+        // entry's size is set as the calls require.
+        unsafe {
+            let mut entry = MODULEENTRY32W {
+                dwSize: size_of::<MODULEENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut more = Module32FirstW(snapshot, &mut entry) != 0;
+            while more {
+                let len = entry
+                    .szExePath
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(entry.szExePath.len());
+                found.push(String::from_utf16_lossy(&entry.szExePath[..len]));
+                more = Module32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+        }
+        Ok(found)
+    }
+
     /// Watches the programs every 10 ms until `watching` is cleared, and
     /// returns the engine hosts that appeared meanwhile that this process
     /// did not start, each as "id from the parent's program (its id)". The
@@ -2417,6 +2467,136 @@ mod probe {
                 "tsubame-host status",
                 std::process::Command::new(host).arg("status"),
             ))
+        }
+
+        /// What the engine host took away from itself as it started
+        /// (`tsubame_ipc::confine`): what it says in `STATUS`, what is seen
+        /// of its process from outside, and what it has loaded. The host is
+        /// the one the text service started for this pass: the ordinary
+        /// one at medium integrity, the elevated one otherwise. Where the
+        /// probe's job keeps what it starts (the CI runner's does), the
+        /// text service started it at the first key from inside that job,
+        /// as it does in an accessibility helper's (TSU-78).
+        fn confinement(&mut self) {
+            let options = InlineOptions {
+                call_timeout: Duration::from_secs(2),
+                connect_timeout: Duration::from_secs(2),
+            };
+            let asked = InlineClient::connect(&Endpoint::new(), options).and_then(|mut client| {
+                let pid = client.host_pid();
+                let version = client.protocol_version();
+                client
+                    .status()
+                    .map(|status| (pid, version, status.protections))
+            });
+            let (pid, protections) = match asked {
+                Ok((Some(pid), _, Some(protections))) => (pid, protections),
+                Ok((pid, version, protections)) => {
+                    let said = if protections.is_some() {
+                        "said"
+                    } else {
+                        "did not say"
+                    };
+                    self.check(
+                        "setup/host-confined",
+                        false,
+                        format!(
+                            "the host {said} what it took away from itself (protocol \
+                             {version}); its process: {pid:?}"
+                        ),
+                    );
+                    return;
+                }
+                Err(error) => {
+                    self.check(
+                        "setup/host-confined",
+                        false,
+                        format!("the host could not be asked: {error}"),
+                    );
+                    return;
+                }
+            };
+            let missing = protections.wanted & !protections.held;
+            self.check(
+                "setup/host-confined",
+                protections.wanted == protection::ALL
+                    && missing == 0
+                    && protections.privileges == 1,
+                format!(
+                    "host {pid} says: in force: {}; did not take: {}; privileges left: {}",
+                    protection::describe(protections.held),
+                    protection::describe(missing),
+                    protections.privileges
+                ),
+            );
+            match confine::inspect(pid) {
+                Ok(outside) => {
+                    let integrity = outside
+                        .integrity
+                        .map_or("unknown".to_string(), |rid| format!("{rid:#x}"));
+                    let in_job = outside
+                        .in_job
+                        .map_or("unknown".to_string(), |in_job| in_job.to_string());
+                    self.check(
+                        "setup/host-confined-outside",
+                        outside.held == protections.held
+                            && outside.privileges == ["SeChangeNotifyPrivilege"],
+                        format!(
+                            "seen from outside: in force: {}; privileges: {}; integrity \
+                             level {integrity}; in a job: {in_job}",
+                            protection::describe(outside.held),
+                            outside.privileges.join(" "),
+                        ),
+                    );
+                }
+                Err(error) => self.check(
+                    "setup/host-confined-outside",
+                    false,
+                    format!("host {pid} could not be looked at from outside: {error}"),
+                ),
+            }
+            if cfg!(target_pointer_width = "32") {
+                self.note(
+                    "setup/host-modules",
+                    "skipped: a 32-bit program cannot list a 64-bit program's modules".into(),
+                );
+                return;
+            }
+            // Microsoft-signed images only: what the host loaded before it
+            // took that policy must be Windows' own as well.
+            let windows = std::env::var("SystemRoot")
+                .unwrap_or_else(|_| r"C:\Windows".to_string())
+                .to_lowercase();
+            match modules_of(pid) {
+                Ok(modules) if !modules.is_empty() => {
+                    let others: Vec<&str> = modules[1..]
+                        .iter()
+                        .filter(|path| !path.to_lowercase().starts_with(&format!("{windows}\\")))
+                        .map(|path| path.rsplit('\\').next().unwrap_or(path))
+                        .collect();
+                    self.check(
+                        "setup/host-modules",
+                        others.is_empty(),
+                        format!(
+                            "{} modules besides the program; outside the Windows directory: {}",
+                            modules.len() - 1,
+                            if others.is_empty() {
+                                "none".to_string()
+                            } else {
+                                others.join(", ")
+                            }
+                        ),
+                    );
+                }
+                Ok(_) => self.check(
+                    "setup/host-modules",
+                    false,
+                    format!("host {pid} has no modules"),
+                ),
+                Err(error) => {
+                    self.check("setup/host-modules", false, format!("host {pid}: {error}"))
+                }
+            }
         }
 
         /// The typing tests that every kind of control must pass.
@@ -9443,6 +9623,7 @@ mod probe {
                 ),
             );
         }
+        probe.confinement();
         probe.starting_mode();
         probe.indicator();
         let live_was = probe.live_default(rich, plain);

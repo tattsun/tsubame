@@ -720,6 +720,14 @@ number (CONTRIBUTING.md, "Shared files"). -->
     elsewhere in the middle of a composition, Alt+Tab while the candidate
     window is open. What was on screen should stay where it was typed.
 1. **Sign out and in**: is `tsubame-host.exe` running (Task Manager → Details)?
+1. **What the host gave up.** In a command prompt, after typing somewhere:
+    `"%ProgramFiles%\tsubame\tsubame-host.exe" status | more`. The line
+    `protections` lists what the host took away from itself as it started
+    (its privileges, and Windows' mitigation policies); there should be no
+    `did not take` line, and `privileges left` should be 1. In a command
+    prompt run as administrator the same command asks the host of elevated
+    programs, once you have typed in one. If something did not take, say
+    what the lines said and which antivirus or security program you use.
 
 **Settings, word registration, the dictionary tool** (new; only automation
 has opened these windows)
