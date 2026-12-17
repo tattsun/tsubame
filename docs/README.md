@@ -58,6 +58,9 @@ are in English.
   runs they came from and how to read them.
 - [evaluation.md](evaluation.md): the evaluation sets: sources, derivation,
   baseline, error analysis, limits of the measure.
+- [accuracy-analysis.md](accuracy-analysis.md): where conversions with
+  verification still go wrong, by cause, on the dev sets; what each cause
+  could gain; how to run the per-sentence analysis.
 
 ## Security and privacy
 
