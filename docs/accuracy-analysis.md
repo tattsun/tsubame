@@ -23,7 +23,12 @@ and CI checks them there.
   sentences a reader would call wrong are about 6% of the set. `bench
   accuracy` now reports a conservative mechanical version of this count
   beside top-1 ([right up to
-  spelling](benchmarks.md#right-up-to-spelling), TSU-116).
+  spelling](benchmarks.md#right-up-to-spelling), TSU-116): 85.1%. None of
+  the settings compared below beats the shipped ones by it either (KNB
+  dev in run 50122407988: 1,845 as shipped and with four times the
+  passes, 1,835 following every objection, 1,831 and 1,830 with 20 and 80
+  characters of context, 1,819 without context, 1,774 for the model
+  alone).
 * **On AJIMEE-Bench the failures are real.** It lists several accepted
   spellings per item, so 26 of its 27 failures are real mistakes, mostly
   rare or technical ones (`弱冠`, `大政翼賛会`, `弁識`, `遮光下`) and names.

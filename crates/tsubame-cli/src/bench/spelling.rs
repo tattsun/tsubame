@@ -410,6 +410,10 @@ mod tests {
         ));
         assert!(same(&[("こども", "子供")], &[("こども", "子ども")]));
         assert!(same(&[("できる", "出来る")], &[("できる", "できる")]));
+        assert!(same(
+            &[("とれ", "取れ"), ("そう", "そう")],
+            &[("とれ", "とれ"), ("そう", "そう")]
+        ));
         // The single word may be the kanji side over several kana words.
         assert!(same(
             &[("すばらしいけしき", "素晴らしい景色")],
@@ -505,6 +509,8 @@ mod tests {
             &[("おすすめすぽっと", "オススメスポット")]
         ));
         assert!(same(&[("ぴーしー", "PC")], &[("ぴーしー", "ＰＣ")]));
+        assert!(same(&[("しーえむ", "CM")], &[("しーえむ", "ＣＭ")]));
+        assert!(same(&[("ゆり", "ユリ")], &[("ゆり", "ゆり")]));
         assert!(same(&[("に", "2")], &[("に", "２")]));
         assert!(same(&[("かげつ", "ヶ月")], &[("かげつ", "か月")]));
         assert!(!same(&[("かしょ", "ヶ所")], &[("かしょ", "箇所")]));
@@ -518,6 +524,10 @@ mod tests {
         ));
         assert!(same(&[("にせん", "2000")], &[("に", "二"), ("せん", "千")]));
         assert!(same(&[("じゅう", "10")], &[("じゅう", "十")]));
+        assert!(same(
+            &[("にせんにじゅうろく", "２０２６")],
+            &[("にせんにじゅうろく", "二千二十六")]
+        ));
         assert!(!same(&[("に", "2")], &[("に", "三")]));
         // Inside a word, a kanji numeral is not a number.
         assert!(!same(
@@ -543,6 +553,10 @@ mod tests {
         assert!(same(
             &[("に", "2"), ("ど", "度"), ("め", "目")],
             &[("にどめ", "二度目")]
+        ));
+        assert!(same(
+            &[("さん", "3"), ("かい", "回")],
+            &[("さんかい", "三回")]
         ));
         // Minutes, not `十分` read `じゅうぶん`.
         assert!(same(
@@ -570,8 +584,10 @@ mod tests {
         // Other kanji, even for the same word.
         assert!(!same(&[("かんかく", "感覚")], &[("かんかく", "間隔")]));
         assert!(!same(&[("まち", "町")], &[("まち", "街")]));
+        assert!(!same(&[("きく", "聞く")], &[("きく", "聴く")]));
         // Katakana for kanji is another word as often as not.
         assert!(!same(&[("いか", "以下")], &[("いか", "イカ")]));
+        assert!(!same(&[("だめ", "駄目")], &[("だめ", "ダメ")]));
         // Kana over a stretch the other side writes as several words.
         assert!(!same(
             &[("も", "も"), ("か", "蚊"), ("に", "に")],

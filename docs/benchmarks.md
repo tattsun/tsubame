@@ -181,10 +181,10 @@ whose first candidate is an accepted output, or writes the same words as one
 in another acceptable spelling.
 
 ```text
-top-1 accuracy         57.4%  (1244/2167)  95% CI 55.3-59.4
-                                           95% CI 52.1-61.0  (resampling the 39 authors/documents)
-right up to spelling   NEURAL_PCT%  (NEURAL_N/2167)  95% CI NEURAL_CI
-                                           95% CI NEURAL_CI2  (resampling the 39 authors/documents)
+top-1 accuracy         57.4%  (1244/2167)  95% CI 55.3-59.5
+                                           95% CI 52.2-61.1  (resampling the 39 authors/documents)
+right up to spelling   85.1%  (1845/2167)  95% CI 83.6-86.6
+                                           95% CI 83.3-86.8  (resampling the 39 authors/documents)
 ```
 
 Top-1 stays the headline and keeps its limits. AJIMEE-Bench lists several
@@ -193,15 +193,19 @@ second line is printed for it too, but CI sets no limit on it.
 
 | Set | Dictionary lane: top-1 | right up to spelling | With verification: top-1 | right up to spelling |
 | --- | --- | --- | --- | --- |
-| KNB dev (2,167) | 46.5% | **72.3%** (1,567) | 57.4% | **NEURAL_PCT%** (NEURAL_N) |
+| KNB dev (2,167) | 46.5% | **72.3%** (1,567) | 57.4% | **85.1%** (1,845) |
 | AJIMEE-Bench (200) | 54.0% | 59.0% (118) | 86.5% | 87.0% (174) |
 | IT loanwords (38) | 97.4% | 97.4% (37) | 100% | 100% (38) |
 | Special readings (25) | 28.0% | 44.0% (11) | 40.0% | 48.0% (12) |
 
-From CI run RUN_ANALYSIS (`-f measure=analysis`, every dev set); the held-out
-half is reported on `main` only, as top-1 is. The special readings are there
-for the candidate list, not the first place; their gains are number forms
-(`100円` for `１００円`, `2026年` for `二千二十六年`).
+From the CI runs of the pull request that added the score:
+[50122389940](https://github.com/tattsun/tsubame/actions/runs/50122389940)
+(`-f measure=both`, an AMD EPYC 7763 for the model) and
+[50122407988](https://github.com/tattsun/tsubame/actions/runs/50122407988)
+(`-f measure=analysis`, every dev set), which agree wherever both measured. The
+held-out half is reported on `main` only, as top-1 is. The special readings
+are there for the candidate list, not the first place; their gains are
+number forms (`100円` for `１００円`, `二千二十六年` for `2026年`).
 
 ### The rule
 
@@ -252,11 +256,15 @@ anything below was drawn. Of the sentences it accepts but top-1 does not, a
 systematic sample was read and each sentence labelled: the same words in a
 spelling a reader would accept, or not. **This was done by an AI model in
 two independent passes, not by a human annotator**; the ranges are the two
-passes, and the samples come from a run of the same build outside CI.
+passes. The samples were drawn from a run of the same build outside CI. In
+CI's run 50122407988, all 140 of the dictionary lane's have the same output,
+and 194 of the 200 with verification, among them every one either pass
+found not acceptable; the other six were acceptable in both passes and
+changed into other acceptable spellings or into the reference.
 
 | Lane, KNB dev | Accepted beyond top-1 | Read | Not acceptable | Of the 2,167 sentences | Passes agree on |
 | --- | --- | --- | --- | --- | --- |
-| With verification | 600 | every third (200) | 7–11 (3.5–5.5%) | about 21–33 (1.0–1.5 points) | 197 of 200 (κ 0.89) |
+| With verification | 601 | every third (200) | 7–11 (3.5–5.5%) | about 21–33 (1.0–1.5 points) | 197 of 200 (κ 0.89) |
 | Dictionary lane | 560 | every fourth (140) | 16–21 (11–15%) | about 64–84 (3.0–3.9 points) | 135 of 140 |
 
 Most false accepts are a kanji spelling of the same reading that is another
@@ -270,17 +278,16 @@ accepted beyond top-1 include `聞か` for `きか` (利かない), `上げ` for
 `あげ` (挙げ) and `1人前` for `一人前`; verification's one is `50` for `５０`.
 
 The rule also misses acceptable spellings. With verification it accepts
-SPELL_KINDS of the KINDS_TOTAL failures whose mechanical kind is a spelling one
+596 of the 697 failures whose mechanical kind is a spelling one
 ([evaluation.md](evaluation.md#failure-kinds)), and none of the
 `homophone` failures, among which variant kanji such as `町`/`街` are
 acceptable. The labelled sample of
 [accuracy-analysis.md](accuracy-analysis.md#what-is-wrong-by-cause) (read
 the same way, by an AI model) put KNB dev with verification at about
 91–92% right for a reader, and counting every failure of a spelling kind
-as right gives 89.6% (1,941 sentences). The rule's NEURAL_PCT% is below both,
+as right gives 89.6% (1,941 sentences). The rule's 85.1% is below both,
 by design. Among what it misses, seen while it was written: katakana for
-kanji or for hiragana (about a third of those were real mistakes, so they
-stay out), hiragana for two words, compounds with one part in kana
+kanji (about a third of those were real mistakes, so they stay out), hiragana for two words, compounds with one part in kana
 (`なべ料理`/`鍋料理`) and `ヶ所`/`箇所`. Read the score as a floor with
 about a point of false accepts in it (three or four in the dictionary
 lane), and compare two runs with `--baseline`, as for top-1.
