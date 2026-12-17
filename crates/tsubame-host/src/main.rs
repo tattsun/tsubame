@@ -300,19 +300,34 @@ fn main() -> ExitCode {
 
 /// What this build requires of the programs at the other end of the Mach
 /// service. `packaging/macos/check-release.sh` reads the first line.
+///
+/// Written in one go. A reader that leaves after the line it wanted
+/// (`| head -n 1`) is no error: with `println!` the next line would panic on
+/// the closed pipe, and the exit status 101 fails a script under `pipefail`.
 fn signing() -> ExitCode {
     use tsubame_ipc::transport::signing;
-    match signing::TEAM_ID {
-        Some(team) => println!("team      {team}"),
-        None => println!("team      none (a development build, not for release)"),
-    }
-    println!("clients   {}", signing::client_requirement());
-    println!(
-        "host      {} (the input method adds the hash of the host's code, from its Info.plist)",
-        signing::host_requirement(None)
+    let team = signing::TEAM_ID.unwrap_or("none (a development build, not for release)");
+    let text = format!(
+        "team      {team}\n\
+         clients   {}\n\
+         host      {} (the input method adds the hash of the host's code, from its Info.plist)\n\
+         This is {}.\n",
+        signing::client_requirement(),
+        signing::host_requirement(None),
+        signing::describe(),
     );
-    println!("This is {}.", signing::describe());
-    ExitCode::SUCCESS
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(e) => {
+            let _ = writeln!(std::io::stderr(), "tsubame-host: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {

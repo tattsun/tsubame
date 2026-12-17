@@ -384,6 +384,32 @@ fn usage_errors_and_a_bad_dictionary_are_reported() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+/// The release scripts read the first line of `tsubame-host signing`. A
+/// reader may leave after the line it wanted (`| head -n 1`): the rest
+/// meets a closed pipe, and that is the end of the command, not an internal
+/// error (exit status 101) that fails a script under `pipefail`.
+#[test]
+fn signing_says_the_team_first_and_minds_no_reader_that_has_gone() {
+    let output = Command::new(HOST).arg("signing").output().unwrap();
+    assert!(output.status.success(), "{:?}", output.status);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.starts_with("team      "), "{text}");
+    assert_eq!(text.lines().count(), 4, "{text}");
+
+    // No reader at all: the host's first write meets the closed pipe.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Command::new(HOST)
+        .arg("signing")
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{:?}: {errors}", output.status);
+    assert!(errors.is_empty(), "{errors}");
+}
+
 #[test]
 fn a_killed_host_is_noticed_at_once_and_reconnected_to() {
     let fixture = Fixture::new();
