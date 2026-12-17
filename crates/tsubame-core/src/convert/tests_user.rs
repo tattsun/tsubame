@@ -389,6 +389,26 @@ fn words_the_dictionary_lacks_are_learned_as_words() {
     assert_eq!(best(&mut session, "すずめ"), "すずめ");
 }
 
+/// Laughter after a sentence (TSU-112: `www` typed is letters) teaches
+/// what the sentence without it teaches; the letters, which the
+/// conversion passes through, are no word to learn.
+#[test]
+fn laughter_teaches_what_the_words_before_it_teach() {
+    let dict = mini_dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    // The reading as typing `hasiwowataruwww` makes it.
+    assert_eq!(best(&mut session, "はしをわたるｗｗｗ"), "橋を渡るｗｗｗ");
+    let report = session.commit("端を渡るｗｗｗ");
+    assert!(report.recognized && report.learned > 0);
+    session.clear();
+    assert_eq!(best(&mut session, "はしをわたる"), "端を渡る");
+    assert_eq!(best(&mut session, "はしをわたるｗｗ"), "端を渡るｗｗ");
+    let lessons = lessons(&user);
+    assert!(lessons.iter().any(|l| l.1.contains('端')), "{lessons:?}");
+    assert!(!lessons.iter().any(|l| l.0.contains('ｗ')), "{lessons:?}");
+}
+
 #[test]
 fn text_that_is_no_conversion_teaches_nothing() {
     let dict = mini_dict();

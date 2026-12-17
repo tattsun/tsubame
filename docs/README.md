@@ -37,6 +37,9 @@ are in English.
 - [windows-frontend.md](windows-frontend.md): the Windows text service:
   keys and documents, the candidate window, input modes, kana input, the
   settings program, sandboxed applications, ARM64, what has been verified.
+- [romaji.md](romaji.md): romaji input: the table, and how the composer
+  decides a run of one key (`www` is laughter, `ｗｗｗ`, not `っっw`), with
+  a user's own table too.
 - [live-conversion.md](live-conversion.md): live conversion: what is shown
   while the user types and when it may change; the rules, settings and
   presets, and how they were measured.
