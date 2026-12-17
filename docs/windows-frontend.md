@@ -494,7 +494,20 @@ the application's window while it is on screen.
   the diagnostics count what UI Automation asked and was told. The probe
   has a UI Automation client of its own (`src/bin/probe/uia.rs`, the
   native `IUIAutomation` as screen readers use it) that watches these
-  events on the desktop and reads the list from another thread. How
+  events on the desktop and reads the list from another thread.
+  Registering those handlers on the desktop waits until every visible
+  top-level window has answered UI Automation, other programs' windows
+  too. On a test machine, one visible window of another program that had
+  stopped handling messages held the first registration for 82 s, until
+  that program ended; a hidden one held nothing. So the probe gives the
+  registration 10 s, and 60 s in all. The 10 s count from when the
+  desktop's element exists (making the client and finding the desktop
+  run none of tsubame's code: Windows loads its UIAutomationCore.dll,
+  which is cold in a 32-bit program) and not while a visible window of
+  another program fails to answer a message within 250 ms (and all of
+  the probe's and tsubame's do). The `access-watcher`
+  note says how long each call took and which windows did not answer
+  (TSU-87). How
   Narrator reads it is a person's check
   ([windows-testing.md](windows-testing.md#narrator)).
 * **Games: UI-less mode** (TSU-22, part 5; Microsoft's "UILess Mode

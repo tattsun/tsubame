@@ -772,6 +772,65 @@ frame, the handles, Windows' own analysis of a hang, and the checker's
 stack of the window thread named with the symbols. The dumps and the
 symbols themselves stay on the runner.
 
+### UI Automation's handlers on the desktop
+
+Four times from 2026-12-15 to 17, `richedit/access` failed with "the
+handlers were not registered in time" (TSU-87): the release run
+49654880654 attempt 2, run 49785359819 attempt 1 (#119), run 49808966730
+attempt 1 (#107) and run 50075911745 attempt 1 (#149). Three were in the
+32-bit elevated pass and one in the 64-bit ordinary pass. Each came right
+after the display's scale change (`candidate-window-scale-change`), 10.8
+to 32 s after it, and each re-run passed. The check's own UI Automation
+client (`crates/tsubame-tsf/src/bin/probe/uia.rs`) registers three
+handlers on the desktop, as a screen reader does, on a thread of its own,
+and had 10 s for it. The log could not say which call was slow or what
+it waited for.
+
+What was found, measured by an AI agent on a Windows test machine:
+- Registering a handler on the desktop waits until every visible
+  top-level window has answered UI Automation, other programs' windows
+  too. A visible window of another program whose thread had stopped
+  handling messages held the first `AddAutomationEventHandler` for 82 s,
+  until that program ended. A hidden one held nothing, and
+  `GetRootElement` waited for neither.
+- With a window of another program that, again and again, stopped
+  answering for 6 to 25 s and then answered for 2 to 8 s, 8 of 30 runs
+  (a new 32-bit elevated probe each) failed as on CI, the watcher's
+  thread ending 10.6 to 19.4 s after it started.
+- The first watcher of a 32-bit probe also loads the 32-bit
+  UIAutomationCore.dll, which was not in memory. In run
+  50086704212 (an experiment branch that changed the scale and then
+  registered, 20 times in one 32-bit elevated probe), making the client
+  and finding the desktop took 1.0 s the first time and under 1 ms after
+  it, and the first registration 0.41 s against 0.04 s. No window failed
+  to answer after any of the 20 scale changes.
+
+What held up the four failing runs is not known. A window of another
+program, or the first use of the 32-bit DLL on a busy disk (as the first
+task dialog [above](#a-program-that-stops-answering)), would look the
+same in their logs. The next slow registration will say which.
+
+The watcher now has 10 s for the registration calls, counted from when
+the desktop's element exists, and the time in which a visible window of
+another program does not answer `WM_NULL` within 250 ms is not counted;
+60 s in all, however long it is kept waiting. Making the client and
+finding the desktop run none of tsubame's code, so they count only
+against the 60 s. The probe's own windows and tsubame's (window classes
+`Tsubame…`, programs `tsubame…`) never excuse a wait, and nothing is
+excused while one of them does not answer either. A message that the
+probe's thread took long over, which would hold the registration up as
+well, is judged after it returns. Every pass notes `richedit/access-watcher`:
+how long each call took, the windows that did not answer and for how
+long, and the longest message on the probe's thread meanwhile; a
+failure says the same. On the test machine, under the same neighbour,
+30 of 30 runs passed, 26 of them after waiting for it (6.2 s in the
+median, at most 16.3 s). With the file cache emptied before each run
+and no neighbour, 20 of 20 passed before and after (the registration
+took 0.39 s in the median before and 0.38 s after, at most 2.0 and
+1.9 s). With the probe's thread held for 15 s by one message, the check
+still failed and named the probe's window, also while a window of
+another program was silent at the same time.
+
 ### Without limits
 
 * The live conversion study (`live-study.yml`) prints tables that compare
