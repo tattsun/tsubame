@@ -1457,3 +1457,96 @@ fn a_lesson_in_use_does_not_fade_and_one_passed_over_does() {
     assert_eq!(weight(&user, "はし", "橋"), 0);
     assert_eq!(best(&mut session, "はし"), "箸");
 }
+
+/// Teaches `箸` for `はし` (the dictionary puts `橋` first): by a plain
+/// commit for 0 `choices`, else chosen that many times over `橋` as another
+/// lane showed it.
+fn taught_hashi(choices: u8) -> (Arc<UserData>, Session) {
+    let dict = mini_dict();
+    let user = UserData::with_params(Arc::clone(&dict), no_fading());
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    assert_eq!(best(&mut session, "はし"), "橋");
+    session.set_reading("はし");
+    if choices == 0 {
+        session.commit("箸");
+    }
+    for _ in 0..choices {
+        session.set_reading("はし");
+        session.commit_chosen("箸", Some("橋"));
+    }
+    assert_eq!(best(&mut session, "はし"), "箸");
+    (user, session)
+}
+
+fn sorted_lessons(user: &UserData) -> Vec<(String, String, i32, bool)> {
+    let mut all = lessons(user);
+    all.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    all
+}
+
+#[test]
+fn a_commit_of_the_models_text_cancels_the_lessons_it_contradicts() {
+    // A lesson from a plain commit: 箸 preferred, 橋 passed over. The model
+    // writes 橋 over it, and the user commits that as it was shown.
+    let (user, mut session) = taught_hashi(0);
+    assert!(weight(&user, "はし", "箸") < 0 && weight(&user, "はし", "橋") > 0);
+    session.set_reading("はし");
+    session.commit_verified("橋", &[(0, 2)]);
+    assert!(lessons(&user).is_empty(), "{:?}", lessons(&user));
+    assert_eq!(best(&mut session, "はし"), "橋");
+    // Nothing was taught: no lesson for 橋 either way.
+    assert_eq!(weight(&user, "はし", "橋"), 0);
+    // Undoing the commit puts the lessons back.
+    let (user, mut session) = taught_hashi(0);
+    let before = sorted_lessons(&user);
+    session.set_reading("はし");
+    session.commit_verified("橋", &[(0, 2)]);
+    assert!(session.undo_commit());
+    assert_eq!(sorted_lessons(&user), before);
+
+    // A commit of the dictionary's own first choice has nothing to cancel.
+    let (user, mut session) = taught_hashi(0);
+    let before = lessons(&user);
+    session.set_reading("はし");
+    session.commit_verified("箸", &[(0, 2)]);
+    assert_eq!(lessons(&user), before);
+    // Nor has a commit outside what the model wrote: here it wrote を only.
+    session.set_reading("はしをわたる");
+    let first = session.best().unwrap().text;
+    assert_eq!(first, "箸を渡る");
+    session.commit_verified("橋を渡る", &[(2, 3)]);
+    assert_eq!(lessons(&user), before);
+    // Over the stretch of はし, the lessons go.
+    session.set_reading("はしをわたる");
+    session.commit_verified("橋を渡る", &[(0, 2)]);
+    assert!(lessons(&user).is_empty(), "{:?}", lessons(&user));
+}
+
+#[test]
+fn a_commit_of_the_models_text_leaves_the_users_choices() {
+    // Chosen once: the spelling passed over (橋) holds against the model,
+    // and stays; the spelling chosen (箸) does not hold yet, and goes.
+    let (user, mut session) = taught_hashi(1);
+    assert!(user.taught("はし", "橋") > 0 && user.taught("はし", "箸") == 0);
+    session.set_reading("はし");
+    session.commit_verified("橋", &[(0, 2)]);
+    assert_eq!(weight(&user, "はし", "箸"), 0);
+    assert!(weight(&user, "はし", "橋") > 0);
+
+    // Chosen twice: both are the user's, and both stay.
+    let (user, mut session) = taught_hashi(2);
+    let before = lessons(&user);
+    session.set_reading("はし");
+    session.commit_verified("橋", &[(0, 2)]);
+    assert_eq!(lessons(&user), before);
+    assert_eq!(best(&mut session, "はし"), "箸");
+
+    // A word the user registered stays, with its lesson.
+    let (user, mut session) = taught_hashi(0);
+    user.add_entry(entry("はし", "箸", "名詞")).unwrap();
+    session.set_reading("はし");
+    session.commit_verified("橋", &[(0, 2)]);
+    assert!(weight(&user, "はし", "箸") < 0);
+    // The lesson against 橋 was not the user's choice, and goes.
+    assert_eq!(weight(&user, "はし", "橋"), 0);
+}

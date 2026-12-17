@@ -157,7 +157,11 @@ host each time; the settings program keeps no copy:
   included, adds nothing (since TSU-94, [learning.md](learning.md#the-model)).
   Such a commit also takes off the list a row that said the opposite (the
   spelling just chosen marked 「使わない」, or the one replaced 「よく使う」),
-  before it adds its own;
+  before it adds its own. A commit of what the language model wrote
+  takes off such rows too, where it differs from the dictionary's first
+  choice, unless the user chose the row twice or more, it holds
+  against the model, or the word is one they registered (since TSU-94,
+  [learning.md](learning.md#the-model));
 * 「覚えた言葉」: the words learned from commits that are in no
   dictionary;
 * 「入力履歴」: the input history.
