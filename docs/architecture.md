@@ -376,6 +376,28 @@ the same accuracy within noise, but with each step fewer drafts that were
 right became wrong, and fewer forward passes were needed. The margin was
 chosen on the dev set only.
 
+**Names the dictionary has.** The model knows few of the place names that
+the dictionary has, and reads one it does not know as common words that
+sound alike: `先斗町` became `ポンと朝`, `宮内庁` became `区内町`. An
+objection against a word that the dictionary has only as the name of a
+place, an organisation or a thing is therefore acted on only from a margin
+of 3 (`--proper-margin`). The dictionary records which word classes
+are names, and which of those are people's, from Mozc's class table. A
+spelling that the dictionary also has as another kind of word does not
+count, nor one that writes a number (`十六` is a place in Mozc), nor one
+whose cheapest entry as a name is a person's. Mozc gives 385,000 of its
+1.08 million spellings an entry as a name, common words among them (`団`
+and `方` as family names, `ボタン` as a given name, `十六日` as a place);
+and when the lattice writes a common word as a person's name (`麻衣子` for
+`舞妓`, `継体` for `携帯`), the model is usually right to change it: eight of
+the KNB dev sentences that verification fixes are such. What the user
+taught or registered follows its own rules instead
+([learning.md](learning.md#with-the-neural-lane)). On KNB dev the rule
+keeps a name in 18 of the 2,167 results and gains 6 sentences (1,244 to
+1,250, none broken); AJIMEE-Bench (173 of 200) and the IT loanwords (38 of
+38) are unchanged. The margin was chosen on KNB dev and AJIMEE-Bench
+together ([the sweep](accuracy-analysis.md#names-the-dictionary-has)).
+
 **Dead ends.** Sometimes no path through the lattice starts the way the model
 wants: the model drifted from the reading, or wants a word the dictionary
 lacks. Then the constraint is refused and the loop goes on to the model's next

@@ -1063,7 +1063,7 @@ jobs:
             variant "$name" "$file" no-context --no-context
             variant "$name" "$file" context-20 --context-chars 20
             variant "$name" "$file" context-80 --context-chars 80
-            variant "$name" "$file" margin-0 --min-margin 0
+            variant "$name" "$file" margin-0 --min-margin 0 --proper-margin off
             variant "$name" "$file" proper-off --proper-margin off
             variant "$name" "$file" passes-32 --inference-limit 32
             variant "$name" "$file" model-alone --model-alone

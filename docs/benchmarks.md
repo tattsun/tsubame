@@ -144,6 +144,13 @@ How to read this:
   and 121 broken in an earlier CI run of the same pull request: the same
   accuracy within noise, but two and a half times as many drafts that were
   right and became wrong.
+* **The names of the dictionary need a surer objection** (TSU-117; see
+  [The neural lane](architecture.md#the-neural-lane)). An objection against
+  a word that the dictionary has only as the name of a place, an
+  organisation or a thing is acted on from a margin of 3: KNB dev 57.7%
+  (1,250, against 1,244 without the rule; 6 fixed, none broken),
+  AJIMEE-Bench and the IT loanwords unchanged
+  ([the sweep](accuracy-analysis.md#names-the-dictionary-has)).
 * **The near-ties left alone are where the marks of live conversion come
   from** ([live-conversion.md](live-conversion.md#unsure-phrases)). The
   report ends with a section "unsure phrases": for each threshold of the

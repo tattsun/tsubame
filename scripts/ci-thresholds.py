@@ -145,7 +145,7 @@ CHECKS = {
     ],
     "neural": [
         accuracy("neural-ajimee.txt", "AJIMEE-Bench, with verification", 78, "86.5%"),
-        accuracy("neural-knbc-dev.txt", "KNB corpus dev, with verification", 53, "57.4%"),
+        accuracy("neural-knbc-dev.txt", "KNB corpus dev, with verification", 53, "57.7%"),
         accuracy("neural-knbc-heldout.txt", "KNB corpus held-out, with verification (main only)",
                  57, "61.1% (docs/benchmarks.md)"),
         accuracy("neural-oracle-ajimee.txt", "AJIMEE-Bench, oracle for a model (what the lattice allows)",

@@ -183,7 +183,7 @@ Latency of the dictionary lane has no limit.
 | Measurement | Limit | Recorded | Margin |
 | --- | --- | --- | --- |
 | AJIMEE-Bench with verification, top-1 | at least 78% | 86.5% | 8.5 points (17 sentences) |
-| KNB dev with verification, top-1 | at least 53% | 57.4% (1,244) | 4.4 points (95 sentences) |
+| KNB dev with verification, top-1 | at least 53% | 57.7% (1,250; 1,244 before TSU-117) | 4.7 points (101 sentences) |
 | KNB held-out with verification, top-1 (`main` only) | at least 57% | 61.1% at its first run ([benchmarks.md](benchmarks.md#accuracy-with-the-neural-lane)) | 4.1 points (78 sentences) |
 | AJIMEE-Bench, oracle for a model, top-1 | at least 98% | 99.0% | 1 point (2 sentences) |
 | KNB dev, oracle for a model, top-1 | at least 98.5% | 99.1% (2,148) | 0.6 points (13 sentences) |

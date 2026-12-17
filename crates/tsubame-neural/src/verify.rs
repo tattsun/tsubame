@@ -120,14 +120,18 @@ pub struct VerifyOptions {
     /// Do not apply a constraint that brings in a word the user has
     /// corrected away from.
     pub refuse_corrected: bool,
-    /// The margin an objection needs when it is against a proper noun of
-    /// the system dictionary, instead of `min_margin`: a word that the
-    /// dictionary has only as the name of a place, a person or an
-    /// organisation ([`tsubame_core::dict::class::PROPER`]). The model knows few of the names the dictionary has,
-    /// and reads one it does not know as common words that sound alike
-    /// (`先斗町` as `ポンと朝`). Equal to `min_margin`: no special treatment;
-    /// infinite: such a word is never changed. What the user taught or
-    /// registered follows `taught_margin` and `refuse_corrected` instead.
+    /// The margin an objection needs when it is against a name of the
+    /// system dictionary, instead of `min_margin`: a word that the
+    /// dictionary has only as the name of a place, an organisation or a
+    /// thing ([`tsubame_core::dict::class::PROPER`]; people's names and
+    /// common words that are names too do not count). The model knows few
+    /// of the names the dictionary has, and reads one it does not know as
+    /// common words that sound alike (`先斗町` as `ポンと朝`). Equal to `min_margin`: no special treatment;
+    /// infinite: such a word is never changed. 3, the default, was chosen
+    /// on KNB dev and AJIMEE-Bench together: 6 KNB sentences fixed and none
+    /// broken, where a larger margin breaks one (docs/accuracy-analysis.md,
+    /// "Names the dictionary has"). What the user taught or registered
+    /// follows `taught_margin` and `refuse_corrected` instead.
     pub proper_margin: f32,
     /// Which of the model's hesitations the result reports
     /// ([`Verified::doubts`]).
@@ -514,13 +518,15 @@ impl Lattice for Session {
 /// cheapest entry as a name is a person's: many places share their name
 /// with a family (`鴨川`, `四条`), but a word the dictionary knows mostly as
 /// a given or family name is often a homophone that the lattice picked
-/// wrongly (`麻衣子` for `舞妓`), and the model is right to change it. What
-/// the user taught about the word, either way, follows its own rules.
+/// wrongly (`麻衣子` for `舞妓`), and the model is right to change it. A
+/// word that writes a number (`十六`, a place in Mozc as well) is a number,
+/// which the model may write in digits. What the user taught about the
+/// word, either way, follows its own rules.
 pub(crate) fn is_dictionary_name<L: Lattice + ?Sized>(
     lattice: &mut L,
     word: &tsubame_core::Segment,
 ) -> bool {
-    if !word.known {
+    if !word.known || tsubame_core::rewrite::number::written(&word.surface).is_some() {
         return false;
     }
     let dictionary = lattice.dictionary();

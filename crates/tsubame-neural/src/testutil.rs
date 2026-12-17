@@ -86,6 +86,7 @@ const WORDS: &[(&str, &str, u16, i16)] = &[
     ("ひが", "日が", NOUN, 4500),
     ("ひゃくまんべん", "百万遍", COUNT, 3300),
     ("ひゃくまんべん", "百万遍", NAME, 5400),
+    ("じゅうろく", "十六", NAME, 3400),
 ];
 
 pub fn dictionary() -> Arc<Dictionary> {

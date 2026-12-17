@@ -1471,5 +1471,7 @@ mod names {
         assert!(name(word("かもがわ", "鴨川", true)));
         assert!(!name(word("ひが", "比嘉", true)));
         assert!(!name(word("ひゃくまんべん", "百万遍", true)));
+        // A number, whatever the dictionary says.
+        assert!(!name(word("じゅうろく", "十六", true)));
     }
 }
