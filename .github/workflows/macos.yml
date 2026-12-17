@@ -17,6 +17,10 @@ name: macOS
 # of tsubame reach. `-f only=frontend` runs it alone. After it, the
 # nightly run records the provenance of the testers' package it built
 # (`-f attest=true` asks for that by hand).
+#
+# The release workflow calls this whole workflow on the commit it releases,
+# with `without-caches` (docs/release.md), before it builds the macOS
+# release files with the same scripts.
 on:
   schedule:
     # Every night at 17:17 UTC.
@@ -34,6 +38,16 @@ on:
         default: 0
       attest:
         description: "Record the testers' package's provenance as a GitHub attestation (a public, permanent entry in Sigstore's transparency log); the nightly run always does"
+        type: boolean
+        default: false
+  # The release workflow runs all of this on the commit it releases, with
+  # nothing restored from a cache (docs/release.md). Its runs record no
+  # provenance of the testers' package: the `attest` job needs a schedule
+  # or the input above, which a call does not have.
+  workflow_call:
+    inputs:
+      without-caches:
+        description: "Restore and save no cache: fetch, check and build everything afresh (releases)"
         type: boolean
         default: false
 
@@ -118,6 +132,7 @@ jobs:
       # The caches below hold only what the lock files pin, and the scripts
       # check a restored copy against its SHA-256 before anything uses it.
       - name: Cache the llama.cpp source archive
+        if: ${{ !inputs.without-caches }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: third_party/llama.cpp.tar
@@ -130,11 +145,13 @@ jobs:
         id: image
         run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
       - name: Cache the llama.cpp build
+        if: ${{ !inputs.without-caches }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/tsubame-llama
           key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs') }}
       - name: Cache the model
+        if: ${{ !inputs.without-caches }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: data/models
@@ -222,6 +239,7 @@ jobs:
       # a restore. The build is the bundle's own (build-bundle.sh: every
       # Apple silicon processor, macOS 15), cached apart from that job's.
       - name: Cache the llama.cpp source archive
+        if: ${{ !inputs.without-caches }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: third_party/llama.cpp.tar
@@ -232,11 +250,13 @@ jobs:
         id: image
         run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
       - name: Cache the bundle's llama.cpp build
+        if: ${{ !inputs.without-caches }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/tsubame-llama-bundle
           key: llama-bundle-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs', 'packaging/macos/build-bundle.sh') }}
       - name: Cache the model
+        if: ${{ !inputs.without-caches }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: data/models
@@ -312,16 +332,28 @@ jobs:
           packaging/macos/build-bundle.sh target/bundle --dict target/mini.dic \
             --model data/models/zenz-v3.2-small.gguf
           echo "built in $((SECONDS - start)) s"
+          # Unsigned, as a release's comes from the release workflow: the
+          # installer package step compares packages made from both.
+          rm -rf target/bundle-unsigned
+          ditto target/bundle/tsubame.app target/bundle-unsigned/tsubame.app
           packaging/macos/sign-bundle.sh target/bundle/tsubame.app
           codesign --display --entitlements - target/bundle/tsubame.app
           # What the two ends of the Mach service require of each other's
           # signature, and proof that this development build, signed ad
           # hoc, cannot pass as a release (0000000000 stands for a team).
           target/bundle/tsubame.app/Contents/MacOS/tsubame-host signing
-          if packaging/macos/check-release.sh target/bundle/tsubame.app 0000000000; then
+          if packaging/macos/check-release.sh target/bundle/tsubame.app 0000000000 \
+            > target/check-release-dev.txt 2>&1; then
+            cat target/check-release-dev.txt
             echo "a development build passed check-release.sh"
             exit 1
           fi
+          cat target/check-release-dev.txt
+          # Among the reasons, that its programs were built for no team
+          # (build-release.sh relies on these lines being absent for a team
+          # build).
+          grep -F "the host was not built for team 0000000000" target/check-release-dev.txt
+          grep -F "the input method was not built for team 0000000000" target/check-release-dev.txt
           find target/bundle/tsubame.app -type f | sort
           # The contract's counterpart of the PE import check: what each
           # program links and imports, compared with otool and nm.
@@ -436,6 +468,19 @@ jobs:
           refused=$(grep -c 'tsubame-host' target/evidence/network-refusals.txt || true)
           echo "IP networking refused to the host while it was typed through: $refused times"
           [ "$refused" -eq 0 ]
+      # The installer package and the uninstaller package
+      # (docs/macos-installer.md), made from the bundle typed through above
+      # and installed by macOS's installer: over install.sh's copy and an
+      # earlier per-user one, then where only a per-user copy is; each time
+      # removed again by the uninstaller. Also the owner's check that a
+      # package made around the signed bundle is the one made from the
+      # unsigned bundle but for the signatures (compare-pkg.py).
+      - name: The installer package
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          packaging/macos/ci-pkg.sh target/bundle/tsubame.app target/evidence \
+            target/bundle-unsigned/tsubame.app
       - name: Keep the bundle and what the typing showed
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -450,7 +495,7 @@ jobs:
       # pinned by commit and checksum inside fetch-data.sh, which checks a
       # restored cache again.
       - name: Cache dictionary data
-        if: ${{ !cancelled() && matrix.runner == 'macos-26' && steps.bundle.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.runner == 'macos-26' && steps.bundle.outcome == 'success' && !inputs.without-caches }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -512,6 +557,24 @@ jobs:
           path: target/package/tsubame-macos.tar.gz
           if-no-files-found: error
           retention-days: 30
+      # What the release workflow builds (build-release.sh, docs/release.md),
+      # with a stand-in Team ID: the bundle built for a team, with the
+      # licences, unsigned, as a tar file and in both packages. Kept
+      # nowhere: no Developer ID signs it, and its programs accept only
+      # each other's team signatures. sign-bundle.sh must refuse to sign
+      # it ad hoc. Last, because it builds the programs again for the team.
+      - name: The release build, with a stand-in Team ID
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: |
+          packaging/macos/build-release.sh target/release-try --team 0000000000 --data data
+          app=target/release-try/bundle/tsubame.app
+          if packaging/macos/sign-bundle.sh "$app"; then
+            echo "sign-bundle.sh signed a team build ad hoc"
+            exit 1
+          fi
+          pkgutil --payload-files target/release-try/out/tsubame-*-macos-arm64-unsigned.pkg |
+            grep -F 'tsubame.app/Contents/Resources/licenses/THIRD_PARTY_NOTICES'
+          cat "$app/Contents/Resources/BUILD-INFO.txt"
 
   # Provenance of the testers' package (security review of 2026-12-16, M6):
   # which workflow, on which commit and ref, built tsubame-macos.tar.gz,
