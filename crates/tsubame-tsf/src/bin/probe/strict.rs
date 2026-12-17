@@ -625,8 +625,8 @@ pub fn strict_child(cet: bool, controls: Option<&Path>) -> i32 {
     );
 
     probe.typing("strict-richedit", rich);
+    // Pages the list too (`candidates` ends with `candidate_pages`).
     probe.candidates("strict-richedit", rich);
-    probe.candidate_pages("strict-richedit", rich);
     probe.typing("strict-edit", plain);
     probe.candidates("strict-edit", plain);
 

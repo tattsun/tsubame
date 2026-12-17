@@ -2080,6 +2080,10 @@ program gets it when rustc links it.
   marked `/CETCOMPAT`, and the process ends there (exit code `0x675`,
   `ERROR_FAIL_FAST_EXCEPTION`). So no program the user types in runs with
   it today, and the probe types without it.
+* It says nothing about the other mitigations a program may set: the one
+  that loads only DLLs signed by Microsoft (see [Sandboxed
+  applications](#sandboxed-applications), "Still open") refuses tsubame
+  however it is built.
 
 **What it costs**, on the CI runner (Windows Server 2025, an AMD processor
 of family 25 with 4 logical cores, which has shadow stacks): the commit
@@ -2100,10 +2104,26 @@ test dictionary of 13 entries and, for the neural lane, the real model.
 | Neural lane in one process, a key to its verified result, p50 | 25.7 ms | 26.5 ms | +2.9 % |
 | Neural lane through the host, a key every 120 ms, p50 | 27.7 ms | 28.6 ms | +3.0 % |
 | The engine host's memory when ready | 9.0 MiB | 9.3 MiB | +0.3 MiB |
-* It says nothing about the other mitigations a program may set: the one
-  that loads only DLLs signed by Microsoft (see [Sandboxed
-  applications](#sandboxed-applications), "Still open") refuses tsubame
-  however it is built.
+
+The phrase's list is the shadow stacks, not Control Flow Guard. In a third
+run (run 50078846029, a runner with an AMD processor of family 26, about
+twice as fast), the change's programs also ran with shadow stacks off and
+with Control Flow Guard off (Image File Execution Options, for those
+programs only; `Get-ProcessMitigation` on the running processes showed
+each state), alternately with both versions as built, six rounds each:
+
+| p50 | Before | With the hardening | Shadow stacks off | Control Flow Guard off |
+|---|---|---|---|---|
+| A phrase's list of candidates in one request | 3.99 ms | 4.30 ms (+7.8 %) | 3.90 ms (−2.3 %) | 4.34 ms (+8.8 %) |
+| A key through the engine host (`bench ipc`) | 33.0 µs | 33.3 µs | 32.8 µs | 33.6 µs |
+
+A key handed to the text service's DLL itself took the same time with
+either DLL (the workflow's `compare`, run 50087720122: the change against
+the commit before it, six runs of each, alternately). Letters with the
+list on screen, p50: 1,711 µs before and 1,704 µs with in the rich edit
+control, 646 and 649 µs in the plain edit control, while the six runs of
+one DLL spread by about 200 µs in the rich edit control. The probe that
+typed was the change's in both, so it had shadow stacks in both.
 
 ## COM bindings: hand-written vtables
 
