@@ -418,8 +418,8 @@ system dictionary.
   pair, how often the user chose it ([learning.md](learning.md#how-sure-a-lesson-is)):
   that is version 3, which builds from before set aside in the same way.
   A file of version 1 or 2 is read as it is, each of its pairs counted as
-  chosen once, and stays in its version until something learned after it
-  needs the count.
+  never chosen (as a plain commit's), and stays in its version until
+  something learned after it needs the count.
 * `input-history.tsv` is handled the same way: it is moved aside to
   `input-history.tsv.damaged` and the history starts empty.
 * `user-dictionary.tsv` is read line by line, and lines that are not an

@@ -913,5 +913,11 @@ against 19 of 28 corrected at once; since a commit of what was shown
 teaches nothing (TSU-94), in 19 of 29. Since the carry of the neural lane
 stops before a word kept from the model (TSU-94), one correction undoes
 the hiragana in 28 of 28 IT sentences and 35 of 38 on AJIMEE-Bench, and
-another candidate in 37 of 37 and 46 of 48. The tables and what they say
-are in [`docs/learning.md`](learning.md#what-it-found).
+another candidate in 37 of 37 and 46 of 48. Since a lesson holds against
+the model only once the user chose it (TSU-94: a spelling the user
+replaced after one choice, the one written in its place after two), a
+wrong display corrected at once is right after one correction in 8 of 9
+on AJIMEE-Bench and 17 of 28 on KNB dev, committed as shown first in 8 of
+9 and 18 of 29 (CI, Xeon 6975P-C); with both after two choices it was 4
+of 10 and 2 of 27. The tables and what they say are in
+[`docs/learning.md`](learning.md#what-it-found).

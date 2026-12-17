@@ -559,15 +559,19 @@ mod taught {
     }
 
     #[test]
-    fn a_spelling_the_user_chose_once_is_only_put_first() {
+    fn a_spelling_the_user_replaced_once_is_not_brought_back() {
         let (user, mut session) = learner();
         session.set_reading("てんき");
         session.commit_chosen("転機", None);
         session.clear();
-        // The dictionary lane writes 転機 now; the model may still say 天気.
+        // Chosen once over 天気: the model may not bring 天気 back. 転機
+        // itself holds against the model's other objections only once it
+        // is chosen twice.
+        assert!(user.taught("てんき", "天気") > 0);
+        assert_eq!(user.taught("てんき", "転機"), 0);
         let result = verify_on(&mut session, VerifyOptions::default(), "てんき");
-        assert_eq!((result.draft.as_str(), result.text()), ("転機", "天気"));
-        assert_eq!(result.kept, 0);
+        assert_eq!((result.draft.as_str(), result.text()), ("転機", "転機"));
+        assert_eq!(result.kept, 1);
         // A plain commit of it (accepted as shown) does not count.
         session.set_reading("てんき");
         session.commit_shown("転機", Some("転機"));
@@ -697,22 +701,20 @@ mod taught {
         let (user, mut session) = learner();
         // The dictionary lane and the user agree on いい; the model shows
         // 良い, and the user chooses いい over it. Only a commit that says
-        // what was shown can learn from that. Chosen twice, it holds.
+        // what was shown can learn from that. Chosen once, the model may
+        // not bring 良い back.
         let oracle = OracleScorer::new().with("いい", "良い");
         let mut verifier = Verifier::new(dictionary(), oracle, VerifyOptions::default());
-        for (id, taught) in [(1, 0), (2, 1)] {
-            verifier.reset();
-            session.set_reading("いい");
-            let shown = verifier.verify_on(&mut session, &request(id, "いい"));
-            assert_eq!((shown.draft.as_str(), shown.text()), ("いい", "良い"));
-            session.commit_chosen("いい", Some(shown.text()));
-            session.clear();
-            assert_eq!(user.taught("いい", "良い").signum(), taught);
-        }
+        session.set_reading("いい");
+        let shown = verifier.verify_on(&mut session, &request(1, "いい"));
+        assert_eq!((shown.draft.as_str(), shown.text()), ("いい", "良い"));
+        session.commit_chosen("いい", Some(shown.text()));
+        session.clear();
+        assert!(user.taught("いい", "良い") > 0);
 
         verifier.reset();
         session.set_reading("いい");
-        let again = verifier.verify_on(&mut session, &request(3, "いい"));
+        let again = verifier.verify_on(&mut session, &request(2, "いい"));
         assert_eq!(again.text(), "いい");
         assert_eq!(again.kept, 1);
     }

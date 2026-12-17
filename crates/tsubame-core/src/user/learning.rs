@@ -88,9 +88,10 @@ pub const MAX_CHOICES: u8 = 3;
 /// The choices a lesson from a file of version 1 or 2 counts as. Those
 /// files were written before the frontend said which commits were the
 /// user's own choices, and some of their lessons came from commits that
-/// only accepted what was shown: one choice re-ranks the conversion and
-/// does not hold against the neural lane.
-pub(crate) const CHOICES_OF_OLD_LESSONS: u8 = 1;
+/// only accepted what was shown: such a lesson counts none, as one from a
+/// plain commit does. It re-ranks the conversion and does not hold
+/// against the neural lane until the user chooses it.
+pub(crate) const CHOICES_OF_OLD_LESSONS: u8 = 0;
 
 /// The numbers of the learning model. The defaults are the ones tsubame
 /// ships with; the benchmark can vary them.
@@ -113,13 +114,19 @@ pub struct LearningParams {
     /// lesson about one of them changes conversions everywhere.
     pub function_words: bool,
     /// The explicit choices (a commit the frontend marked as chosen) after
-    /// which a lesson also holds against the neural lane: the model does
-    /// not change the spelling it prefers, nor bring back the one it
-    /// passed over ([`UserData::taught`](super::UserData::taught)). Before
-    /// that the lesson only re-ranks the converter's candidates. A word in
-    /// the user dictionary holds from the start. 0: every lesson holds, as
+    /// which a lesson for a spelling the user prefers also holds against
+    /// the neural lane: the model's objection to it is passed over
+    /// ([`UserData::taught`](super::UserData::taught)). Before that the
+    /// lesson only re-ranks the converter's candidates. A word in the user
+    /// dictionary holds from the start. 0: every such lesson holds, as
     /// before TSU-94.
     pub protect_after: u8,
+    /// The explicit choices after which a lesson for a spelling the user
+    /// replaced holds against the neural lane: the model may not bring it
+    /// back. One by default: a correction of what the model wrote is
+    /// what the user chose against, and the model is not to write it again
+    /// in its place. 0: every such lesson holds, as before TSU-94.
+    pub refuse_after: u8,
     /// Whether a commit that differs from what was on screen first cancels
     /// the lessons that favoured what was on screen over the commit, on the
     /// pairs where the two differ, before it takes its step. Without it a
@@ -158,6 +165,7 @@ impl Default for LearningParams {
             function_words: false,
             cancel_contrary: true,
             protect_after: 2,
+            refuse_after: 1,
             max_step: 6000,
             max_weight: 8000,
             half_life: 20_000,

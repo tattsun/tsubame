@@ -263,9 +263,8 @@ fn what_was_learned_is_saved_privately_and_survives_a_restart() {
         && exists(&fixture, DICTIONARY_FILE)
         && exists(&fixture, HISTORY_FILE)));
     let learned = file(&fixture, LEARNING_FILE).unwrap();
-    // Chosen once: what a file from before choices were counted means, so
-    // the file keeps that version.
-    assert!(learned.starts_with("#tsubame-learning\t1\n"), "{learned}");
+    // Chosen once: the file counts the choice, in version 3.
+    assert!(learned.starts_with("#tsubame-learning\t3\n"), "{learned}");
     assert!(learned.contains("ねこ\tネコ\t"), "{learned}");
     assert_eq!(saved_entries(&fixture).unwrap(), "つばめ\t燕\t名詞\t\n");
     #[cfg(unix)]

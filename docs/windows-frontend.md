@@ -93,8 +93,9 @@ been verified and by whom. For installing and trying a build, see
   touch the reading on the connection.
 * **A commit says whether the user chose it** (`COMMIT_CHOSEN` of protocol
   version 12): a phrase taken from the candidates other than the first, or
-  written out with F6 to F10. The host holds a spelling chosen twice
-  against the language model ([learning.md](learning.md#how-sure-a-lesson-is)).
+  written out with F6 to F10. The host keeps the language model from
+  bringing back a spelling the user replaced with a choice, and holds a
+  spelling chosen twice against it ([learning.md](learning.md#how-sure-a-lesson-is)).
   The rule is in the code the macOS frontend shares.
 * **Password and private fields** use the host's secure-input setting; a
   commit that is taken back at once (Ctrl+Z, or deleting it with Backspace)

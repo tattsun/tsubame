@@ -703,7 +703,7 @@ against each other:
   word in a spelling the user chose twice for that reading (below), the
   model's objection to it is passed over (`VerifyOptions::taught_margin`,
   infinite by default), and a constraint that would bring in a spelling
-  the user corrected *away from* is not applied
+  the user corrected *away from* with a choice is not applied
   (`VerifyOptions::refuse_corrected`). The model still has its say about
   everything else in the sentence. A word kept from the model that way is
   not carried to the next keystroke (`VerifyOptions::carry_stop`, since
@@ -717,8 +717,8 @@ against each other:
   something else, the commit is compared with the verified conversion as
   well as with the dictionary's (`Session::commit_shown`): the word the
   model chose and the user replaced is recorded as corrected away from,
-  and once the user has done so twice the model will not bring it back for
-  that reading. A commit of the
+  and once the user has done so with a choice the model will not bring it
+  back for that reading. A commit of the
   verified conversion itself, once the frontend was told it, is a commit
   of what was shown and teaches nothing (since TSU-94; before, it taught
   the dictionary lane the model's choice).
@@ -733,9 +733,14 @@ to F10). An Enter on what was converted or displayed is a plain commit.
 
 * Every lesson puts its spelling first in the dictionary lane, as before,
   whatever commit taught it.
-* Only a lesson that the user chose twice is held against the model by
-  the rules above (`LearningParams::protect_after`, 2; the lane asks
-  `UserData::taught`). A word the user registered always is.
+* A lesson is held against the model by the rules above only once the
+  user chose it, and the two sides of a lesson ask for a different number
+  of choices (the lane asks `UserData::taught`). A spelling the user
+  replaced is refused after one choice: the model does not bring it back
+  for that reading (`LearningParams::refuse_after`, 1). The spelling the
+  user wrote in its place is held after two: the model's objection to it
+  is passed over (`LearningParams::protect_after`, 2). A word the user
+  registered always is held.
 * A choice counts for the words where the commit differs from what was
   on screen: the spellings it wrote there, and the ones it replaced.
 * A plain commit adds no choice. One that moves a lesson further the way it
@@ -749,12 +754,26 @@ the model ([Wrong commits](#wrong-commits)). A sentence committed once in
 hiragana, by a slip or by a word left in kana, left lessons for the
 readings of the whole sentence. The model was then kept from correcting
 them, in that sentence and in every later one with those readings. Now the
-model goes on correcting what was learned from a single choice, and a user
-who means it chooses it again.
+model goes on correcting the user's spelling that was learned from a
+single choice, and a user who means it chooses it again.
 
-Lessons in a file written before TSU-94 count one choice each: they still
-put their spellings first, and are held against the model again once the
-user chooses them once more.
+A spelling the user replaced is refused sooner because that is what the
+user asks for when correcting the display: with a choice from the
+candidates, the user says the model's rewrite was wrong. While both sides
+asked for two choices, a wrong display corrected once came back when the
+sentence was typed again: the user's correction put the right spelling
+first, and the model wrote its own over it again. In the benchmark below
+it was right after one correction in 4 of 10 AJIMEE-Bench sentences and 2
+of 27 on KNB dev, against 8 of 8 and 19 of 28 before TSU-94 ([run
+49883169244](https://github.com/tattsun/tsubame/actions/runs/49883169244),
+on a Xeon 6975P-C). Refusing after one choice brings that back without
+letting a single choice hold a sentence against the model
+([What it found](#what-it-found)).
+
+Lessons in a file written before TSU-94 count no choice: they still put
+their spellings first, as a plain commit's do, and are held against the
+model once the user chooses them (once for a spelling replaced, twice for
+the one written in its place).
 
 **Live conversion** ([live-conversion.md](live-conversion.md)) works the
 same way. There the display policy decides what the user sees, and part of
@@ -835,6 +854,23 @@ What this says, and does not:
   fixed and 53 broken against verification, three fewer than the 1270 of
   the run before on the same processor. Without verification learning is
   unchanged (1075).
+* Since a lesson holds against the model only once the user chose it
+  (TSU-94, [How sure a lesson is](#how-sure-a-lesson-is); [run
+  49975633701](https://github.com/tattsun/tsubame/actions/runs/49975633701),
+  on a Xeon 6975P-C), verification and learning gave 1286: 74 sentences
+  fixed and 32 broken against verification (+1.9 points), where the run
+  before gave 1267 (76 and 53). The simulated user corrects a wrong
+  conversion from the candidates, so each correction is a choice: the
+  spelling it replaced is refused from then on, and the one it wrote holds
+  once it is chosen again. The model free to overrule what the user taught now
+  fixes 41 sentences and breaks 27 against the guard: a spelling refused
+  after one correction is refused in later sentences too, where the model
+  would have been right; the simulated user never wants that spelling
+  back, so the refusal only costs here. With both held only after two
+  choices the total was 1292 (60 fixed, 12 broken; the model free, 25 and
+  5; [run 49883169244](https://github.com/tattsun/tsubame/actions/runs/49883169244)),
+  but a wrong display corrected once came back, which is what a user
+  sees first ([How sure a lesson is](#how-sure-a-lesson-is)).
 
 ## Wrong commits
 
@@ -942,6 +978,22 @@ What this says:
   49863302157](https://github.com/tattsun/tsubame/actions/runs/49863302157))
   changes none of these figures: after the carry stop, one correction was
   already enough wherever the display had followed the choice.
+
+* **A lesson that holds only once the user chose it** (TSU-94, [How sure
+  a lesson is](#how-sure-a-lesson-is); [run
+  49975633701](https://github.com/tattsun/tsubame/actions/runs/49975633701),
+  on a Xeon 6975P-C): a wrong display corrected at once is right after one
+  correction in 8 of 9 on AJIMEE-Bench and 17 of 28 on KNB dev, and
+  committed as shown first in 8 of 9 and 18 of 29 (before: 8 of 8, 19 of
+  28, 9 of 9 and 19 of 29). With both sides of a lesson held only after
+  two choices it was 4 of 10 and 2 of 27 corrected at once, 3 of 10 and 2
+  of 29 committed as shown ([run
+  49883169244](https://github.com/tattsun/tsubame/actions/runs/49883169244)):
+  the model wrote its rewrite again over the correction. The display
+  follows another candidate within two choices in 37 of 38 IT sentences
+  and 49 of 51 on AJIMEE-Bench, and the hiragana in 26 of 38 and 31 of 51
+  (28 of 38 and 38 of 50 before). One correction undoes the hiragana in 26
+  of 26 and 29 of 31, another candidate in 37 of 37 and 47 of 49.
 
 CI has limits on both choices and on a wrong display, corrected at once
 or committed as shown ([ci.md](ci.md#limits)).
