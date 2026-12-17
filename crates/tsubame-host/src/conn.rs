@@ -1644,15 +1644,26 @@ impl State {
                 // frontend was given, or for a moment after a push the
                 // display it replaced (not for a text the user chose: that
                 // is never what they accepted). A commit of something else
-                // corrects what the policy would have shown.
+                // corrects what the policy would have shown. Where the
+                // model wrote the display, a commit of it cancels the
+                // lessons it contradicts that are not the user's choices
+                // (`Session::commit_verified`).
                 let live = self.live.as_ref().and_then(|composing| {
                     let policy = composing.policy.as_ref()?;
                     let displayed = policy.text();
                     let accepted = text == displayed
                         || (!chosen && composing.was_displayed(&text, Instant::now()));
-                    Some((displayed, policy.planned_text(), accepted))
+                    let model: Vec<(usize, usize)> = policy
+                        .pieces()
+                        .into_iter()
+                        .filter(|piece| piece.model_changed)
+                        .map(|piece| (piece.start, piece.end))
+                        .collect();
+                    Some((displayed, policy.planned_text(), accepted, model))
                 });
-                if let (Some(core), Some((displayed, planned, accepted))) = (&mut self.core, live) {
+                if let (Some(core), Some((displayed, planned, accepted, model))) =
+                    (&mut self.core, live)
+                {
                     // A suggestion it was given is taken for its whole
                     // reading, as outside live conversion.
                     let suggested = self
@@ -1667,6 +1678,8 @@ impl State {
                         learn(&mut core.session, &text, None);
                     } else if text == displayed && displayed != planned {
                         core.session.commit_unlearned(&text);
+                    } else if accepted && text == displayed && !model.is_empty() {
+                        core.session.commit_verified(&text, &model);
                     } else if accepted {
                         core.session.commit_shown(&text, Some(&text));
                     } else {
@@ -1697,7 +1710,9 @@ impl State {
                         // something else is a correction of that too. A
                         // commit of the verified conversion itself, once
                         // the frontend was told it, is a commit of what
-                        // was shown, and teaches nothing.
+                        // was shown, and teaches nothing; it only cancels
+                        // the lessons it contradicts that are not the
+                        // user's choices (`Session::commit_verified`).
                         let patience = shared.neural.as_ref().map(|lane| lane.shown_after());
                         let shown = self.verified.as_ref().and_then(|verified| {
                             let told = verified.told?;
@@ -1710,7 +1725,13 @@ impl State {
                         if let Some(reading) = suggested {
                             core.session.set_reading(&reading);
                         }
-                        learn(&mut core.session, &text, shown.as_deref());
+                        match shown.as_deref() {
+                            Some(shown) if shown == text => {
+                                let all = core.session.reading().chars().count();
+                                core.session.commit_verified(&text, &[(0, all)]);
+                            }
+                            shown => learn(&mut core.session, &text, shown),
+                        }
                         self.left_context.clear();
                         self.left_context.push_str(core.session.left_context());
                     }

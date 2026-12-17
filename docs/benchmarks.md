@@ -920,6 +920,8 @@ wrong display corrected at once is right after one correction in 8 of 9
 on AJIMEE-Bench and 17 of 28 on KNB dev, committed as shown first in 8 of
 9 and 18 of 29 (CI, Xeon 6975P-C); with both after two choices it was 4
 of 10 and 2 of 27. Learning a reading of one kana only from a choice, and
-renewing only the pairs used (TSU-94), change none of these figures. The
+renewing only the pairs used (TSU-94), change none of these figures, and
+nor does a commit of what the model wrote cancelling the lessons it
+contradicts (TSU-94): these users start with nothing learned. The
 tables and what they say are in
 [`docs/learning.md`](learning.md#what-it-found).
