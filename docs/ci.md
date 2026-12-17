@@ -144,6 +144,7 @@ Only the latency figures vary.
 | KNB corpus held-out, top-1 (`main` only) | at least 48% | 49.9% at the set's first run ([benchmarks.md](benchmarks.md#accuracy-on-the-larger-evaluation-set)) | 1.9 points (36 of 1,901) |
 | Learning from commits, KNB dev: gain of learning + class | at least +2.5 points | +3.14 | 0.64 points (14 sentences) |
 | Reverse lookup, KNB dev: readings exactly right | at least 82% | 85.3% | 3.3 points |
+| KNB corpus dev, right up to spelling ([benchmarks.md](benchmarks.md#right-up-to-spelling)) | at least 71.5% | 72.3% (1,567) | 0.8 points (17 of 2,167) |
 | Host start-up: the fastest of five starts until the host converts, divided by a reference timed on the runner just before each start (three threads at once) | at most 1.3 | 1.00 to 1.02 | 0.28 (27% over the highest) |
 | User dictionary of made-up words: the expected output among the first ten | 100% | 100% (33 of 33) | none |
 | The same: a registered word meant, top-1 | at least 61% | 61.5% (8 of 13) | none: one sentence fails it |
@@ -153,7 +154,7 @@ Only the latency figures vary.
 | The same, as the window asks: ordinary sentences, top-1 | at least 85% | 85.0% (17 of 20) | none: one sentence fails it |
 | KNB corpus dev: sentences whose first candidate changes when the made-up user dictionary is loaded | exactly 0 | 0 | none |
 
-The first five and the last seven are deterministic: a change either moves
+The first six and the last seven are deterministic: a change either moves
 them or it does not. Four of them (the made-up set asked for the
 whole-reading list, and the KNB check) were set on a development machine
 when the set was added (TSU-48), from the figures of that change; `main`
@@ -178,6 +179,17 @@ were not looked at (see [evaluation.md](evaluation.md)). The start-up limit
 is a ratio of two times taken on the same runner; it is explained below.
 Latency of the dictionary lane has no limit.
 
+The floors on "right up to spelling" (TSU-116) hold the figures of the
+change that added the score ([run
+50122389940](https://github.com/tattsun/tsubame/actions/runs/50122389940),
+`-f measure=both`; the same in one process and through the host). The one on the dictionary lane has
+0.8 points of room, more than top-1's 0.5, because the rule reads the
+lattice too: a change of costs can move the path it compares a reference
+on as well as the output. The ones with verification have about the room
+top-1 has there. AJIMEE-Bench has no such floor: its items list several
+spellings already, and its top-1 is the figure to compare. The held-out
+half prints the score on `main` and has no floor on it.
+
 ### Neural lane in one process (`neural lane (ubuntu-latest)`)
 
 | Measurement | Limit | Recorded | Margin |
@@ -191,6 +203,7 @@ Latency of the dictionary lane has no limit.
 | Typing at one key every 120 ms: results that arrived while current | at least 95% | 98.1 to 100% | 3 points |
 | KNB dev, unsure phrases as shipped: marks per 100 sentences | at most 12 | 8.4 ([live-conversion.md](live-conversion.md#unsure-phrases)) | 3.6 marks per 100 sentences (about 78 marks) |
 | KNB dev, unsure phrases as shipped: marked phrases that are wrong | at least 35% | 43.6% (79 of 181) | 8.6 points (about 16 of 181 marks) |
+| KNB dev with verification, right up to spelling ([benchmarks.md](benchmarks.md#right-up-to-spelling)) | at least 81% | 85.1% (1,845) | 4.1 points (89 sentences) |
 
 ### Neural lane through the engine host (`neural lane through the engine host`)
 
@@ -203,6 +216,7 @@ Latency of the dictionary lane has no limit.
 | The same: the busy threads' work beside the lane, against beside a connection without it | at least 97% | 99.3 to 99.9% (before TSU-32: 96.1 to 97.6%) | 2.3 points |
 | AJIMEE-Bench through the host, top-1 | at least 78% | 86.5% | as in one process |
 | KNB dev through the host, top-1 | at least 53% | 57.7% | as in one process |
+| KNB dev through the host, right up to spelling | at least 81% | 85.1% | as in one process |
 | Sentences whose first candidate differs from one process (AJIMEE-Bench; KNB dev) | exactly 0 | 0 | none |
 | Special conversions: readings whose list differs from one process | exactly 0 | 0 | none |
 | Special conversions: the expected candidate among the first ten | 100% | 100% | none |

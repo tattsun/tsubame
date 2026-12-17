@@ -195,6 +195,7 @@ pub fn evaluate<S: Scorer>(
             ranked: candidates.iter().map(|c| c.text.clone()).collect(),
             kind: draft_kind,
             detail: draft_detail,
+            spelling: None,
         });
         run.verified.outcomes.push(Outcome {
             rank,
@@ -203,6 +204,7 @@ pub fn evaluate<S: Scorer>(
             ranked,
             kind,
             detail,
+            spelling: None,
         });
         if let Some(unsure) = &mut run.unsure {
             unsure.push(unsure::record(&mut session, item, &verified));
@@ -455,6 +457,14 @@ impl Run {
             self.draft.top1(),
             self.verified.top1()
         );
+        if let (Some(before), Some(after)) = (self.draft.spelling(), self.verified.spelling()) {
+            let _ = writeln!(
+                out,
+                "  up to spelling      {:.1}% -> {:.1}%  ({before} -> {after} of {n})",
+                percent(before, n),
+                percent(after, n)
+            );
+        }
         let _ = writeln!(
             out,
             "  mean CER            {:.2}% -> {:.2}%",
@@ -688,8 +698,10 @@ pub fn evaluate_model_alone<S: Scorer>(
             output,
             kind: None,
             detail: String::new(),
+            spelling: None,
         });
     }
+    report.judge_spelling(&mut session, items);
     print!("{}", report.render(items, false));
     println!(
         "not a lattice path    {off_lattice} outputs ({off_lattice_correct} of them accepted): \

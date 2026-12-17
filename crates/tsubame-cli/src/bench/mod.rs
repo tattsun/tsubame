@@ -14,6 +14,7 @@ pub mod neural;
 pub mod recovery;
 pub mod reverse;
 pub mod simmodel;
+pub mod spelling;
 pub mod stats;
 pub mod suggest;
 pub mod typing;

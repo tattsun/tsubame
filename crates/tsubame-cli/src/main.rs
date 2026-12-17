@@ -176,7 +176,8 @@ settings, keys, romaji: the user's settings, also kept by the host and read
   romaji reset        Back to the built-in table
         --instance, --runtime-dir as above
 
-bench accuracy: top-1 accuracy and character error rate, with 95% intervals
+bench accuracy: top-1 accuracy, right up to spelling (docs/benchmarks.md) and
+                character error rate, with 95% intervals
         --data <FILE>     AJIMEE-Bench evaluation_items.json, or a file written
                           by `bench derive`
     -n, --count <N>       Also report top-N accuracy [default: 10]
@@ -967,10 +968,22 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
     } else {
         neural::Config::from_args(&args)?
     };
+    let user = match user_dict {
+        None => None,
+        Some(path) => Some(load_user_dict(&dict, path)?),
+    };
+    // Judges results up to spelling on the lattice they were made from.
+    let judge = |report: &mut bench::accuracy::Report| {
+        let mut session = match &user {
+            Some(user) => tsubame_core::Session::with_user_data(Arc::clone(user)),
+            None => tsubame_core::Session::new(Arc::clone(&dict)),
+        };
+        report.judge_spelling(&mut session, &items);
+    };
     let mut failures = String::new();
     let report = if window {
         let host = bench::ipc::find_host(args.get("host"))?;
-        let (report, run) = bench::ipc::window(
+        let (mut report, run) = bench::ipc::window(
             &dict_path,
             &host,
             user_dict,
@@ -997,6 +1010,7 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
             items.len(),
             run.later
         );
+        judge(&mut report);
         print!("{}", report.render(&items, !summary));
         report
     } else if through_host {
@@ -1009,6 +1023,7 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
              through the engine host"
         );
         let mut run = bench::hosted::accuracy(&launch, &items, options)?;
+        judge(&mut run.verified);
         print!("{}", run.verified.render(&items, false));
         print!("{}", run.render());
         run.verified
@@ -1023,6 +1038,8 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         verify.inference_limit = args.number("inference-limit", usize::MAX)?.max(1);
         let mut verifier = tsubame_neural::Verifier::new(Arc::clone(&dict), oracle, verify);
         let mut run = bench::neural::evaluate(&dict, &mut verifier, &items, options);
+        judge(&mut run.draft);
+        judge(&mut run.verified);
         println!("tsubame accuracy benchmark: {data}, verification by an oracle");
         println!(
             "(the \"model\" always prefers an accepted output: what the lattice allows at best)"
@@ -1053,6 +1070,8 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
             report
         } else {
             let mut run = bench::neural::evaluate(&dict, &mut verifier, &items, options);
+            judge(&mut run.draft);
+            judge(&mut run.verified);
             println!("tsubame accuracy benchmark: {data}, dictionary lane + neural verification");
             println!("model                 {}", config.describe());
             println!("backend               {}", neural::describe_backend());
@@ -1068,11 +1087,8 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
             run.verified
         }
     } else {
-        let user = match user_dict {
-            None => None,
-            Some(path) => Some(load_user_dict(&dict, path)?),
-        };
-        let report = bench::accuracy::evaluate(&dict, user.as_ref(), &items, options);
+        let mut report = bench::accuracy::evaluate(&dict, user.as_ref(), &items, options);
+        judge(&mut report);
         match user_dict {
             None => println!("tsubame accuracy benchmark: {data}, dictionary lane only"),
             Some(path) => println!(

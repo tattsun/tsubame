@@ -1009,6 +1009,7 @@ pub fn window(
             ranked,
             kind: None,
             detail: String::new(),
+            spelling: None,
         });
     }
     Ok((Report { n_best, outcomes }, run))

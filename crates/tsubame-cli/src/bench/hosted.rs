@@ -451,6 +451,7 @@ pub fn accuracy(
         ranked: ranked.to_vec(),
         kind: None,
         detail: String::new(),
+        spelling: None,
     };
     let control = running.connect()?;
     for item in items {
