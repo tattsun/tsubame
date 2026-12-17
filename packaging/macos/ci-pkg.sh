@@ -115,10 +115,11 @@ check_installed() {
   else
     problem "the agent is not loaded in $domain"
   fi
+  # sed reads to the end: head would close the pipe on the host.
   if wait_for 20 "$host" status --mach-service "$TSUBAME_HOST_LABEL"; then
-    "$host" status --mach-service "$TSUBAME_HOST_LABEL" | head -n 5
+    "$host" status --mach-service "$TSUBAME_HOST_LABEL" | sed -n 1,5p
   else
-    "$host" status --mach-service "$TSUBAME_HOST_LABEL" 2>&1 | head -n 5
+    "$host" status --mach-service "$TSUBAME_HOST_LABEL" 2>&1 | sed -n 1,5p
     problem "the host does not answer through its Mach service"
   fi
   pkgutil --pkg-info "$TSUBAME_PKG_ID" || problem "no receipt $TSUBAME_PKG_ID"
