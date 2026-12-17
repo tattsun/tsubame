@@ -147,6 +147,10 @@ fn main() {
             a_live_composition_shows_what_the_model_read,
         ),
         (
+            "a_live_commit_of_what_was_displayed_teaches_nothing",
+            a_live_commit_of_what_was_displayed_teaches_nothing,
+        ),
+        (
             "live_conversion_by_default_asks_the_model_but_not_in_private_mode",
             live_conversion_by_default_asks_the_model_but_not_in_private_mode,
         ),
@@ -1141,15 +1145,26 @@ fn a_correction_of_the_verified_text_is_learned() {
     assert_eq!(texts(&update)[..2], ["猫", "ネコ"]);
     client.cancel().unwrap();
 
-    // A commit of the verified text itself is a lesson for the dictionary
-    // lane, which then says so by itself.
-    let composition = typed(&client, "sakanawo");
+    // A commit of the verified text itself is a commit of what was shown:
+    // it teaches nothing, and the dictionary lane keeps its own first
+    // choice, which the lane changes again.
+    client.clear_learning().unwrap();
+    let composition = typed(&client, "neko");
+    assert_eq!(composition.candidates[0].text, "猫");
     assert_eq!(
         update_for(&client, composition.revision).candidates[0].text,
-        "魚を"
+        "ネコ"
     );
-    client.commit("魚を").unwrap();
-    assert_eq!(typed(&client, "sakanawo").candidates[0].text, "魚を");
+    std::thread::sleep(Duration::from_millis(60));
+    client.commit("ネコ").unwrap();
+    assert_eq!(client.user_data().unwrap().lessons, 0);
+    let composition = typed(&client, "neko");
+    assert_eq!(composition.candidates[0].text, "猫");
+    assert_eq!(
+        update_for(&client, composition.revision).candidates[0].text,
+        "ネコ"
+    );
+    client.cancel().unwrap();
 }
 
 /// The settings program forgets what the user taught (protocol 9), on a
@@ -1402,10 +1417,11 @@ fn numbers_in_digits_are_verified_as_in_one_process() {
     assert_eq!(got[..2], ["猫が5g", "猫が五g"]);
     client.backspace(Want::BEST).unwrap();
 
-    // Committing it teaches what it teaches in one process: `5` becomes a
-    // word of the user's for `ご`, and nothing is held against `五`.
+    // Committed as it was shown, it teaches what it teaches in one process:
+    // nothing. The dictionary lane still says 五, and the lane writes the
+    // digit again.
     let user = tsubame_core::UserData::new(fixture.core_dictionary());
-    let mut session = tsubame_core::Session::with_user_data(user);
+    let mut session = tsubame_core::Session::with_user_data(std::sync::Arc::clone(&user));
     let mut commit_in_one_process = |text: &str, shown: &str| {
         session.set_reading("ねこがご");
         session.commit_shown(text, Some(shown));
@@ -1413,10 +1429,13 @@ fn numbers_in_digits_are_verified_as_in_one_process() {
         session.best().unwrap().text
     };
     client.commit("猫が5").unwrap();
-    assert_eq!(commit_in_one_process("猫が5", "猫が5"), "猫が5");
+    assert_eq!(commit_in_one_process("猫が5", "猫が5"), "猫が五");
+    assert_eq!(user.lesson_count(), 0);
+    assert_eq!(client.user_data().unwrap().lessons, 0);
     let composition = typed(&client, "nekogago");
-    assert_eq!(composition.candidates[0].text, "猫が5");
-    update_for(&client, composition.revision);
+    assert_eq!(composition.candidates[0].text, "猫が五");
+    let update = update_for(&client, composition.revision);
+    assert_eq!(update.candidates[0].text, "猫が5");
 
     // Shown the digit and committing the kanji is a correction like any
     // other: the dictionary lane follows, and the lane does not bring the
@@ -1634,6 +1653,55 @@ fn a_live_composition_shows_what_the_model_read() {
         "the model was asked nothing"
     );
     settings.set_setting("private", "off").unwrap();
+}
+
+/// In a live composition, a commit of what was displayed teaches nothing,
+/// whoever made it: here the model's ネコ, which the dictionary does not
+/// put first. So does a commit of the display a push has just replaced,
+/// which the frontend may not have drawn yet. A commit of anything else is
+/// learned.
+fn a_live_commit_of_what_was_displayed_teaches_nothing() {
+    let fixture = Fixture::new();
+    let _host = learning_host(&fixture, lane(&fixture, "normal"));
+    let client = fixture.client();
+    wait_for_state(&client, NeuralState::Ready);
+    client.set_setting("live", "on").unwrap();
+    client
+        .set_setting("live.policy", "steady,burst=off,pause=300,patience=5000")
+        .unwrap();
+    let neko = |client: &Client| {
+        let mut display = None;
+        for key in ["n", "e", "k", "o"] {
+            display = Some(client.edit(Edit::Insert(key.to_string())).unwrap());
+        }
+        let display = display.unwrap();
+        assert_eq!(display.text(), "ねこ");
+        pushed_display(client, |display| display.text() == "ネコ");
+    };
+    let lessons = || client.user_data().unwrap().lessons;
+
+    // The model's reading, displayed and committed as it was.
+    neko(&client);
+    client.commit("ネコ").unwrap();
+    assert_eq!(lessons(), 0);
+
+    // The kana the push replaced, committed at once: the frontend may
+    // still have shown it.
+    neko(&client);
+    client.commit("ねこ").unwrap();
+    assert_eq!(lessons(), 0);
+
+    // The same kana a while after the push is a choice over ネコ.
+    neko(&client);
+    std::thread::sleep(Duration::from_millis(700));
+    client.commit("ねこ").unwrap();
+    assert!(lessons() > 0);
+
+    // And so is a correction of the model's reading.
+    client.clear_learning().unwrap();
+    neko(&client);
+    client.commit("猫").unwrap();
+    assert!(lessons() > 0);
 }
 
 /// A user who never chose has live conversion (the default, `steady`): the

@@ -87,8 +87,8 @@ fn frame_of(display: &Display, at: Duration, cause: Cause) -> Frame {
 }
 
 /// One sentence typed through the host.
-struct Sentence {
-    frames: Vec<Frame>,
+pub(super) struct Sentence {
+    pub(super) frames: Vec<Frame>,
     at_enter: AtEnter,
     enter_at: Duration,
     choices: usize,
@@ -97,14 +97,17 @@ struct Sentence {
 }
 
 /// Types `actions` on `client` in real time and collects every display.
-/// `keys` gets the round trip of every key.
-fn type_sentence(
+/// `keys` gets the round trip of every key. With `keep_open` the
+/// composition is left as it was displayed last, for the caller to commit;
+/// otherwise it is cancelled.
+pub(super) fn type_sentence(
     client: &Client,
     item: &Item,
     mut actions: Vec<super::live::Action>,
     nominal: Duration,
     reference: Option<&Reference>,
     keys: &mut Samples,
+    keep_open: bool,
 ) -> Result<Sentence, String> {
     call("cancel", client.cancel())?;
     while client.take_display().is_some() {}
@@ -234,7 +237,9 @@ fn type_sentence(
             }
         }
     }
-    call("cancel", client.cancel())?;
+    if !keep_open {
+        call("cancel", client.cancel())?;
+    }
     Ok(sentence)
 }
 
@@ -356,6 +361,7 @@ pub fn typing(launch: &Launch, items: &[Item], options: &LiveOptions) -> Result<
                         pace.nominal(),
                         intended.as_ref(),
                         &mut keys,
+                        false,
                     )?;
                     totals.choices += sentence.choices;
                     totals.words_chosen += sentence.words_chosen;

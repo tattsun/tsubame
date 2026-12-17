@@ -1046,6 +1046,58 @@ impl UserData {
         changes
     }
 
+    /// Cancels the lessons that point against `features`: a pair the
+    /// committed text has (a positive sign) loses a lesson that makes it
+    /// dearer, and a pair of the text it replaced (a negative sign) one that
+    /// makes it cheaper. See [`LearningParams::cancel_contrary`]. Returns
+    /// what was changed, for [`UserData::revert`].
+    pub(crate) fn cancel(&self, features: &[Feature]) -> Vec<Change> {
+        let mut inner = self.write();
+        let clock = inner.clock;
+        let half_life = self.params.half_life;
+        let mut changes = Vec::new();
+        let mut changed = false;
+        for feature in features {
+            let Some(id) = inner.overlay.find(&feature.reading) else {
+                continue;
+            };
+            let node = &mut inner.overlay.nodes[id as usize];
+            let Some(at) = node
+                .lessons
+                .iter()
+                .position(|lesson| lesson.surface == feature.surface)
+            else {
+                continue;
+            };
+            let lesson = &mut node.lessons[at];
+            let before = lesson.effective(clock, half_life);
+            let contrary = (feature.sign > 0 && before > 0) || (feature.sign < 0 && before < 0);
+            if !contrary {
+                continue;
+            }
+            // A learned word stays a word; any other lesson goes, and
+            // undoing the commit puts it back.
+            lesson.weight = 0;
+            lesson.used = clock;
+            if !lesson.word {
+                node.lessons.remove(at);
+                inner.lessons -= 1;
+            }
+            changes.push(Change {
+                reading: feature.reading.clone(),
+                surface: feature.surface.clone(),
+                delta: -before,
+                word: false,
+            });
+            changed |= self.refresh(&mut inner, id);
+        }
+        if !changes.is_empty() {
+            self.learning_revision.fetch_add(1, Ordering::AcqRel);
+        }
+        self.changed(changed);
+        changes
+    }
+
     /// One learning step: the committed text lost to the converter's choice
     /// by `gap`; `features` are the words in which the two differ. Returns
     /// what was changed, for [`UserData::revert`]; nothing if no word can
@@ -1294,30 +1346,55 @@ impl UserData {
     /// Takes a commit's changes back.
     pub(crate) fn revert(&self, changes: &[Change]) {
         let mut inner = self.write();
+        let clock = inner.clock;
         let mut changed = false;
+        let mut touched = Vec::new();
         for change in changes.iter().rev() {
             let Some(id) = inner.overlay.find(&change.reading) else {
                 continue;
             };
             let node = &mut inner.overlay.nodes[id as usize];
-            let Some(at) = node
+            let at = match node
                 .lessons
                 .iter()
                 .position(|l| l.surface == change.surface)
-            else {
-                // Dropped in the meantime; nothing left to take back.
-                continue;
+            {
+                Some(at) => at,
+                // Removed by the commit (`UserData::cancel`), or dropped
+                // since: what the change took away is put back.
+                None if !change.word && change.delta != 0 => {
+                    node.lessons.push(Lesson {
+                        surface: change.surface.clone(),
+                        weight: 0,
+                        used: clock,
+                        word: false,
+                        class: None,
+                    });
+                    inner.lessons += 1;
+                    inner.overlay.nodes[id as usize].lessons.len() - 1
+                }
+                None => continue,
             };
+            let node = &mut inner.overlay.nodes[id as usize];
             let lesson = &mut node.lessons[at];
             lesson.weight = lesson.weight.saturating_sub(change.delta);
             if change.word {
                 lesson.word = false;
                 lesson.class = None;
             }
-            if lesson.weight == 0 && !lesson.word {
-                node.lessons.remove(at);
-                inner.lessons -= 1;
+            if !touched.contains(&id) {
+                touched.push(id);
             }
+        }
+        // A lesson back at nothing goes, once every change is taken back: a
+        // pair can be changed more than once by one commit (cancelled, then
+        // stepped), and the earlier change needs the lesson to be there.
+        for id in touched {
+            let node = &mut inner.overlay.nodes[id as usize];
+            let before = node.lessons.len();
+            node.lessons
+                .retain(|lesson| lesson.weight != 0 || lesson.word);
+            inner.lessons -= before - inner.overlay.nodes[id as usize].lessons.len();
             changed |= self.refresh(&mut inner, id);
         }
         if !changes.is_empty() {
