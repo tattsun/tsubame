@@ -964,12 +964,22 @@ menu_probe() {
     return 1
   fi
   sed 's/^/    /' "$menu"
-  shot input-menu
   if ! grep -qxF "item: 設定を開く…" "$menu"; then
+    shot input-menu
     echo "    the input menu has no 設定を開く…"
     "$tools/type-keys" escape
     return 1
   fi
+  # The item highlighted with the arrow keys, as a person might, before
+  # the photo: Up from no highlight goes to the last item, and the menu
+  # scrolls to it (on the runners it is long: each mode is listed for
+  # every time the test registered the bundle).
+  local after keys=(up)
+  after=$(awk '$0 == "item: 設定を開く…" { found = 1; next } found && !/\(disabled\)$/ { n++ } END { print n + 0 }' "$menu")
+  for ((; after > 0; after--)); do keys+=(up); done
+  "$tools/type-keys" "${keys[@]}"
+  sleep 0.5
+  shot input-menu
   "$tools/ax" menuitem com.apple.TextInputMenuAgent "設定を開く…" 2>&1 | sed 's/^/    /'
   if ! wait_for 150 settings_started; then
     echo "    no settings app 15 s after 設定を開く… was chosen"

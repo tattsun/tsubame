@@ -40,7 +40,8 @@
 //     ax menuitem <bundle id> <title>
 //                                    press the item with that title in the
 //                                    open menu of the app's menu extra,
-//                                    waiting up to 10 s for it to appear
+//                                    waiting up to 10 s for it to appear;
+//                                    says which item was highlighted
 //
 // macOS asks the user before it enables an input method that is not its
 // own, in a dialog of System Settings; `ax press com.apple.systempreferences
@@ -421,6 +422,10 @@ case ("menuitem", 3):
         return nil
     }
     guard let item = found else { fail("no item \(title) in an open menu of \(arguments[1])") }
+    if let menu = attribute(item, kAXParentAttribute), CFGetTypeID(menu) == AXUIElementGetTypeID() {
+        let highlighted = children(menu as! AXUIElement).first { (attribute($0, kAXSelectedAttribute) as? Bool) == true }
+        print("ax: the highlighted item: \(highlighted.flatMap { string($0, kAXTitleAttribute) } ?? "none")")
+    }
     let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
     print("ax: pressed \(title) (AXPress said \(result.rawValue))")
 default:
