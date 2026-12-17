@@ -52,8 +52,28 @@ struct SettingsApp: App {
         .defaultSize(width: 800, height: 600)
         .windowResizability(.contentMinSize)
         .commands {
-            // One window, and nothing to make.
+            // One window of each, and nothing to make.
             CommandGroup(replacing: .newItem) {}
         }
+
+        // The windows the pages open (ListViews.swift).
+        Window(model.dictionary?.title ?? "", id: "dictionary") {
+            DictionaryWindow()
+                .environment(model)
+                .preferredColorScheme(Launch.colorScheme)
+        }
+        .defaultSize(width: 720, height: 480)
+        Window(model.dictionary?.form.addTitle ?? "", id: "word") {
+            WordWindow()
+                .environment(model)
+                .preferredColorScheme(Launch.colorScheme)
+        }
+        .windowResizability(.contentSize)
+        Window(model.learned?.title ?? "", id: "learned") {
+            LearnedWindow()
+                .environment(model)
+                .preferredColorScheme(Launch.colorScheme)
+        }
+        .defaultSize(width: 620, height: 480)
     }
 }

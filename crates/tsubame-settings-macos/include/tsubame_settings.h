@@ -13,6 +13,7 @@
 #define TSUBAME_SETTINGS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // Starts the core, which reaches the engine host through the launchd
@@ -30,6 +31,38 @@ char *tsubame_settings_toggle(const char *id, bool on);
 
 // The user chose value `index` of the choice `id`.
 char *tsubame_settings_choose(const char *id, uint32_t index);
+
+// The windows the pages open (src/lists.rs), each as JSON to free with
+// tsubame_settings_free, or NULL if the core has stopped. A row is named by
+// its place in the window's `rows`.
+
+// The dictionary tool, searched for `query` (NULL: as it was); with
+// `reload`, read from the host first.
+char *tsubame_settings_dictionary(const char *query, bool reload);
+
+// Adds a word; changes the word in row `row`; deletes the words in the
+// `count` rows at `rows`. Each returns the dictionary tool after it.
+char *tsubame_settings_add_word(const char *word, const char *reading, const char *pos,
+                                const char *comment);
+char *tsubame_settings_edit_word(uint32_t row, const char *word, const char *reading,
+                                 const char *pos, const char *comment);
+char *tsubame_settings_delete_words(const uint32_t *rows, size_t count);
+
+// List `list` of what was learned (0: what conversions taught, 1: the words
+// learned, 2: the input history), searched for `search` (NULL: as it was);
+// with `reload`, read from the host first. NULL for another number.
+char *tsubame_settings_learned(uint32_t list, const char *search, bool reload);
+
+// Forgets the `count` rows at `rows` of list `list`, the one open.
+char *tsubame_settings_forget(uint32_t list, const uint32_t *rows, size_t count);
+
+// The list's window closed: the core keeps nothing of it.
+void tsubame_settings_close_learned(void);
+
+// The question before deleting `n` words (`what` 0) or forgetting `n` rows
+// of a list (1), as plain text to free with tsubame_settings_free. Asks
+// nothing of the host: it may be called from the main thread.
+char *tsubame_settings_question(uint32_t what, uint32_t n);
 
 // Frees a window.
 void tsubame_settings_free(char *text);

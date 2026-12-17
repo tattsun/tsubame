@@ -217,6 +217,7 @@ pub enum T {
     LiveHelpMac,
     LivePresetHelpMac,
     NeuralHowToGetMac,
+    DictionaryEmptyMac,
 }
 
 impl T {
@@ -529,6 +530,8 @@ impl T {
             T::NeuralHowToGetMac => {
                 "言語モデルが入っていません。言語モデルの入ったパッケージを入れ直すと使えます。"
             }
+            // No import on the Mac yet: Windows' text points to it.
+            T::DictionaryEmptyMac => "まだ単語が登録されていません。「追加」で登録できます。",
         }
     }
 }
@@ -765,9 +768,6 @@ pub fn item_help_on(lang: Lang, system: System, item: Item) -> Option<&'static s
         Item::Choice(Choice::KeyPreset) => T::KeyPresetHelpMac,
         Item::Toggle(Toggle::LiveConversion) => T::LiveHelpMac,
         Item::Choice(Choice::LivePreset) => T::LivePresetHelpMac,
-        // It names the buttons that open the lists, which the Mac's page
-        // does not have yet.
-        Item::Learned => return None,
         _ => return item_help(lang, item),
     };
     Some(mac.get(lang))
@@ -1039,6 +1039,12 @@ pub fn form_error(lang: Lang, error: FormError) -> &'static str {
 }
 
 pub fn edit_error(lang: Lang, error: EditError) -> String {
+    edit_error_on(lang, System::Windows, error)
+}
+
+/// Why an edit did not happen, in `system`'s words for the host's errors
+/// ([`host_error_on`]).
+pub fn edit_error_on(lang: Lang, system: System, error: EditError) -> String {
     match (lang, error) {
         (Lang::Ja, EditError::Gone) => {
             "この単語はもう辞書にありません(ほかのプログラムが削除しました)。".to_string()
@@ -1046,12 +1052,12 @@ pub fn edit_error(lang: Lang, error: EditError) -> String {
         (Lang::Ja, EditError::Host(error)) => {
             format!(
                 "変更できませんでした。辞書は元のままです。{}",
-                host_error(lang, error)
+                host_error_on(lang, system, error)
             )
         }
         (Lang::Ja, EditError::Lost(error)) => format!(
             "変更の途中で失敗し、元の単語を戻せませんでした。一覧を確かめてください。{}",
-            host_error(lang, error)
+            host_error_on(lang, system, error)
         ),
     }
 }

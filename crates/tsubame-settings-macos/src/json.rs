@@ -103,6 +103,15 @@ impl<'a> Object<'a> {
         self
     }
 
+    /// An object, written by `fill`.
+    pub fn object(&mut self, name: &str, fill: impl FnOnce(&mut Object<'_>)) -> &mut Self {
+        let out = self.key(name);
+        let mut object = Object::new(out);
+        fill(&mut object);
+        object.end();
+        self
+    }
+
     /// Closes the object.
     pub fn end(&mut self) {
         self.out.push('}');
@@ -146,12 +155,15 @@ mod tests {
             .strings("f", &["x", "y"])
             .objects("g", [1, 2], |o, n| {
                 o.optional_number("n", Some(n));
+            })
+            .object("h", |o| {
+                o.bool("i", false);
             });
         object.end();
         assert_eq!(
             out,
             "{\"a\":\"引用\\\"と\\\\と\\n\\u0001\",\"b\":null,\"c\":true,\"d\":null,\"e\":3,\
-             \"f\":[\"x\",\"y\"],\"g\":[{\"n\":1},{\"n\":2}]}"
+             \"f\":[\"x\",\"y\"],\"g\":[{\"n\":1},{\"n\":2}],\"h\":{\"i\":false}}"
         );
     }
 }

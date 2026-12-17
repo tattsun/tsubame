@@ -180,3 +180,114 @@ fn a_host_that_is_gone_is_said_to_be_and_found_again() {
     app.toggle("toggle:live", false);
     assert!(app.view().contains("\"message\":\"tsubame のエンジン"));
 }
+
+/// The dictionary tool and the lists of what was learned, as the windows
+/// the pages open show and change them.
+#[test]
+fn the_dictionary_and_the_lists_go_through_the_host() {
+    use tsubame_ipc::proto::Want;
+    use tsubame_settings::learned::List;
+    use tsubame_settings::word::WordForm;
+
+    let rig = Rig::new();
+    let typist = rig.client();
+    typist
+        .add_entry(&tsubame_ipc::proto::UserEntry {
+            reading: "つばめ".into(),
+            word: "燕".into(),
+            pos: "名詞".into(),
+            comment: String::new(),
+        })
+        .unwrap();
+    let mut app = App::new(Some(rig.endpoint.clone()), None);
+    app.refresh();
+
+    let view = app.dictionary(None, true);
+    assert!(
+        view.contains("\"word\":\"燕\"") && view.contains("\"count\":\"1 語\""),
+        "{view}"
+    );
+    assert!(
+        view.contains("\"empty\":\"\",\"message\":null,\"failed\":false"),
+        "{view}"
+    );
+
+    // Added: in the list, and counted on the page.
+    let sparrow = WordForm {
+        word: "雀".into(),
+        reading: "スズメ".into(),
+        ..WordForm::default()
+    };
+    let view = app.add_word(&sparrow);
+    assert!(view.contains("\"message\":\"登録しました。"), "{view}");
+    assert!(
+        view.contains("\"reading\":\"すずめ\",\"word\":\"雀\""),
+        "{view}"
+    );
+    assert!(
+        item(&app.view(), "count:entries").contains("2 語"),
+        "{}",
+        app.view()
+    );
+    let view = app.add_word(&sparrow);
+    assert!(view.contains("すでに登録されています"), "{view}");
+    // Not filled in: refused, nothing sent.
+    let view = app.add_word(&WordForm {
+        reading: "からす".into(),
+        ..WordForm::default()
+    });
+    assert!(
+        view.contains("\"message\":\"単語を入力してください。\",\"failed\":true"),
+        "{view}"
+    );
+
+    // Searched, by reading.
+    let view = app.dictionary(Some("すず"), false);
+    assert!(
+        view.contains("\"count\":\"1 / 2 語\"") && !view.contains("燕"),
+        "{view}"
+    );
+    let view = app.dictionary(Some(""), false);
+    assert!(view.contains("\"count\":\"2 語\""), "{view}");
+
+    // Changed (すずめ comes first, by reading), then deleted.
+    let commented = WordForm {
+        comment: "鳥".into(),
+        ..sparrow.clone()
+    };
+    let view = app.edit_word(0, &commented);
+    assert!(view.contains("\"message\":\"変更しました。\""), "{view}");
+    assert!(view.contains("\"comment\":\"鳥\""), "{view}");
+    let view = app.delete_words(&[0]);
+    assert!(
+        view.contains("\"message\":\"1 語を削除しました。\""),
+        "{view}"
+    );
+    assert!(!view.contains("雀") && view.contains("燕"), "{view}");
+    assert_eq!(typist.entries().unwrap().len(), 1);
+
+    // What was committed is in the input history, and forgotten from it.
+    let composition = typist.set_reading("かんじ", Want::top(8)).unwrap();
+    let committed = composition.candidates[0].text.clone();
+    typist.commit(&committed).unwrap();
+    let view = app.learned(List::History, None, true);
+    assert!(
+        view.contains(&format!("\"text\":\"{committed}\"")),
+        "{view}"
+    );
+    assert!(view.contains("\"title\":\"入力履歴\""), "{view}");
+    let view = app.forget(List::History, &[0]);
+    assert!(view.contains("件を忘れました。"), "{view}");
+    assert!(
+        !view.contains(&format!("\"text\":\"{committed}\"")),
+        "{view}"
+    );
+    assert!(
+        view.contains("\"empty\":\"入力履歴はまだありません。\""),
+        "{view}"
+    );
+    app.close_learned();
+    // Another list is read afresh.
+    let view = app.learned(List::Spellings, None, false);
+    assert!(view.contains("\"title\":\"変換で覚えたこと\""), "{view}");
+}

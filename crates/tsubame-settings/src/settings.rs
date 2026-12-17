@@ -381,6 +381,8 @@ pub fn items_on(system: System) -> impl Iterator<Item = Item> {
 ///
 /// * private mode, and clearing the input history and what was learned:
 ///   the privacy controls come with the input menu (TSU-89);
+/// * importing a dictionary file, which needs the file the user chooses
+///   opened for the app (coming next);
 /// * the windows of the romaji table and of the user's own key table;
 /// * the marks under phrases the model was unsure of: the macOS input
 ///   method does not draw them yet;
@@ -438,7 +440,11 @@ pub const MAC_PAGES: &[Page] = &[
         groups: &[
             Group {
                 title: T::GroupDictionary,
-                items: &[Item::Count(Count::Entries)],
+                items: &[
+                    Item::Count(Count::Entries),
+                    Item::Action(Action::AddWord),
+                    Item::Action(Action::OpenDictionary),
+                ],
             },
             Group {
                 title: T::GroupLearning,
@@ -451,7 +457,12 @@ pub const MAC_PAGES: &[Page] = &[
         groups: &[
             Group {
                 title: T::GroupLearnedLists,
-                items: &[Item::Learned],
+                items: &[
+                    Item::Learned,
+                    Item::Action(Action::ShowLearned(List::Spellings)),
+                    Item::Action(Action::ShowLearned(List::Words)),
+                    Item::Action(Action::ShowLearned(List::History)),
+                ],
             },
             Group {
                 title: T::GroupStorage,

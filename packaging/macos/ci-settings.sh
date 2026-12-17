@@ -7,7 +7,9 @@
 #   ci-settings.sh <tsubame.app> <evidence folder>
 #
 # The photos are <evidence>/settings-<light|dark>-<n>-<page>.png, and what
-# the Accessibility API read from the window beside each, as .txt. It also
+# the Accessibility API read from the window beside each, as .txt; the
+# windows the pages open (the dictionary tool, the word form, the input
+# history) are photographed too, from their buttons. It also
 # turns live conversion off and on again with the switch on the 入力 page
 # and reads the setting back from the host each time, and asks the kernel
 # what the running settings app's sandbox allows.
@@ -109,6 +111,30 @@ settled() {
   [ -n "$now" ] && ! grep -qF "$connecting" <<< "$now"
 }
 
+# opened <look> <name> <button> <title>: presses the page's button, and
+# photographs the window it opens, which must have that title.
+opened() {
+  local name="settings-$1-window-$2" window shown
+  ax press "$TSUBAME_SETTINGS_ID" "$3" > /dev/null || {
+    problem "no button $3"
+    return 1
+  }
+  front_is() { [ "$(ax title "$TSUBAME_SETTINGS_ID" 2> /dev/null)" = "$1" ]; }
+  if ! wait_for 100 front_is "$4"; then
+    problem "$3 opened no window titled $4 (the front one: $(ax title "$TSUBAME_SETTINGS_ID" 2>&1))"
+    return 1
+  fi
+  wait_for 100 settled || problem "the window $4 still says $connecting"
+  texts > "$evidence/$name.txt"
+  sleep 0.5
+  window=$(ax window "$TSUBAME_SETTINGS_ID") || {
+    problem "no window number for $4"
+    return 1
+  }
+  screencapture -x -o -l "$window" "$evidence/$name.png" || problem "no photo of $4"
+  echo "    $4: photographed"
+}
+
 for look in light dark; do
   for index in "${!titles[@]}"; do
     n=$((index + 1))
@@ -139,6 +165,15 @@ for look in light dark; do
       screencapture -x "$evidence/$name.png" || true
     fi
     ls -l "$evidence/$name.png" 2> /dev/null | awk '{ print "    " $5 " bytes: " $NF }'
+    case "$n" in
+      5)
+        opened "$look" dictionary "辞書ツール…" "辞書ツール" &&
+          { grep -qF "燕" "$evidence/settings-$look-window-dictionary.txt" ||
+            problem "the dictionary tool does not show the word added"; }
+        opened "$look" word "単語の登録…" "単語の登録"
+        ;;
+      6) opened "$look" history "入力履歴を表示する…" "入力履歴" ;;
+    esac
   done
 done
 quit
