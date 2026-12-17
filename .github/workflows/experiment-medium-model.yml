@@ -1,0 +1,160 @@
+name: Experiment, a larger model
+
+# One-off measurement for TSU-109 (not adopted, not for main): accuracy and
+# time to the verified result with zenz-v2.5-medium (310M parameters,
+# converted to GGUF Q8_0 here) against the shipped zenz-v3.2-small, on the
+# dev sets only, on one runner. No weights are stored in the repository.
+on:
+  push:
+    branches: [experiment-medium-model]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  medium:
+    name: zenz-v2.5-medium against zenz-v3.2-small (dev sets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      TSUBAME_LLAMA_CPU: x86-64-v3
+      TSUBAME_REQUIRE_MODEL: "1"
+      MEDIUM_REVISION: 623bc8edf5417129b8269b628223d08245e9c68e
+      MEDIUM_SAFETENSORS_SHA256: 0c6168ed97ceab703e77116f137f331e356924d02810cebb8e18bfac51d82397
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: Cache the llama.cpp source archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/llama.cpp.tar
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock') }}
+      - name: Fetch pinned llama.cpp
+        run: scripts/fetch-llama.sh
+      - name: Identify the runner image
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Cache the llama.cpp build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tsubame-llama
+          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs') }}
+      - name: Cache the model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models
+          key: model-${{ hashFiles('crates/tsubame-neural/models.lock') }}
+          enableCrossOsArchive: true
+      - name: Fetch the pinned model
+        run: scripts/fetch-model.sh
+      - name: Cache benchmark and dictionary data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            data/mozc
+            data/postal
+            data/ajimee
+            data/knbc
+          key: data-${{ hashFiles('scripts/fetch-data.sh') }}
+      - name: Build
+        run: cargo build --release --locked -p tsubame-cli --features neural
+      - name: Fetch pinned data and build the dictionary
+        run: |
+          scripts/fetch-data.sh data
+          target/release/tsubame dict build --mozc data/mozc --output data/tsubame.dic
+          target/release/tsubame bench derive \
+            --knbc data/knbc/KNBC_v1.0_090925_utf8/corpus1 --output data/eval
+      # The converter of the same llama.cpp tag as the runtime. The zenz
+      # tokenizer's pre-tokenizer is unknown to it; tsubame loads zenz files
+      # with the `default` one anyway (prompt.rs), so it is written as that.
+      - name: Convert zenz-v2.5-medium to GGUF
+        run: |
+          tag=$(sed -n 's/^tag = //p' crates/tsubame-infer/llama.cpp.lock)
+          git clone --quiet --depth 1 --branch "$tag" --filter=blob:none --sparse \
+            https://github.com/ggml-org/llama.cpp.git ../llama-convert
+          (cd ../llama-convert && git sparse-checkout set conversion gguf-py)
+          sed -i 's/raise NotImplementedError("BPE pre-tokenizer was not recognized - update get_vocab_base_pre()")/res = "default"/' \
+            ../llama-convert/conversion/base.py
+          python3 -m venv ../venv
+          ../venv/bin/pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          ../venv/bin/pip install --quiet numpy safetensors transformers sentencepiece protobuf
+          mkdir -p ../medium
+          for f in config.json generation_config.json merges.txt model.safetensors \
+                   special_tokens_map.json tokenizer_config.json vocab.json; do
+            curl -sfL --retry 3 -o "../medium/$f" \
+              "https://huggingface.co/Miwa-Keita/zenz-v2.5-medium/resolve/$MEDIUM_REVISION/$f"
+          done
+          echo "$MEDIUM_SAFETENSORS_SHA256  ../medium/model.safetensors" | sha256sum -c
+          ../venv/bin/python ../llama-convert/convert_hf_to_gguf.py ../medium \
+            --outtype q8_0 --outfile data/models/zenz-v2.5-medium-q8_0.gguf
+          ls -l data/models
+          sha256sum data/models/zenz-v2.5-medium-q8_0.gguf | cut -d' ' -f1 > medium.sha256
+      - name: Accuracy, both prompt layouts on AJIMEE-Bench, then KNB dev
+        run: |
+          mkdir -p medium-out
+          medium() {
+            format=$1
+            shift
+            target/release/tsubame bench accuracy --neural \
+              --model data/models/zenz-v2.5-medium-q8_0.gguf --model-name zenz-v2.5-medium \
+              --model-sha256 "$(cat medium.sha256)" --model-format "$format" "$@"
+          }
+          for format in zenz-v2 zenz-v3; do
+            medium "$format" --data data/ajimee/evaluation_items.json \
+              --dump "medium-out/ajimee-medium-$format.tsv" > "medium-out/ajimee-medium-$format.txt"
+            echo "AJIMEE medium $format: $(grep -m1 '^top-1 accuracy' "medium-out/ajimee-medium-$format.txt")"
+          done
+          target/release/tsubame bench accuracy --neural --data data/ajimee/evaluation_items.json \
+            --dump medium-out/ajimee-small.tsv > medium-out/ajimee-small.txt
+          echo "AJIMEE small: $(grep -m1 '^top-1 accuracy' medium-out/ajimee-small.txt)"
+          v2=$(grep -m1 -o '(\([0-9]*\)/' medium-out/ajimee-medium-zenz-v2.txt | tr -dc 0-9)
+          v3=$(grep -m1 -o '(\([0-9]*\)/' medium-out/ajimee-medium-zenz-v3.txt | tr -dc 0-9)
+          best=zenz-v2
+          [ "$v3" -gt "$v2" ] && best=zenz-v3
+          echo "$best" > medium-out/format.txt
+          for format in zenz-v2 zenz-v3; do
+            medium "$format" --data data/eval/knbc-dev.json --dump "medium-out/knbc-dev-medium-$format.tsv" \
+              > "medium-out/knbc-dev-medium-$format.txt"
+            echo "KNB dev medium $format: $(grep -m1 '^top-1 accuracy' "medium-out/knbc-dev-medium-$format.txt")"
+          done
+          target/release/tsubame bench accuracy --neural --data data/eval/knbc-dev.json \
+            --dump medium-out/knbc-dev-small.tsv > medium-out/knbc-dev-small.txt
+          echo "KNB dev small: $(grep -m1 '^top-1 accuracy' medium-out/knbc-dev-small.txt)"
+      # Time to the verified result while typing, the two models in turn on
+      # this one runner (small, medium, medium, small).
+      - name: Typing, key to verified result
+        run: |
+          format=$(cat medium-out/format.txt)
+          small() {
+            target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
+              --neural --items 60 --cache-items 15 --paced-items 10 \
+              --policy steady > "medium-out/typing-small-$1.txt"
+          }
+          medium() {
+            target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
+              --neural --items 60 --cache-items 15 --paced-items 10 \
+              --policy steady \
+              --model data/models/zenz-v2.5-medium-q8_0.gguf --model-name zenz-v2.5-medium \
+              --model-sha256 "$(cat medium.sha256)" --model-format "$format" \
+              > "medium-out/typing-medium-$1.txt"
+          }
+          small 1; medium 1; medium 2; small 2
+          grep -H -E "key to verified result|p95|machine" medium-out/typing-*.txt | head -60
+      - name: Keep the outputs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: medium-model
+          path: medium-out/
+          retention-days: 30
