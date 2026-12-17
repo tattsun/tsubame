@@ -1037,16 +1037,17 @@ jobs:
               --baseline "analysis/$name-dictionary.tsv" > "analysis/$name-neural.txt"
             echo "$name: $(grep -m1 '^top-1 accuracy' "analysis/$name-neural.txt")"
           done
-      # What each part of the loop is worth: without the left context, with
-      # every objection followed, with four times the passes, and the model
-      # writing alone.
+      # What each part of the loop is worth: without the left context (with
+      # the model's view of every sentence again), with 20 and 80 characters
+      # of it instead of 40, with every objection followed, with four times
+      # the passes, and the model writing alone.
       - name: One setting changed at a time
         run: |
           variant() {
             name=$1 file=$2 label=$3
             shift 3
-            explain=(--explain "analysis/$name-$label-explain.tsv")
-            [ "$label" = model-alone ] && explain=()
+            explain=()
+            [ "$label" = no-context ] && explain=(--explain "analysis/$name-$label-explain.tsv")
             target/release/tsubame bench accuracy --data "$file" --neural "$@" "${explain[@]}" \
               --dump "analysis/$name-$label.tsv" --baseline "analysis/$name-neural.tsv" \
               > "analysis/$name-$label.txt"
@@ -1055,6 +1056,8 @@ jobs:
           for set in knbc-dev:data/eval/knbc-dev.json ajimee:data/ajimee/evaluation_items.json; do
             name=${set%%:*} file=${set#*:}
             variant "$name" "$file" no-context --no-context
+            variant "$name" "$file" context-20 --context-chars 20
+            variant "$name" "$file" context-80 --context-chars 80
             variant "$name" "$file" margin-0 --min-margin 0
             variant "$name" "$file" passes-32 --inference-limit 32
             variant "$name" "$file" model-alone --model-alone
@@ -1062,15 +1065,6 @@ jobs:
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
-          {
-            echo "### Where conversions go wrong (dev sets only)"
-            echo '```'
-            for f in analysis/*.txt; do
-              echo "$(basename "$f" .txt): $(grep -m1 '^top-1 accuracy' "$f")"
-              grep -m1 -A1 '^compared with the baseline' "$f" | tail -n 1
-            done
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
           cat > analysis/NOTICE.txt <<'NOTICE'
           These files hold sentences of two evaluation sets, converted by tsubame.
           KNB corpus 1.0 (Kyoto University and NTT), dev half as derived by
@@ -1083,6 +1077,16 @@ jobs:
           NOTICE
           cp data/knbc/KNBC_v1.0_090925_utf8/README.txt analysis/KNBC-README.txt
           cp data/ajimee/README.md analysis/AJIMEE-Bench-README.md
+          {
+            echo "### Where conversions go wrong (dev sets only)"
+            echo '```'
+            for f in analysis/*.txt; do
+              case $f in */NOTICE.txt | */KNBC-README.txt) continue ;; esac
+              echo "$(basename "$f" .txt): $(grep -m1 '^top-1 accuracy' "$f")"
+              grep -m1 -A1 '^compared with the baseline' "$f" | tail -n 1 || true
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the outputs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

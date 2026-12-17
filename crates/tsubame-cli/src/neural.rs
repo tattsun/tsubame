@@ -9,7 +9,7 @@ use tsubame_neural::{
 };
 
 /// Options shared by every command that can run the neural lane.
-pub const OPTIONS: [Opt; 15] = [
+pub const OPTIONS: [Opt; 16] = [
     flag("neural"),
     value("model", Some('m')),
     value("model-name", None),
@@ -25,6 +25,7 @@ pub const OPTIONS: [Opt; 15] = [
     flag("no-rollback"),
     value("settled-kana", None),
     value("time-budget", None),
+    value("context-chars", None),
 ];
 
 pub const USAGE: &str = "\
@@ -48,6 +49,8 @@ NEURAL LANE OPTIONS (convert, bench accuracy, bench typing):
         --settled-kana <N>    Remember a dead end for later keys only if it lies N
                               kana before the end of the reading; `never` [default: 12]
         --time-budget <MS>    Start no forward pass after this long [default: none]
+        --context-chars <N>   Characters before the cursor the model is shown
+                              [default: 40]
 ";
 
 /// Any scorer, behind one type.
@@ -61,6 +64,8 @@ pub struct Config {
     pub model_path: String,
     pub spec: ModelSpec,
     pub threads: Option<usize>,
+    /// Characters of left context the model is shown, if not the default.
+    pub context_chars: Option<usize>,
     pub gpu_layers: i32,
     pub verify: VerifyOptions,
 }
@@ -69,7 +74,13 @@ impl Config {
     /// `None` unless `--neural` was given.
     pub fn from_args(args: &Args) -> Result<Option<Config>, String> {
         if !args.flag("neural") {
-            for name in ["model", "model-name", "model-sha256", "inference-limit"] {
+            for name in [
+                "model",
+                "model-name",
+                "model-sha256",
+                "inference-limit",
+                "context-chars",
+            ] {
                 if args.get(name).is_some() {
                     return Err(format!("`--{name}` needs `--neural`"));
                 }
@@ -102,6 +113,10 @@ impl Config {
         let threads = match args.get("threads") {
             None => None,
             Some(_) => Some(args.number("threads", 1)?.max(1)),
+        };
+        let context_chars = match args.get("context-chars") {
+            None => None,
+            Some(_) => Some(args.number("context-chars", 40)?),
         };
         let gpu_layers = match args.get("gpu-layers") {
             None => 0,
@@ -152,6 +167,7 @@ impl Config {
             model_path,
             spec,
             threads,
+            context_chars,
             gpu_layers,
             verify,
         }))
@@ -159,8 +175,12 @@ impl Config {
 
     /// One line for benchmark headers.
     pub fn describe(&self) -> String {
+        let context = match self.context_chars {
+            Some(chars) => format!(", left context {chars} characters"),
+            None => String::new(),
+        };
         format!(
-            "{} ({}), inference limit {}, min margin {}",
+            "{} ({}), inference limit {}, min margin {}{context}",
             self.spec.name,
             self.spec.format.name(),
             self.verify.inference_limit,
@@ -181,6 +201,9 @@ mod backend {
         };
         if let Some(threads) = config.threads {
             options.threads = threads;
+        }
+        if let Some(chars) = config.context_chars {
+            options.left_context_chars = chars;
         }
         options
     }
