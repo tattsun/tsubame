@@ -114,6 +114,27 @@ with a window for the user's own key table (each reads a file, says what
 it holds before anything changes, writes the table in use to a file, and
 goes back to the built-in one), and the suggestions on サジェスト.
 
+### Building faster while you work
+
+`--release` is what CI and every release build: link-time optimization
+across all crates, each crate compiled as one part. That is slow to
+rebuild: after any edit of `tsubame-core`, the whole program is optimized
+and linked again. While you work on a change, build with the `quick`
+profile instead (Cargo.toml):
+
+```sh
+cargo build --profile quick -p tsubame-cli -p tsubame-host
+target/quick/tsubame bench accuracy --data data/ajimee/evaluation_items.json
+```
+
+It has the same optimizations, without the link-time ones, in 16 parts
+compiled in parallel and incrementally, so a rebuild after an edit takes
+a fraction of the time. The benchmarks that count results (accuracy,
+learning, suggestions, reverse lookup) print the same figures as with
+`--release`. Timings do not: compare latency, start-up and key timings
+only between `--release` builds, and quote the ones CI prints
+([ci.md](ci.md)).
+
 ### As a library
 
 ```rust
