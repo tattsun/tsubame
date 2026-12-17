@@ -1,0 +1,720 @@
+# Releases finished in CI (design, TSU-121)
+
+**A design, not built yet.** [release.md](release.md) describes the
+release workflow as it is. This document is the plan that replaces the
+owner's signing by hand. It was written for review (TSU-121) before any
+workflow changes. What it builds on:
+
+- the owner's decisions of 2026-12-17: the one approval tap stays; the
+  Apple credentials may live in the `release` environment's secrets;
+  Windows code signing goes through SignPath Foundation, prepared and
+  switched off until SignPath approves the project; Windows and macOS are
+  released independently;
+- the rules of the earlier reviews (O2 and N6 of the
+  [first](security-review-2026-12-12.md) and
+  [second](security-review-2026-12-12-round2.md) security reviews, N3's
+  tag ruleset): a job that holds a signing credential or `id-token: write`
+  builds nothing; attestations are made in a job that builds nothing; only
+  the owner creates `v*` tags; `scripts/check-workflows.py` enforces the
+  layout.
+
+## In short
+
+- **Home starts a release** with `workflow_dispatch` on `main`. The
+  owner's one step is approving the `release` environment, which GitHub's
+  phone app offers as a notification.
+- **Windows publishes as soon as its part is done.** The macOS part
+  attaches its files to the same release when they are ready, in the same
+  run or, much later, in a run of its own.
+- **The update manifest is signed in CI with a CI key of its own.** The
+  owner's main key stays offline. It signs, once, a short statement naming
+  the CI key, and it signs again only to replace or revoke that key. The
+  updater learns to read such statements in a release that is still signed
+  the old way (the bridge release, [below](#the-order-of-releases)).
+- **The Mac files are signed, notarized and stapled in CI**, with the
+  Developer ID certificates and an App Store Connect API key from the
+  `release` environment's secrets. A job without credentials then installs
+  the signed package and types through it, which until now only the owner
+  could do on their Mac.
+- **Authenticode through SignPath Foundation** is prepared and switched
+  off. SignPath approves each release itself, in its own web app.
+
+## Decisions to take first
+
+1. **A macOS part that comes after the tap needs a second tap.** GitHub
+   approves the jobs that are waiting for the environment when the owner
+   taps. Its documentation describes the approval of jobs, not of a run,
+   so a job that reaches the gate later waits again (to be confirmed by
+   the first trial run). The Windows and macOS signing jobs each wait for
+   the tap. When both are waiting, one tap approves both. When the macOS
+   part is still waiting for runners at the tap, it asks again when it
+   gets there.
+   - **(A) Recommended: keep every credential behind the approval.** One
+     tap when both parts are ready together, a second one when macOS
+     comes later. The run's summary says whether the macOS part is still
+     building, so the owner can also wait and tap once.
+   - **(B) One tap always.** The Apple credentials go to a second
+     environment that has no reviewers and is limited to `v*` tags, and
+     the macOS signing runs in a run started on the tag that the approved
+     Windows job made. The guard for the Apple credentials is then the tag
+     ruleset, not an approval: anyone with write access could start that
+     run on an existing tag, though only with the workflow and the code
+     of that tag's commit. This goes against "the approval gate guards
+     every signing job", so it is not recommended.
+2. **SignPath asks for its own approval.** Its terms for free open-source
+   certificates (read 2026-12-17; the page calls itself a draft) say that
+   every release needs a manual approval of the signing request by a
+   trusted team member, with multi-factor sign-in to SignPath and to
+   GitHub. So once Authenticode is on, each Windows release takes the
+   GitHub tap and an approval in SignPath. This is SignPath's condition;
+   no design avoids it.
+3. **The owner's GitHub account becomes as valuable as the main key.**
+   Today a thief needs the main key, kept in the owner's password manager,
+   and a way to publish a release here. With the CI key in the `release`
+   environment, the owner's GitHub account alone can approve a run that
+   signs an update. Mitigations: the approval (Home's token cannot give
+   it, [below](#what-guards-a-release)), a security key for the owner's
+   GitHub sign-in (recommended), revocation without the main key leaving
+   the owner's hands, and later SignPath's own approval.
+   [updater.md](updater.md#where-the-manifest-key-lives) has said "never
+   in CI" since 2026-12-12. That stays true of the main key, and the page
+   will say what changed.
+4. **Release notes come from the version pull request.** The owner wrote
+   them on the draft until now. Proposed: the version pull request adds
+   `packaging/release-notes/<version>.md` (Japanese, for users), and the
+   workflow refuses to publish without it.
+5. **The Azure Artifact Signing steps leave the workflow.** SignPath is
+   the route; Azure stays in [release.md](release.md#signing) as the
+   fallback, not wired in.
+
+## Starting a release
+
+Only by hand (`workflow_dispatch`). The `push: tags` trigger goes, for two
+reasons: Home cannot create `v*` tags, and the approved job now creates the
+tag, which must not start a second run.
+
+```
+gh workflow run release.yml --ref main -f version=0.5.0 -f commit=<sha> -f publish=true
+```
+
+| Input | Default | Meaning |
+|---|---|---|
+| `version` | (required) | The version to release: must be the one in `Cargo.toml` |
+| `commit` | (required) | The commit Home means: must be the run's own (`github.sha`), so a run started after something else merged stops at once |
+| `part` | `both` | `windows`, `macos` or `both` |
+| `publish` | `false` | `false`: a trial, which publishes nothing |
+| `owner-signs` | `false` | Leave the manifest for the owner to sign by hand ([Owner-signed releases](#owner-signed-releases)) |
+
+The run is named after the version, part and mode (`run-name:`), so the
+approval on the phone says what it approves. One run per version at a time
+(`concurrency: release-<version>`, nothing cancelled).
+
+**Modes.** The first job, `on-main`, decides the mode. Every mode requires
+that the `commit` input is the run's commit and that the version is the
+one in `Cargo.toml`. Every mode except a rehearsal requires that the
+commit is on `main` (`git merge-base --is-ancestor`, as today).
+
+| Ref the run is started on | `publish` | Mode |
+|---|---|---|
+| `main` | `false` | **trial**: built, tested, attested, signed with the real credentials after the tap; nothing published, no tag |
+| `main` | `true` | **release** of a new version: there is no tag `v<version>` yet |
+| `v<version>` | `true` | **release** that finishes a version whose tag exists: `part=macos` (the Mac files later), or `part=windows` when its publishing failed after the tag was made |
+| `v<version>` | `false` | **trial** |
+| any other branch | `false` | **rehearsal**: stand-in credentials made in the job, no environment, no attestation, nothing published: the proof of a pull request |
+| any other branch | `true` | stops |
+
+So the old rule changes in one place: a branch's run may now build. What
+the rule promised still holds: nothing is signed with a release credential
+or published from a commit that is not on `main`.
+
+## The jobs
+
+```mermaid
+flowchart LR
+  on-main --> windows-test
+  windows-test --> windows-package
+  windows-package --> windows-attest-built
+  windows-attest-built --> windows-sign
+  windows-sign --> windows-verify
+  windows-sign --> windows-attest-signed
+  windows-verify --> windows-publish
+  windows-attest-signed --> windows-publish
+  on-main --> macos-team
+  macos-team --> macos-test
+  macos-test --> macos-package
+  macos-package --> macos-attest-built
+  macos-attest-built --> macos-sign
+  macos-sign --> macos-try
+  macos-sign --> macos-attest-signed
+  macos-try --> macos-attach
+  macos-attest-signed --> macos-attach
+  windows-publish -.-> macos-attach
+```
+
+`windows-sign` and `macos-sign` are the only jobs in the `release`
+environment. No Windows job needs a macOS job, so Windows never waits for
+macOS. The dotted line: `macos-attach` attaches to the release that
+`windows-publish` made, and waits for it when the macOS part comes first.
+In a rehearsal, stand-ins take the places of the two signing jobs
+(`windows-sign-standin`, `macos-sign-standin`). They run the same scripts
+with credentials made in the job: an RSA key and a statement for the
+manifest, self-signed stand-ins for the Developer ID identities, and no
+notarization. The attest and publish jobs are skipped, and so is
+`macos-try`, because Gatekeeper accepts only Apple's signatures.
+
+### Who holds what
+
+| Job | Runner | Token (`permissions:`) | Secrets | What it runs |
+|---|---|---|---|---|
+| `on-main` | Ubuntu | `contents: read` | none | git, the input checks |
+| `windows-test` | (windows.yml, whole) | `contents: read`, `actions: read` (the call's grant, as today) | none | the build and every test, without caches |
+| `windows-package` | Windows | `contents: read` | none | the custom actions DLL (cargo), the model, the MSI (WiX, pinned), the SBOM (cargo-cyclonedx, pinned): all the building of the Windows part |
+| `windows-attest-built` | Ubuntu | `id-token: write`, `attestations: write` | none | `actions/attest` on what `windows-package` made |
+| **`windows-sign`** | Ubuntu | `contents: read`, `attestations: read` | `UPDATE_CI_KEY`, `RELEASE_TAG_KEY`; later `SIGNPATH_API_TOKEN` | downloads, hash and provenance checks, SignPath (when on), the manifest, `ssh-keygen`, the tag |
+| `windows-verify` | Windows | `contents: read` | none | the release's own updater on the signed files; Authenticode checks and an install of the signed MSI (when on) |
+| `windows-attest-signed` | Ubuntu | `id-token: write`, `attestations: write` | none | `actions/attest` on the published files |
+| `windows-publish` | Ubuntu | `contents: write` | none | `gh release create` |
+| `macos-team` | Ubuntu | none | none | reads `APPLE_TEAM_ID`, as today |
+| `macos-test` | (macos.yml, whole) | as today | none | the macOS tests, without caches |
+| `macos-package` | macOS 26 | `contents: read` | none | the bundle built for the team, `check-release.sh`'s part that needs no signature (it runs the host, here and nowhere later), the tar file, both packages, the SBOM |
+| `macos-attest-built` | Ubuntu | `id-token: write`, `attestations: write` | none | `actions/attest` |
+| **`macos-sign`** | macOS 26 | `contents: read`, `attestations: read` | `APPLE_DEVELOPER_ID_P12`, `APPLE_DEVELOPER_ID_PASSWORD`, `APPLE_NOTARY_KEY`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER` | downloads, checks, a temporary keychain, `codesign`, `pkgbuild`/`productbuild` through `build-pkg.sh`, `compare-pkg.py`, `productsign`, `notarytool`, `stapler`, `spctl` |
+| `macos-try` | macOS (15 and 26) | `contents: read` | none | installs the signed package as a user would, Gatekeeper's verdict with a download's quarantine mark, the typing test through the signed bundle (`ci-typing.sh`), the uninstaller |
+| `macos-attest-signed` | Ubuntu | `id-token: write`, `attestations: write` | none | `actions/attest` |
+| `macos-attach` | Ubuntu | `contents: write` | none | `gh release upload` |
+
+**Why the two signing jobs build nothing.** They check out the repository
+for its scripts, its keys file and its statement, never to compile. They
+download the files the build jobs made and compare each file's SHA-256
+with the build job's output. They then check its provenance with `gh
+attestation verify`: made by `release.yml` from this commit, on GitHub's
+runners, in this run (the certificate's run address). Then they sign. They
+run Apple's tools, OpenSSH's `ssh-keygen`, `gh`, `git`, and the
+repository's shell and Python scripts. They run no compiler, no package
+manager, and no program that was built: `sign-bundle.sh` and
+`check-release.sh` run the bundle's host today to read the Team ID it was
+built for. They get a way to take it from a file that `macos-package`
+writes after reading it there, and the hash check covers that file too.
+Making the package
+again around the signed bundle (`build-pkg.sh`) is Apple's `pkgbuild` and
+`productbuild` on the repository's scripts and pages, as on the owner's
+Mac today, not a build. Each secret reaches only the steps that use it,
+through the step's `env:`. The two SSH keys never touch the disk: each
+goes to an `ssh-agent` started in its step. What must be a file (the
+`.p12`, the `.p8`, a temporary keychain) lives in the runner's temporary
+directory, made with `umask 077`, and is deleted in the same step.
+
+**When the tap comes.** GitHub checks an environment's rules before it
+sends a job to a runner. So the tap comes after the builds, and a macOS
+signing job that is approved then waits for its runner, holding nothing
+yet.
+
+### Windows
+
+1. `windows-test`: `windows.yml`, whole, as today.
+2. `windows-package` builds what is released, uploads it as the artifact
+   `windows-built` (and the MSI alone as `windows-msi`, the one file
+   SignPath takes), and gives each file's SHA-256 as an output.
+3. `windows-attest-built`: the MSI's provenance, and the SBOM bound to it.
+4. `windows-sign`, after the tap:
+   - the checks above;
+   - with Authenticode on, the signing request to SignPath, which waits
+     for SignPath's approval, then the signed MSI
+     ([below](#authenticode-through-signpath-prepared-off));
+   - `tsubame-update-2.json`, the manifest
+     ([below](#the-ci-key-for-the-update-manifest)), naming the final MSI;
+   - its signature with the CI key (`ssh-keygen -Y sign -n
+     tsubame-update`, through the agent), verified with `ssh-keygen -Y
+     verify` against the key that the repository's statement names. The
+     statement is verified first, against the two keys in `keys.rs`. A CI
+     key that is not the one the statement names stops the job;
+   - the bridge files, downloaded from the bridge release and checked
+     against the SHA-256 pinned in the repository and against `keys.rs`;
+   - `SHA256SUMS`;
+   - the artifact `windows-signed`;
+   - in a release, the tag `v<version>` on the commit, pushed with the tag
+     key. A tag of that name on another commit stops the job.
+5. `windows-verify`, on Windows, holding nothing: the release's own updater
+   (from the package `windows-test` tested) decides on the signed files as
+   the updater of the latest published version would, offline (a new
+   subcommand, `tsubame-update verify-release`). It reads the bridge
+   files with the old updaters' rules. With Authenticode on, every
+   signature in the MSI and on it is checked (valid, timestamped, by the
+   publisher), and the signed MSI installs and uninstalls. In a rehearsal
+   the updater cannot take part, because it trusts only the real keys:
+   the stand-in signatures are checked with `ssh-keygen` alone, and the
+   summary says so.
+6. `windows-attest-signed`: provenance of the published MSI (when signing
+   changed it), the SBOM bound to it, and `tsubame-update-2.json`.
+7. `windows-publish`, in a release: `gh release create v<version>
+   --verify-tag --latest`, with the notes file and every Windows file.
+   While the macOS part is still to come, the notes get a line saying that
+   the Mac files follow; `macos-attach` removes it. In owner-signed mode,
+   it makes a draft instead ([below](#owner-signed-releases)).
+
+### macOS
+
+1. `macos-team` and `macos-test`, as today.
+2. `macos-package`: today's `release-macos` job without its attestations.
+   It builds the bundle for the team, makes the tar file and both
+   packages unsigned, writes the SBOM, and uploads them as `macos-built`
+   with their SHA-256 as outputs.
+3. `macos-attest-built`: provenance of the three unsigned files, the SBOM
+   bound to the unsigned installer package.
+4. `macos-sign`, after the tap. Steps 2 to 4 of
+   [`sign-macos.sh`](../scripts/sign-macos.sh) move into a script that
+   both the job and the owner's script run:
+   - the checks above;
+   - a temporary keychain with the Developer ID Application and
+     Developer ID Installer identities from the `.p12`, found by kind and
+     Team ID. The log shows their SHA-1 hashes and the Team ID, not the
+     certificate's name (which every signed file shows anyway). Apple's
+     Developer ID intermediate certificate comes from the runner's
+     Xcode; if the image lacks it, it is fetched from Apple and checked
+     against a pinned SHA-256;
+   - `sign-bundle.sh` (hardened runtime, each program's entitlements from
+     the commit, a secure timestamp, the host's code hash into
+     `Info.plist`), then `check-release.sh`'s signature checks;
+   - the installer package made again around the signed bundle and
+     compared with the unsigned one (`compare-pkg.py`), as today;
+   - both packages signed with `productsign`; then the keychain is
+     deleted;
+   - both packages notarized: `notarytool submit --wait` with the App
+     Store Connect API key (`--key`, `--key-id`, `--issuer`), Apple's log
+     fetched either way, anything but *Accepted* stops the job; then the
+     key file is deleted;
+   - `stapler staple`, `stapler validate`, and Gatekeeper's verdict
+     (`spctl --assess`, *Notarized Developer ID*) for both packages and
+     the bundle;
+   - the artifact `macos-signed`.
+5. `macos-try`, holding nothing, on two fresh runners at once (macOS 15
+   and 26):
+   the signed package with a download's quarantine mark, accepted by
+   Gatekeeper, installed with `installer`, the typing test through the
+   signed bundle, then the uninstaller. Until now a release build could
+   not be tried on CI: its programs accept only each other's signatures by
+   the team ([release.md](release.md#macos)). Signed, they can.
+6. `macos-attest-signed`: provenance of the two signed packages.
+7. `macos-attach`, in a release ([next section](#windows-first-macos-when-it-is-ready)).
+
+## Windows first, macOS when it is ready
+
+The Windows part makes the release: the tag, the release, *latest*. The
+macOS part never holds it up, and adds to it:
+
+- **In the same run.** `macos-attach` needs `windows-publish`. Its
+  condition lets it run when `windows-publish` is skipped only in a
+  `part=macos` run, so a failed Windows part never gets Mac files
+  attached to nothing. It checks that the release `v<version>` exists, is
+  on the commit and has no signed Mac files yet. It uploads the signed
+  packages, the unsigned files the attestations are of, and the SBOM.
+  It adds `SHA256SUMS-macos` beside Windows' `SHA256SUMS` instead of
+  rewriting a published file. Then it removes the line in the notes that
+  said the Mac files would follow. In owner-signed mode it attaches to
+  the draft.
+- **Much later, in a run of its own.** When the macOS jobs fail, or GitHub
+  gives up waiting for a runner, Home starts the macOS part alone on the
+  tag:
+
+  ```
+  gh workflow run release.yml --ref v0.5.0 -f version=0.5.0 -f commit=<the tag's commit> -f part=macos -f publish=true
+  ```
+
+  It builds and tests the tag's commit on macOS, waits for a tap, and
+  attaches as above. Re-running a failed job also asks for a tap again,
+  because it is a new deployment.
+- **Without `APPLE_TEAM_ID`**, as today: no macOS jobs, a warning in the
+  summary, and notes that say the release has no Mac files.
+
+A release must stay open to new files after it is published, so the
+repository's *release immutability* setting (Settings → General →
+Releases) stays off. Home's token cannot read that setting; the owner
+checks it once ([below](#the-owners-one-time-steps-in-order)). The site
+links to `releases/latest`, so it needs nothing while the Mac files are
+missing. Its version, date and size are updated by a pull request after
+publishing, as today.
+
+## The CI key for the update manifest
+
+The updaters installed today (v0.1.0 to v0.4.0) trust two keys compiled in:
+the main key and the spare
+([updater.md](updater.md#replacing-keys-from-the-updaters-first-version)).
+They act only on `tsubame-update.json` in the latest release, signed by one
+of the two. So no CI key can sign for them, and the change takes two
+releases: a bridge release, signed the old way, whose updater can trust a
+CI key, and then the CI-signed ones.
+
+### The files in a release
+
+| File | Signed by | Read by |
+|---|---|---|
+| `tsubame-update.json`, `.sig` | the main key, by hand, once: from the first CI-signed release on, a copy of the bridge release's own files, frozen | updaters of v0.1.0 to the version before the bridge, which install the bridge release and go on from there |
+| `tsubame-update-2.json`, `.sig` | the CI key, in CI; for a change of keys, the main key or the spare by hand | updaters from the bridge release on |
+| `tsubame-update-key.json`, `.sig` | the main key (or the spare), by hand, only when the CI key changes | updaters from the bridge release on, when the manifest is signed by a key that is not compiled in |
+
+`tsubame-update-2.json` has the format of `tsubame-update.json` (format 1);
+only its name is new, so that each updater reads the files it can verify.
+The bridge release has both manifests, with the same bytes and the same
+signature. The repository pins the bridge files' SHA-256
+(`packaging/update/bridge.txt`, added after the bridge release is
+published). It also holds the statement and its signature
+(`packaging/update/ci-key.json`, `.sig`), which CI attaches to every
+release.
+
+### The statement
+
+```json
+{
+  "format": 1,
+  "product": "tsubame",
+  "purpose": "update-ci-key",
+  "serial": 1,
+  "key": "SHA256:<the CI key's fingerprint>",
+  "made": 1797500000
+}
+```
+
+An OpenSSH file signature of its exact bytes by the main key (or the
+spare), in its own namespace, `tsubame-update-key`. A manifest signature,
+namespace `tsubame-update`, can therefore never pass for a statement, nor
+a statement for a manifest. The owner makes and signs it with a new
+script, `scripts/sign-ci-key.ps1` (and `.sh`): it reads the CI key's public
+half, takes the next serial, signs through the password manager's agent
+(which asks for approval, as for a manifest), and verifies the result.
+`"key": ""` names no CI key at all.
+
+The CI key is RSA 4096 and signs `rsa-sha2-512`, like the main key: the
+updater verifies with Windows' CNG, which has no Ed25519
+([updater.md](updater.md#the-algorithm-and-the-format)). The owner makes
+it on their own machine and puts it into the `release` environment's
+secrets. No copy is kept: a lost CI key is replaced by a new one and a new
+statement.
+
+### What the updater does, from the bridge release on
+
+1. It fetches `tsubame-update-2.json` and its signature, with the same
+   size caps as now.
+2. If the signature is by the main key or the spare, everything goes as
+   today.
+3. Otherwise it fetches the statement and its signature (at most 4 and
+   8 KiB). It verifies the statement's signature with the main key or the
+   spare (namespace `tsubame-update-key`) before reading a byte of it as
+   JSON. It refuses a statement whose serial is below the highest it has
+   seen (remembered in `state.txt` as `key-serial`; that file's reader
+   already skips names it does not know, so older versions still read
+   it), or below the serial compiled in at build time from the
+   repository's statement. Then the manifest's signer must be an RSA 4096
+   key with the statement's fingerprint, and the manifest's signature
+   must verify with it (namespace `tsubame-update`). Only then does it
+   read the manifest. It remembers the statement's serial.
+4. A manifest signed by the CI key may not change keys: its `keys` must
+   be the ones compiled in. Like the main key, it can never bring in
+   another publisher's name for the Authenticode check (only the spare
+   can, as now).
+
+These are small additions to readers that are already fuzzed (`sshsig.rs`,
+`json.rs`). The statement's reader gets a fuzz target of its own, and the
+tests sign statements and manifests with keys that `ssh-keygen` makes in
+the test, as the manifest's tests do now.
+
+### What the CI key can do, and what it cannot
+
+It can sign a manifest that the updaters from the bridge release on act on.
+That is the power the main key has over routine releases: the installer it
+names runs as the system account, and nothing can constrain what an
+installer does. It cannot change the keys, the spare or the publisher's
+name built in. Alone it is useless: updaters fetch only from this
+repository's releases, so a thief also needs to publish here. Anyone who
+can publish here and approve a run already gets the CI key's signature
+without stealing it (decision 3 above).
+
+### Revocation
+
+1. **Stop it in CI.** The owner deletes or replaces `UPDATE_CI_KEY` in the
+   environment (`gh secret delete --env release UPDATE_CI_KEY`, or `set`
+   with a new key).
+2. **Tell the updaters.** The owner signs a statement with the next
+   serial, naming the new CI key or none, by hand with the main key
+   (`scripts/sign-ci-key.ps1`). The main key never leaves the password
+   manager. Home commits it in a pull request and uploads it at once to
+   the latest release (`gh release upload --clobber`). Updaters that read
+   it refuse anything signed by the old key from then on, the latest
+   release's own manifest included, until the next release, which is
+   signed by the new key.
+3. **What it cannot do**, as for any key: a machine that installs a
+   thief's update before it reads the new statement is the thief's. A
+   thief who controls the repository's releases can keep serving the old
+   statement, which only the machines that saw the new one refuse.
+
+No expiry date. It would bound a theft nobody noticed, but it would make
+the owner sign a statement every few months, which is the work this
+design removes. It could be added later as a field of the statement.
+
+**After a change of the main key** (lost or stolen, signed by the spare,
+as today), the statement must be signed again by the new main key, since
+the new updaters no longer trust the old one. Until then CI-signed
+manifests are refused, and releases are owner-signed.
+
+### Owner-signed releases
+
+The by-hand path stays, for what CI must not sign:
+
+- the bridge release, which updaters that trust no CI key must accept;
+- a change of keys in `keys.rs` (the CI key may not sign one);
+- the spare-key recovery;
+- the time between revoking a CI key and its new statement.
+
+`on-main` chooses it by itself when `packaging/update/bridge.txt` is
+missing or `keys.rs` differs from `keys.rs` at the latest published
+release's tag. Home can also ask for it (`owner-signs`). A trial still
+signs with the CI key whenever the statement allows it, as a proof, and
+its summary says that a release would be owner-signed. The run then does
+everything else (the tap, SignPath, the tag, the Mac files), and
+`windows-publish` makes a draft with the manifest unsigned. The owner runs
+[`sign-update-manifest.ps1`](../scripts/sign-update-manifest.ps1) as
+today, and publishes the draft. The script learns three things: the
+provenance of a run started on `main` (`--source-ref refs/heads/main`); a
+draft with both manifest names, where it uploads the signature under both;
+and the CI-signed releases it may find as the release published last.
+
+### The order of releases
+
+1. **Pull request: the updater** (the steps above, the `verify-release`
+   subcommand, the owner's scripts). It needs no key, because the CI key
+   is named by the statement, not compiled in.
+2. **Pull requests: the release workflow** (the jobs, the checks, the
+   documents). Their proof is a rehearsal on their branch.
+3. **The owner's one-time steps** ([below](#the-owners-one-time-steps-in-order)),
+   with the CI key and its statement.
+4. **Pull request: the statement** (`packaging/update/ci-key.json`, `.sig`),
+   so that the bridge release's updater has its serial compiled in.
+5. **A trial on `main`**: the Windows files with the manifest signed by
+   the CI key, and the Mac files signed, notarized and stapled, nothing
+   published. This is TSU-121's proof.
+6. **The bridge release** (v0.5.0, if nothing else comes first),
+   **owner-signed**. It carries the new updater. Its Mac part can already
+   be signed in CI.
+7. **Pull request: `packaging/update/bridge.txt`**, pinning the bridge
+   release's `tsubame-update.json` and `.sig`.
+8. **The first CI-signed release.** Updaters of the bridge release take it
+   from `tsubame-update-2.json`. Older ones take the bridge first, and
+   this one the next day. From here on a release is one tap (and, once
+   Authenticode is on, SignPath's approval).
+
+## What guards a release
+
+Home and the agents work through the owner's own GitHub account, with a
+fine-grained token. So what the owner's tap means depends on what that
+token may do. Checked by an AI agent on 2026-12-17, with requests that
+change nothing: GitHub refused it the review of a deployment ("Resource
+not accessible by personal access token", asking for `deployments=write`;
+tried on a run that does not exist), and reading the repository's
+secrets, an environment's secrets and the variables (asking for
+`secrets`, `environments` and `actions_variables`). It was refused
+creating a ruleset on 2026-12-12 ([release.md](release.md#protecting-the-release-tags)).
+
+| What | Guard |
+|---|---|
+| Starting a release | Anyone with write access, Home included. Starting signs and publishes nothing by itself |
+| The CI key, the tag key, SignPath's token, the Apple credentials | In the `release` environment only. Only `windows-sign` and `macos-sign` name it. They run after the owner's tap, only for runs on `main` or a `v*` tag (the environment's rule and `on-main`'s). Administrators cannot skip the rule (setting off). The agents' token cannot approve |
+| What the approved jobs run | The workflow and scripts of a commit on `main`. `check-workflows.py` keeps those jobs to downloads, checks and signing. The tap shows the commit. `main` requires CI to pass, not a review. SignPath may ask for a stricter rule on `main` when it is switched on (its "GitHub SCM policies") |
+| Creating a `v*` tag | The tag ruleset: administrators, and the tag key, which only `windows-sign` holds. A `v*` tag therefore exists only for an approved release, or one the owner made |
+| Moving or deleting a `v*` tag | Administrators only, as today (a second ruleset, which the tag key does not pass) |
+| What installed updaters accept | The manifest's signature, by a key the updater trusts or one that the main key's statement names. Files on GitHub are not the root of trust: today any workflow run of this repository that asks for `contents: write` can change a release's files, and the signatures (manifest, Authenticode, Developer ID with notarization) are what stop a changed one |
+| What Macs accept | The Developer ID signatures and Apple's notarization, as before |
+
+The approval is still the owner's own judgement. The approval page shows
+the run and its commit, and the run's summary lists what each signing job
+will sign.
+
+## Authenticode through SignPath (prepared, off)
+
+`SIGNING: "off"` until SignPath approves the project; `"signpath"` then.
+Everything for it is in the workflow and skipped while off.
+
+- **One signing request per release, if SignPath can deep-sign all of
+  it.** The request is the unsigned MSI. Its artifact configuration (kept
+  in the repository, `packaging/windows/signpath.xml`, for the owner to
+  paste into SignPath) signs every program and DLL in it, re-packs it, and
+  signs the MSI ([SignPath's example](https://docs.signpath.io/artifact-configuration/examples),
+  read 2026-12-17). **Open point:** the installer's custom actions DLL is
+  in the MSI's Binary table, which that example does not cover. If
+  SignPath cannot sign it there, the fallback is two requests: the
+  programs and the custom actions DLL before the MSI is built, then the
+  MSI. That means two approvals in SignPath and two taps, because the MSI
+  is built between them in a job that holds nothing. To ask SignPath
+  when applying.
+- **The request** goes through SignPath's own action,
+  `signpath/github-action-submit-signing-request`, pinned by commit, used
+  only with signing on. It is the one third-party action this adds, for a
+  reason: it is how SignPath verifies the artifact's origin (this
+  repository's run, every job before it on GitHub's own runners). The job
+  waits for SignPath's approval, at most a few hours.
+- **SignPath Foundation's conditions** ([terms](https://signpath.org/terms),
+  read 2026-12-17, marked a draft): a manual approval of every release in
+  SignPath; multi-factor sign-in to SignPath and GitHub for everyone in
+  the team; a code signing policy on the project's home page (the site),
+  with their attribution; the project already released in the form to be
+  signed, and some reputation; only the project's own binaries signed;
+  **every signed binary with version information**, product name the
+  project's, product version the same in each build. The programs have
+  no version resources today, so adding them comes before the application.
+- **The publisher Windows shows is "SignPath Foundation"**: the
+  certificate is issued to the foundation. `PUBLISHER_NAME` becomes that
+  name, and every project the foundation signs shares it. So the updater's
+  name check means "signed through SignPath Foundation", weaker than a
+  certificate in tsubame's own name. Whether to pin more (the issuer) is
+  the open point TSU-64 and TSU-92 already have, with the RFC 3161
+  timestamp question. Both are settled in the pull request that switches
+  signing on.
+- **Switching on** is one reviewed pull request: `SIGNING: "signpath"`,
+  `REQUIRE_AUTHENTICODE = true`, and the two points above. Its proof is a
+  trial run whose installer's signatures verify.
+
+## What check-workflows.py enforces
+
+Beyond what it checks now (pinned actions, no stored credentials, a
+top-level `permissions:`, no `pull_request_target`, nothing interpolated
+into scripts, caches only with `without-caches`, every job needing
+`on-main`, the called-workflow permission rule):
+
+- `release.yml` is started only by `workflow_dispatch`.
+- `on-main` checks the `commit` and `version` inputs and the ancestry, and
+  is the only job that decides the mode.
+- `environment:` appears in `release.yml` only, in the jobs `windows-sign`
+  and `macos-sign` only, as the literal `release`. Each of them has an
+  `if:` with the term `needs.on-main.outputs.signs == 'true'` (a trial or
+  a release, never a rehearsal), joined with `&&` only. `windows.yml` and
+  `macos.yml` name no environment and no secret.
+- `secrets.` appears only in those two jobs, only in a step's `env:` (or
+  the SignPath action's `api-token`), never in a job's `env:`; nothing in
+  `release.yml` passes `secrets: inherit`.
+- The two signing jobs build nothing: their `uses:` are only checkout,
+  download-artifact, upload-artifact and the SignPath action; their
+  `run:` scripts call no build tool (cargo, rustup, rustc,
+  `ci-install-rust.sh`, swift, swiftc, xcodebuild, clang, cc, make, cmake,
+  dotnet, wix, npm, pip, brew, the repository's build and fetch scripts)
+  and no program from the downloaded files (`.exe`, `Contents/MacOS/`).
+  Their `permissions:` are `contents: read` and `attestations: read`, no
+  more.
+- `id-token: write` appears only in the attest jobs, whose steps are
+  download-artifact, `actions/attest` and checks without build tools, and
+  in the call of `macos.yml`, as today.
+- `contents: write` appears only in `windows-publish` and `macos-attach`.
+  They need a signing job and run only in a release (`mode == 'release'`),
+  and they build nothing either.
+- No Windows job needs a macOS job, directly or through others.
+- The stand-in jobs run only in a rehearsal, hold no secret and no
+  environment, and call the same signing scripts as the real jobs.
+
+Self-tests with a small example of each mistake, as for the rules now.
+
+## The owner's one-time steps, in order
+
+On the owner's own machine, signed in to GitHub with `gh` as the
+repository's administrator. Nothing below goes into the repository except
+public keys, a statement and its signature.
+
+1. **Home's token.** Check that the token Home and the agents use has no
+   *Deployments*, *Environments*, *Secrets*, *Variables* or
+   *Administration* permission with write access (fine-grained token
+   settings). Home checks the first again before each release, as above.
+2. **The environment.** The repository → Settings → Environments → New
+   environment `release`:
+   - **Required reviewers**: the owner;
+   - **Prevent self-review**: off, because Home starts the runs with the
+     owner's account, and on it would lock the owner out of their own
+     approval;
+   - **Allow administrators to bypass configured protection rules**: off;
+   - **Deployment branches and tags**: *Selected branches and tags*:
+     branch `main`, tag `v*`.
+3. **The tag rulesets**, in this order, so that creating a tag is never
+   unrestricted in between:
+   - new tag ruleset `Release tag creation`: **Active**; target `v*`;
+     **Restrict creations** only; bypass: *Repository admin* and **Deploy
+     keys**;
+   - then edit `Release tags`: untick **Restrict creations**; keep
+     **Restrict updates**, **Restrict deletions**, **Block force
+     pushes**; bypass stays *Repository admin* alone. The tag key can then
+     create a `v*` tag, but never move or delete one.
+4. **The tag key.**
+   ```
+   ssh-keygen -t ed25519 -N "" -C "tsubame release tags" -f tag-key
+   gh repo deploy-key add tag-key.pub --allow-write --title "release tags"
+   gh secret set --env release RELEASE_TAG_KEY < tag-key
+   ```
+   Then delete both files.
+5. **The CI key for the update manifest.**
+   ```
+   ssh-keygen -t rsa -b 4096 -N "" -C "tsubame-update-ci" -f ci-key
+   gh secret set --env release UPDATE_CI_KEY < ci-key
+   ```
+   Delete `ci-key` (the private half). Keep `ci-key.pub` for the next step.
+6. **The statement**, with the main key in the password manager's agent, in
+   a clone at `main`: `scripts\sign-ci-key.ps1 -Key ci-key.pub` (or
+   `scripts/sign-ci-key.sh ci-key.pub`). Approve the signature in the
+   password manager. Hand the two files it writes to Home, which commits
+   them. They are public.
+7. **Apple, on the Mac**:
+   - in Keychain Access, select the *Developer ID Application* and the
+     *Developer ID Installer* identity (each with its private key) →
+     Export 2 items → a `.p12` with a new, long password; then
+     ```
+     base64 -i developer-id.p12 | gh secret set --env release APPLE_DEVELOPER_ID_P12
+     gh secret set --env release APPLE_DEVELOPER_ID_PASSWORD
+     ```
+     (the second asks for the password), and delete the `.p12`;
+   - App Store Connect → Users and Access → Integrations → App Store
+     Connect API → **Team Keys** → generate a key with **Developer**
+     access, the least that notarizes (if Apple refuses it for
+     notarization, App Manager). Only the Account Holder can first turn
+     on API access. Download the `.p8` (Apple allows it once), then
+     ```
+     gh secret set --env release APPLE_NOTARY_KEY < AuthKey_<key id>.p8
+     gh secret set --env release APPLE_NOTARY_KEY_ID
+     gh secret set --env release APPLE_NOTARY_ISSUER
+     ```
+     and delete the `.p8`. A lost one is revoked and generated again;
+   - the repository variable `APPLE_TEAM_ID`, if it is not set yet
+     ([release.md](release.md#macos)).
+8. **Release immutability** stays off: Settings → General → Releases.
+9. **Later, SignPath.** Apply to SignPath Foundation once the conditions
+   above are met. When it approves: create the project in SignPath with the
+   repository's artifact configuration, a release-signing policy with the
+   owner as approver, origin verification for GitHub and GitHub-hosted
+   runners only; then a CI user's token:
+   `gh secret set --env release SIGNPATH_API_TOKEN`; and the repository
+   variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`,
+   `SIGNPATH_POLICY_SLUG` and `PUBLISHER_NAME`. Then the pull request
+   that switches signing on.
+
+The old steps no longer needed for each release: signing the manifest
+(except owner-signed releases), signing and notarizing on the Mac, writing
+notes on the draft, publishing it.
+
+## Each release, afterwards
+
+1. Home: the version pull request (`Cargo.toml`, the notes file), merged.
+2. Home: `gh workflow run release.yml --ref main -f version=<v> -f
+   commit=<its merge commit> -f publish=true`.
+3. The owner: on the phone, the notification → **Review deployments** →
+   `release` → **Approve and deploy**. Once Authenticode is on, also the
+   signing request in SignPath. A second tap if the macOS part reaches its
+   gate later.
+4. Home: the site's pull request once Windows is published; a `part=macos`
+   run if the Mac part did not make it.
+
+## What changes elsewhere, when this is built
+
+- [release.md](release.md): rewritten from this document as built; the
+  by-hand path kept for owner-signed releases.
+- [updater.md](updater.md): the new files, the statement, the CI key,
+  revocation, and "Where the manifest key lives" with the owner's decision
+  of 2026-12-17.
+- [macos-frontend.md](macos-frontend.md) and
+  [macos-installer.md](macos-installer.md): signing and notarizing in CI;
+  the release bundle tried on CI.
+- [ci.md](ci.md) and [supply-chain.md](supply-chain.md): the release
+  workflow's jobs and its actions.
+- `scripts/sign-macos.sh` stays as the fallback for a Mac part that CI
+  cannot finish, attaching to the published release instead of a draft.

@@ -116,6 +116,10 @@ are in English.
   and sends, how a release is authenticated, how to switch it off.
 - [release.md](release.md): how a release is built, published, checked and
   (later) signed.
+- [release-ci.md](release-ci.md): the design (TSU-121, not built yet) for
+  finishing releases in CI with one approval: the jobs and what each
+  holds, Windows published before macOS, the CI key for the update
+  manifest, SignPath.
 - [msix.md](msix.md): why tsubame cannot be an MSIX package.
 - [site.md](site.md): the official site: what it promises (nothing loaded
   from anywhere else, no script), its look, how `pages.yml` publishes it,
