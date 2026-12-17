@@ -39,6 +39,20 @@ lto = "thin"
 codegen-units = 1
 debug = "line-tables-only"
 
+# For working on the code locally: `cargo build --profile quick` writes to
+# target/quick/. The same optimizations as release, so the benchmarks of
+# results (accuracy, learning, suggestions) print the same figures, but no
+# link-time optimization, 16 parts compiled in parallel and incremental
+# builds: after an edit of tsubame-core, the command-line tool and the
+# host build again in seconds instead of most of a minute
+# (docs/development.md, "Building faster while you work"). Timings are
+# only comparable between --release builds, which CI and releases use.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
 # The accuracy and latency benchmarks are only meaningful with optimizations,
 # and dictionary builds in tests are much faster with them.
 [profile.dev.package.tsubame-core]

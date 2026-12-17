@@ -12,7 +12,7 @@ from, and what they cannot see.
 | `CI` (`ci.yml`) | checks every change needs (below) | everything, with the held-out half of the evaluation set | 17:41, everything except the held-out half | `-f measure=in-process`, `through-host` or `both`; `-f measure=contention`, optionally with `-f compare=<ref>`: only typing beside busy threads ([below](#the-lane-beside-busy-threads)) |
 | `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)); `-f compare-live=true`: the same through this one with live conversion off and on; `-f repeat-delete=N`: everything, then the Delete key in the settings' list of spellings N times with tsubame and N times with the US keyboard ([below](#a-program-that-stops-answering)); `-f read-dump=<artifact number>`: instead of everything, the dumps in an earlier run's evidence read with Microsoft's debugger (same place) |
 | `Live conversion study` (`live-study.yml`) | | when the display policy, the verifier or the simulation changes | 17:53 | yes |
-| `Fuzz` (`fuzz.yml`) | 60 s per target, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
+| `Fuzz` (`fuzz.yml`) | 60 s per target, up to four targets a job, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
 | `macOS` (`macos.yml`) | | | 17:17 | yes; `-f only=frontend`: only the macOS frontend's job ([macos-frontend.md](macos-frontend.md#what-ci-checks)) |
 | `Release (Windows)` (`release.yml`) | | | | yes, and on a tag `v*`; a commit on `main` only ([release.md](release.md)) |
 | `MSIX experiment` (`msix-experiment.yml`) | | | | yes, only ([msix.md](msix.md)) |
@@ -94,6 +94,22 @@ reported that, and the check the ruleset waits for would never have
 come. `scripts/check-workflows.py` fails CI if a required check is not a
 job's `name:` as written; renaming one means changing the ruleset and the
 list in that script together.
+
+## Runners
+
+Every run of every workflow here, from every pull request, branch and
+`main`, shares the runners GitHub gives this repository: 20 Linux and
+Windows jobs at a time, and five macOS jobs among them. A job beyond that
+waits until one ends. From 2026-12-10 to 2026-12-17 all 20 were busy for
+about seven hours in all, jobs were waiting during about fourteen hours, and
+the longest wait for a runner was 104 minutes (the job data of the
+repository's Actions runs; the busiest hours were when several pull
+requests were pushed and merged one after another). So a workflow that
+starts many jobs at once makes every other pull request wait for its
+checks. The fuzzing of a pull request therefore runs its targets in jobs
+of up to four, one after the other in each job, instead of one job per
+target: eleven targets had started eleven jobs at once, more than half
+of the runners, for a minute of fuzzing each.
 
 ## Limits
 
