@@ -332,16 +332,28 @@ jobs:
           packaging/macos/build-bundle.sh target/bundle --dict target/mini.dic \
             --model data/models/zenz-v3.2-small.gguf
           echo "built in $((SECONDS - start)) s"
+          # Unsigned, as a release's comes from the release workflow: the
+          # installer package step compares packages made from both.
+          rm -rf target/bundle-unsigned
+          ditto target/bundle/tsubame.app target/bundle-unsigned/tsubame.app
           packaging/macos/sign-bundle.sh target/bundle/tsubame.app
           codesign --display --entitlements - target/bundle/tsubame.app
           # What the two ends of the Mach service require of each other's
           # signature, and proof that this development build, signed ad
           # hoc, cannot pass as a release (0000000000 stands for a team).
           target/bundle/tsubame.app/Contents/MacOS/tsubame-host signing
-          if packaging/macos/check-release.sh target/bundle/tsubame.app 0000000000; then
+          if packaging/macos/check-release.sh target/bundle/tsubame.app 0000000000 \
+            > target/check-release-dev.txt 2>&1; then
+            cat target/check-release-dev.txt
             echo "a development build passed check-release.sh"
             exit 1
           fi
+          cat target/check-release-dev.txt
+          # Among the reasons, that its programs were built for no team
+          # (build-release.sh relies on these lines being absent for a team
+          # build).
+          grep -F "the host was not built for team 0000000000" target/check-release-dev.txt
+          grep -F "the input method was not built for team 0000000000" target/check-release-dev.txt
           find target/bundle/tsubame.app -type f | sort
           # The contract's counterpart of the PE import check: what each
           # program links and imports, compared with otool and nm.
@@ -460,11 +472,15 @@ jobs:
       # (docs/macos-installer.md), made from the bundle typed through above
       # and installed by macOS's installer: over install.sh's copy and an
       # earlier per-user one, then where only a per-user copy is; each time
-      # removed again by the uninstaller.
+      # removed again by the uninstaller. Also the owner's check that a
+      # package made around the signed bundle is the one made from the
+      # unsigned bundle but for the signatures (compare-pkg.py).
       - name: The installer package
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         timeout-minutes: 10
-        run: packaging/macos/ci-pkg.sh target/bundle/tsubame.app target/evidence
+        run: |
+          packaging/macos/ci-pkg.sh target/bundle/tsubame.app target/evidence \
+            target/bundle-unsigned/tsubame.app
       - name: Keep the bundle and what the typing showed
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

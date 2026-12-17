@@ -3,7 +3,7 @@
 # (docs/macos-installer.md), built from a bundle and installed with macOS's
 # own installer, as root, the way Installer runs them:
 #
-#   ci-pkg.sh <tsubame.app> <evidence folder>
+#   ci-pkg.sh <tsubame.app> <evidence folder> [<the same bundle, unsigned>]
 #
 # 1. installs over what is there (on CI: the copy install.sh put into
 #    /Library, and a copy of an earlier per-user install in the user's own
@@ -16,12 +16,20 @@
 # owned by root and writable by nobody else, the agent's property list is
 # agent.sh's, launchd runs the agent in the user's session and the host
 # answers through its Mach service, and the receipt names the files. After
-# each removal: none of that is left. Changes the Mac's input methods and
-# launch agents: for CI runners only.
+# each removal: none of that is left.
+#
+# With the bundle as it was before it was signed, also what the owner's
+# signing script checks (compare-pkg.py, scripts/sign-macos.sh): the
+# package made around the signed bundle is the one made from the unsigned
+# bundle but for the signatures; and one made from an unsigned bundle with
+# a page changed is not.
+#
+# Changes the Mac's input methods and launch agents: for CI runners only.
 set -uo pipefail
 
 app=$1
 evidence=$2
+unsigned=${3:-}
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ids.sh"
 mkdir -p "$evidence"
@@ -55,6 +63,23 @@ echo "the installer holds $(wc -l < "$evidence/pkg-payload.txt") paths"
 for name in tsubame.pkg tsubame-uninstall.pkg; do
   installer -pkginfo -verbose -pkg "$work/$name" | sed "s/^/$name: /"
 done
+
+if [ -n "$unsigned" ]; then
+  step "a package around the signed bundle, against one from the unsigned bundle"
+  "$here/build-pkg.sh" "$unsigned" "$work/from-unsigned.pkg" || exit 1
+  python3 -I -B "$here/compare-pkg.py" "$work/from-unsigned.pkg" "$work/tsubame.pkg" "$app" ||
+    problem "compare-pkg.py refused the package made around the signed bundle"
+  changed="$work/changed/tsubame.app"
+  ditto "$unsigned" "$changed"
+  echo '"CFBundleName" = "changed";' >> "$changed/Contents/Resources/ja.lproj/InfoPlist.strings"
+  "$here/build-pkg.sh" "$changed" "$work/from-changed.pkg" > /dev/null || exit 1
+  if python3 -I -B "$here/compare-pkg.py" "$work/from-changed.pkg" "$work/tsubame.pkg" "$app" 2> "$work/compare.txt"; then
+    problem "compare-pkg.py accepted a package whose bundle had a page changed"
+  else
+    echo "refused, as it must be: $(head -n 1 "$work/compare.txt")"
+  fi
+  rm -rf "$work/changed" "$work/from-unsigned.pkg" "$work/from-changed.pkg"
+fi
 
 # run_pkg <package> <what it is called in the log>
 run_pkg() {

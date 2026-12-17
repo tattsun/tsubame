@@ -94,7 +94,8 @@ commit of it), so that only what a review merged is released:
      against its SHA-256 by its script, and builds the dictionary;
    - builds the bundle for the owner's team (the repository variable
      `APPLE_TEAM_ID`), with its licences and `BUILD-INFO.txt`, runs the
-     import check on it, and makes, all unsigned
+     import check on it and the part of `check-release.sh` that needs no
+     signature (every program built for the team), and makes, all unsigned
      ([`build-release.sh`](../packaging/macos/build-release.sh)):
      `tsubame-<version>-macos-arm64-unsigned.tar.gz` (the bundle),
      `tsubame-<version>-macos-arm64-unsigned.pkg` (the installer package)
@@ -277,20 +278,23 @@ before publishing. On the owner's own machine, never in CI.
    started just now.** Then the script verifies the signature and uploads
    `tsubame-update.json.sig` to the draft. At the first problem it stops,
    says why, and uploads nothing.
-3. Open the draft on GitHub. It has `tsubame-<version>-x64.msi`,
-   `tsubame-<version>-x64.cdx.json`, `SHA256SUMS`, `tsubame-update.json`
-   and `tsubame-update.json.sig`. Write the release notes.
-4. Publish it as an ordinary release, marked *latest*. **Not as a
+3. On a Mac: sign, notarize and staple the macOS packages, and try them
+   ([macOS](#signing-and-notarizing-on-the-owners-mac)).
+4. Open the draft on GitHub. It has `tsubame-<version>-x64.msi`,
+   `tsubame-<version>-x64.cdx.json`, `tsubame-update.json`,
+   `tsubame-update.json.sig`, the macOS files
+   ([the table above](#macos)) and `SHA256SUMS`. Write the release notes.
+5. Publish it as an ordinary release, marked *latest*. **Not as a
    pre-release**: the updater asks GitHub for the latest release, and
    GitHub never counts a pre-release as the latest.
-5. Check it from a computer with an earlier version installed and updates
+6. Check it from a Windows computer with an earlier version installed and updates
    on: *Check now* in the settings (*Updates*). The scheduled task then
    runs at once, as it does every day: it installs the new version, and
    the page says so. (`tsubame-update.exe check` in a terminal is no
    substitute: it does not know the sequence number the task remembered,
    so it cannot show a refusal of an older manifest, and it installs
    nothing.)
-6. Update the official site: the version, date, file name and size under
+7. Update the official site: the version, date, file name and size under
    its first download button, and the file name in its first installation
    step, in `site/index.html`, from the published release
    ([site.md](site.md#on-each-release)), in a pull request like any other;
@@ -341,13 +345,37 @@ to GitHub's own runners. `tsubame-update.json` is attested the same way.
 Once signing is on, Windows shows the publisher when the installer is
 opened, and `Get-AuthenticodeSignature tsubame-<version>-x64.msi` checks it.
 
+**macOS.** The unsigned files (`*-unsigned.tar.gz`, `*-unsigned.pkg`,
+`tsubame-uninstall-unsigned.pkg`) are attested like the installer above,
+with the same command. The signed packages were made on the owner's Mac,
+so GitHub attests nothing of them; they carry the team's Developer ID and
+Apple's notarization instead, which any Mac checks:
+
+```
+pkgutil --check-signature tsubame-<version>-macos-arm64.pkg
+spctl --assess --type install --verbose=2 tsubame-<version>-macos-arm64.pkg
+xcrun stapler validate tsubame-<version>-macos-arm64.pkg
+```
+
+The first names the Developer ID Installer certificate and the team, the
+second must say `accepted` and `source=Notarized Developer ID`. And that
+the signed package is the attested unsigned one but for the signatures,
+in a clone at the tag:
+
+```
+pkgutil --expand-full tsubame-<version>-macos-arm64.pkg signed
+python3 -I packaging/macos/compare-pkg.py tsubame-<version>-macos-arm64-unsigned.pkg \
+  tsubame-<version>-macos-arm64.pkg "signed/tsubame.pkg/Payload/Library/Input Methods/tsubame.app"
+```
+
 ## macOS
 
 The macOS files of a release are built by the release workflow and signed
 by the owner. CI holds no Apple credential, and is not to: no certificate,
 no notarization password or key (the macOS beta's contract). The owner
 signs, notarizes and staples on their own Mac with
-`scripts/sign-macos.sh`, which comes with the next part of TSU-85.
+[`scripts/sign-macos.sh`](../scripts/sign-macos.sh)
+([below](#signing-and-notarizing-on-the-owners-mac)).
 
 **The bundle is built for the owner's team.** The two ends of the Mach
 service check each other's code signature, and a release requires the
@@ -370,8 +398,9 @@ hoc, the installer packages included. The release bundle differs from it
 by the Team ID compiled in: its programs accept only each other's
 signatures by the team, so unsigned, or signed ad hoc, they do not work
 together, and nothing on CI types through it. What CI checks of the
-release bundle: that it was built for the team (`tsubame-host signing`),
-the import check, and, every night with a stand-in Team ID
+release bundle: that it was built for the team (`tsubame-host signing`,
+and `check-release.sh`, which must find nothing wrong but the missing
+signatures), the import check, and, every night with a stand-in Team ID
 (`0000000000`), that `build-release.sh` makes all three files from such a
 build, with the licences in the bundle, and that `sign-bundle.sh` refuses
 to sign it ad hoc. The owner tries the signed package on their own Mac
@@ -391,6 +420,109 @@ nothing.
 | `tsubame-<version>-macos-arm64-unsigned.pkg` | the release workflow | what the signed package is compared with |
 | `tsubame-uninstall-unsigned.pkg` | the release workflow | the uninstaller the owner signs |
 | `tsubame-<version>-macos-arm64.cdx.json` | the release workflow | the SBOM, bound to the unsigned installer package |
+| `tsubame-<version>-macos-arm64.pkg` | `sign-macos.sh` | **what people install**: signed, notarized, stapled |
+| `tsubame-uninstall.pkg` | `sign-macos.sh` | what people remove tsubame with: signed, notarized, stapled |
+
+The unsigned files stay in the published release beside the signed ones:
+they are what the attestations are of, and what a signed package can be
+compared with (`compare-pkg.py`, below). The workflow artifact that holds
+them is kept 14 days only. Their names say `unsigned`; macOS does not run
+them as they are (the programs refuse each other until signed, and a
+browser's download of an unsigned package is stopped by Gatekeeper).
+
+### Signing and notarizing on the owner's Mac
+
+**Once, before the first macOS release:**
+
+- An Apple Developer Program membership, the team whose ID is in
+  `APPLE_TEAM_ID` (above).
+- Two certificates of that team in the login keychain, with their private
+  keys: **Developer ID Application** (for the programs) and **Developer
+  ID Installer** (for the packages). In Xcode: Settings → Accounts → the
+  Apple ID → the team → Manage Certificates → + → each of the two. Only
+  the team's Account Holder can create Developer ID certificates. `security
+  find-identity -v` must list both, as `"Developer ID Application: <name>
+  (<Team ID>)"` and `"Developer ID Installer: <name> (<Team ID>)"`.
+- A notarytool profile in the keychain, so that the script names a profile
+  and never sees a password. With an app-specific password
+  (account.apple.com → Sign-In and Security → App-Specific Passwords):
+
+  ```
+  xcrun notarytool store-credentials tsubame-notary --apple-id <Apple ID> --team-id <Team ID>
+  ```
+
+  It asks for the password, checks it with Apple and stores it. An App
+  Store Connect API key works too (`--key`, `--key-id`, `--issuer`).
+- Xcode (for `codesign`, `productsign`, `notarytool` and `stapler`), and as
+  for the manifest: `git`, `gh` signed in with `--source-digest` in `gh
+  attestation verify`, `python3`, a clone with the tags.
+
+**For each release**, after the tag's release run has made the draft, in
+the clone, with the tag checked out (`git checkout v0.4.0`):
+
+```
+export TSUBAME_TEAM_ID=<Team ID>
+export TSUBAME_APP_IDENTITY="Developer ID Application: <name> (<Team ID>)"
+export TSUBAME_INSTALLER_IDENTITY="Developer ID Installer: <name> (<Team ID>)"
+export TSUBAME_NOTARY_PROFILE=tsubame-notary
+scripts/sign-macos.sh v0.4.0
+```
+
+The names are read from the environment and never written anywhere in the
+clone. Either identity may be given by its SHA-1 hash instead (the first
+column of `security find-identity -v`). The script stops at the first
+problem, and uploads nothing before every check has passed:
+
+1. **This Mac and this clone**: the tag's commit checked out, no changes
+   to tracked files, the tools; both identities in the keychain, valid, of
+   the right kind and of the team; the notarytool profile works.
+2. **The draft**: a draft, with the three unsigned files and `SHA256SUMS`,
+   and no signed packages yet (`--force` replaces them). Each unsigned
+   file is in `SHA256SUMS` with its SHA-256, and GitHub's provenance says
+   that this repository's release workflow made it, as that workflow is at
+   the commit, from the commit, for the tag, on GitHub's own runners (the
+   same check as for the manifest).
+3. **The bundle**: version of the tag, built for the team (`tsubame-host
+   signing`), signed with the Developer ID Application identity by
+   `sign-bundle.sh` (every program with its own entitlements from the
+   commit, the hardened runtime, a secure timestamp; the host's code hash
+   into `Info.plist`), then `check-release.sh`.
+4. **The installer package** made again around the signed bundle by
+   `build-pkg.sh`, and compared with the workflow's unsigned one by
+   [`compare-pkg.py`](../packaging/macos/compare-pkg.py): the same scripts,
+   pages, agent and Distribution (but for the installed size); the
+   package holds exactly the signed bundle; and that bundle's files are
+   the workflow's, except what signing writes (the programs, the seals,
+   the host's code hash). CI tries this comparison on a build signed ad
+   hoc, and with a changed page, which it must refuse.
+5. **Both packages** signed with the Developer ID Installer identity
+   (`productsign`, with a timestamp; the uninstaller is the workflow's own
+   package, which holds no code), and `pkgutil --check-signature` must
+   name the team. Each is sent to Apple's notary service (`notarytool
+   submit --wait`); Apple's log of it is fetched either way, and anything
+   but *Accepted* stops the script with the log. Then `stapler staple` and
+   `stapler validate`, and Gatekeeper's verdict (`spctl --assess`) must be
+   *accepted* as *Notarized Developer ID*, for both packages and for the
+   bundle.
+6. **Upload**: `tsubame-<version>-macos-arm64.pkg` and
+   `tsubame-uninstall.pkg` to the draft, and their lines added to the
+   draft's `SHA256SUMS`.
+
+It keeps its folder (it says where) with the signed files and Apple's
+logs; delete it when done.
+
+**Then try it on this Mac, as a user would**, before publishing:
+
+1. In the browser, signed in to GitHub, open the draft and download
+   `tsubame-<version>-macos-arm64.pkg`: the browser marks it as
+   downloaded, as it will for everyone. Open it. Installer must open it
+   without a warning about the developer; its pages are in Japanese. It
+   asks for the administrator's password.
+2. Log out and in, add tsubame in System Settings (the package's last
+   page has the steps), and choose ひらがな (tsubame).
+3. Type in TextEdit, Safari and Terminal, and go through
+   [macos-testing.md](macos-testing.md#a-release-signed-with-the-developer-id).
+4. Optionally, the same with `tsubame-uninstall.pkg`, then install again.
 
 ## Signing
 
