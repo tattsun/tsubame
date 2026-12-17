@@ -9485,6 +9485,29 @@ mod probe {
         probe.indicator();
         let live_was = probe.live_default(rich, plain);
 
+        // EXPERIMENT ONLY (TSU-87), not for main: run some parts and stop.
+        if let Ok(only) = std::env::var("TSUBAME_PROBE_ONLY") {
+            for part in only.split(',') {
+                match part {
+                    "screens" => probe.screens("richedit", rich),
+                    "access" => probe.access("richedit", rich),
+                    "themes" => probe.themes("richedit", rich),
+                    // The probe's thread held for 15 s by one message, 20 ms on.
+                    "block" => {
+                        unsafe extern "system" fn sleepy(_: HWND, _: u32, id: usize, _: u32) {
+                            // SAFETY: the thread's own timer.
+                            unsafe { KillTimer(null_mut(), id) };
+                            std::thread::sleep(Duration::from_secs(15));
+                        }
+                        // SAFETY: a thread timer with a callback of the right type.
+                        unsafe { SetTimer(null_mut(), 0, 20, Some(sleepy)) };
+                    }
+                    _ => probe.note("experiment/unknown", part.into()),
+                }
+            }
+            probe.restore_live(live_was);
+            return finish(probe);
+        }
         probe.typing("richedit", rich);
         probe.candidates("richedit", rich);
         probe.themes("richedit", rich);

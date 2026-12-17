@@ -749,6 +749,23 @@ jobs:
             ForEach-Object { $log.WriteLine($_); $_ }
           $log.Close()
           if ($LASTEXITCODE) { exit 1 }
+      # EXPERIMENT (TSU-87), never for main: the display's scale changed and
+      # UI Automation's handlers registered, again and again, to see what
+      # the registration waits for on the runner.
+      - name: "EXPERIMENT: scale change, then access, 20 times (32-bit program, elevated)"
+        if: ${{ !cancelled() && matrix.part == 'elevated' && steps.install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $env:TSUBAME_PROBE_ONLY = ((1..20 | ForEach-Object { 'screens,access' }) -join ',')
+          $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\probe-x86-experiment.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
+          & "$dir\tools\x86\tsubame-tsf-probe.exe" run --host "$dir\tsubame-host.exe" |
+            ForEach-Object { $line = ("{0:HH:mm:ss.fff} {1}" -f (Get-Date), $_); $log.WriteLine($line); $line }
+          $log.Close()
+          Remove-Item Env:\TSUBAME_PROBE_ONLY
+          exit 0
       - name: Type through it (64-bit program, elevated)
         if: ${{ !cancelled() && matrix.part == 'elevated' && steps.install.outcome == 'success' }}
         shell: powershell
