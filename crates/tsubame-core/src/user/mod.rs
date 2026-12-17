@@ -83,6 +83,10 @@ pub(crate) struct Feature {
     pub sign: i32,
 }
 
+/// Choices after which a lesson is the user's own and nothing but another
+/// choice of theirs cancels it ([`UserData::cancel_unchosen`]).
+pub(crate) const CHOSEN_TWICE: u8 = 2;
+
 #[derive(Debug, Default)]
 pub(crate) struct Inner {
     pub overlay: Overlay,
@@ -1151,6 +1155,19 @@ impl UserData {
     /// makes it cheaper. See [`LearningParams::cancel_contrary`]. Returns
     /// what was changed, for [`UserData::revert`].
     pub(crate) fn cancel(&self, features: &[Feature]) -> Vec<Change> {
+        self.cancel_lessons(features, false)
+    }
+
+    /// Like [`UserData::cancel`], for a commit of what the neural lane wrote
+    /// (`Session::commit_verified`): only lessons that are not the user's
+    /// choices go. A lesson chosen [`CHOSEN_TWICE`] or more stays, and so
+    /// does one that holds against the lane ([`UserData::taught`]) and any
+    /// lesson for a word the user registered.
+    pub(crate) fn cancel_unchosen(&self, features: &[Feature]) -> Vec<Change> {
+        self.cancel_lessons(features, true)
+    }
+
+    fn cancel_lessons(&self, features: &[Feature], unchosen_only: bool) -> Vec<Change> {
         let mut inner = self.write();
         let clock = inner.clock;
         let half_life = self.params.half_life;
@@ -1168,11 +1185,26 @@ impl UserData {
             else {
                 continue;
             };
+            let registered = node
+                .entries
+                .iter()
+                .any(|entry| entry.word == feature.surface);
             let lesson = &mut node.lessons[at];
             let before = lesson.effective(clock, half_life);
             let contrary = (feature.sign > 0 && before > 0) || (feature.sign < 0 && before < 0);
             if !contrary {
                 continue;
+            }
+            if unchosen_only {
+                // As `taught` decides what holds.
+                let holds_after = if lesson.weight > 0 {
+                    self.params.refuse_after
+                } else {
+                    self.params.protect_after
+                };
+                if registered || lesson.choices >= CHOSEN_TWICE || lesson.choices >= holds_after {
+                    continue;
+                }
             }
             let choices = lesson.choices;
             lesson.choices = 0;

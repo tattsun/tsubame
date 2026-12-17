@@ -1219,13 +1219,15 @@ impl Session {
     /// chose `text` ([`Session::commit_chosen`]). Only such a commit
     /// teaches about a reading of one character: a lone `じ` left in kana
     /// says little about `時`, and a piece of one kana is in nearly every
-    /// reading.
+    /// reading. `model`: `text` is what was shown, and the neural lane
+    /// wrote these stretches of it ([`Session::commit_verified`]).
     fn learn(
         &mut self,
         user: &Arc<UserData>,
         text: &str,
         shown: Option<&str>,
         chosen: bool,
+        model: Option<&[(usize, usize)]>,
     ) -> (Option<Vec<Word>>, Vec<Change>, Vec<Feature>) {
         let mut changes = Vec::new();
         let may_teach = |mut features: Vec<Feature>| {
@@ -1242,8 +1244,16 @@ impl Session {
         // have looked). Nothing is learned: no spelling made dearer or
         // cheaper, and no word the dictionaries lack (a kana stretch the
         // model left in kana would become one). The lessons of its
-        // readings are renewed, as by any commit.
+        // readings are renewed, as by any commit. Where the model wrote it,
+        // the lessons it contradicts go, if they are not the user's choices.
         if shown == Some(text) {
+            if let Some(stretches) = model {
+                let cancelled = self.cancel_contradicted(user, text, &words, stretches);
+                if !cancelled.is_empty() {
+                    changes.extend(cancelled);
+                    self.refresh();
+                }
+            }
             self.confirm_words(user, &words);
             return (Some(words), changes, Vec::new());
         }
@@ -1371,6 +1381,48 @@ impl Session {
         (chosen_path, changes, about)
     }
 
+    /// For a commit of what the neural lane wrote over this session's first
+    /// choice (`words`, the path of `text`; the lane wrote `stretches` of
+    /// the reading, in characters): the lessons that made this session put
+    /// something else first there, as far as they are not the user's
+    /// choices ([`UserData::cancel_unchosen`]). Nothing is taught. Lessons
+    /// are compared as for a correction, on the words of either path that
+    /// lie in a stretch.
+    fn cancel_contradicted(
+        &self,
+        user: &UserData,
+        text: &str,
+        words: &[Word],
+        stretches: &[(usize, usize)],
+    ) -> Vec<Change> {
+        if !user.params().cancel_contrary {
+            return Vec::new();
+        }
+        let Some((_, best)) = self.best_words() else {
+            return Vec::new();
+        };
+        if self.text_of(&best) == text {
+            return Vec::new();
+        }
+        let within = |word: &&Word| {
+            stretches
+                .iter()
+                .any(|&(start, end)| word.start < end && start < word.end)
+        };
+        let special: Vec<(usize, usize)> = words
+            .iter()
+            .filter(|word| self.is_special(word))
+            .map(|word| (word.start, word.end))
+            .collect();
+        let committed: Vec<Word> = words.iter().filter(within).cloned().collect();
+        let first: Vec<Word> = best.iter().filter(within).cloned().collect();
+        let contradicted = self.differing_words(user, &committed, &first, &special);
+        if contradicted.is_empty() {
+            return Vec::new();
+        }
+        user.cancel_unchosen(&contradicted)
+    }
+
     /// Renews what was learned about `words`: the lessons of their
     /// spellings, not of the other spellings of their readings.
     fn confirm_words(&self, user: &UserData, words: &[Word]) {
@@ -1424,7 +1476,25 @@ impl Session {
     /// that is not a conversion of the reading teaches nothing more than
     /// [`Session::commit`] does.
     pub fn commit_shown(&mut self, text: &str, shown: Option<&str>) -> CommitReport {
-        self.commit_with(text, shown, true, false)
+        self.commit_with(text, shown, true, false, None)
+    }
+
+    /// A commit of what the neural lane wrote, as the user was shown it:
+    /// [`Session::commit_shown`] with `text` as what was shown, so nothing
+    /// is taught. `model` are the stretches of the reading (in characters,
+    /// `start..end`) that the lane wrote; the whole reading for a verified
+    /// conversion of all of it.
+    ///
+    /// One thing more is learned there: where `text` differs from this
+    /// session's first choice, the lessons that made it so are cancelled,
+    /// as long as they are not the user's own. A lesson the user chose
+    /// twice or more, one that holds against the lane
+    /// ([`UserData::taught`]), and a word the user registered stay. So a
+    /// lesson from a commit the user never chose (one left by a build from
+    /// before choices were counted, say) stops putting a spelling first
+    /// that the model keeps correcting. Undoing the commit puts it back.
+    pub fn commit_verified(&mut self, text: &str, model: &[(usize, usize)]) -> CommitReport {
+        self.commit_with(text, Some(text), true, false, Some(model))
     }
 
     /// [`Session::commit_shown`], for a text the frontend says the user
@@ -1435,7 +1505,7 @@ impl Session {
     /// commit that is not marked so, a lesson only re-ranks the
     /// candidates. A text equal to `shown` still teaches nothing.
     pub fn commit_chosen(&mut self, text: &str, shown: Option<&str>) -> CommitReport {
-        self.commit_with(text, shown, true, true)
+        self.commit_with(text, shown, true, true, None)
     }
 
     /// Like [`Session::commit`], but nothing is learned: for a text the
@@ -1444,7 +1514,7 @@ impl Session {
     /// because the policy held it back, not because the user wants it in
     /// kana.
     pub fn commit_unlearned(&mut self, text: &str) -> CommitReport {
-        self.commit_with(text, None, false, false)
+        self.commit_with(text, None, false, false, None)
     }
 
     fn commit_with(
@@ -1453,6 +1523,7 @@ impl Session {
         shown: Option<&str>,
         learn: bool,
         chosen: bool,
+        model: Option<&[(usize, usize)]>,
     ) -> CommitReport {
         let before = LastCommit {
             changes: Vec::new(),
@@ -1468,7 +1539,7 @@ impl Session {
             .filter(|user| learn && user.learning_enabled() && !self.private && self.teaching);
         let (words, changes) = match &learner {
             Some(user) => {
-                let (words, mut changes, about) = self.learn(user, text, shown, chosen);
+                let (words, mut changes, about) = self.learn(user, text, shown, chosen, model);
                 let counted = user.count_choices(&changes, chosen.then_some(&about[..]));
                 changes.extend(counted);
                 (words, changes)

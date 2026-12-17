@@ -72,8 +72,10 @@ use crate::transport::{Connection, Endpoint, TransportError};
 /// what was learned, for the settings program); version 10 lets the host
 /// mark the phrases the model was unsure of in a display, and version 11
 /// those it changed. Version 12 adds [`Request::CommitChosen`], for a
-/// commit the user chose.
-const MAX_VERSION: u16 = 12;
+/// commit the user chose. Version 13 adds to `STATUS` what the host took
+/// away from itself ([`crate::proto::Protections`]); the text service does
+/// not ask for it, the test probe does.
+const MAX_VERSION: u16 = 13;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread

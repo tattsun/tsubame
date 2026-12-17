@@ -1405,8 +1405,10 @@ fn learning_file(version: u8, lessons: &[&str]) -> String {
 /// went through the kana one by one could leave. The dictionary lane then
 /// writes `いらッしゃいますか`. Before TSU-94 every lesson held against the
 /// model, so the lane left it so; such a file counts no choice, and the
-/// lane corrects it. The same lesson chosen by the user still holds. The
-/// dictionary lane is put right by a correction of its own display.
+/// lane corrects it. The same lesson chosen by the user still holds. A
+/// commit of what the lane wrote cancels the old lesson, which was never a
+/// choice, and the dictionary lane writes it right from then on; the
+/// user's lesson stays. Typed with live conversion, the same.
 fn an_old_lesson_for_one_kana_does_not_hold_the_lane_back() {
     const READING: &str = "どなたかいらっしゃいますか";
     const WRONG: &str = "どなたかいらッしゃいますか";
@@ -1437,30 +1439,44 @@ fn an_old_lesson_for_one_kana_does_not_hold_the_lane_back() {
             let update = update_for(&client, composition.revision);
             assert_eq!(update.candidates[0].text, lane_shows, "{file}");
 
-            if lane_shows == READING {
-                // Committed as the lane wrote it, the sentence teaches
-                // nothing (the user accepted what was shown): the lesson
-                // stays in the dictionary lane, and the lane corrects it
-                // each time.
-                std::thread::sleep(Duration::from_millis(60));
-                client.commit(READING).unwrap();
-                let composition = typed(&client, "donatakairassyaimasuka");
-                assert_eq!(composition.candidates[0].text, WRONG, "{file}");
-                client.cancel().unwrap();
-                // Corrected once over the dictionary's display (here by a
-                // frontend that takes no updates from the lane), the lesson
-                // is cancelled.
-                let plain = fixture.client();
-                let composition = typed(&plain, "donatakairassyaimasuka");
-                assert_eq!(composition.candidates[0].text, WRONG, "{file}");
-                plain.commit_chosen(READING, Chosen::List).unwrap();
-                let composition = typed(&client, "donatakairassyaimasuka");
-                assert_eq!(composition.candidates[0].text, READING, "{file}");
-            }
+            // Committed as the lane showed it: nothing is taught, and the
+            // lesson goes if it was not the user's choice.
+            std::thread::sleep(Duration::from_millis(60));
+            client.commit(lane_shows).unwrap();
+            let left = if lane_shows == READING { 0 } else { 1 };
+            assert_eq!(client.user_data().unwrap().lessons, left, "{file}");
+            let composition = typed(&client, "donatakairassyaimasuka");
+            assert_eq!(composition.candidates[0].text, lane_shows, "{file}");
             client.cancel().unwrap();
             drop(client);
             host.shutdown();
         }
+
+        // Live conversion: the display the model wrote, committed as it is.
+        let fixture = Fixture::new();
+        common::build_dictionary_with(
+            &fixture.dictionary,
+            "っ\t1\t1\t400\tっ\nっ\t1\t1\t2400\tッ\n",
+        );
+        let dir = fixture.dir.join("user");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("learning.tsv"), learning_file(1, &[old])).unwrap();
+        let host = learning_host(&fixture, lane(&fixture, "normal"));
+        let client = fixture.client();
+        wait_for_state(&client, NeuralState::Ready);
+        client.set_setting("live", "on").unwrap();
+        client
+            .set_setting("live.policy", "steady,burst=off,pause=300,patience=5000")
+            .unwrap();
+        for key in "donatakairassyaimasuka".chars() {
+            client.edit(Edit::Insert(key.to_string())).unwrap();
+        }
+        pushed_display(&client, |display| display.text() == READING);
+        assert_eq!(client.user_data().unwrap().lessons, 1);
+        client.commit(READING).unwrap();
+        assert_eq!(client.user_data().unwrap().lessons, 0, "{old}");
+        drop(client);
+        host.shutdown();
     }
 }
 

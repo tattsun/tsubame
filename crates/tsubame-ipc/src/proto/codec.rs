@@ -23,9 +23,9 @@ use super::{
     MAX_RECONVERT_BYTES, MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES,
     MAX_SEARCH_BYTES, MAX_SEGMENTS, MAX_SETTING_NAME_BYTES, MAX_SETTING_VALUE_BYTES,
     MAX_SUGGESTION_BYTES, MAX_SUGGESTIONS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState,
-    NeuralStatus, Phrase, PhraseList, PieceState, Reconversion, Reply, Request, Segment, Setting,
-    SettingValue, Status, Suggestion, SuggestionSource, SuggestionStatus, TextList, TextPage,
-    Update, UpdateSource, UserDataStatus, UserEntry, Want,
+    NeuralStatus, Phrase, PhraseList, PieceState, Protections, Reconversion, Reply, Request,
+    Segment, Setting, SettingValue, Status, Suggestion, SuggestionSource, SuggestionStatus,
+    TextList, TextPage, Update, UpdateSource, UserDataStatus, UserEntry, Want,
 };
 
 // Message types, client to host.
@@ -86,6 +86,10 @@ const T_LIST_HISTORY: u8 = 0x2e;
 // Message types, host to client.
 const T_HELLO_ACK: u8 = 0x81;
 const T_STATUS_REPLY: u8 = 0x82;
+// Protocol 13: STATUS with what the host took away from itself after it.
+// A type of its own, so that STATUS keeps its shape for older frontends,
+// whose decoders refuse bytes after its last field.
+const T_STATUS_PROTECTIONS: u8 = 0x83;
 const T_COMPOSITION: u8 = 0x90;
 const T_CANDIDATE_LIST: u8 = 0x91;
 const T_ACK: u8 = 0x92;
@@ -666,14 +670,26 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             w.u8(state_to_wire(*state));
             Ok(())
         }),
-        Reply::Status(status) => framed(out, T_STATUS_REPLY, seq, |w| {
-            w.u8(state_to_wire(status.state));
-            w.u16(status.protocol_version);
-            w.u32(status.dictionary_entries);
-            w.u16(status.connections);
-            w.u8(u8::from(status.late_updates_available));
-            w.string("host version", &status.host_version, MAX_VERSION_BYTES)
-        }),
+        Reply::Status(status) => {
+            let message_type = match status.protections {
+                None => T_STATUS_REPLY,
+                Some(_) => T_STATUS_PROTECTIONS,
+            };
+            framed(out, message_type, seq, |w| {
+                w.u8(state_to_wire(status.state));
+                w.u16(status.protocol_version);
+                w.u32(status.dictionary_entries);
+                w.u16(status.connections);
+                w.u8(u8::from(status.late_updates_available));
+                w.string("host version", &status.host_version, MAX_VERSION_BYTES)?;
+                if let Some(protections) = status.protections {
+                    w.u16(protections.wanted);
+                    w.u16(protections.held);
+                    w.u8(protections.privileges);
+                }
+                Ok(())
+            })
+        }
         Reply::Composition(composition) => {
             // Without suggestions a composition is exactly what protocols 1
             // to 3 send; with them it is a message type of its own, so that
@@ -1657,14 +1673,27 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             version: r.u16()?,
             state: state_from_wire(r.u8()?)?,
         },
-        T_STATUS_REPLY => Reply::Status(Status {
-            state: state_from_wire(r.u8()?)?,
-            protocol_version: r.u16()?,
-            dictionary_entries: r.u32()?,
-            connections: r.u16()?,
-            late_updates_available: r.boolean()?,
-            host_version: r.string(MAX_VERSION_BYTES)?,
-        }),
+        T_STATUS_REPLY | T_STATUS_PROTECTIONS => {
+            let mut status = Status {
+                state: state_from_wire(r.u8()?)?,
+                protocol_version: r.u16()?,
+                dictionary_entries: r.u32()?,
+                connections: r.u16()?,
+                late_updates_available: r.boolean()?,
+                host_version: r.string(MAX_VERSION_BYTES)?,
+                protections: None,
+            };
+            if message_type == T_STATUS_PROTECTIONS {
+                // Bits this build does not know are kept: they name what a
+                // newer host takes away, which is no reason to refuse it.
+                status.protections = Some(Protections {
+                    wanted: r.u16()?,
+                    held: r.u16()?,
+                    privileges: r.u8()?,
+                });
+            }
+            Reply::Status(status)
+        }
         T_COMPOSITION | T_SUGGESTED => {
             let revision = r.u32()?;
             let flags = r.flags(FLAG_TRUNCATED)?;
@@ -2227,6 +2256,20 @@ mod tests {
                 dictionary_entries: 1_220_000,
                 connections: 3,
                 late_updates_available: true,
+                protections: None,
+            }),
+            Reply::Status(Status {
+                state: EngineState::Warming,
+                protocol_version: 13,
+                host_version: "0.5.0".to_string(),
+                dictionary_entries: 0,
+                connections: 1,
+                late_updates_available: false,
+                protections: Some(Protections {
+                    wanted: 0x00ff,
+                    held: 0x8077,
+                    privileges: 1,
+                }),
             }),
             Reply::Composition(Composition {
                 revision: 17,
@@ -2535,6 +2578,48 @@ mod tests {
                 assert_eq!(display_len(display), frame.len(), "{display:?}");
             }
         }
+    }
+
+    #[test]
+    fn status_keeps_its_shape_and_the_protections_come_after_it() {
+        let plain = Status {
+            state: EngineState::Ready,
+            protocol_version: 12,
+            host_version: "0.5.0".to_string(),
+            dictionary_entries: 7,
+            connections: 2,
+            late_updates_available: false,
+            protections: None,
+        };
+        let mut out = Vec::new();
+        encode_reply(4, &Reply::Status(plain.clone()), &mut out).unwrap();
+        assert_eq!(out[FRAME_HEADER_LEN], T_STATUS_REPLY);
+        // What a frontend of protocol 1 to 12 decodes: 1 + 2 + 4 + 2 + 1
+        // bytes and the version string.
+        assert_eq!(out.len(), FRAME_HEADER_LEN + 5 + 10 + 2 + 5);
+        let protected = Status {
+            protocol_version: 13,
+            protections: Some(Protections {
+                wanted: 0x00ff,
+                held: 0x00fe,
+                privileges: 3,
+            }),
+            ..plain
+        };
+        let mut with_protections = Vec::new();
+        encode_reply(4, &Reply::Status(protected.clone()), &mut with_protections).unwrap();
+        assert_eq!(with_protections[FRAME_HEADER_LEN], T_STATUS_PROTECTIONS);
+        assert_eq!(with_protections.len(), out.len() + 5);
+        assert_eq!(
+            &with_protections[with_protections.len() - 5..],
+            &[0xff, 0x00, 0xfe, 0x00, 3]
+        );
+        // Under the old type, the protections are bytes too many.
+        let mut old_type = body(&with_protections).to_vec();
+        old_type[0] = T_STATUS_REPLY;
+        assert_eq!(decode_reply(&old_type), Err(DecodeError::TrailingBytes));
+        let (_, decoded) = decode_reply(body(&with_protections)).unwrap();
+        assert_eq!(decoded, Reply::Status(protected));
     }
 
     #[test]

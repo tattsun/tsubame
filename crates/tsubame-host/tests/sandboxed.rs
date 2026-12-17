@@ -693,6 +693,13 @@ fn a_sandboxed_client_is_told_little_about_the_host() {
     let fixture = Fixture::new();
     let mut options = options(&fixture);
     options.late_source = Some(Arc::new(StubLateSource::new(Duration::from_millis(10))));
+    // What a confined host would have said of itself (protocol 13).
+    let protections = tsubame_ipc::proto::Protections {
+        wanted: 0xff,
+        held: 0xff,
+        privileges: 1,
+    };
+    options.protections = protections;
     let _host = host_with(&fixture, options);
     let ordinary = fixture.client();
     let client = sandboxed(&fixture);
@@ -700,10 +707,14 @@ fn a_sandboxed_client_is_told_little_about_the_host() {
     let full = ordinary.status().unwrap();
     assert!(full.connections >= 2);
     assert!(full.late_updates_available);
+    assert_eq!(full.protections, Some(protections));
     let reduced = client.status().unwrap();
     assert_eq!(reduced.connections, 0);
     assert!(!reduced.late_updates_available);
     assert_eq!(reduced.state, full.state);
+    // Nor is it told what stands in its way.
+    assert_eq!(reduced.protocol_version, full.protocol_version);
+    assert_eq!(reduced.protections, None);
 
     // And no late updates reach it: nothing of a sandboxed connection goes
     // to another lane.

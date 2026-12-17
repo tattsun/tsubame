@@ -890,6 +890,24 @@ jobs:
               fi
             done
           } >> "$GITHUB_STEP_SUMMARY"
+      # What the installed host of each pass took away from itself as it
+      # started (TSU-99, docs/ipc-security.md "The host's own confinement"):
+      # the probe's lines for it, which already fail their pass.
+      - name: What the installed host took away from itself
+        if: ${{ !cancelled() && matrix.part != 'installer' }}
+        run: |
+          {
+            echo '### The engine host of each probe pass: privileges and mitigation policies'
+            for arch in medium x64 x86; do
+              if [ -f "evidence/probe-$arch.txt" ]; then
+                echo
+                echo "$arch run:"
+                echo '```'
+                grep -E 'setup/host-(confined|confined-outside|modules):' "evidence/probe-$arch.txt" | sed 's/^ *//' || true
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Diagnostics script
         if: ${{ !cancelled() && matrix.part == 'ordinary' && steps.install.outcome == 'success' }}
         shell: powershell
