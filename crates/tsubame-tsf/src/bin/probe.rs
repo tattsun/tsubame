@@ -3774,7 +3774,20 @@ mod probe {
                 let ours = counter("dpi_changes");
                 let theirs = WITNESS_TOLD.load(Ordering::Relaxed);
                 let set = set_scale(percent);
-                let open = set && wait_for(Duration::from_secs(10), || at(dpi));
+                // Windows tells every per-monitor-aware window at once, the
+                // witness too. When the witness has heard nothing two
+                // seconds after the change, Windows told nobody (as on the
+                // CI runner, every time): waiting the full ten seconds for
+                // the open window then only cost twenty seconds a pass.
+                let started = Instant::now();
+                let nobody_told = || {
+                    !witness.is_null()
+                        && WITNESS_TOLD.load(Ordering::Relaxed) == theirs
+                        && started.elapsed() >= Duration::from_secs(2)
+                };
+                let open = set
+                    && wait_for(Duration::from_secs(10), || at(dpi) || nobody_told())
+                    && at(dpi);
                 let seen = candidate_dpi_and_height();
                 let told = counter("dpi_changes") - ours;
                 let witness_told = WITNESS_TOLD.load(Ordering::Relaxed) - theirs;
