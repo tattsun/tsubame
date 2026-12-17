@@ -709,3 +709,32 @@ fn a_frontend_of_protocol_4_is_refused_live_conversion_and_keeps_its_connection(
     drop(client);
     host.shutdown();
 }
+
+/// A reading too short to convert stays kana, and Enter commits it so.
+/// That is a commit of what was shown and teaches nothing; it used to
+/// teach the converter to avoid 五 for ご, and then 語.
+#[test]
+fn a_reading_too_short_to_convert_committed_as_shown_teaches_nothing() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let client = fixture.client();
+    enable(&client, "steady,burst=off,pause=200");
+    let display = typed(&client, "go");
+    assert!(display.live);
+    assert_eq!(display.text(), "ご");
+    let display = client.edit(Edit::Flush).unwrap();
+    assert_eq!(display.text(), "ご", "too short to convert");
+    client.commit("ご").unwrap();
+    assert_eq!(client.user_data().unwrap().lessons, 0);
+
+    // Chosen over a conversion that was shown, the kana is learned.
+    let display = typed(&client, "gogo");
+    let display = if display.text() == "ごご" {
+        client.edit(Edit::Flush).unwrap()
+    } else {
+        display
+    };
+    assert_ne!(display.text(), "ごご");
+    client.commit("ごご").unwrap();
+    assert!(client.user_data().unwrap().lessons > 0);
+}

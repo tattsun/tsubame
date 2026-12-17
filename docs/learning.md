@@ -37,6 +37,17 @@ have put first for the same reading.
 
 * Same text: nothing is learned. Agreeing with the converter teaches it
   nothing, so ordinary typing does not move any number.
+* The text that was *shown*, committed unchanged: nothing is learned
+  either, also where what was shown is not the converter's own first
+  choice (the neural lane's verified conversion, or what live conversion
+  displayed). The user accepted what they saw; that says nothing about
+  the spellings it passed over, and they may not have looked. The commit
+  still goes into the input history, and renews the lessons of its
+  readings (below). Until TSU-94 such a commit was compared with the
+  converter's first choice like any other, so an Enter on the model's
+  rewrite, or on a word left in kana, taught the converter to avoid its
+  own choice and each of its runners-up in turn
+  ([Wrong commits](#wrong-commits)).
 * Different text: the two are compared as paths through the lattice. The
   words only the committed text has are made cheaper, the words only the
   converter's choice has are made dearer, by one step sized so that the
@@ -45,6 +56,18 @@ have put first for the same reading.
   smallest change that would have made the converter right. The step is
   repeated against the new first choice, at most four times, until the
   committed text comes first.
+* A correction is a full one (since TSU-94). Before the step, the lessons
+  that favoured what was on screen over the committed text, on the pairs
+  where the two differ, are cancelled (`LearningParams::cancel_contrary`):
+  the spelling the user just wrote is no longer marked as passed over, and
+  the one they replaced no longer as preferred. What was on screen is the
+  text that was shown (above), or else the converter's first choice. The
+  step then makes the committed text win as above. Without the
+  cancelling, the smallest step that puts the committed text first could
+  leave a strong lesson for the replaced spelling standing: one made
+  cheaper with nothing against its rival survives a correction, and shows
+  again in the next sentence with that reading. Undoing the commit
+  (**Undo**, below) puts the cancelled lessons back.
 * A text that is not a conversion of the reading at all (the frontend
   committed raw keys, say) teaches nothing.
 
@@ -53,9 +76,10 @@ dictionaries can only spell character by character in kana (a katakana word
 they do not have) is first added as a *learned word*, so that the lesson is
 about that word and not about single kana. The same happens to a word that
 was added to the reading by the neural lane (`Session::add_word`) and then
-committed. Learned words have a fixed cost. They are stored with the
-lessons, and dropped when they have not been used for four half-lives
-(below).
+committed, where the commit teaches at all: a commit of what was shown adds
+no word either (a stretch the model left in kana would become one).
+Learned words have a fixed cost. They are stored with the lessons, and
+dropped when they have not been used for four half-lives (below).
 
 **The class of a learned word** is the one it had in the text that taught
 it, where it had one of its own. A word the neural lane added has the class
@@ -528,7 +552,8 @@ or looked at for any of this.
 What the simulation cannot show: the authors wrote these sentences without
 tsubame, so nobody ever *accepted* a wrong-but-tolerable conversion, picked
 from a candidate list, or changed their mind. A real user teaches less
-cleanly than a reference text does. The authors are also few (39), their
+cleanly than a reference text does. [Wrong commits](#wrong-commits), below,
+plays such users. The authors are also few (39), their
 histories short (a median of 36 sentences; seven authors have more than 50
 and one has more than 200), and blog text is one register.
 
@@ -540,12 +565,17 @@ that learning turned from wrong to right and from right to wrong.
 | | Top-1 | Fixed | Broken | Net | Sign test |
 | --- | --- | --- | --- | --- | --- |
 | No learning | 46.5% (1007) | | | | |
-| Learning | 49.8% (1080) | 107 | 34 | **+3.4 points** | p < 0.0001 |
-| Learning, and the class of the committed word as context | 49.6% (1075) | 107 | 39 | +3.1 points | p < 0.0001 |
+| Learning | 49.8% (1080) | 105 | 32 | **+3.4 points** | p < 0.0001 |
+| Learning, and the class of the committed word as context | 49.6% (1075) | 105 | 37 | +3.1 points | p < 0.0001 |
 | The class of the committed word alone | 46.3% (1004) | 2 | 5 | −0.1 points | p = 0.45 |
 
 The third row is what the product does (the host both learns and remembers
-the class; see below for the class).
+the class; see below for the class). The figures are from the CI run of
+TSU-94's change that a correction is a full one ([run
+49863302157](https://github.com/tattsun/tsubame/actions/runs/49863302157),
+on a Xeon Platinum 8573C). The totals are the same as under the rule
+before it, which fixed two sentences more and broke two more
+(`--keep-contrary` below).
 
 **How fast.** The same run, by how many sentences the author had committed
 before the one being scored:
@@ -553,9 +583,9 @@ before the one being scored:
 | Sentences committed before | Sentences | Authors | No learning | With learning | Fixed | Broken | Net | Sign test |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 0–9 | 388 | 39 | 44.8% | 46.4% | 8 | 2 | +1.5 points | p = 0.11 |
-| 10–49 | 1,021 | 38 | 43.7% | 46.7% | 43 | 12 | +3.0 points | p < 0.0001 |
+| 10–49 | 1,021 | 38 | 43.7% | 46.8% | 43 | 11 | +3.1 points | p < 0.0001 |
 | 50–199 | 398 | 7 | 49.0% | 53.8% | 27 | 8 | +4.8 points | p = 0.002 |
-| 200 and more | 360 | 1 | 53.3% | 56.7% | 29 | 17 | +3.3 points | p = 0.10 |
+| 200 and more | 360 | 1 | 53.3% | 56.4% | 27 | 16 | +3.1 points | p = 0.13 |
 
 So: about a point and a half within the first ten sentences, three points
 by fifty, close to five between fifty and two hundred. Beyond two hundred
@@ -563,9 +593,9 @@ there is one author, and that row says nothing about users in general. The
 gain keeps growing over the range the data covers and the data ends before
 it levels off.
 
-**How much of the possible.** Of 2,167 commits, 2,142 were texts the
-dictionaries can spell and 1,065 taught something. Learning recovers about
-9% of the failures (107 of 1,160). It cannot recover a failure whose
+**How much of the possible.** Of 2,167 commits, 2,154 were texts the
+dictionaries can spell and 1,078 taught something. Learning recovers about
+9% of the failures (105 of 1,160). It cannot recover a failure whose
 correction the author has not made before. A count made during development,
 at the level of characters, found that of the roughly 1,090 sentences still
 wrong after learning about 50 consist entirely of corrections the same
@@ -581,13 +611,16 @@ user and is not something to ship pre-trained from a corpus.
 ### Variations
 
 Each row changes one thing against the defaults; "learning" row of the
-table above, without the class. With about 140 sentences changing either
+table above, without the class. The rows after the second were measured
+before TSU-94, against the defaults of then, which the second row
+restores. With about 140 sentences changing either
 way, differences of a few tenths of a point between rows are noise; the
 defaults were not tuned to them.
 
 | Variation | Fixed | Broken | Net |
 | --- | --- | --- | --- |
-| Defaults | 107 | 34 | +3.37 |
+| Defaults | 105 | 32 | +3.37 |
+| A correction leaves the lessons it contradicts (`--keep-contrary`, the rule before TSU-94) | 107 | 34 | +3.37 |
 | Only make the committed words cheaper (`--no-penalize`) | 109 | 69 | +1.85 |
 | Words written as read carry no lesson (`--no-identity`) | 104 | 34 | +3.23 |
 | Particles carry lessons too (`--function-words`) | 116 | 40 | +3.51 |
@@ -649,23 +682,37 @@ against each other:
   infinite by default), and a constraint that would bring in a spelling
   the user corrected *away from* is not applied
   (`VerifyOptions::refuse_corrected`). The model still has its say about
-  everything else in the sentence.
+  everything else in the sentence. A word kept from the model that way is
+  not carried to the next keystroke (`VerifyOptions::carry_stop`, since
+  TSU-94): the user's spelling for a short reading (`字` for `じ`) holds
+  while that is all there is, and does not stop the dictionary from
+  writing a longer word over it once more is typed (`辞書` for `じしょ`).
+  Before, each keystroke started from the words the one before had kept,
+  so the short word stayed however long the reading grew.
 * **A correction of the model's choice is a correction.** If the frontend
   has had a verified conversion for a moment and the user then commits
   something else, the commit is compared with the verified conversion as
   well as with the dictionary's (`Session::commit_shown`): the word the
   model chose and the user replaced is recorded as corrected away from,
-  and the model will not bring it back for that reading.
+  and the model will not bring it back for that reading. A commit of the
+  verified conversion itself, once the frontend was told it, is a commit
+  of what was shown and teaches nothing (since TSU-94; before, it taught
+  the dictionary lane the model's choice).
 
-**Live conversion** ([live-conversion.md](live-conversion.md)) adds one
-case. There the display policy decides what the user sees, and part of it
-may still be kana, held back until the next word begins. A commit of
-exactly what was displayed, while part of it was kana the policy would
-have converted, teaches nothing: the user accepted what was on screen,
-they did not prefer those words in kana (`Session::commit_unlearned`). Any
-other commit in a live composition is compared with what the policy had
-planned, as with a verified conversion above. Text the user chose from
-the candidates reaches the commit, and learning, as before.
+**Live conversion** ([live-conversion.md](live-conversion.md)) works the
+same way. There the display policy decides what the user sees, and part of
+it may still be kana, held back until the next word begins. A commit of
+exactly what was displayed teaches nothing: the user accepted what was on
+screen. That includes the model's rewrites and a reading too short to
+convert, which stays kana (shorter than the policy's `min`, two kana by
+default). While part of it was kana the policy would have converted, not
+even the input history records it (`Session::commit_unlearned`). "What was
+displayed" includes, for half a second after a push, the display that push
+replaced: the frontend looks for pushes every so often, and its commit may
+leave before it has drawn the last one. Any other commit in a live
+composition is compared with what the policy had planned, as with a
+verified conversion above. Text the user chose from the candidates reaches
+the commit, and learning, as before.
 
 Measured through the host on the dev set (`tsubame bench learning
 --through-host`: every author's sentences in order, each converted,
@@ -717,6 +764,128 @@ What this says, and does not:
   the moment each update arrives. The two runs since, on two different
   processors, agree in every figure of the table: evidence that the
   figures now repeat, from two runs.
+* Since TSU-94 a commit of what was shown teaches nothing. Here that is
+  every sentence the model got right: before, each taught the dictionary
+  lane the model's choice. In the run of that change ([run
+  49855369915](https://github.com/tattsun/tsubame/actions/runs/49855369915),
+  on a Xeon 6973P-C) verification and learning gave 1270, 80 sentences
+  fixed and 54 broken against verification, where 1271 (82 and 55) was
+  recorded before: those lessons were worth about one sentence. The rows
+  without verification are unchanged.
+* With a correction a full one (TSU-94, [run
+  49863302157](https://github.com/tattsun/tsubame/actions/runs/49863302157),
+  on a Xeon 6973P-C), verification and learning gave 1267: 76 sentences
+  fixed and 53 broken against verification, three fewer than the 1270 of
+  the run before on the same processor. Without verification learning is
+  unchanged (1075).
+
+## Wrong commits
+
+The simulations above play authors who always commit what they meant.
+Users also commit what they did not mean, and change their minds.
+`tsubame bench learning --recover --through-host` measures what one such
+commit leaves behind. Every sentence and case is played by a user of its
+own, who types the sentence through a real engine host with its neural
+lane and live conversion on, in real time (one key every 120 ms, in
+romaji), presses Enter once and looks at what is displayed when nothing
+more changes. The cases:
+
+* **A choice over a right display, then a change of mind.** For the
+  sentences displayed right with nothing learned. The user commits another
+  spelling over the right display: the reading in hiragana (what F6
+  writes), or the dictionary's best candidate that is not right. Typed
+  again, does the display follow the choice? If not, the user makes the
+  same choice once more and types the sentence again. Then the user
+  changes their mind: commits the right text over what is displayed, and
+  types the sentence again, up to three times. Is it displayed right
+  again?
+* **A wrong display, committed as shown.** For the sentences displayed
+  wrong with nothing learned: the user commits what was shown (did not
+  notice, or let it be), types the sentence again, then corrects it as
+  above. The control is the same sentence corrected at once.
+
+Each commit reaches the host as a frontend's does: a commit of what is
+displayed, or of something else. Nothing tells the host which case it is
+in. The benchmark also counts the (reading, spelling) pairs remembered
+after the first wrong commit.
+
+CI runs it in the job that measures through the host
+([ci.md](ci.md#limits)) on three sets: the 38 sentences about software
+work in [`it-loanwords.json`](../crates/tsubame-cli/benchdata/it-loanwords.json)
+(loanwords in katakana next to ordinary words; written for tsubame, the
+sentences and their references by an AI model and not checked by a
+person), the first 60 sentences of AJIMEE-Bench, and, for wrong displays
+only, the first 80 of the KNB dev set.
+
+### What it found
+
+From the run on the change that added the benchmark ([run
+49851868426](https://github.com/tattsun/tsubame/actions/runs/49851868426),
+on an EPYC 7763). A choice over a right display, for the sentences displayed
+right with nothing learned (38 of 38 IT sentences, 51 of 60 AJIMEE-Bench
+sentences). "Right again" counts the sentences whose display followed the
+choice; "pairs" is the mean number of (reading, spelling) pairs remembered
+after the first choice:
+
+| Set, the choice | Played | Followed after 1 | After 2 | Not followed | Right again after 1 correction | 2 | 3 | Not after 3 | Pairs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| IT, the reading in hiragana | 38 | 26 | 5 | 7 | 3 | 1 | 0 | 27 | 8.7 |
+| IT, another candidate | 38 | 36 | 0 | 2 | 30 | 2 | 3 | 1 | 2.0 |
+| AJIMEE-Bench, the reading in hiragana | 51 | 34 | 7 | 10 | 7 | 2 | 2 | 30 | 18.1 |
+| AJIMEE-Bench, another candidate | 51 | 42 | 5 | 4 | 43 | 0 | 1 | 3 | 3.1 |
+
+A wrong display, for the sentences displayed wrong with nothing learned
+and displayed the same when typed again (9 and 8 of the 9 on AJIMEE-Bench,
+29 and 28 of the 29 on KNB dev). "Right at once" is a display that came
+right with no correction:
+
+| Set, case | Played | Right at once | After 1 correction | 2 | 3 | Not after 3 | Pairs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| AJIMEE-Bench, committed as shown, then corrected | 9 | 0 | 6 | 1 | 0 | 2 | 3.1 |
+| AJIMEE-Bench, corrected at once | 8 | 0 | 8 | 0 | 0 | 0 | 5.2 |
+| KNB dev, committed as shown, then corrected | 29 | 0 | 16 | 0 | 1 | 12 | 2.7 |
+| KNB dev, corrected at once | 28 | 0 | 19 | 0 | 0 | 9 | 3.0 |
+
+What this says:
+
+* **A sentence committed once in hiragana mostly stays in hiragana.** The
+  display follows the choice in four sentences of five. After that, three
+  corrections bring the right spelling back in one sentence of eight on
+  the IT set and one of four on AJIMEE-Bench. The choice leaves 9 to 18
+  pairs behind, from the words of the whole sentence, where another
+  candidate leaves 2 or 3. The pairs a correction does not reach stay, and
+  the model does not overrule what the user taught (["The model does not
+  overrule the user"](#with-the-neural-lane)).
+* **Another candidate is undone by one correction** in five sentences of
+  six on the IT set and eleven of twelve on AJIMEE-Bench.
+* **A wrong display committed as shown cost a later correction** on KNB
+  dev: 16 of 29 right after one correction, against 19 of 28 corrected at
+  once. Committing what was shown taught it, so the correction had more to
+  undo. On AJIMEE-Bench the sets are too small to tell. Since a commit of
+  what was shown teaches nothing (TSU-94, [run
+  49855369915](https://github.com/tattsun/tsubame/actions/runs/49855369915)
+  on a Xeon 6973P-C), it costs nothing: 19 of 29 on KNB dev and 9 of 9 on
+  AJIMEE-Bench, and no pair is left behind by the commit as shown.
+
+* **Since the carry stops before a word kept from the model** (TSU-94,
+  ["The model does not overrule the user"](#with-the-neural-lane); [run
+  49858755898](https://github.com/tattsun/tsubame/actions/runs/49858755898)
+  on an EPYC 9V74), one correction undoes the hiragana: in 28 of 28 IT
+  sentences and 35 of 38 on AJIMEE-Bench, and three corrections fail in 0
+  and 3, where they failed in 27 and 30. Another candidate is undone by one
+  correction in 37 of 37 and 46 of 48. The display follows the hiragana
+  in fewer sentences than before (28 of 38 and 38 of 50 within two
+  choices, from 31 of 38 and 41 of 51): what the user taught is kept where
+  the model objects to it, but no longer holds the rest of the sentence
+  as the reading grows.
+
+* **A correction made a full one** (TSU-94, [run
+  49863302157](https://github.com/tattsun/tsubame/actions/runs/49863302157))
+  changes none of these figures: after the carry stop, one correction was
+  already enough wherever the display had followed the choice.
+
+CI has limits on both choices and on a wrong display, corrected at once
+or committed as shown ([ci.md](ci.md#limits)).
 
 ## Limits, and what is wrong with this design
 

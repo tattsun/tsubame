@@ -15,7 +15,9 @@ name: Release
 # on the same commit, and the Windows installer is built from the package
 # windows.yml built and tested. The macOS bundle is built again from the
 # same commit and scripts, with the Team ID compiled in, which CI cannot
-# run: the owner tries the signed package before publishing. No job of a
+# run: the owner tries the signed package before publishing. Without the
+# repository variable APPLE_TEAM_ID the macOS jobs are skipped, with a
+# warning, and a release has Windows' files only. No job of a
 # release restores a cache: both workflows run here with `without-caches`,
 # so llama.cpp, the dictionary data and the model are fetched, checked and
 # built afresh (docs/release.md).
@@ -115,9 +117,46 @@ jobs:
       contents: read
       actions: read
 
+  # Whether this release has macOS files: only when the repository
+  # variable APPLE_TEAM_ID holds the owner's Team ID, for which the bundle
+  # is built (docs/release.md, "macOS"). Without it the macOS jobs are
+  # skipped, with a warning in the run's summary; the Windows release goes
+  # on, and the draft says that it has no macOS files (the owner's
+  # decision, 2026-12-17). A variable that is set but is not a Team ID
+  # stops the release.
+  macos-team:
+    name: macOS, if the Team ID is set
+    needs: on-main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      build: ${{ steps.team.outputs.build }}
+    steps:
+      - name: The Team ID
+        id: team
+        env:
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TEAM" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            message="No macOS files in this release: the repository variable APPLE_TEAM_ID is not set, so the macOS jobs are skipped (docs/release.md, macOS). The Windows release goes on."
+            echo "::warning title=No macOS files::$message"
+            printf '### No macOS files\n\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! [[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
+            echo "::error::the repository variable APPLE_TEAM_ID is set but is not a Team ID (ten upper-case letters and digits); see docs/release.md, macOS"
+            exit 1
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "APPLE_TEAM_ID is set: this release has macOS files"
+
   test-macos:
     name: build and test (macos.yml)
-    needs: on-main
+    needs: [on-main, macos-team]
+    if: ${{ needs.macos-team.outputs.build == 'true' }}
     uses: ./.github/workflows/macos.yml
     with:
       without-caches: true
@@ -392,11 +431,11 @@ jobs:
   # the programs, so that the signed ones accept only each other, and is
   # never in the repository. It is no credential (every signed program
   # shows it), and nothing here can sign: the owner signs, notarizes and
-  # staples on their own Mac. A release fails here until the variable is
-  # set.
+  # staples on their own Mac. Skipped without the variable (macos-team).
   release-macos:
     name: macOS bundle and packages, checksums, SBOM, provenance
-    needs: [on-main, test-macos]
+    needs: [on-main, macos-team, test-macos]
+    if: ${{ needs.macos-team.outputs.build == 'true' }}
     # The newest Xcode, as macos.yml's testers' package is built; macOS 15
     # is the deployment target either way.
     runs-on: macos-26
@@ -426,8 +465,9 @@ jobs:
             echo "::error::the tag $GITHUB_REF_NAME is not v$version, the version in Cargo.toml"
             exit 1
           fi
+          # macos-team checked it already; this job runs only with it.
           if ! [[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
-            echo "::error::the repository variable APPLE_TEAM_ID is not set to a Team ID (ten upper-case letters and digits); see docs/release.md, macOS"
+            echo "::error::the repository variable APPLE_TEAM_ID is not a Team ID"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -528,11 +568,18 @@ jobs:
 
   # A tag only: a draft release with the files above, Windows' and macOS',
   # and one SHA256SUMS for both. A person reads it, signs what is theirs to
-  # sign, and publishes it; nothing here publishes.
+  # sign, and publishes it; nothing here publishes. Without APPLE_TEAM_ID,
+  # Windows' files only, and the draft's notes say so first. A macOS job
+  # skipped for any other reason (macos.yml failed) stops it, as a failed
+  # one does.
   draft:
     name: draft release (tags only)
-    needs: [release, release-macos]
-    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    needs: [release, macos-team, release-macos]
+    if: >-
+      ${{ !cancelled() && startsWith(github.ref, 'refs/tags/')
+      && needs.release.result == 'success' && needs.macos-team.result == 'success'
+      && ((needs.macos-team.outputs.build == 'true' && needs.release-macos.result == 'success')
+      || (needs.macos-team.outputs.build == 'false' && needs.release-macos.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -542,7 +589,8 @@ jobs:
         with:
           name: tsubame-${{ needs.release.outputs.version }}-windows-release
           path: release/windows
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: ${{ needs.macos-team.outputs.build == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tsubame-${{ needs.release-macos.outputs.version }}-macos-release
           path: release/macos
@@ -550,16 +598,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          MACOS: ${{ needs.macos-team.outputs.build }}
           WINDOWS_VERSION: ${{ needs.release.outputs.version }}
           MACOS_VERSION: ${{ needs.release-macos.outputs.version }}
         run: |
           set -euo pipefail
-          if [ "$WINDOWS_VERSION" != "$MACOS_VERSION" ]; then
-            echo "::error::Windows built $WINDOWS_VERSION, macOS $MACOS_VERSION"
-            exit 1
+          sides="windows"
+          notes="Draft made by the release workflow; see docs/release.md."
+          if [ "$MACOS" = true ]; then
+            if [ "$WINDOWS_VERSION" != "$MACOS_VERSION" ]; then
+              echo "::error::Windows built $WINDOWS_VERSION, macOS $MACOS_VERSION"
+              exit 1
+            fi
+            sides="windows macos"
+          else
+            # Said first, where the owner reads before publishing.
+            notes="**No macOS files in this release** (Mac 版のファイルはありません): the repository variable APPLE_TEAM_ID was not set when it was built, so the macOS jobs were skipped (docs/release.md, \"macOS\").
+
+          $notes"
+            echo "::warning title=No macOS files::the draft has Windows' files only"
           fi
           mkdir release/all
-          for side in windows macos; do
+          for side in $sides; do
             for file in release/$side/*; do
               name=$(basename "$file")
               [ "$name" = SHA256SUMS ] && continue
@@ -567,8 +627,8 @@ jobs:
               cp "$file" release/all/
             done
           done
-          cat release/windows/SHA256SUMS release/macos/SHA256SUMS > release/all/SHA256SUMS
+          for side in $sides; do cat "release/$side/SHA256SUMS"; done > release/all/SHA256SUMS
           (cd release/all && sha256sum -c SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
-            --title "tsubame $GITHUB_REF_NAME" --notes "Draft made by the release workflow; see docs/release.md." \
+            --title "tsubame $GITHUB_REF_NAME" --notes "$notes" \
             release/all/*
