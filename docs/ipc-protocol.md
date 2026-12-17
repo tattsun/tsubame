@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, versions 1 to 12
+# The tsubame IPC protocol, versions 1 to 13
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -71,7 +71,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 to 12. A later version may add message
+This document describes versions 1 to 13. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -203,6 +203,19 @@ A frontend sends it only on a connection that agreed on version 12 or
 later, and `COMMIT` otherwise; an older host has only `COMMIT`, and no
 lesson is then held against the model. Nothing existing was renumbered
 or changed.
+
+**Version 13** adds to `STATUS` what the engine host took away from
+itself as it started, marked (13) below: on Windows its privileges and the
+mitigation policies it takes ([ipc-security.md](ipc-security.md#the-hosts-own-confinement)),
+as it found them in force when it checked from inside. No request is new.
+On a connection that agreed on version 13 or later the host answers
+`STATUS` with a reply of a new type, `STATUS_PROTECTIONS`: the body of
+`STATUS`, then the protections. A decoder refuses bytes after a message's
+last field, so on an older connection the reply stays `STATUS`, byte for
+byte as before; a frontend of version 13 that meets an older host gets
+`STATUS` and knows nothing of the host's protections. A sandboxed
+connection always gets `STATUS`. Nothing existing was renumbered or
+changed.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -612,6 +625,8 @@ does not take it as a correction to learn from ([learning.md](learning.md)).
 STATUS          0x82   state:u8 protocol_version:u16 dictionary_entries:u32
                        connections:u16 late_updates_available:u8
                        host_version:string(32)
+STATUS_PROTECTIONS 0x83 the body of STATUS, then wanted:u16 held:u16           (13)
+                       privileges:u8
 COMPOSITION     0x90   revision:u32 flags:u8 kana:string pending:string
                        reading:string candidates
 CANDIDATE_LIST  0x91   revision:u32 flags:u8 candidates
@@ -793,6 +808,22 @@ suggestion  = text:string reading:string source:u8
   (it is starting, restarting its process, or resting). It is 0 if the host
   converts with the dictionary alone, for whatever reason. On a sandboxed
   connection `connections` and `late_updates_available` are always 0.
+* `STATUS_PROTECTIONS` (13): the reply to `STATUS` on a connection of
+  version 13 or later, other than a sandboxed one. `wanted` is what the
+  host asked for as it started and `held` what it found in force when it
+  checked afterwards, from inside, both as bits: 1 no privileges but the
+  one to pass through directories (`SeChangeNotifyPrivilege`), 2 no
+  dynamic code, 4 no legacy extension points, 8 no images from remote
+  shares, 16 no images labelled low integrity, 32 the system directory
+  searched first for DLLs, 64 strict handle checks, 128 only images signed
+  by Microsoft. A bit of `wanted` missing from `held` did not take; a bit
+  of `held` not in `wanted` was put in force by something else. Bits a
+  frontend does not know are to be kept, not refused: they name what a
+  newer host takes away. `privileges` is how many privileges the host's
+  token has left (on Windows 1: the one kept), 255 if more or unknown. A
+  Windows host asks for all eight; a host on macOS or Linux takes nothing
+  away yet and sends zeros. What each means:
+  [ipc-security.md](ipc-security.md#the-hosts-own-confinement).
 * `NEURAL_STATUS`: numbers and names of things the host was started with;
   nothing about what was typed.
 
@@ -1036,14 +1067,15 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` and `InlineClient` speak versions 1 to 12. `InlineClient` has the
+`Client` and `InlineClient` speak versions 1 to 13. `InlineClient` has the
 requests the Windows text service needs: the version 1 requests; of
 version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the
 user data status and pushed updates; `RECONVERT` of version 4;
 `GET_SETTING` of version 5; of version 6 the suggestions setting and
 `FORGET_SUGGESTION`; of version 7 `EDIT`, `DECIDE`, `CONVERTING` and
-the pushed `DISPLAY`; `PHRASE_PAGE` of version 8; and `COMMIT_CHOSEN`
-of version 12 (the user dictionary, the learning switches, changing
+the pushed `DISPLAY`; `PHRASE_PAGE` of version 8; `COMMIT_CHOSEN`
+of version 12; and the host's protections in `STATUS` of version 13,
+which the text service does not ask for and the test probe does (the user dictionary, the learning switches, changing
 a setting, the input history as a whole and `LIVE_STATUS` are the
 command-line tool's business and stay with `Client`, and so do
 `NEURAL_STATUS` of version 3, which a frontend does not need, and the lists
@@ -1058,7 +1090,8 @@ without version 9, the settings program shows how much was learned but not
 what; without version 10, nothing is marked as unsure; without version
 11, nothing is marked as changed by the model; without version 12, a
 choice is sent as a plain `COMMIT`, and the model is not held back by
-it).
+it; without version 13, `tsubame-host status` and the probe cannot tell
+what the host took away from itself).
 
 A host that does not answer in time is treated differently from one that is
 absent. `Link` then tries nothing for a second, then for twice as long, up
@@ -1142,7 +1175,9 @@ is the same, every version included; what differs is what the host does:
   `CONVERTING` are refused, the live settings cannot be read, and nothing
   is pushed. A text service there converts on Space, as with live
   conversion off. Why: [ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection).
-* **`STATUS`** says 0 connections and no late updates.
+* **`STATUS`** says 0 connections and no late updates, and is `STATUS`
+  whatever the version: a sandboxed client is not told what the host took
+  away from itself (13).
 * **Limits**, in addition to those of every connection: a reading of at
   most 1,536 bytes (`LimitExceeded` beyond, and for a `RECONVERT` whose
   text reads longer); at most 4 sandboxed

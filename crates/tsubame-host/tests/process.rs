@@ -12,6 +12,7 @@ use common::{Fixture, client_options, wait_for};
 use tsubame_ipc::client::{
     Client, ClientError, ClientOptions, LinkState, Supervisor, SupervisorOptions,
 };
+use tsubame_ipc::confine::protection;
 use tsubame_ipc::proto::{EngineState, Want};
 
 const HOST: &str = env!("CARGO_BIN_EXE_tsubame-host");
@@ -140,6 +141,65 @@ fn serves_reports_status_and_refuses_a_second_instance() {
             !log.contains(needle),
             "`{needle}` leaked into the log:\n{log}"
         );
+    }
+}
+
+/// The host program takes away from itself what it does not need as it
+/// starts (on Windows: every privilege but one, and mitigation policies;
+/// elsewhere nothing yet), and says what took: in `STATUS` (protocol 13),
+/// in `tsubame-host status` and in its log. On Windows the same is seen
+/// from outside, and the host still converts.
+#[test]
+fn the_host_program_says_what_it_took_away_from_itself() {
+    let fixture = Fixture::new();
+    let mut host = HostProcess::spawn(&fixture, &[]);
+    let client = connect_when_ready(&fixture);
+    let protections = client
+        .status()
+        .unwrap()
+        .protections
+        .expect("a host of protocol 13 says what it took away from itself");
+    assert_eq!(protections.wanted, protection::WANTED);
+    let missing = protections.wanted & !protections.held;
+    assert_eq!(
+        missing,
+        0,
+        "did not take: {}",
+        protection::describe(missing)
+    );
+    #[cfg(windows)]
+    {
+        // The one kept: everyone has it.
+        assert_eq!(protections.privileges, 1);
+        let pid = client.host_pid().expect("the pipe names its server");
+        let outside = tsubame_ipc::confine::inspect(pid).unwrap();
+        assert_eq!(outside.held, protections.held, "{outside:?}");
+        assert_eq!(outside.privileges, ["SeChangeNotifyPrivilege"]);
+    }
+    // It still converts.
+    let reply = client.input("neko", Want::BEST).unwrap();
+    assert_eq!(reply.candidates[0].text, "猫");
+
+    let output = run(host_command(&fixture, "status"));
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    drop(client);
+    let log = host.kill();
+    if cfg!(windows) {
+        assert!(
+            text.contains(&format!(
+                "protections         {}",
+                protection::describe(protection::ALL)
+            )),
+            "{text}"
+        );
+        assert!(text.contains("privileges left   1"), "{text}");
+        assert!(!text.contains("did not take"), "{text}");
+        assert!(log.contains("confined: no privileges"), "{log}");
+        assert!(!log.contains("did not take"), "{log}");
+    } else {
+        assert!(!text.contains("protections"), "{text}");
+        assert!(!log.contains("confined"), "{log}");
     }
 }
 
@@ -322,6 +382,32 @@ fn usage_errors_and_a_bad_dictionary_are_reported() {
     }));
     let output = run(host_command(&fixture, "status"));
     assert_eq!(output.status.code(), Some(1));
+}
+
+/// The release scripts read the first line of `tsubame-host signing`. A
+/// reader may leave after the line it wanted (`| head -n 1`): the rest
+/// meets a closed pipe, and that is the end of the command, not an internal
+/// error (exit status 101) that fails a script under `pipefail`.
+#[test]
+fn signing_says_the_team_first_and_minds_no_reader_that_has_gone() {
+    let output = Command::new(HOST).arg("signing").output().unwrap();
+    assert!(output.status.success(), "{:?}", output.status);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.starts_with("team      "), "{text}");
+    assert_eq!(text.lines().count(), 4, "{text}");
+
+    // No reader at all: the host's first write meets the closed pipe.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Command::new(HOST)
+        .arg("signing")
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{:?}: {errors}", output.status);
+    assert!(errors.is_empty(), "{errors}");
 }
 
 #[test]

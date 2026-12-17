@@ -11,7 +11,8 @@
 use std::fmt;
 
 use tsubame_core::VerifyPart;
-use tsubame_ipc::proto::{ErrorCode, NeuralState};
+use tsubame_ipc::confine::protection;
+use tsubame_ipc::proto::{ErrorCode, NeuralState, Protections};
 
 /// Why a connection ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +132,10 @@ pub enum Event {
         /// Why.
         reason: &'static str,
     },
+    /// What the host took away from itself before it began to listen, and
+    /// what it found in force afterwards (Windows; see
+    /// [`tsubame_ipc::confine`]). Not reported where it takes nothing away.
+    Confined(Protections),
     /// The sandboxed endpoint is open: sandboxed processes can use the host
     /// from now on.
     SandboxedListening,
@@ -304,6 +309,19 @@ impl fmt::Display for Event {
             ),
             Event::ServiceUnavailable { reason } => {
                 write!(f, "not serving the Mach service: {reason}")
+            }
+            Event::Confined(protections) => {
+                let missing = protections.wanted & !protections.held;
+                write!(
+                    f,
+                    "confined: {}; privileges left: {}",
+                    protection::describe(protections.held),
+                    protections.privileges
+                )?;
+                if missing != 0 {
+                    write!(f, "; did not take: {}", protection::describe(missing))?;
+                }
+                Ok(())
             }
             Event::SandboxedListening => {
                 f.write_str("serving sandboxed applications through the sandboxed endpoint")

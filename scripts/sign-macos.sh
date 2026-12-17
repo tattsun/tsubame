@@ -176,7 +176,8 @@ app="$work/bundle/tsubame.app"
 xattr -cr "$app"
 bundled=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
 [ "$bundled" = "$version" ] || fail "the bundle is version $bundled, the tag $version"
-first=$("$app/Contents/MacOS/tsubame-host" signing | head -n 1)
+# All of it is read: sed, not head, which closes the pipe on the host.
+first=$("$app/Contents/MacOS/tsubame-host" signing | sed -n 1p)
 [ "$first" = "team      $team" ] || fail "the bundle was not built for team $team (its host says: $first)"
 ok "the bundle is $version, built for team $team"
 "$macos/sign-bundle.sh" "$app" "$app_hash"

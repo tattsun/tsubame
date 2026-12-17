@@ -66,8 +66,9 @@ TSUBAME_TEAM_ID=$team "$here/build-bundle.sh" "$folder/bundle" --dict "$data/tsu
   --model "${models[0]}"
 app="$folder/bundle/tsubame.app"
 
-# Built for the team: the host says so first.
-first=$("$app/Contents/MacOS/tsubame-host" signing | head -n 1)
+# Built for the team: the host says so first. All it says is read (sed,
+# not head, which leaves after the line and closes the pipe on the host).
+first=$("$app/Contents/MacOS/tsubame-host" signing | sed -n 1p)
 [ "$first" = "team      $team" ] || fail "the host was not built for the team (it says: $first)"
 
 # Then check-release.sh, as far as it can go before anything is signed. It
