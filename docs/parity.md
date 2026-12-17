@@ -145,7 +145,7 @@ person has used it ([section 8](#8-environments-on-macos)).
 | Customising the romaji table | ❓ no editor found in the current IME; sec.: the previous version has one | ✅ an editor with import and export | ❌ a fixed table | ◐ [note](#row-romaji-table) | P2 | M-supportblog-new-ime, m-mynavi-series; Z `gui/config_dialog/roman_table_editor.cc`, `generic_table_editor.cc`; A-romaji-table; R-user-data, R-source `tsubame-core/src/romaji.rs`, `tsubame-host/src/romaji.rs` |
 | Punctuation style (`、。` or `，．`) | ✅ sec.: four combinations | ✅ four combinations | ✅ a choice of pairs | ◐ only with a romaji table of the user's (`tsubame romaji import`) | P2 | m-atmarkit-settings, M-learn-japanese-ime; Z `protocol/config.proto`; A-settings |
 | Bracket and middle-dot style, `¥` or `\` | ❓ | ✅ symbol style; yen sign on macOS only | ◐ what the `/` and `¥` keys type | ◐ brackets and middle dot only with a romaji table of the user's; `\` is always `￥` | P3 | Z `protocol/config.proto`; A-settings |
-| A mode indicator: an icon in the taskbar or menu bar that shows あ or A, with a menu | ✅ tray icon and right-click menu (modes, IME Pad, add word, settings, private mode); あ カ Ａ ｶ A for the five modes (sec.) | ✅ tray item on Windows; five input modes in the macOS input menu | ✅ input menu; since macOS 14 an indicator at the insertion point | ◐ [note](#row-mode-indicator) | **P1** | M-ime-support, M-learn-japanese-ime; m-fujitsu-faq; Z `win32/tip/tip_lang_bar.cc`, `win32/tip/tip_lang_bar_menu.cc`, `mac/Info.plist`; A-mac-user-guide, A-developer-docs; R-windows-frontend, R-windows-testing |
+| A mode indicator: an icon in the taskbar or menu bar that shows あ or A, with a menu | ✅ tray icon and right-click menu (modes, IME Pad, add word, settings, private mode); あ カ Ａ ｶ A for the five modes (sec.) | ✅ tray item on Windows; five input modes in the macOS input menu, and 設定を開く… there | ✅ input menu; since macOS 14 an indicator at the insertion point | ◐ [note](#row-mode-indicator) | **P1** | M-ime-support, M-learn-japanese-ime; m-fujitsu-faq; Z `win32/tip/tip_lang_bar.cc`, `win32/tip/tip_lang_bar_menu.cc`, `mac/Info.plist`; A-mac-user-guide, A-developer-docs; R-windows-frontend, R-windows-testing |
 | Which mode a program starts in, and remembering it | ◐ a Windows 8.1 document: the mode belongs to each thread and starts off; nothing newer found | ◐ follows the Windows setting for per-thread or global mode | ✅ an option to remember the input source of each document | ◐ [note](#row-starting-mode) | **P1** | M-mode-per-thread; Z `win32/tip/tip_thread_context.cc`; A-mac-user-guide; R-windows-frontend |
 | A mode-change notice near the cursor or on screen | ❌ sec.: not in the current IME (the previous version has one) | ✅ Windows only | ✅ the switcher appears near the insertion point | ❌ | P3 | m-hp-faq; Z `renderer/win32/indicator_window.cc`; A-input-modes |
 | Touch keyboard (12-key flick, 50-on) and handwriting panel | ✅ | ◐ asks Windows for its Japanese touch layout; Microsoft does not let third parties supply their own | — | ❌ nothing implemented, never tried | P2 | M-touch-keyboard, M-blog-2021-input; Z `win32/tip/tip_preferred_touch_keyboard.cc`; P-imes |
@@ -239,7 +239,11 @@ settings (greyed in elevated and sandboxed programs), opened as Mozc opens
 its own; no modes or private mode in the menu. tsubame's own icon, the
 swallow, is its brand icon in the list of input methods (an icon resource
 of the DLL, named at registration); the probe calls the item, nobody has
-seen it on a real taskbar
+seen it on a real taskbar. Mac: the five modes in the input menu, and
+under them tsubame's item 設定を開く…, which opens the settings app (CI
+chooses it through the Accessibility API on its runners); word
+registration and the dictionary tool are buttons in the settings app,
+not items of the menu
 
 <a id="row-starting-mode"></a>**Which mode a program starts in, and
 remembering it**: Win: a thread starts in direct input unless Windows' own
@@ -683,11 +687,13 @@ and off; importing a dictionary file (macOS's own user dictionary,
 Microsoft IME's and Google's export) from the file chosen in the open
 panel; how much was learned, the lists of it with forgetting, and where
 the data is kept; what keeps the data safe; the language model's state;
-the version, and how to install a new one. Seen by automation only: CI
-opens and photographs every page and those windows on its runners.
+the version, and how to install a new one. It opens from 設定を開く…
+in the input menu. Seen by automation only: CI opens and photographs
+every page and those windows on its runners, and opens the app from the
+input menu.
 Nobody has chosen a file in the import window's open panel yet: CI tests
 the import through the app's core and a host, and only opens the panel.
-Not yet: a menu that opens it (it is opened by its path); exporting the
+Not yet: exporting the
 dictionary; the romaji table and the user's own key table; private mode, and clearing the input history and
 what was learned (TSU-89, after the beta); opening the data folder;
 looking for updates (tsubame on macOS makes no connection: a new version
@@ -709,8 +715,7 @@ no gaps (the owner's decision, 2026-12-17).
 | Gap on macOS | What the Windows beta has | Where it stands |
 |---|---|---|
 | No command-line tool in the package | `tools\tsubame.exe` | the package holds the input method, its settings app, the engine host and the inference program |
-| The settings app opens only from the Finder or with `open`: no menu item opens it | the settings program, from the Start menu and the indicator's menu | TSU-84 adds 設定を開く… to the input menu |
-| No import offer at first use, and no key or menu item that adds a word | the offer, Ctrl+F7 and the indicator's menu | the settings app adds, changes, deletes and imports words (macOS's own user dictionary included); the input menu has no items of its own, and F7 converts to katakana ([`keys.rs`](../crates/tsubame-imk/src/keys.rs)) |
+| No import offer at first use, and no key or menu item that adds a word | the offer, Ctrl+F7 and the indicator's menu | the settings app adds, changes, deletes and imports words (macOS's own user dictionary included); the input menu's only item of its own is 設定を開く…, and F7 converts to katakana ([`keys.rs`](../crates/tsubame-imk/src/keys.rs)) |
 | What was learned cannot be cleared all at once | clearing | TSU-89, after the beta; the settings app switches learning off and on, and 覚えたこと's lists forget single entries |
 | Unsure phrases have no dashed underline (TSU-77), and phrases the model changed have no mark (TSU-86) | both | the host sends the unsure style; the input method draws it as ordinary converted text ([`Session.swift`](../crates/tsubame-imk/swift/Session.swift)); it does not draw the model's mark either ([section 2](#2-conversion-and-editing)) |
 | No macOS test types with live conversion on | on by default, checked by automation | the settings app's 入力 page changes its settings, and the host applies them as on Windows; the input method's tests switch it off |

@@ -13,7 +13,8 @@ program does, and checks:
   re-exported, lazy and upward variants) against ALLOWED and ALLOWED_FOR:
   exact install names, so that a new one is a decision;
 - the symbols it imports (the undefined symbols of the symbol table and the
-  imports of the chained fixups) against NETWORK_SYMBOLS;
+  imports of the chained fixups) against NETWORK_SYMBOLS, and against
+  PROCESS_SYMBOLS and LAUNCHERS, the ways to start another program;
 - its bytes against NETWORK_NAMES: frameworks and libraries that talk to
   other machines, and the classes and functions of Apple's frameworks that
   do. A program can open a framework by name at run time (dlopen, NSBundle,
@@ -24,6 +25,7 @@ program does, and checks:
   sandbox for the inference process; docs/macos-frontend.md). The engine
   host is not sandboxed, and uses Unix sockets, so socket() and connect()
   cannot be told apart from TCP here: for it, this check is the tripwire.
+  The same goes for LAUNCHERS: a selector put together at run time passes.
 - with --minos, that no program needs a newer macOS than X.Y
   (LC_BUILD_VERSION), the version the bundle's Info.plist names.
 
@@ -184,7 +186,6 @@ NETWORK_SYMBOLS = re.compile(
     rb"|CFHTTP[A-Za-z]*|CFNetwork[A-Za-z]*|CFReadStreamCreateForHTTPRequest"
     rb"|SCNetwork[A-Za-z]*|DNSService[A-Za-z]*"
     rb"|getaddrinfo|getnameinfo|gethostbyname2?|gethostbyaddr|res_9_[a-z_]+|res_n?query"
-    rb"|NSWorkspace|LSOpen[A-Za-z]*"
     rb"|NSXMLParser|NSXMLDocument|NSSharingService[A-Za-z]*"
     rb"|NSAppleScript|NSUserAppleScriptTask|NSUserUnixTask|NSTask"
     rb")(?![a-z0-9_])"
@@ -198,6 +199,46 @@ NETWORK_SYMBOLS = re.compile(
 # then the URL type, in the mangled name; `contentsOfFile:` is another
 # label), and the selector that opens a URL in another program.
 URL_LOADERS = re.compile(rb"ContentsOfURL|10contentsOf[A-Za-z0-9_]{0,80}?3URLV|openURLs?:")
+
+# Ways to have another program started or opened, besides the C library's
+# (PROCESS_SYMBOLS): NSWorkspace, the Launch Services functions under it
+# (LSOpen...), and NSWorkspace's selectors that open, launch or look up an
+# application, show files in the Finder or results in Spotlight, or change
+# which application opens what (from Apple's list of its methods, the
+# deprecated ones included); what a launch could pass on to the program
+# (arguments, environment, an Apple event: NSWorkspaceOpenConfiguration's
+# setters, also NSTask's); and Apple events, which ask another program to
+# do anything it does. Matched in the bytes and against the imported
+# symbols, for every program of tsubame, except LAUNCHERS_ALLOWED_FOR.
+LAUNCHERS = re.compile(
+    rb"(?<![A-Za-z_])_?("
+    rb"NSWorkspace|LSOpen[A-Za-z]*|LSApplicationWorkspace"
+    rb"|(?:open|launch)(?:File|TempFile|Application|App)[A-Za-z]*:(?:[A-Za-z]+:)*"
+    rb"|URLsForApplications[A-Za-z]*:|URLForApplication[A-Za-z]*:"
+    rb"|fullPathForApplication:|absolutePathForAppBundleWithIdentifier:"
+    rb"|setDefaultApplicationAtURL:(?:[A-Za-z]+:)*"
+    rb"|selectFile:inFileViewerRootedAtPath:|activateFileViewerSelectingURLs:"
+    rb"|showSearchResultsForQueryString:"
+    rb"|setArguments:|setEnvironment:|setAppleEvent:"
+    rb"|AESend(?:Message)?|sendEventWithOptions:timeout:error:"
+    rb")(?![a-z0-9_])"
+)
+
+# The one exception: the input method opens the settings app inside its
+# own bundle, for 設定を開く… in the input menu (the owner's decision of
+# 2026-12-17; SettingsApp.swift), with
+# NSWorkspace.shared.openApplication(at:configuration:completionHandler:)
+# and the configuration as made, and so may name NSWorkspace (which also
+# matches NSWorkspaceOpenConfiguration: a capital letter may follow) and
+# that one selector. Launch Services starts the app as the user's own,
+# in App Sandbox with its own entitlements, not as a child in the input
+# method's sandbox. Everything else in LAUNCHERS stays refused to it,
+# openURL: (URL_LOADERS) and the C library's ways (PROCESS_SYMBOLS) too,
+# and NSTask and scripts (NETWORK_SYMBOLS); where the app is comes from
+# the bundle's own Info.plist, never from what the input method is told.
+LAUNCHERS_ALLOWED_FOR = {
+    INPUT_METHOD: {"NSWorkspace", "openApplicationAtURL:configuration:completionHandler:"},
+}
 
 LC_SYMTAB = 0x2
 LC_LOAD_DYLIB = 0xC
@@ -359,6 +400,24 @@ def network_symbols(symbols):
     )
 
 
+def launchers(data, program):
+    """The names of LAUNCHERS in `data` that `program` may not have."""
+    allowed = LAUNCHERS_ALLOWED_FOR.get(program, set())
+    found = {match.decode("ascii") for match in LAUNCHERS.findall(data)}
+    return sorted(found - allowed)
+
+
+def launcher_symbols(symbols, program):
+    """The imported symbols that name LAUNCHERS `program` may not have."""
+    allowed = LAUNCHERS_ALLOWED_FOR.get(program, set())
+    found = set()
+    for symbol in symbols:
+        names = {m.decode("ascii") for m in LAUNCHERS.findall(symbol.encode("utf-8", "replace"))}
+        if names - allowed:
+            found.add(symbol)
+    return sorted(found)
+
+
 def problems(path, data, minos=None):
     """(summary lines, error lines) for one file."""
     program = role(path)
@@ -381,6 +440,11 @@ def problems(path, data, minos=None):
             )
         for symbol in network_symbols(image.symbols):
             errors.append(f"  error: imports {symbol}: networking (see NETWORK_SYMBOLS)")
+        for symbol in launcher_symbols(image.symbols, program):
+            errors.append(
+                f"  error: imports {symbol}: has another program started or opened, "
+                f"which {program or 'no program of tsubame'} may not (see LAUNCHERS)"
+            )
         if program in PROCESS_SYMBOLS_FOR:
             for symbol in sorted(image.symbols & PROCESS_SYMBOLS):
                 errors.append(
@@ -398,6 +462,11 @@ def problems(path, data, minos=None):
         errors.append(
             f"  error: contains the name {name!r}: networking, which no program of "
             "tsubame may use (see NETWORK_NAMES and NETWORK_SYMBOLS)"
+        )
+    for name in launchers(data, program):
+        errors.append(
+            f"  error: contains the name {name!r}: has another program started or opened, "
+            f"which {program or 'no program of tsubame'} may not (see LAUNCHERS)"
         )
     return lines, errors
 
@@ -540,7 +609,6 @@ def self_test():
         b"_CFSocketCreate": ["CFSocketCreate"],
         b"DNSServiceQueryRecord": ["DNSServiceQueryRecord"],
         b"\0/usr/bin/curl\0": ["/usr/bin/curl"],
-        b"NSWorkspace": ["NSWorkspace"],
         # Foundation's URL loaders, Apple events and scripts, other
         # programs (what the security review of 2026-12-16 found missing).
         b"$s10Foundation4DataV10contentsOf7optionsAC0B03URLV_So20NSDataReadingOptionsVtKcfC": [
@@ -576,6 +644,58 @@ def self_test():
         b"NSTaskbar NSTasks",
     ):
         assert network_names(data) == [], (data, network_names(data))
+    # Opening the settings app: NSWorkspace and openApplicationAtURL:... for
+    # the input method alone, nothing else that starts or opens a program
+    # for any.
+    opener = b"\0_OBJC_CLASS_$_NSWorkspace\0_OBJC_CLASS_$_NSWorkspaceOpenConfiguration\0sharedWorkspace\0"
+    opener += b"openApplicationAtURL:configuration:completionHandler:\0$sSo11NSWorkspaceC\0"
+    imports = ["_OBJC_CLASS_$_NSWorkspace", "_OBJC_CLASS_$_NSWorkspaceOpenConfiguration"]
+    assert problems(IME_PATH, macho([], imports, []) + opener)[1] == []
+    for program in (SETTINGS_PATH, HOST_PATH, INFER_PATH, "target/release/tsubame"):
+        _, errors = problems(program, macho([], imports, []) + opener)
+        assert any("imports _OBJC_CLASS_$_NSWorkspace:" in e for e in errors), (program, errors)
+        assert any("'openApplicationAtURL:configuration:completionHandler:'" in e for e in errors), errors
+        assert any("'NSWorkspace'" in e for e in errors), (program, errors)
+    for name in (
+        b"openURL:",
+        b"openURL:configuration:completionHandler:",
+        b"openURLs:withApplicationAtURL:configuration:completionHandler:",
+        b"openFile:",
+        b"openFile:withApplication:andDeactivate:",
+        b"openTempFile:",
+        b"launchApplication:",
+        b"launchApplication:showIcon:autolaunch:",
+        b"launchApplicationAtURL:options:configuration:error:",
+        b"launchAppWithBundleIdentifier:options:additionalEventParamDescriptor:launchIdentifier:",
+        b"URLForApplicationWithBundleIdentifier:",
+        b"URLsForApplicationsWithBundleIdentifier:",
+        b"URLForApplicationToOpenURL:",
+        b"fullPathForApplication:",
+        b"absolutePathForAppBundleWithIdentifier:",
+        b"setDefaultApplicationAtURL:toOpenURLsWithScheme:completionHandler:",
+        b"selectFile:inFileViewerRootedAtPath:",
+        b"activateFileViewerSelectingURLs:",
+        b"showSearchResultsForQueryString:",
+        b"setArguments:",
+        b"setEnvironment:",
+        b"setAppleEvent:",
+        b"sendEventWithOptions:timeout:error:",
+        b"LSOpenCFURLRef",
+    ):
+        _, errors = problems(IME_PATH, macho([], imports, []) + opener + b"\0" + name + b"\0")
+        # openURL: and openURLs: are URL_LOADERS', and reported as such.
+        assert len(errors) == 1 and (name.decode() in errors[0] or "'openURL" in errors[0]), (name, errors)
+    for symbol in ("_LSOpenCFURLRef", "_LSOpenFromURLSpec", "_AESendMessage", "_posix_spawn", "_execve"):
+        _, errors = problems(IME_PATH, macho([], imports + [symbol], []))
+        assert any(f"imports {symbol}:" in e for e in errors), (symbol, errors)
+    _, errors = problems(IME_PATH, macho([], [], []) + b"$sSo6NSTaskC")
+    assert any("NSTask" in e for e in errors), errors
+    # Words that only look alike.
+    for data in (
+        b"\0openWindow\0NSOpenPanel\0applicationDidFinishLaunching:\0_open\0openPanel\0",
+        b"\0setActivates:\0reopenApplication:\0NSWorkspaces\0",
+    ):
+        assert problems(SETTINGS_PATH, macho([], [], []) + data)[1] == [], data
     for bad in (b"", b"\xcf\xfa\xed\xfe\0\0", FAT_MAGIC + b"\0\0\0\x34"):
         try:
             images(bad)
@@ -583,7 +703,7 @@ def self_test():
             pass
         else:
             raise AssertionError(bad)
-    print("self-test: libraries, imports, versions and network names are read and judged")
+    print("self-test: libraries, imports, versions, network names and launchers are read and judged")
 
 
 def starts_as_program(path):
