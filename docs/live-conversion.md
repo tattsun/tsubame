@@ -1434,7 +1434,8 @@ in short:
   Delete, a caret move, Enter (`FLUSH`). A key is `Live::typed` (after
   `Live::set_caret`), a caret move that changes nothing else is `Live::moved`.
 * **What to show** comes back in the reply to every request (`DISPLAY`: the
-  pieces with their state, the caret, the pending keys, and the
+  pieces with their state, the caret, the pending keys (a run of `w` is
+  pending, as typed, until the key after it; [romaji.md](romaji.md)), and the
   suggestions of [suggestions.md](suggestions.md) while the caret is at the
   end) and, between keys, is pushed when a result or a timer changed it. Every request of a live
   composition gets a new revision, and a pushed display is only ever sent

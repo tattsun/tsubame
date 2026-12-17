@@ -83,6 +83,55 @@ fn the_letters_are_the_keys_that_were_typed() {
     assert_eq!(rig.document, "Tokyo");
 }
 
+/// Laughter (TSU-112): repeated `w` is letters as typed, the width every
+/// letter has in a composition, shown so while typing and committed so.
+/// F9 and F10 write the keys out as they do for any keys.
+#[test]
+fn laughter_is_letters_and_f9_f10_write_it_out() {
+    let mut rig = Rig::new();
+    rig.type_keys("nekoww");
+    assert_eq!(rig.preedit(), "ねこww");
+    rig.type_keys("w");
+    assert_eq!(rig.preedit(), "ねこwww");
+    rig.key(Key::FullAlphanumeric);
+    assert_eq!(rig.preedit(), "[ｎｅｋｏｗｗｗ]");
+    rig.key(Key::HalfAlphanumeric);
+    assert_eq!(rig.preedit(), "[nekowww]");
+    rig.key(Key::Hiragana);
+    assert_eq!(rig.preedit(), "[ねこwww]");
+    rig.key(Key::Escape);
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "ねこwww");
+
+    // The laughter alone, and before punctuation.
+    rig.type_keys("ww");
+    rig.key(Key::FullAlphanumeric);
+    assert_eq!(rig.preedit(), "[ｗｗ]");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "ねこwwwｗｗ");
+    rig.type_keys("ww.");
+    assert_eq!(rig.preedit(), "ww。");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "ねこwwwｗｗww。");
+
+    // Converted: the letters stay as they are, the words convert.
+    rig.document.clear();
+    rig.type_keys("nekogawww");
+    rig.key(Key::Space);
+    assert_eq!(rig.machine.phase(), Phase::Converting);
+    let shown: String = rig.preedit().replace(['[', ']', '|'], "");
+    assert_eq!(shown, "猫がwww");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫がwww");
+
+    // A doubled consonant is a small tsu as ever.
+    rig.document.clear();
+    rig.type_keys("wwa");
+    assert_eq!(rig.preedit(), "っわ");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "っわ");
+}
+
 #[test]
 fn keys_that_are_no_longer_known_fall_back_to_the_kana() {
     let mut rig = Rig::new();

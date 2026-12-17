@@ -140,6 +140,35 @@ fn typing_shows_what_the_host_converts() {
     assert_eq!(rig.take_calls(), [Call::Commit("猫が魚を".to_string())]);
 }
 
+/// Laughter (TSU-112): repeated `w` is letters while it is typed and in
+/// what Enter commits, whichever Enter the user chose.
+#[test]
+fn laughter_is_shown_and_committed_as_letters() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nekogaww");
+    assert_eq!(rig.typing(), "猫がww^");
+    rig.type_keys("w");
+    assert_eq!(rig.typing(), "猫がwww^");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫がwww");
+    rig.type_keys("nekoww.");
+    assert_eq!(rig.typing(), "猫ww。^");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫がwww猫ww。");
+
+    for enter in [EnterMode::Convert, EnterMode::Twice] {
+        let mut rig = live(STEADY_NO_PAUSE, enter);
+        rig.type_keys("nekoww");
+        assert_eq!(rig.typing(), "ねこww^");
+        rig.key(Key::Enter);
+        if enter == EnterMode::Twice {
+            assert_eq!(rig.typing(), "猫ww^");
+            rig.key(Key::Enter);
+        }
+        assert_eq!(rig.document, "猫ww", "{enter:?}");
+    }
+}
+
 #[test]
 fn a_pause_converts_the_word_at_the_caret() {
     let mut rig = live("steady,burst=off,adapt=off,pause=1000", EnterMode::Shown);

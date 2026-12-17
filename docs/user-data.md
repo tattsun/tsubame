@@ -523,7 +523,11 @@ used, because a capital starts a Latin word in tsubame before the table is
 asked; `import` warns about such rules. (Google Japanese Input gives up its
 own Shift switching for a table with capitals.) Kana typed with kana input
 pass through the table unless it has rules for kana, and the sound marks
-join the kana before them whatever it says.
+join the kana before them whatever it says. A run of one key that the
+table doubles (`kk<TAB>っ<TAB>k`) and that no kana follows is letters, as
+with the built-in table (`www` is laughter, not `っっw`); a key the table
+does not double that way is left to its rules
+([romaji.md](romaji.md#a-users-own-table)).
 
 A program takes a new table at the next word typed in it: the host gives
 each connection the new table at its next key with nothing composed, never

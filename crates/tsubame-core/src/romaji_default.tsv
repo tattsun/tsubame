@@ -282,7 +282,9 @@ nn	ん
 n'	ん
 xn	ん
 
-# doubled consonants: emit a small tsu and keep the consonant pending
+# doubled consonants: emit a small tsu and keep the consonant pending.
+# The composer decides a run of one of these keys by the key after it:
+# with no kana there the run is letters (`www`, `ww。`), see docs/romaji.md
 bb	っ	b
 cc	っ	c
 dd	っ	d
