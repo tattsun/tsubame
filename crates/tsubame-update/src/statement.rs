@@ -166,13 +166,6 @@ impl fmt::Display for Refused {
     }
 }
 
-/// Whether a manifest's signature is by a key that is not compiled in, so
-/// that the statement is needed to check it. `false` for a signature that
-/// cannot be read: [`verify_manifest`] then says why.
-pub fn needs_statement(signature: &[u8], trusted: &Trusted) -> bool {
-    sshsig::signer(signature).is_some_and(|blob| trusted.role_of(&blob).is_none())
-}
-
 /// The lowest serial accepted: the higher of the one remembered and the
 /// one built in ([`crate::keys::CI_KEY_SERIAL_FLOOR`]).
 #[allow(
@@ -218,7 +211,12 @@ pub fn verify_statement(
 /// Returns which key signed, or why it is refused, and the statement's
 /// serial to remember, whenever the statement was the owner's and not
 /// older: also when the manifest is then refused, so that a statement
-/// that revokes a key is remembered by the first run that sees it.
+/// that revokes a key is remembered by the first run that sees it, and
+/// also beside a manifest signed by a key compiled in, which needs no
+/// statement. A revoking statement thus takes effect with the first
+/// check that sees it, whoever signed the manifest (docs/updater.md,
+/// "Revocation"). Beside such a manifest, a statement that is not the
+/// owner's or is older is ignored: the manifest does not depend on it.
 pub fn verify_manifest(
     signature: &[u8],
     manifest: &[u8],
@@ -230,7 +228,12 @@ pub fn verify_manifest(
     let Some(blob) = sshsig::signer(signature).filter(|blob| trusted.role_of(blob).is_none())
     else {
         let checked = sshsig::verify(signature, manifest, trusted, crypto);
-        return (checked.map_err(Refused::Signature), None);
+        let remember = statement
+            .and_then(|(bytes, statement_signature)| {
+                verify_statement(bytes, statement_signature, trusted, lowest, crypto).ok()
+            })
+            .map(|read| read.serial);
+        return (checked.map_err(Refused::Signature), remember);
     };
     let Some((bytes, statement_signature)) = statement else {
         return (Err(Refused::NoStatement), None);
@@ -353,19 +356,76 @@ pub(crate) mod tests {
             (&trusted.spare, Role::Spare),
         ] {
             let signature = sign(manifest, key, sshsig::NAMESPACE);
-            assert!(!needs_statement(&signature, &trusted));
             assert_eq!(
                 verify_manifest(&signature, manifest, None, &trusted, 5, &Fake),
                 (Ok(role), None)
             );
         }
-        // Unreadable: no statement is fetched, and the reason is the
-        // signature's.
-        assert!(!needs_statement(b"junk", &trusted));
+        // Unreadable: the reason is the signature's.
         assert!(matches!(
             verify_manifest(b"junk", manifest, None, &trusted, 0, &Fake).0,
             Err(Refused::Signature(sshsig::Refused::Malformed(_)))
         ));
+    }
+
+    #[test]
+    fn a_statement_beside_the_owners_manifest_is_remembered() {
+        let trusted = Trusted::compiled();
+        let manifest = b"{\"format\": 1}\n";
+        let by_owner = sign(manifest, &trusted.signing, sshsig::NAMESPACE);
+        let ci = ci_key(0x44);
+        let naming = render(&statement(7, &fingerprint(&ci)));
+        let revoking = render(&statement(8, ""));
+        let owners = |text: &str| sign(text.as_bytes(), &trusted.spare, NAMESPACE);
+        let beside = |text: &str, statement_signature: &[u8], lowest| {
+            verify_manifest(
+                &by_owner,
+                manifest,
+                Some((text.as_bytes(), statement_signature)),
+                &trusted,
+                lowest,
+                &Fake,
+            )
+        };
+        // The owner's statement, naming a key or revoking it: remembered.
+        assert_eq!(
+            beside(&naming, &owners(&naming), 5),
+            (Ok(Role::Signing), Some(7))
+        );
+        assert_eq!(
+            beside(&revoking, &owners(&revoking), 7),
+            (Ok(Role::Signing), Some(8))
+        );
+        // Older than one seen, not the owner's, or not a statement's
+        // signature: ignored, and the manifest still the owner's.
+        assert_eq!(
+            beside(&naming, &owners(&naming), 8),
+            (Ok(Role::Signing), None)
+        );
+        let by_ci = sign(naming.as_bytes(), &ci, NAMESPACE);
+        assert_eq!(beside(&naming, &by_ci, 0), (Ok(Role::Signing), None));
+        let as_manifest = sign(naming.as_bytes(), &trusted.signing, sshsig::NAMESPACE);
+        assert_eq!(beside(&naming, &as_manifest, 0), (Ok(Role::Signing), None));
+        // Once the revoking statement is remembered, the CI key's
+        // manifest with the statement before it is refused.
+        let by_ci_key = sign(manifest, &ci, sshsig::NAMESPACE);
+        assert_eq!(
+            verify_manifest(
+                &by_ci_key,
+                manifest,
+                Some((naming.as_bytes(), &owners(&naming))),
+                &trusted,
+                lowest(Some(8)),
+                &Fake
+            ),
+            (
+                Err(Refused::OlderStatement {
+                    lowest: 8,
+                    offered: 7
+                }),
+                None
+            )
+        );
     }
 
     #[test]
@@ -374,7 +434,6 @@ pub(crate) mod tests {
         let manifest = b"{\"format\": 1}\n";
         let ci = ci_key(0x11);
         let signature = sign(manifest, &ci, sshsig::NAMESPACE);
-        assert!(needs_statement(&signature, &trusted));
         let text = render(&statement(2, &fingerprint(&ci)));
         let by_main = sign(text.as_bytes(), &trusted.signing, NAMESPACE);
         let by_spare = sign(text.as_bytes(), &trusted.spare, NAMESPACE);

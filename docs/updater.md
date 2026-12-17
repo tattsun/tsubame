@@ -79,7 +79,7 @@ tsubame-update check                 check only, by anyone (an administrator,
                                      sequence number the task remembered
 tsubame-update read-manifest <file>  read a manifest (no signature, no
                                      network): for the release workflow
-tsubame-update verify-release <directory> <version>
+tsubame-update verify-release <directory> <version> [--trial]
                                      what the updaters would do with a
                                      release's files in a directory, offline:
                                      the updater of <version> (the latest
@@ -136,9 +136,10 @@ One project, GitHub Releases of this repository:
    8 KiB: the updater stops reading beyond that). The updaters of v0.1.0
    to v0.4.0 read `tsubame-update.json` instead
    ([The CI key](#the-ci-key));
-2. only when the manifest is signed by a key that is not compiled in:
-   `tsubame-update-key.json` and its `.sig` from the same release (the
-   statement naming the CI key, at most 4 and 8 KiB);
+2. `tsubame-update-key.json` and its `.sig` from the same release (the
+   statement naming the CI key, at most 4 and 8 KiB), on every check,
+   whoever signed the manifest ([The CI key](#the-ci-key)); a release
+   without a statement has neither, and that is no error;
 3. only when there is a newer version: the installer the manifest names,
    `https://github.com/tattsun/tsubame/releases/download/v<version>/tsubame-<version>-x64.msi`
    (at most the size the manifest names).
@@ -248,6 +249,9 @@ under both ([The CI key](#the-ci-key)):
 }
 ```
 
+- `product`: `tsubame`. A trial's or a rehearsal's manifest says
+  `tsubame-trial`, which every updater refuses ([The CI key](#the-ci-key),
+  "Trials").
 - `sequence`: the time the release workflow wrote it, in seconds since
   1970, so it grows with every release. The signing scripts refuse one
   that is not between a day before the release's date on GitHub (the
@@ -455,20 +459,29 @@ through the agent and verifies the result. The repository keeps the
 statement there, and the release workflow is to attach it to every
 release.
 
-**What the updater does.** If the manifest's signature is by one of the
-two keys compiled in, everything goes as before and no statement is
-fetched. Otherwise it fetches the statement, verifies its signature with
-the two keys (namespace `tsubame-update-key`) before reading it, and
-refuses it if its serial is below the highest it has seen (`key-serial`
-in `state.txt`) or below the serial it was built with
+**What the updater does.** On every check it fetches the statement with
+the manifest, if the release has one, and verifies its signature with the
+two keys (namespace `tsubame-update-key`) before reading it. It refuses
+the statement if its serial is below the highest it has seen
+(`key-serial` in `state.txt`) or below the serial it was built with
 (`CI_KEY_SERIAL_FLOOR` in [`keys.rs`](../crates/tsubame-update/src/keys.rs),
-the serial of the repository's statement, checked by the tests). The
-manifest's signer must then have the fingerprint the statement names,
-be an RSA 4096 key, and its signature must verify (namespace
-`tsubame-update`). Only then is the manifest read. The statement's serial
-is remembered whenever its signature checked and it was not older, also
-when the manifest is then refused, so that a statement that revokes a key
-is remembered by the first run that sees it.
+the serial of the repository's statement, checked by the tests).
+
+- If the manifest's signature is by one of the two keys compiled in, the
+  manifest is checked as before and needs no statement. A statement
+  beside it that verifies and is not older is still remembered. One that
+  does not is ignored, since the manifest does not depend on it.
+- Otherwise the manifest's signer must have the fingerprint the statement
+  names, be an RSA 4096 key, and its signature must verify (namespace
+  `tsubame-update`). Only then is the manifest read. Without a statement,
+  or with one that is refused, the manifest is refused.
+
+The statement's serial is remembered whenever its signature checked and
+it was not older, whoever signed the manifest, and also when the manifest
+is then refused. So a statement that revokes a key takes effect with the
+first check that sees it, in a release the owner signed as much as in one
+the CI key signed, without waiting for a release that raises
+`CI_KEY_SERIAL_FLOOR`.
 
 **What the CI key cannot do.** A manifest it signs may not change keys:
 its `keys` must be the ones compiled in (refused otherwise: "the manifest
@@ -482,8 +495,10 @@ because updaters fetch only from this repository's releases.
 **Revoking it.** The owner removes or replaces the CI key in the
 `release` environment, and signs a statement with the next serial naming
 the new key or none, by hand with the main key. It is committed and
-uploaded to the latest release at once. Updaters that read it refuse
-anything the old key signed from then on. A machine that installs a
+uploaded to the latest release at once, whoever signed that release's
+manifest. Every updater from the bridge release on fetches it with its
+next check (once a day) and refuses anything the old key signed from then
+on, with any statement before it. A machine that installs a
 thief's update before it reads the new statement is the thief's, as with
 any key. After a change of the main key, the statement must be signed
 again by the new one, since the new updaters no longer trust the old.
@@ -494,6 +509,15 @@ offline: the new manifest as the latest published version's updater would
 read it, the statement, and the frozen `tsubame-update.json` as the
 updaters before the bridge read it. The release workflow is to run it
 before publishing ([release-ci.md](release-ci.md), `windows-verify`).
+
+**Trials.** A trial or a rehearsal of the release workflow writes its
+manifest with `"product": "tsubame-trial"`. Every updater refuses that,
+from the first version on (each requires `"product": "tsubame"`), so a
+trial's manifest is useless in a release even though the CI key signed
+it, and its installer cannot be offered with it. `verify-release
+--trial` reads such a manifest, and only such a one: it checks the
+trial's statement, CI key and signature as the updaters would, without
+the manifest being one they would install from.
 
 ### The algorithm and the format
 
