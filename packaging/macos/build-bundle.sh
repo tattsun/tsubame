@@ -137,6 +137,7 @@ swiftc -O -swift-version 5 -target "arm64-apple-macos$minimum" \
 
 sed -e "s/@VERSION@/$version/g" -e "s/@BUNDLE_ID@/$TSUBAME_BUNDLE_ID/g" \
   -e "s/@HOST_LABEL@/$TSUBAME_HOST_LABEL/g" \
+  -e "s|@SETTINGS_APP@|$TSUBAME_SETTINGS_APP|g" -e "s/@SETTINGS_ID@/$TSUBAME_SETTINGS_ID/g" \
   "$here/Info.plist.in" > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 # The names of the input method and its modes, in Japanese and English.

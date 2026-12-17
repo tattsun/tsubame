@@ -180,8 +180,10 @@ Studio Code, Slack, Discord, ...):
   `./install.sh --verified` again afterwards to put it back).
 * After a day of use, in Activity Monitor: the memory of `tsubame`,
   `tsubame-host` and `tsubame-infer`.
-* The settings app, 「tsubame の設定」. No menu opens it yet; open it
-  with `open "/Library/Input Methods/tsubame.app/Contents/Helpers/tsubame Settings.app"`.
+* The settings app, 「tsubame の設定」. Open it with 設定を開く… in the
+  input menu while tsubame is selected (nobody has chosen it there by
+  hand yet; CI does it through the Accessibility API), or with
+  `open "/Library/Input Methods/tsubame.app/Contents/Helpers/tsubame Settings.app"`.
   Each page should show tsubame's current settings, and a change should
   apply the next time you type (in an application that is already open
   too). On 辞書と学習, add a word with 単語の登録 and find it in the

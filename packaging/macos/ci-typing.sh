@@ -24,7 +24,9 @@
 # one with secure input on gets every key as it was typed, with nothing
 # composed or learned, and of two that type into the input method
 # themselves, the one in App Sandbox has nothing learned or suggested and
-# the one outside it has what it typed learned.
+# the one outside it has what it typed learned, and 設定を開く… in the
+# input menu opens the settings app of the bundle the input method runs
+# from, started by Launch Services (its parent is launchd).
 #
 # TSUBAME_CLI: the command-line tool, for the host's counts of what it
 # learned (without it they are not compared).
@@ -929,6 +931,83 @@ in_fed=$?
 pkill -f "$tools/self-probe.txt" || true
 pkill -f "$tools/boxed-probe.txt" || true
 
+# The input method's item in the input menu, 設定を開く… (InputMenu.swift,
+# SettingsApp.swift): chosen through the Accessibility API while
+# text-probe is in front with tsubame selected, it must open the settings
+# app inside the bundle the input method runs from, started by Launch
+# Services as an application of its own (its parent is launchd, not the
+# input method), with a window of its pages. The input menu is
+# TextInputMenuAgent's menu extra; the menu bar's extras are listed if it
+# cannot be found.
+menu_state="$tools/menu-probe.txt"
+menu_has() { grep -qxF "$1" "$menu_state" 2> /dev/null; }
+settings_pid() { pgrep -x tsubame-settings | head -n 1; }
+settings_started() { [ -n "$(settings_pid)" ]; }
+settings_settled() {
+  local now
+  now=$("$tools/ax" texts "$TSUBAME_SETTINGS_ID" 2> /dev/null) || return 1
+  [ -n "$now" ] && ! grep -qF "エンジンに接続しています。" <<< "$now"
+}
+menu_probe() {
+  local menu="$tools/input-menu.txt" pid parent program bundle expected title number
+  pkill -x tsubame-settings 2> /dev/null
+  open -n "$probe" --args "$menu_state"
+  wait_for 100 menu_has "key=true" || echo "    text-probe's window did not become the key window"
+  "$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese"
+  sleep 1
+  echo "    the input source: $("$tools/tis" current)"
+  if ! "$tools/ax" menuextra com.apple.TextInputMenuAgent > "$menu" 2>&1; then
+    sed 's/^/    /' "$menu"
+    shot input-menu
+    echo "    the input menu did not open; the menu bar's extras:"
+    "$tools/ax" extras 2>&1 | sed 's/^/      /'
+    return 1
+  fi
+  sed 's/^/    /' "$menu"
+  shot input-menu
+  if ! grep -qxF "item: 設定を開く…" "$menu"; then
+    echo "    the input menu has no 設定を開く…"
+    "$tools/type-keys" escape
+    return 1
+  fi
+  "$tools/ax" menuitem com.apple.TextInputMenuAgent "設定を開く…" 2>&1 | sed 's/^/    /'
+  if ! wait_for 150 settings_started; then
+    echo "    no settings app 15 s after 設定を開く… was chosen"
+    "$tools/type-keys" escape
+    return 1
+  fi
+  pid=$(settings_pid)
+  parent=$(ps -o ppid= -p "$pid" | tr -d ' ')
+  program=$(ps -o comm= -p "$pid")
+  bundle=$(ps -o args= -p "$(pgrep -x tsubame | head -n 1)")
+  bundle=${bundle%%/Contents/MacOS/tsubame*}
+  expected="$bundle/$TSUBAME_SETTINGS_APP/Contents/MacOS/tsubame-settings"
+  number=$("$tools/ax" window "$TSUBAME_SETTINGS_ID" 2>&1)
+  title=$("$tools/ax" title "$TSUBAME_SETTINGS_ID" 2>&1)
+  echo "    the settings app: pid $pid, parent $parent, $program; its window: $title"
+  # Once it shows the host's values (as ci-settings.sh waits).
+  wait_for 150 settings_settled || echo "    its window still says it is connecting to the host"
+  sleep 0.5
+  screencapture -x -o -l "$number" "$evidence/settings-from-menu.png" ||
+    echo "    no photo of its window ($number)"
+  shot settings-from-menu-screen
+  "$tools/ax" texts "$TSUBAME_SETTINGS_ID" > "$evidence/settings-from-menu.txt" 2>&1
+  pkill -x tsubame-settings 2> /dev/null
+  local failed=0
+  [ "$parent" = 1 ] || { echo "    its parent is $parent, not launchd"; failed=1; }
+  [ "$program" = "$expected" ] || { echo "    it is not the one in the input method's bundle, $expected"; failed=1; }
+  case "$title" in
+    全般 | キー操作 | 入力 | サジェスト | 辞書と学習 | 覚えたこと | 安全のしくみ | 言語モデル | 更新) ;;
+    *) echo "    its window does not have a page's title"; failed=1 ;;
+  esac
+  return "$failed"
+}
+step "the input menu: 設定を開く…"
+bounded 90 menu_probe
+in_menu=$?
+pkill -f "$menu_state" || true
+pkill -x tsubame-settings 2> /dev/null || true
+
 step "the host"
 "$here/agent.sh" status || true
 
@@ -981,6 +1060,8 @@ step "result"
   echo "with secure input on, something was composed or learned, or keys did not arrive as typed"
 [ "$in_fed" -eq 0 ] && echo "keys applications made themselves did not reach the input method (M2's guard); the host learned in App Sandbox and outside it, and suggested there what was typed outside" ||
   echo "keys an application made itself reached the input method (M2's guard), or the host did not learn or suggest in App Sandbox or outside it: see the step above"
+[ "$in_menu" -eq 0 ] && echo "設定を開く… in the input menu opened the settings app of the bundle, started by launchd" ||
+  echo "設定を開く… in the input menu did not open the settings app of the bundle: see the step above"
 [ "$from_library" -eq 0 ] &&
   echo "not checked: enabling the copy in /Library, for which System Settings asked nothing (the same bundle in ~/Library was allowed instead; the input method then ran from ${im_program:-nowhere})"
 if [ "$process_unchecked" -eq 1 ]; then
@@ -997,6 +1078,6 @@ done
 [ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ] &&
   [ "$in_modes" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
   [ "$in_hostile" -eq 0 ] && [ "$in_secure" -eq 0 ] && [ "$in_fed" -eq 0 ] &&
-  [ "$in_process_name" -eq 0 ] &&
+  [ "$in_menu" -eq 0 ] && [ "$in_process_name" -eq 0 ] &&
   [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&
   [ "$in_chrome" -eq 0 ]

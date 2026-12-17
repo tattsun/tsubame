@@ -49,4 +49,13 @@ final class TsubameInputController: IMKInputController {
         }
         Session.shared.selectMode(mode, client: client, controller: self)
     }
+
+    override func menu() -> NSMenu! {
+        InputMenu.make()
+    }
+
+    /// 設定を開く… in the input menu (InputMenu.swift).
+    @objc func showSettings(_ sender: Any?) {
+        SettingsApp.open()
+    }
 }

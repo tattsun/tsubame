@@ -26,6 +26,21 @@
 //                                    accessibility identifier is <id>,
 //                                    waiting up to 10 s for it to appear,
 //                                    and print its value after (0 or 1)
+//     ax extras                      the menu extras (the items on the right
+//                                    of the menu bar) of every running app:
+//                                    its bundle id, then each extra's
+//                                    identifier, description and title
+//     ax menuextra <bundle id> [<text>]
+//                                    open the menu of the app's menu extra
+//                                    (the first, or the first whose
+//                                    identifier, description or title holds
+//                                    <text>), waiting up to 5 s for it, and
+//                                    print the menu's items, one a line
+//                                    ("item: <title>")
+//     ax menuitem <bundle id> <title>
+//                                    press the item with that title in the
+//                                    open menu of the app's menu extra,
+//                                    waiting up to 10 s for it to appear
 //
 // macOS asks the user before it enables an input method that is not its
 // own, in a dialog of System Settings; `ax press com.apple.systempreferences
@@ -136,7 +151,40 @@ func click(_ element: AXUIElement) -> CGPoint? {
 
 // SIGALRM's default action ends the program. Pressing waits 10 s for the
 // button to appear, then 0.5 s to see it gone.
-alarm(arguments.first == "press" || arguments.first == "click" ? 40 : 20)
+alarm(["press", "click", "menuextra", "menuitem", "extras"].contains(arguments.first ?? "") ? 40 : 20)
+setvbuf(stdout, nil, _IOLBF, 0)
+
+/// The app's menu extras: the items it has on the right of the menu bar.
+func extras(_ root: AXUIElement) -> [AXUIElement] {
+    guard let raw = attribute(root, "AXExtrasMenuBar"), CFGetTypeID(raw) == AXUIElementGetTypeID() else {
+        return []
+    }
+    return children(raw as! AXUIElement)
+}
+
+func describe(_ element: AXUIElement) -> String {
+    [kAXIdentifierAttribute, kAXDescriptionAttribute, kAXTitleAttribute]
+        .map { string(element, $0) ?? "" }.joined(separator: " | ")
+}
+
+/// The items of the menu open under `extra`, or nil if none is open.
+func menuItems(_ extra: AXUIElement) -> [AXUIElement]? {
+    var items: [AXUIElement] = []
+    _ = walk(extra, depth: 3) { element in
+        if string(element, kAXRoleAttribute) == kAXMenuItemRole { items.append(element) }
+        return false
+    }
+    return items.isEmpty ? nil : items
+}
+
+/// `find` until it gives something, `times` times 0.1 s apart.
+func poll<T>(_ times: Int, _ find: () -> T?) -> T? {
+    for _ in 0..<times {
+        if let found = find() { return found }
+        usleep(100_000)
+    }
+    return nil
+}
 
 if !AXIsProcessTrusted() {
     fail("no Accessibility permission", 3)
@@ -329,6 +377,52 @@ case ("switch", 3):
         exit(0)
     }
     fail("no switch \(identifier) in \(arguments[1])")
+case ("extras", 1):
+    for running in NSWorkspace.shared.runningApplications {
+        let root = AXUIElementCreateApplication(running.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.5)
+        for extra in extras(root) {
+            print("\(running.bundleIdentifier ?? "pid \(running.processIdentifier)"): \(describe(extra))")
+        }
+    }
+case ("menuextra", 2), ("menuextra", 3):
+    let root = app(arguments[1])
+    let text = arguments.count == 3 ? arguments[2] : nil
+    let found = poll(50) { () -> AXUIElement? in
+        let all = extras(root)
+        guard let text else { return all.first }
+        return all.first { describe($0).localizedCaseInsensitiveContains(text) }
+    }
+    guard let extra = found else { fail("no menu extra\(text.map { " with \($0)" } ?? "") in \(arguments[1])") }
+    print("extra: \(describe(extra))")
+    // Pressing may not return until the menu closes again: the messaging
+    // time-out (2 s) ends the wait, and the menu stays open.
+    let result = AXUIElementPerformAction(extra, kAXPressAction as CFString)
+    var opened = poll(30) { menuItems(extra) }
+    if opened == nil {
+        print("ax: AXPress said \(result.rawValue), and no menu opened: a click instead")
+        _ = click(extra)
+        opened = poll(20) { menuItems(extra) }
+    }
+    guard let items = opened else { fail("the menu of \(arguments[1])'s menu extra did not open") }
+    for item in items {
+        let disabled = (attribute(item, kAXEnabledAttribute) as? Bool) == false ? " (disabled)" : ""
+        print("item: \(string(item, kAXTitleAttribute) ?? "")\(disabled)")
+    }
+case ("menuitem", 3):
+    let root = app(arguments[1])
+    let title = arguments[2]
+    let found = poll(100) { () -> AXUIElement? in
+        for extra in extras(root) {
+            if let item = menuItems(extra)?.first(where: { string($0, kAXTitleAttribute) == title }) {
+                return item
+            }
+        }
+        return nil
+    }
+    guard let item = found else { fail("no item \(title) in an open menu of \(arguments[1])") }
+    let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
+    print("ax: pressed \(title) (AXPress said \(result.rawValue))")
 default:
     fail("usage: see the comment at the top of ax.swift", 2)
 }
