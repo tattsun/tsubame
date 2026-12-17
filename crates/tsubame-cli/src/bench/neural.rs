@@ -558,8 +558,8 @@ impl Run {
             |wanted: fn(&Status) -> bool| self.statuses.iter().filter(|s| wanted(s)).count();
         let _ = writeln!(
             out,
-            "how the loop ended    {} model agrees, {} model wanted what the lattice lacks, \
-             {} out of passes, {} not verified",
+            "how the loop ended    {} model agrees, {} model wanted what the lattice lacks \
+             (or a name was kept), {} out of passes, {} not verified",
             status(|s| *s == Status::Agreed),
             status(|s| *s == Status::Unresolved),
             status(|s| *s == Status::LimitReached),

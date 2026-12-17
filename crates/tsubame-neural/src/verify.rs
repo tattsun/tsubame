@@ -274,8 +274,9 @@ pub enum Status {
     /// The model agrees with the whole result.
     Agreed,
     /// The model agrees with the result except where it wanted something the
-    /// lattice cannot produce (and that was not admitted), or something the
-    /// user has taught otherwise.
+    /// lattice cannot produce (and that was not admitted), something the
+    /// user has taught otherwise, or another word for a name of the
+    /// dictionary by less than [`VerifyOptions::proper_margin`].
     Unresolved,
     /// The allowance of forward passes or of time ran out; the result is
     /// confirmed only up to [`Verified::confirmed`].

@@ -200,7 +200,7 @@ CHECKS = {
             "recorded": "43.6%",
         },
         spelling("neural-knbc-dev.txt", "KNB corpus dev, with verification, right up to spelling",
-                 81, "85.1%"),
+                 81, "85.3%"),
     ],
     "neural-host": [
         {
@@ -396,7 +396,7 @@ CHECKS = {
             "recorded": "0",
         },
         spelling("host-accuracy-dev.txt", "KNB corpus dev, through the host, right up to spelling",
-                 81, "85.1%"),
+                 81, "85.3%"),
     ],
 }
 

@@ -23,7 +23,8 @@ and CI checks them there.
   sentences a reader would call wrong are about 6% of the set. `bench
   accuracy` now reports a conservative mechanical version of this count
   beside top-1 ([right up to
-  spelling](benchmarks.md#right-up-to-spelling), TSU-116): 85.1%. None of
+  spelling](benchmarks.md#right-up-to-spelling), TSU-116): 85.1%, and
+  85.3% since TSU-117. None of
   the settings compared below beats the shipped ones by it either (KNB
   dev in run 50122407988: 1,845 as shipped and with four times the
   passes, 1,835 following every objection, 1,831 and 1,830 with 20 and 80
@@ -164,8 +165,20 @@ AJIMEE-Bench together, against the loop without the rule, in CI run
   words that Mozc lists as places too (`十六日`, `三百人`, `二番`), which the
   model may rightly write in digits. In `丹波マンガン記念館` the model
   rewrites `マンガン`, not the name.
-* The rule costs a dictionary lookup per objection and saves a forward pass
-  now and then (1.52 passes per KNB sentence against 1.53).
+* **Right up to spelling** ([benchmarks.md](benchmarks.md#right-up-to-spelling),
+  TSU-116), KNB dev goes from 85.1% to 85.3% (1,845 → 1,849; CI run
+  50160934038): the same six fixed, and two broken. In those two the only
+  differences had been acceptable spellings, and the rule now keeps the
+  lattice's `キザクラ` where the model wanted `黄桜`, the reference's
+  spelling. Mozc has both as names of `きざくら` (`キザクラ` the cheaper),
+  so the model's objection counts as one against a name. Leaving a name
+  open to another name of the same reading would bring the two back, but
+  needs a sweep of its own: in `川端通り`, the model's `河端` is a name too.
+  AJIMEE-Bench is 87.0% (174) right up to spelling with the rule and
+  without it.
+* The rule costs a dictionary lookup per objection and changes the forward
+  passes little: 1.52 per KNB sentence against 1.53, and 1.37 per typed
+  key against 1.36 in the typing benchmark.
 
 ## Spelling
 

@@ -99,7 +99,8 @@ reverse, against the dictionary lane on the same items (`--dump`, then
 `--baseline`); all three differences are far outside chance (exact sign
 test). Later changes are listed below; since the latest of them (TSU-117),
 KNB dev is 57.7% (1,250; 286 fixed, 43 broken against the dictionary lane)
-and AJIMEE-Bench is unchanged, in the CI run of its pull request.
+and 85.3% [right up to spelling](#right-up-to-spelling) (1,849), and
+AJIMEE-Bench is unchanged, in the CI runs of its pull request.
 
 ```sh
 target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --dump before.tsv
@@ -153,7 +154,8 @@ How to read this:
   [The neural lane](architecture.md#the-neural-lane)). An objection against
   a word that the dictionary has only as the name of a place, an
   organisation or a thing is acted on from a margin of 3: KNB dev 57.7%
-  (1,250, against 1,244 without the rule; 6 fixed, none broken),
+  (1,250, against 1,244 without the rule; 6 fixed, none broken), and 85.3%
+  right up to spelling (1,849 against 1,845; the same 6 fixed, 2 broken),
   AJIMEE-Bench and the IT loanwords unchanged
   ([the sweep](accuracy-analysis.md#names-the-dictionary-has)).
 * **The near-ties left alone are where the marks of live conversion come
