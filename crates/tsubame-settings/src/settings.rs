@@ -502,6 +502,10 @@ pub struct Updates {
     pub installed: bool,
     /// The updater's last check.
     pub last: Option<LastCheck>,
+    /// The programs that still run an older version of the text service
+    /// than the one installed, by name, each once: they had it loaded
+    /// when tsubame was updated (docs/updater.md).
+    pub older: Vec<String>,
 }
 
 impl Updates {
@@ -1040,6 +1044,7 @@ mod tests {
             policy: None,
             installed: true,
             last: None,
+            older: Vec::new(),
         };
         assert!(!updates.on() && updates.changeable());
         updates.answer = Some(true);

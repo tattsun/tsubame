@@ -114,6 +114,7 @@ pub(crate) fn may(request: &Request) -> bool {
             | Request::PhraseCandidates { .. }
             | Request::PhrasePage { .. }
             | Request::Commit { .. }
+            | Request::CommitChosen { .. }
             | Request::Cancel
             | Request::SetLeftContext { .. }
             | Request::UndoCommit
@@ -565,6 +566,13 @@ mod tests {
                 true,
             ),
             (Request::Commit { text: "亜".into() }, true),
+            (
+                Request::CommitChosen {
+                    text: "亜".into(),
+                    how: tsubame_ipc::proto::Chosen::List,
+                },
+                true,
+            ),
             (Request::Cancel, true),
             (Request::SetLeftContext { text: "前".into() }, true),
             (Request::UndoCommit, true),
@@ -732,9 +740,10 @@ mod tests {
             Request::ListLessons { .. } => 34,
             Request::ForgetLesson { .. } => 35,
             Request::ListHistory { .. } => 36,
+            Request::CommitChosen { .. } => 37,
         }
     }
-    const KINDS: usize = 37;
+    const KINDS: usize = 38;
 
     #[test]
     fn sandboxed_clients_may_type_and_nothing_else() {

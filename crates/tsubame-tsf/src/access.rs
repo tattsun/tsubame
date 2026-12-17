@@ -22,6 +22,15 @@
 //! window opens with an entry selected, `ElementSelected` follows
 //! `MenuOpened`, so that the reader says which.
 //!
+//! The note under the first list of an application that runs an older
+//! version than the engine host (`notice`) is the list's `HelpText` while
+//! it is there, and is announced once, when the list gets it, after the
+//! events above: a UI Automation notification (`UiaRaiseNotificationEvent`,
+//! kind `Other`, every one of them read in turn), which is how a program
+//! has Narrator read a message that is not where the focus is. Windows
+//! older than 10 version 1709 lack the function; there the help text is
+//! all.
+//!
 //! # Nothing where nobody listens
 //!
 //! UIAutomationCore.dll is not linked (that would load it into every
@@ -51,7 +60,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use windows_sys::Win32::Foundation::{LRESULT, SysAllocString};
+use windows_sys::Win32::Foundation::{LRESULT, SysAllocString, SysFreeString};
 use windows_sys::Win32::System::Com::SAFEARRAY;
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
@@ -61,12 +70,13 @@ use windows_sys::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4, VT_U
 use windows_sys::Win32::UI::Accessibility::{
     NavigateDirection, NavigateDirection_FirstChild, NavigateDirection_LastChild,
     NavigateDirection_NextSibling, NavigateDirection_Parent, NavigateDirection_PreviousSibling,
+    NotificationKind, NotificationKind_Other, NotificationProcessing, NotificationProcessing_All,
     ProviderOptions, ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
     UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId, UIA_E_ELEMENTNOTAVAILABLE,
-    UIA_E_INVALIDOPERATION, UIA_HasKeyboardFocusPropertyId, UIA_InvokePatternId,
-    UIA_IsKeyboardFocusablePropertyId, UIA_ItemStatusPropertyId, UIA_ListControlTypeId,
-    UIA_ListItemControlTypeId, UIA_MenuClosedEventId, UIA_MenuOpenedEventId, UIA_NamePropertyId,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PositionInSetPropertyId,
+    UIA_E_INVALIDOPERATION, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
+    UIA_InvokePatternId, UIA_IsKeyboardFocusablePropertyId, UIA_ItemStatusPropertyId,
+    UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuClosedEventId, UIA_MenuOpenedEventId,
+    UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PositionInSetPropertyId,
     UIA_SelectionItem_ElementSelectedEventId, UIA_SelectionItemIsSelectedPropertyId,
     UIA_SelectionItemPatternId, UIA_SelectionPatternId, UIA_SizeOfSetPropertyId,
     UiaAppendRuntimeId, UiaRect, UiaRootObjectId,
@@ -125,6 +135,9 @@ pub struct View {
     pub entries: Vec<[i32; 4]>,
     /// Whether the window is on screen.
     pub visible: bool,
+    /// The note under the list, if it has one (`notice`): the list's help
+    /// text.
+    pub note: Option<String>,
 }
 
 /// Without the entries' text, as everything of the text service that
@@ -139,6 +152,7 @@ impl core::fmt::Debug for View {
             .field("total", &self.total)
             .field("generation", &self.generation)
             .field("visible", &self.visible)
+            .field("note", &self.note.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -151,6 +165,13 @@ type HostProviderFromHwnd = unsafe extern "system" fn(HWND, *mut *mut c_void) ->
 type RaiseAutomationEvent = unsafe extern "system" fn(*mut c_void, i32) -> HRESULT;
 type ClientsAreListening = unsafe extern "system" fn() -> BOOL;
 type DisconnectProvider = unsafe extern "system" fn(*mut c_void) -> HRESULT;
+type RaiseNotificationEvent = unsafe extern "system" fn(
+    *mut c_void,
+    NotificationKind,
+    NotificationProcessing,
+    windows_sys::core::BSTR,
+    windows_sys::core::BSTR,
+) -> HRESULT;
 /// What `GetProcAddress` finds.
 type Found = unsafe extern "system" fn() -> isize;
 
@@ -161,6 +182,8 @@ struct Core {
     raise: RaiseAutomationEvent,
     listening: ClientsAreListening,
     disconnect: DisconnectProvider,
+    /// Not in Windows 10 before version 1709.
+    notify: Option<RaiseNotificationEvent>,
 }
 
 static CORE: OnceLock<Option<Core>> = OnceLock::new();
@@ -229,6 +252,8 @@ unsafe fn open() -> Option<Core> {
             disconnect: core::mem::transmute::<Found, DisconnectProvider>(find(
                 c"UiaDisconnectProvider",
             )?),
+            notify: find(c"UiaRaiseNotificationEvent")
+                .map(|found| core::mem::transmute::<Found, RaiseNotificationEvent>(found)),
         })
     }
 }
@@ -335,6 +360,45 @@ pub fn selected(root: &Root, generation: u32, index: usize) {
         release(entry);
     }
 }
+
+/// The list has just got the note `text`: read it out once, after
+/// what the list was announced with.
+pub fn note(root: &Root, text: &str) {
+    let Some(core) = core(false) else {
+        return;
+    };
+    let Some(notify) = core.notify else {
+        return;
+    };
+    // SAFETY: a documented call.
+    if unsafe { (core.listening)() } == 0 {
+        return;
+    }
+    let text = wide(text);
+    let activity = wide(NOTE_ACTIVITY);
+    // SAFETY: NUL-terminated strings; the strings made are freed after the
+    // call, which copies them; the provider is live (the root holds it).
+    unsafe {
+        let text = SysAllocString(text.as_ptr());
+        let activity = SysAllocString(activity.as_ptr());
+        if !text.is_null() && !activity.is_null() {
+            trace::count(Counter::NotesAnnounced);
+            notify(
+                root.simple(),
+                NotificationKind_Other,
+                NotificationProcessing_All,
+                text,
+                activity,
+            );
+        }
+        SysFreeString(text);
+        SysFreeString(activity);
+    }
+}
+
+/// The activity the note's notification belongs to (screen readers may
+/// let users choose by it).
+const NOTE_ACTIVITY: &str = "tsubame.older-version";
 
 fn raise(provider: *mut c_void, event: i32) {
     if let Some(core) = core(false)
@@ -750,6 +814,10 @@ unsafe extern "system" fn property_value(
                         UIA_IsKeyboardFocusablePropertyId | UIA_HasKeyboardFocusPropertyId => {
                             Value::Bool(false)
                         }
+                        UIA_HelpTextPropertyId => match element.view().and_then(|view| view.note) {
+                            Some(note) => Value::Owned(note),
+                            None => Value::Empty,
+                        },
                         _ => Value::Empty,
                     }
                 }

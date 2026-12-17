@@ -60,7 +60,10 @@ shows as skipped there.
 | What live conversion costs a key on Windows (its default, the policy's work in the host, the DLL's live path) | `gh workflow run windows.yml --ref <branch> -f compare-live=true`: the same, through the branch's DLL with live conversion off and on | 25 min |
 
 Changes to documentation, to the site (`site/`) or to CI alone need none
-of these.
+of these. A pull request that changes only Markdown at the top or under
+`docs/`, and the site, does not even build: its automatic checks are the
+links, the site and the icon, under half a minute of work once runners
+are free ([docs/ci.md](docs/ci.md#pull-requests-that-change-only-documentation)).
 
 Start the run on the head you ask to be merged, and again after a push that
 changes what it measures. Then find its address and put it into the pull
@@ -75,6 +78,18 @@ gh run list --workflow ci.yml --branch <branch> --event workflow_dispatch \
 A run that has not finished yet may be linked as such. A dispatched `ci.yml`
 run also repeats the automatic jobs; they are not skipped there, so that a
 check never reports "skipped" for a commit on which it failed.
+
+### When to merge `main` into a pull request
+
+A pull request's checks already run on the pull request merged with
+`main` as `main` was at the push. Merging `main` in starts all of them
+again, the half-hour Windows job included, on runners every pull request
+shares. So merge `main` in only when the pull request conflicts with it,
+when something that landed touches the same files or the same numbers (a
+protocol message or version, a limit), and once just before the pull
+request is merged, so that its last green checks include the `main` it
+lands on. Not every time `main` moves: from 2026-12-12 to 2026-12-17, more
+than half of the pull requests' Windows runs were on such merges.
 
 ### On `main` and every night
 
