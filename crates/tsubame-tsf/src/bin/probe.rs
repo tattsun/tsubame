@@ -2501,7 +2501,8 @@ mod probe {
                         "setup/host-confined",
                         false,
                         format!(
-                            "the host {said} what it took away from itself (protocol {version});                              its process: {pid:?}"
+                            "the host {said} what it took away from itself (protocol \
+                             {version}); its process: {pid:?}"
                         ),
                     );
                     return;
@@ -2541,7 +2542,8 @@ mod probe {
                         outside.held == protections.held
                             && outside.privileges == ["SeChangeNotifyPrivilege"],
                         format!(
-                            "seen from outside: in force: {}; privileges: {}; integrity level                              {integrity}; in a job: {in_job}",
+                            "seen from outside: in force: {}; privileges: {}; integrity \
+                             level {integrity}; in a job: {in_job}",
                             protection::describe(outside.held),
                             outside.privileges.join(" "),
                         ),
