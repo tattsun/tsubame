@@ -59,6 +59,31 @@ Windows icon, `packaging/windows/icon/tsubame.ico`, is what
 (`--check`, under a second;
 [windows-frontend.md](windows-frontend.md#the-icon)).
 
+### Pull requests that change only documentation
+
+A pull request that changes nothing but Markdown at the top of the
+repository or under `docs/`, and the site (`site/`), has no code to build
+or test. A first job in `ci.yml` and in `windows.yml`, `what the pull
+request changes`, finds that out
+([`scripts/ci-docs-only.py`](../scripts/ci-docs-only.py)): it compares the
+merge GitHub makes of the pull request into its base with the base. For
+such a pull request the Windows job, the Windows build and tests, the
+neural crates' jobs, the dictionary benchmarks and cargo-deny are
+skipped, and `fmt, clippy, tests (Linux)` runs only the workflow rules,
+the links between the documents and the site, and the icon. GitHub counts
+a skipped job as passed for the checks a merge requires, so the pull
+request is ready in minutes instead of half an hour.
+
+Anything else changed, a file deleted (the Windows package copies two
+pages of `docs/` into itself), or an answer the script cannot give, and
+everything runs. The job runs on pull requests only, so a push to `main`,
+a nightly run, a run by hand and a release's call of `windows.yml` run
+everything as before. `scripts/check-workflows.py` keeps it that way: the
+answer is only ever read so that an empty one runs everything, and every
+job that waits for it still runs when it is skipped. Since the merge into
+`main` runs everything, a page that broke something the skipped jobs
+would have seen shows there.
+
 ## Limits
 
 Every figure below is checked by the "Thresholds" step of its job

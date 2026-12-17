@@ -57,7 +57,10 @@ shows as skipped there.
 | What live conversion costs a key on Windows (its default, the policy's work in the host, the DLL's live path) | `gh workflow run windows.yml --ref <branch> -f compare-live=true`: the same, through the branch's DLL with live conversion off and on | 25 min |
 
 Changes to documentation, to the site (`site/`) or to CI alone need none
-of these.
+of these. A pull request that changes only Markdown at the top or under
+`docs/`, and the site, does not even build: its automatic checks are the
+links, the site and the icon, in a few minutes
+([docs/ci.md](docs/ci.md#pull-requests-that-change-only-documentation)).
 
 Start the run on the head you ask to be merged, and again after a push that
 changes what it measures. Then find its address and put it into the pull
