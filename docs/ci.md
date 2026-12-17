@@ -506,7 +506,7 @@ Windows (no Visual C++ runtime):
 | `build the package (Windows)` | Clippy, the builds (x64, x86, ARM64, the inference program), the dictionary, the package and its import check, the installer. Uploads the package, its symbols, the installer, and what the tests take besides them (`windows-test-inputs`, kept for a day). |
 | `type through it: ordinary and sandboxed programs, settings (Windows)` | Installs the package. The probe as an ordinary program, in an AppContainer and at low integrity; the diagnostics script; the settings program; the host's start-up. |
 | `type through it: elevated programs, failed installations (Windows)` | The installations that must fail, then installs the package. The probe elevated, 64-bit and 32-bit; on request, keys timed against another version or with live conversion off and on. |
-| `the model, then the installer (Windows)` | Installs the package. The model, then uninstalling, then the installer's tests: after install.ps1's installation was uninstalled while its files were in use, as when this was one job. |
+| `the model, then the installer (Windows)` | Installs the package. The probe at low integrity, which starts the ordinary programs' engine host, and the elevated programs' host started as the text service starts it: the model steps use both, as they used the hosts the probe runs before them left when this was one job. The model, then uninstalling, then the installer's tests: after install.ps1's installation was uninstalled while its files were in use, as before. |
 | `build, install, type through it (Windows)` | Passes only if all of the above passed (`scripts/ci-all-passed.py`). This is the check pull requests wait for. |
 
 Each part runs the steps it is named in, in the order they had in the one

@@ -691,8 +691,12 @@ jobs:
             ForEach-Object { $log.WriteLine($_); $_ }
           $log.Close()
           if ($LASTEXITCODE) { exit 1 }
+      # Also in the installer part, before the model steps there: as the
+      # ordinary programs' host is not running yet, the probe starts it
+      # ("An earlier test may have ended it", probe.rs), and the marks
+      # below type through it, as they did when this was one job.
       - name: Type through it (sandboxed program, low integrity level)
-        if: ${{ !cancelled() && matrix.part == 'ordinary' && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part != 'elevated' && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -727,6 +731,27 @@ jobs:
             ForEach-Object { $log.WriteLine($_); $_ }
           $log.Close()
           if ($LASTEXITCODE) { exit 1 }
+      # In the installer part, what the two elevated runs above leave in the
+      # elevated part: the elevated programs' engine host, which the model
+      # steps ask from this (elevated) shell. Started as the text service
+      # starts it (crates/tsubame-tsf/src/host.rs), and kept until the job
+      # ends, as a host the text service starts is.
+      - name: Start the elevated programs' engine host, as the text service does
+        if: ${{ !cancelled() && matrix.part == 'installer' && steps.install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          Start-Process -FilePath "$dir\tsubame-host.exe" -WindowStyle Hidden `
+            -ArgumentList @('serve', '--dict', "`"$dir\tsubame.dic`"", '--quiet')
+          $answer = ''
+          foreach ($try in 1..60) {
+            $answer = & "$dir\tsubame-host.exe" status 2>&1 | Out-String
+            if ($answer -notmatch 'is not running') { break }
+            Start-Sleep -Milliseconds 500
+          }
+          Write-Host $answer
+          if ($answer -match 'is not running') { Write-Host 'the elevated programs host did not start'; exit 1 }
       - name: Key handling time
         if: ${{ !cancelled() && matrix.part != 'installer' }}
         run: |
