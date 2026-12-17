@@ -150,15 +150,14 @@ jobs:
           cargo "+$MSRV" check --workspace --all-targets --locked
 
   build-and-test:
-    name: build + tests (${{ matrix.os }})
+    # A name without an expression: the ruleset requires this check by
+    # name, and a job its `if:` skips reports its name unexpanded
+    # (docs/ci.md, "Pull requests that change only documentation").
+    name: build + tests (windows-latest)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
