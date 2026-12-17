@@ -406,6 +406,7 @@ mod tests {
     fn holds() -> crate::user::learning::LearningParams {
         crate::user::learning::LearningParams {
             protect_after: 0,
+            refuse_after: 0,
             ..Default::default()
         }
     }

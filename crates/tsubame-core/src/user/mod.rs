@@ -712,11 +712,12 @@ impl UserData {
 
     /// What the user has taught about writing `reading` as `surface`, as
     /// far as it is to hold against a second lane: the learned change to
-    /// that spelling's cost, if the user chose it (or chose against it) on
-    /// purpose often enough ([`LearningParams::protect_after`] commits
-    /// marked as their choice). Negative means the user prefers it,
-    /// positive that the user has corrected away from it, zero that nothing
-    /// is known that holds (a lesson of one choice only re-ranks the
+    /// that spelling's cost, if the user chose it on purpose often enough
+    /// ([`LearningParams::protect_after`] commits marked as their choice,
+    /// two by default), or chose against it on purpose
+    /// ([`LearningParams::refuse_after`], one). Negative means the user
+    /// prefers it, positive that the user has corrected away from it, zero
+    /// that nothing is known that holds (the lesson only re-ranks the
     /// candidates), or that learning is switched off, in which case nothing
     /// learned is applied either.
     ///
@@ -738,7 +739,14 @@ impl UserData {
             .lessons
             .iter()
             .find(|lesson| lesson.surface == surface)
-            .filter(|lesson| lesson.choices >= self.params.protect_after)
+            .filter(|lesson| {
+                let after = if lesson.weight > 0 {
+                    self.params.refuse_after
+                } else {
+                    self.params.protect_after
+                };
+                lesson.choices >= after
+            })
             .map_or(0, |lesson| {
                 lesson.effective(inner.clock, self.params.half_life)
             })
