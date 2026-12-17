@@ -1067,6 +1067,7 @@ impl State {
                 .as_ref()
                 .is_none_or(|old| !same(old, &display));
             composing.shown = Some(display.clone());
+            composing.replaced = None;
         }
         display
     }
@@ -1081,6 +1082,11 @@ impl State {
             .is_some_and(|old| same(old, &display))
         {
             return None;
+        }
+        if let Some(old) = &composing.shown
+            && old.text() != display.text()
+        {
+            composing.replaced = Some((old.text(), Instant::now()));
         }
         composing.shown = Some(Display {
             changed: true,
@@ -1605,16 +1611,21 @@ impl State {
                     return Outcome::reply(Reply::Ack { revision });
                 }
                 // In a live composition, a commit of what was on screen
-                // while part of it was still kana teaches nothing: the
-                // policy held those words back, the user did not choose
-                // kana for them. A commit of something else corrects what
-                // the policy would have shown.
-                let live = self
-                    .live
-                    .as_ref()
-                    .and_then(|composing| composing.policy.as_ref())
-                    .map(|policy| (policy.text(), policy.planned_text()));
-                if let (Some(core), Some((displayed, planned))) = (&mut self.core, live) {
+                // teaches nothing: the user accepted it, which says nothing
+                // about the spellings it passed over, and while part of it
+                // was still kana, the policy held those words back. What
+                // was on screen is what the policy displays, what the
+                // frontend was given, or for a moment after a push the
+                // display it replaced. A commit of something else corrects
+                // what the policy would have shown.
+                let live = self.live.as_ref().and_then(|composing| {
+                    let policy = composing.policy.as_ref()?;
+                    let displayed = policy.text();
+                    let accepted =
+                        text == displayed || composing.was_displayed(&text, Instant::now());
+                    Some((displayed, policy.planned_text(), accepted))
+                });
+                if let (Some(core), Some((displayed, planned, accepted))) = (&mut self.core, live) {
                     // A suggestion it was given is taken for its whole
                     // reading, as outside live conversion.
                     let suggested = self
@@ -1629,6 +1640,8 @@ impl State {
                         core.session.commit_shown(&text, None);
                     } else if text == displayed && displayed != planned {
                         core.session.commit_unlearned(&text);
+                    } else if accepted {
+                        core.session.commit_shown(&text, Some(&text));
                     } else {
                         core.session.commit_shown(&text, Some(&planned));
                     }
@@ -1654,20 +1667,23 @@ impl State {
                             .map(|(reading, _)| reading.clone());
                         // If the frontend has had a verified conversion for
                         // long enough to have shown it, a commit of
-                        // something else is a correction of that too.
+                        // something else is a correction of that too. A
+                        // commit of the verified conversion itself, once
+                        // the frontend was told it, is a commit of what
+                        // was shown, and teaches nothing.
                         let patience = shared.neural.as_ref().map(|lane| lane.shown_after());
                         let shown = self.verified.as_ref().and_then(|verified| {
                             let told = verified.told?;
-                            if suggested.is_some() || told.elapsed() < patience? {
+                            if suggested.is_some() {
                                 return None;
                             }
-                            verified.now(&self.lane_reading, &mut core.session)
+                            let now = verified.now(&self.lane_reading, &mut core.session)?;
+                            (now.text == text || told.elapsed() >= patience?).then_some(now.text)
                         });
                         if let Some(reading) = suggested {
                             core.session.set_reading(&reading);
                         }
-                        core.session
-                            .commit_shown(&text, shown.as_ref().map(|shown| shown.text.as_str()));
+                        core.session.commit_shown(&text, shown.as_deref());
                         self.left_context.clear();
                         self.left_context.push_str(core.session.left_context());
                     }
