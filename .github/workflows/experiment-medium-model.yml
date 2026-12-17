@@ -4,9 +4,10 @@ name: Experiment, a larger model
 # time to the verified result with zenz-v2.5-medium (310M parameters,
 # converted to GGUF Q8_0 here) against the shipped zenz-v3.2-small, on the
 # dev sets only, on one runner. No weights are stored in the repository.
+# Measured once (run 50064961327) and not adopted; kept for reference. It
+# no longer runs on push.
 on:
-  push:
-    branches: [experiment-medium-model]
+  workflow_dispatch:
 
 permissions:
   contents: read
