@@ -315,6 +315,56 @@ fn runs_the_benchmarks() {
         "{compared}"
     );
 
+    // One line per item with the model's view of it, here a stand-in model
+    // that prefers the accepted outputs. Item 2's reference is no path.
+    let explain = ws.dir.join("explain.tsv").to_string_lossy().into_owned();
+    stdout(&tsubame(&[
+        "bench",
+        "accuracy",
+        "--dict",
+        &ws.dict,
+        "--data",
+        &ws.items,
+        "--summary",
+        "--oracle",
+        "--explain",
+        &explain,
+    ]));
+    let lines: Vec<Vec<String>> = std::fs::read_to_string(&explain)
+        .unwrap()
+        .lines()
+        .map(|line| line.split('\t').map(str::to_string).collect())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0][..4], ["#index", "cluster", "category", "correct"]);
+    for line in &lines {
+        assert_eq!(line.len(), lines[0].len(), "{line:?}");
+    }
+    let column = |name: &str| lines[0].iter().position(|c| c == name).unwrap();
+    assert_eq!(lines[1][column("#index")], "1");
+    assert_eq!(lines[1][column("correct")], "1");
+    assert_eq!(lines[1][column("rerank_right")], "1");
+    assert_eq!(lines[2][column("correct")], "0");
+    assert_eq!(lines[2][column("cause")], "coverage");
+    assert_eq!(lines[2][column("reference_is_path")], "0");
+    assert_eq!(lines[2][column("rerank_rank")], "0");
+    assert_eq!(
+        lines[2][column("expected")],
+        "日本語を勉強した | 日本語を学習する"
+    );
+    // Only with a model, in one process.
+    let refused = tsubame(&[
+        "bench",
+        "accuracy",
+        "--dict",
+        &ws.dict,
+        "--data",
+        &ws.items,
+        "--explain",
+        &explain,
+    ]);
+    assert!(!refused.status.success());
+
     // The regression guard used in CI.
     let guarded = |floor: &str| {
         tsubame(&[

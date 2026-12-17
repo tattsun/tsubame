@@ -46,6 +46,7 @@
 //!                       [--integrity medium]
 //! tsubame-tsf-probe older --screenshot <file.bmp> [--high-contrast on]
 //!                       [--host <tsubame-host.exe>] [--integrity medium]
+//! tsubame-tsf-probe strict [--controls <directory>] [--integrity medium]
 //! tsubame-tsf-probe exports <tsubame_tsf.dll>
 //! tsubame-tsf-probe ordinary <program> [<argument>...]
 //! ```
@@ -93,6 +94,20 @@
 //! contrast on before the first list (and off at the end). Learning is off
 //! while it types; nothing is committed.
 //!
+//! `strict` types in a program that runs in strict mode: it starts itself
+//! again with strict Control Flow Guard and, where the machine has them,
+//! strict shadow stacks, as some browsers start their processes, and there
+//! checks that the policies are in force, that a control DLL from
+//! `--controls` built without Control Flow Guard (`no-guard.dll`) is
+//! refused (where given), and that the text service loads and types. Before
+//! that it starts itself without a window, where shadow stacks also refuse
+//! DLLs not marked /CETCOMPAT, and checks that `no-guard.dll` and
+//! `no-cet.dll` (built without /CETCOMPAT) are refused there and the text
+//! service's DLL is loaded: a process with that policy cannot show a
+//! window on today's Windows (see `probe/strict.rs`). Where there are no
+//! shadow stacks it says so and checks Control Flow Guard alone. Learning
+//! and live conversion are off while it types and put back after.
+//!
 //! `ordinary` runs another program the way an ordinary program runs when
 //! the user is an administrator but has not chosen "Run as administrator":
 //! medium integrity, the Administrators group for deny only, no
@@ -128,6 +143,7 @@ fn main() {
 
 #[cfg(windows)]
 mod probe {
+    mod strict;
     mod uia;
     mod uiless;
 
@@ -144,6 +160,7 @@ mod probe {
     use tsubame_frontend::version::is_later;
     use tsubame_frontend::{InputMode, kana_input};
     use tsubame_ipc::client::{Client, ClientError, ClientOptions};
+    use tsubame_ipc::confine::{self, protection};
     use tsubame_ipc::inline::{InlineClient, InlineOptions};
     use tsubame_ipc::proto::{
         Edit, EngineState, EnterMode, ErrorCode, FixedPhrase, NeuralState, Setting, UserDataStatus,
@@ -407,6 +424,16 @@ mod probe {
         /// Timer messages [`queue_keys`] took out of the queue between the
         /// keys and did not hand on.
         static TIMERS_HELD: Cell<u64> = const { Cell::new(0) };
+        /// The message [`pump`] took longest to handle since
+        /// [`longest_message`] was last asked, and how long.
+        static LONGEST: Cell<(u32, Duration)> = const { Cell::new((0, Duration::ZERO)) };
+    }
+
+    /// The message [`pump`] took longest to handle since this was last
+    /// called, as `0x0113 for 2 ms`; then starts again.
+    fn longest_message() -> String {
+        let (message, took) = LONGEST.with(|longest| longest.replace((0, Duration::ZERO)));
+        format!("{message:#06x} for {} ms", took.as_millis())
     }
 
     /// Starts writing down the keys that reach the windows.
@@ -445,8 +472,15 @@ mod probe {
                             }
                         });
                     }
+                    let handled = Instant::now();
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
+                    let took = handled.elapsed();
+                    LONGEST.with(|longest| {
+                        if took > longest.get().1 {
+                            longest.set((message.message, took));
+                        }
+                    });
                 }
             }
             if Instant::now() >= until {
@@ -2037,6 +2071,55 @@ mod probe {
         found
     }
 
+    /// The files of the modules loaded in the process `pid`, its program
+    /// first. A 32-bit program sees only the 32-bit modules of another.
+    fn modules_of(pid: u32) -> Result<Vec<String>, String> {
+        use windows_sys::Win32::Foundation::{ERROR_BAD_LENGTH, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW,
+            TH32CS_SNAPMODULE,
+        };
+        let mut snapshot = INVALID_HANDLE_VALUE;
+        // A process that is loading a module at that moment is answered
+        // with ERROR_BAD_LENGTH; asking again is what Microsoft advises.
+        for _ in 0..10 {
+            // SAFETY: a snapshot of this moment, closed below.
+            snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid) };
+            if snapshot != INVALID_HANDLE_VALUE
+                || std::io::Error::last_os_error().raw_os_error() != Some(ERROR_BAD_LENGTH as i32)
+            {
+                break;
+            }
+        }
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(format!(
+                "its modules could not be listed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let mut found = Vec::new();
+        // SAFETY: the snapshot is live until it is closed at the end; the
+        // entry's size is set as the calls require.
+        unsafe {
+            let mut entry = MODULEENTRY32W {
+                dwSize: size_of::<MODULEENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut more = Module32FirstW(snapshot, &mut entry) != 0;
+            while more {
+                let len = entry
+                    .szExePath
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(entry.szExePath.len());
+                found.push(String::from_utf16_lossy(&entry.szExePath[..len]));
+                more = Module32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+        }
+        Ok(found)
+    }
+
     /// Watches the programs every 10 ms until `watching` is cleared, and
     /// returns the engine hosts that appeared meanwhile that this process
     /// did not start, each as "id from the parent's program (its id)". The
@@ -2156,6 +2239,13 @@ mod probe {
         if window.is_null() {
             return "no window".to_string();
         }
+        let (class, program) = class_and_program(window);
+        format!("`{class}` of {program}")
+    }
+
+    /// The class of a window and the file name of its program (`?` if it
+    /// cannot be read).
+    fn class_and_program(window: HWND) -> (String, String) {
         let mut class = [0u16; 128];
         // SAFETY: the buffer is valid for its length; a window that is gone
         // gives 0.
@@ -2187,7 +2277,7 @@ mod probe {
                 CloseHandle(process);
             }
         }
-        format!("`{class}` of {program}")
+        (class, program)
     }
 
     struct Probe {
@@ -2417,6 +2507,136 @@ mod probe {
                 "tsubame-host status",
                 std::process::Command::new(host).arg("status"),
             ))
+        }
+
+        /// What the engine host took away from itself as it started
+        /// (`tsubame_ipc::confine`): what it says in `STATUS`, what is seen
+        /// of its process from outside, and what it has loaded. The host is
+        /// the one the text service started for this pass: the ordinary
+        /// one at medium integrity, the elevated one otherwise. Where the
+        /// probe's job keeps what it starts (the CI runner's does), the
+        /// text service started it at the first key from inside that job,
+        /// as it does in an accessibility helper's (TSU-78).
+        fn confinement(&mut self) {
+            let options = InlineOptions {
+                call_timeout: Duration::from_secs(2),
+                connect_timeout: Duration::from_secs(2),
+            };
+            let asked = InlineClient::connect(&Endpoint::new(), options).and_then(|mut client| {
+                let pid = client.host_pid();
+                let version = client.protocol_version();
+                client
+                    .status()
+                    .map(|status| (pid, version, status.protections))
+            });
+            let (pid, protections) = match asked {
+                Ok((Some(pid), _, Some(protections))) => (pid, protections),
+                Ok((pid, version, protections)) => {
+                    let said = if protections.is_some() {
+                        "said"
+                    } else {
+                        "did not say"
+                    };
+                    self.check(
+                        "setup/host-confined",
+                        false,
+                        format!(
+                            "the host {said} what it took away from itself (protocol \
+                             {version}); its process: {pid:?}"
+                        ),
+                    );
+                    return;
+                }
+                Err(error) => {
+                    self.check(
+                        "setup/host-confined",
+                        false,
+                        format!("the host could not be asked: {error}"),
+                    );
+                    return;
+                }
+            };
+            let missing = protections.wanted & !protections.held;
+            self.check(
+                "setup/host-confined",
+                protections.wanted == protection::ALL
+                    && missing == 0
+                    && protections.privileges == 1,
+                format!(
+                    "host {pid} says: in force: {}; did not take: {}; privileges left: {}",
+                    protection::describe(protections.held),
+                    protection::describe(missing),
+                    protections.privileges
+                ),
+            );
+            match confine::inspect(pid) {
+                Ok(outside) => {
+                    let integrity = outside
+                        .integrity
+                        .map_or("unknown".to_string(), |rid| format!("{rid:#x}"));
+                    let in_job = outside
+                        .in_job
+                        .map_or("unknown".to_string(), |in_job| in_job.to_string());
+                    self.check(
+                        "setup/host-confined-outside",
+                        outside.held == protections.held
+                            && outside.privileges == ["SeChangeNotifyPrivilege"],
+                        format!(
+                            "seen from outside: in force: {}; privileges: {}; integrity \
+                             level {integrity}; in a job: {in_job}",
+                            protection::describe(outside.held),
+                            outside.privileges.join(" "),
+                        ),
+                    );
+                }
+                Err(error) => self.check(
+                    "setup/host-confined-outside",
+                    false,
+                    format!("host {pid} could not be looked at from outside: {error}"),
+                ),
+            }
+            if cfg!(target_pointer_width = "32") {
+                self.note(
+                    "setup/host-modules",
+                    "skipped: a 32-bit program cannot list a 64-bit program's modules".into(),
+                );
+                return;
+            }
+            // Microsoft-signed images only: what the host loaded before it
+            // took that policy must be Windows' own as well.
+            let windows = std::env::var("SystemRoot")
+                .unwrap_or_else(|_| r"C:\Windows".to_string())
+                .to_lowercase();
+            match modules_of(pid) {
+                Ok(modules) if !modules.is_empty() => {
+                    let others: Vec<&str> = modules[1..]
+                        .iter()
+                        .filter(|path| !path.to_lowercase().starts_with(&format!("{windows}\\")))
+                        .map(|path| path.rsplit('\\').next().unwrap_or(path))
+                        .collect();
+                    self.check(
+                        "setup/host-modules",
+                        others.is_empty(),
+                        format!(
+                            "{} modules besides the program; outside the Windows directory: {}",
+                            modules.len() - 1,
+                            if others.is_empty() {
+                                "none".to_string()
+                            } else {
+                                others.join(", ")
+                            }
+                        ),
+                    );
+                }
+                Ok(_) => self.check(
+                    "setup/host-modules",
+                    false,
+                    format!("host {pid} has no modules"),
+                ),
+                Err(error) => {
+                    self.check("setup/host-modules", false, format!("host {pid}: {error}"))
+                }
+            }
         }
 
         /// The typing tests that every kind of control must pass.
@@ -2926,17 +3146,31 @@ mod probe {
         /// entry's place in the whole list, and Invoke choosing one.
         fn access(&mut self, kind: &str, control: HWND) {
             let step = || pump(Duration::from_millis(5));
+            longest_message();
             let mut watcher = match uia::Watcher::start(&step) {
                 Ok(watcher) => watcher,
                 Err(why) => {
                     self.check(
                         &format!("{kind}/access"),
                         false,
-                        format!("UI Automation's events could not be watched: {why}"),
+                        format!(
+                            "UI Automation's events could not be watched: {why}; the \
+                             longest message on the probe's thread meanwhile: {}",
+                            longest_message()
+                        ),
                     );
                     return;
                 }
             };
+            self.note(
+                &format!("{kind}/access-watcher"),
+                format!(
+                    "registered: {}; the longest message on the probe's thread \
+                     meanwhile: {}",
+                    watcher.started(),
+                    longest_message()
+                ),
+            );
             let answers = counter("access_answers");
             let events = counter("access_events");
             let invoked = counter("entries_invoked");
@@ -9443,6 +9677,7 @@ mod probe {
                 ),
             );
         }
+        probe.confinement();
         probe.starting_mode();
         probe.indicator();
         let live_was = probe.live_default(rich, plain);
@@ -11715,6 +11950,46 @@ mod probe {
                 older(host, screenshot, high_contrast)
             }
             Some("sandboxed-child") if arguments.len() == 6 => sandboxed_child(&arguments[1..]),
+            Some("strict") => {
+                let mut controls = None;
+                let mut medium = false;
+                let mut expect_medium = false;
+                let mut passed_on = Vec::new();
+                for pair in arguments[1..].chunks(2) {
+                    let [option, value] = pair else {
+                        return usage();
+                    };
+                    match option.as_str() {
+                        "--controls" => controls = Some(PathBuf::from(value)),
+                        "--integrity" if value == "medium" => {
+                            medium = true;
+                            continue;
+                        }
+                        "--integrity" if value == "is-medium" => {
+                            expect_medium = true;
+                            continue;
+                        }
+                        _ => return usage(),
+                    }
+                    passed_on.extend([option.clone(), value.clone()]);
+                }
+                if medium {
+                    return run_at_medium_integrity("strict", &passed_on);
+                }
+                strict::strict(controls.as_deref(), expect_medium)
+            }
+            Some("strict-child")
+                if arguments.len() == 3 && ["on", "off"].contains(&arguments[1].as_str()) =>
+            {
+                let controls = (arguments[2] != "-").then(|| PathBuf::from(&arguments[2]));
+                strict::strict_child(arguments[1] == "on", controls.as_deref())
+            }
+            Some("strict-load")
+                if arguments.len() == 3 && ["on", "off"].contains(&arguments[1].as_str()) =>
+            {
+                let controls = (arguments[2] != "-").then(|| PathBuf::from(&arguments[2]));
+                strict::strict_load(arguments[1] == "on", controls.as_deref())
+            }
             Some("ordinary") if arguments.len() >= 2 => {
                 run_as_ordinary_program(&arguments[1], &arguments[2..])
             }
@@ -11734,6 +12009,7 @@ mod probe {
              [--integrity medium]\n       \
              tsubame-tsf-probe older --screenshot <file.bmp> [--high-contrast on] \
              [--host <tsubame-host.exe>] [--integrity medium]\n       \
+             tsubame-tsf-probe strict [--controls <directory>] [--integrity medium]\n       \
              tsubame-tsf-probe exports <tsubame_tsf.dll>\n       \
              tsubame-tsf-probe ordinary <program> [<argument>...]"
         );

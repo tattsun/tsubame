@@ -64,7 +64,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use tsubame_core::{Dictionary, Request, Session, VerifyPart};
-use tsubame_ipc::proto::EngineState;
+use tsubame_ipc::proto::{EngineState, Protections};
 use tsubame_ipc::transport::{Endpoint, Listener, ListenerCloser, TransportError};
 
 use conn::Conn;
@@ -143,6 +143,12 @@ pub struct HostOptions {
     /// meanwhile, as a host that is still loading does; a test decides
     /// when it becomes ready. `None` (the default): no wait.
     pub warm_up_gate: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// What the host's process took away from itself before starting the
+    /// host ([`tsubame_ipc::confine::confine`], which `tsubame-host` calls
+    /// as it starts), told in `STATUS` (protocol 13) and in an event.
+    /// Nothing by default: a host inside another program, such as a test,
+    /// takes nothing away from that program.
+    pub protections: Protections,
 }
 
 impl HostOptions {
@@ -161,6 +167,7 @@ impl HostOptions {
             user_data: UserDataOptions::default(),
             sandboxed_endpoint: false,
             warm_up_gate: None,
+            protections: Protections::default(),
         }
     }
 }
@@ -175,6 +182,7 @@ impl fmt::Debug for HostOptions {
             .field("timeouts", &self.timeouts)
             .field("sandboxed_endpoint", &self.sandboxed_endpoint)
             .field("warm_up_gate", &self.warm_up_gate.is_some())
+            .field("protections", &self.protections)
             .finish_non_exhaustive()
     }
 }
@@ -256,6 +264,8 @@ pub(crate) struct Shared {
     next_id: AtomicU64,
     /// Closes the sandboxed endpoint's listener, while there is one.
     sandboxed_closer: Mutex<Option<ListenerCloser>>,
+    /// What the host's process took away from itself.
+    pub(crate) protections: Protections,
 }
 
 impl Shared {
@@ -498,7 +508,12 @@ impl Host {
             rejected: AtomicU64::new(0),
             next_id: AtomicU64::new(1),
             sandboxed_closer: Mutex::new(None),
+            protections: options.protections,
         });
+        let protections = options.protections;
+        if protections.wanted != 0 || protections.held != 0 {
+            shared.emit(&Event::Confined(protections));
+        }
         shared.emit(&Event::Listening);
         if let Some(name) = options.endpoint.service() {
             shared.emit(&Event::ServiceListening {

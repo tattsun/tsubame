@@ -106,6 +106,24 @@ set(LLAMA_BUILD_NUMBER 0)
 # switch it off for its directory: keep it on there too.
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
 
+# MSVC: Control Flow Guard, as for the Rust side; build.rs switches it on
+# when the Rust code has it (`-C control-flow-guard` in .cargo/config.toml).
+# Set here, before llama.cpp's directory, so that every one of its targets
+# inherits it. For the static libraries built here, the compiler's flag is
+# what counts: /guard:cf and /CETCOMPAT are linker flags, which rustc gives
+# when it links the program; they are added for anything CMake itself
+# would link. CI checks every object in the libraries for the compiler's
+# mark (scripts/check-pe-imports.py --guarded-objects).
+option(TSUBAME_LLAMA_GUARD "Compile with Control Flow Guard (MSVC)" OFF)
+if (MSVC AND TSUBAME_LLAMA_GUARD)
+    add_compile_options(/guard:cf)
+    add_link_options(/guard:cf)
+    # Shadow stacks exist on x86 and x64 only.
+    if (CMAKE_C_COMPILER_ARCHITECTURE_ID MATCHES "^([xX]64|[xX]86)$")
+        add_link_options(/CETCOMPAT)
+    endif()
+endif()
+
 add_subdirectory("${TSUBAME_LLAMA_SRC}" llama.cpp EXCLUDE_FROM_ALL)
 
 add_library(tsubame_llama STATIC tsubame_llama.cpp)

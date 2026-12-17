@@ -1,20 +1,55 @@
-# Windows (MSVC): link the C runtime statically.
+# Windows (MSVC): link the C runtime statically, and harden every program.
 #
 # Everything tsubame ships for Windows (the text-service DLLs, the engine
-# host, the tools) must run on a freshly installed Windows. Without this the
-# binaries import VCRUNTIME140.dll, which belongs to the Visual C++
-# redistributable, not to Windows: a build machine has it, a new machine does
-# not, and there the DLL cannot be loaded at all (regsvr32 exit code 3).
+# host, the tools) must run on a freshly installed Windows. Without
+# `crt-static` the binaries import VCRUNTIME140.dll, which belongs to the
+# Visual C++ redistributable, not to Windows: a build machine has it, a new
+# machine does not, and there the DLL cannot be loaded at all (regsvr32 exit
+# code 3).
+#
+# The text service's DLL is loaded into every program the user types in, so
+# it is part of each of those programs, and a program may refuse it: one
+# started with strict Control Flow Guard loads only DLLs built with it, and
+# one with strict shadow stacks only DLLs marked compatible with them. So
+# every Windows program and DLL is built with
+#
+# * Control Flow Guard (`-C control-flow-guard`, the linker's /guard:cf):
+#   an indirect call may only go to the start of a function the program
+#   names as a target;
+# * /CETCOMPAT (x86 and x64; ARM64 has no shadow stacks): marked as working
+#   with the processor's shadow stack, which checks every return address;
+# * /DEPENDENTLOADFLAG:0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32): the DLLs a
+#   program imports are looked for in System32 only, never in the program's
+#   own directory or the current one, where somebody could have put a DLL of
+#   the same name. Everything tsubame imports is part of Windows
+#   (scripts/check-pe-imports.py checks that).
+#
+# Address space layout randomization (/DYNAMICBASE, /HIGHENTROPYVA) and data
+# execution prevention (/NXCOMPAT) are the linker's defaults. The import
+# check fails a package in which any of these is missing. See "Hardening"
+# in docs/windows-frontend.md.
 #
 # It is here, not in the CI workflow, so that a local `cargo build` produces
 # what CI produces. Two things to know:
 #
 # * `RUSTFLAGS` in the environment replaces these flags instead of adding to
 #   them. The crates that end up in the package refuse to compile for
-#   Windows without the static runtime, so that this cannot go unnoticed.
+#   Windows without the static runtime, and their build scripts refuse to
+#   build without the hardening flags (packaging/windows/hardening.rs), so
+#   that this cannot go unnoticed.
 # * Native code linked into a Rust binary must use the same runtime (`/MT`,
-#   not `/MD`). A build script sees the choice as `crt-static` in
-#   `CARGO_CFG_TARGET_FEATURE`; crates/tsubame-infer/build.rs passes it on
-#   to CMake. See "The C runtime" in docs/windows-frontend.md.
+#   not `/MD`) and Control Flow Guard too. A build script sees the runtime
+#   as `crt-static` in `CARGO_CFG_TARGET_FEATURE`, and the hardening flags
+#   in `CARGO_ENCODED_RUSTFLAGS`; crates/tsubame-infer/build.rs passes both
+#   on to CMake. See "The C runtime" in docs/windows-frontend.md.
+#
+# Cargo joins the flags of every table that matches a target.
 [target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "control-flow-guard",
+    "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
+]
+
+[target.'cfg(all(windows, target_env = "msvc", any(target_arch = "x86", target_arch = "x86_64")))']
+rustflags = ["-C", "link-arg=/CETCOMPAT"]
