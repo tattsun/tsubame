@@ -1224,6 +1224,16 @@ impl Session {
         let Some((_, words)) = self.path_of(text) else {
             return (None, changes);
         };
+        // What was shown, committed as it was: the user accepted it, which
+        // says nothing about the spellings it passed over (they may not
+        // have looked). Nothing is learned: no spelling made dearer or
+        // cheaper, and no word the dictionaries lack (a kana stretch the
+        // model left in kana would become one). The lessons of its
+        // readings are renewed, as by any commit.
+        if shown == Some(text) {
+            self.confirm_words(user, &words);
+            return (Some(words), changes);
+        }
         let special: Vec<(usize, usize)> = words
             .iter()
             .filter(|word| self.is_special(word))
@@ -1260,6 +1270,26 @@ impl Session {
                 .collect();
             self.user_generation = user.generation();
             self.build(&reading, 0, kept);
+        }
+        // A correction: what was on screen (`shown`, or else this session's
+        // first choice) lost. The lessons that favoured it over the commit
+        // go first, then the steps below make the commit win by the margin
+        // (`LearningParams::cancel_contrary`).
+        if user.params().cancel_contrary
+            && let Some((_, words)) = self.path_of(text)
+        {
+            let screen = match shown {
+                Some(shown) => self.path_of(shown).map(|(_, words)| words),
+                None => self.best_words().map(|(_, words)| words),
+            };
+            if let Some(screen) = screen.filter(|screen| self.text_of(screen) != text) {
+                let features = self.differing_words(user, &words, &screen, &special);
+                let cancelled = user.cancel(&features);
+                if !cancelled.is_empty() {
+                    changes.extend(cancelled);
+                    self.refresh();
+                }
+            }
         }
         let mut chosen = None;
         for _ in 0..=user.params().max_steps {
@@ -1298,13 +1328,17 @@ impl Session {
         // they replaced were wrong for them and the words they put there
         // right, whatever this session would have put first by itself. One
         // step, so that the pairs are on record (`UserData::taught`) for
-        // whoever proposed `shown` and will propose it again.
+        // whoever proposed `shown` and will propose it again, and so that
+        // the committed text wins over `shown` too.
         if let (Some(shown), Some(words)) = (shown.filter(|shown| *shown != text), &chosen) {
             let words = words.clone();
-            if let Some((_, rejected)) = self.path_of(shown) {
+            if let Some((rejected_cost, rejected)) = self.path_of(shown) {
                 let features = self.differing_words(user, &words, &rejected, &special);
                 if !features.is_empty() && changes.len() <= 4 * MAX_READING_CHARS {
-                    let step = user.teach(&features, 0);
+                    let gap = self
+                        .path_of(text)
+                        .map_or(0, |(cost, _)| cost.saturating_sub(rejected_cost));
+                    let step = user.teach(&features, gap);
                     if !step.is_empty() {
                         changes.extend(step);
                         self.refresh();
@@ -1316,14 +1350,19 @@ impl Session {
             changes.extend(user.teach(&preferred, 0));
         }
         if let Some(words) = &chosen {
-            let readings: Vec<String> = words
-                .iter()
-                .filter(|word| !is_fallback(word.id))
-                .map(|word| self.reading_of(word))
-                .collect();
-            user.confirm(readings.iter().map(String::as_str));
+            self.confirm_words(user, words);
         }
         (chosen, changes)
+    }
+
+    /// Renews what was learned about the readings of `words`.
+    fn confirm_words(&self, user: &UserData, words: &[Word]) {
+        let readings: Vec<String> = words
+            .iter()
+            .filter(|word| !is_fallback(word.id))
+            .map(|word| self.reading_of(word))
+            .collect();
+        user.confirm(readings.iter().map(String::as_str));
     }
 
     fn text_of(&self, words: &[Word]) -> String {
@@ -1350,15 +1389,22 @@ impl Session {
 
     /// [`Session::commit`], for a commit made while the user was looking at
     /// `shown`: a conversion of the same reading that somebody other than
-    /// this session put first (the neural lane's verified result).
+    /// this session put first (the neural lane's verified result, or what
+    /// live conversion displayed).
     ///
     /// If the user committed something else, they corrected `shown`, and
     /// that is learned too: the words only `shown` has become dearer and the
     /// words only `text` has cheaper, by one step. Without this a user whose
     /// spelling the dictionary lane already agrees with could correct the
     /// same change of the other lane for ever: comparing with this session's
-    /// own first choice, there would be nothing to learn. `shown` equal to
-    /// `text`, or not a conversion of the reading, teaches nothing more than
+    /// own first choice, there would be nothing to learn.
+    ///
+    /// `shown` equal to `text` is a commit of what was shown: nothing is
+    /// learned, not even against this session's own first choice. The user
+    /// accepted what they were shown; that says nothing about the spellings
+    /// it passed over. The commit is recorded in the input history, and
+    /// the lessons of its readings are renewed, as by any commit. `shown`
+    /// that is not a conversion of the reading teaches nothing more than
     /// [`Session::commit`] does.
     pub fn commit_shown(&mut self, text: &str, shown: Option<&str>) -> CommitReport {
         self.commit_with(text, shown, true)

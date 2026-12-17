@@ -623,6 +623,45 @@ mod taught {
     }
 
     #[test]
+    fn a_word_kept_from_the_model_is_not_carried_to_the_next_key() {
+        // The user's word for じ is 字. Typed as far as じし, the draft
+        // reads it so, the model objects and is passed over. Once しょ is
+        // typed, the dictionary writes the whole as one word: the
+        // keystroke before must not hold it to 字.
+        let (user, mut session) = learner();
+        for (reading, word) in [("じ", "字"), ("じしょ", "辞書")] {
+            user.add_entry(UserEntry::new(reading, word, "名詞").unwrap())
+                .unwrap();
+        }
+        let mut oracle = OracleScorer::new();
+        oracle.prefer("じし", ["辞し"]);
+        oracle.prefer("じしょ", ["辞書"]);
+        let typed = |options: VerifyOptions, session: &mut Session| {
+            let mut verifier = Verifier::new(dictionary(), oracle.clone(), options);
+            session.set_reading("じし");
+            let first = verifier.verify_on(session, &request(1, "じし"));
+            assert_eq!((first.text(), first.kept), ("字し", 1));
+            let carried = verifier.carried_prefix("", "じしょ");
+            session.set_reading("じしょ");
+            let next = verifier.verify_on(session, &request(2, "じしょ"));
+            (carried, next.text().to_string())
+        };
+        assert_eq!(
+            typed(VerifyOptions::default(), &mut session),
+            (String::new(), "辞書".to_string())
+        );
+        // Carried, as before TSU-94, the word stays.
+        let carry_all = VerifyOptions {
+            carry_stop: f32::INFINITY,
+            ..VerifyOptions::default()
+        };
+        assert_eq!(
+            typed(carry_all, &mut session),
+            ("字".to_string(), "字しょ".to_string())
+        );
+    }
+
+    #[test]
     fn a_correction_of_the_models_change_is_remembered() {
         let (user, mut session) = learner();
         // The dictionary lane and the user agree on いい; the model shows
