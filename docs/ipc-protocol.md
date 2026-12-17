@@ -326,7 +326,9 @@ What they do:
   secure input, or `text` is not a conversion of the reading.
 * **`COMMIT_CHOSEN`** (12) is a `COMMIT` of a text the user chose: `how`
   1, from the candidates (a phrase's list included); 2, with a conversion
-  key (F6 to F10), a phrase or the whole reading written out by one. A
+  key (F6 to F10), a phrase or the whole reading written out by one, or
+  by the same form from the block at the end of the list
+  ([candidate-list.md](candidate-list.md)). A
   frontend sends it when some phrase of the text is not the one the host
   put first; a text the user accepted as converted or as displayed is a
   `COMMIT`. The host does everything it does for `COMMIT`, and counts the

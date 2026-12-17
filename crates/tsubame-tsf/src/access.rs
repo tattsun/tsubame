@@ -123,6 +123,10 @@ pub struct View {
     /// Which of them is the language model's candidate (protocol 11): its
     /// `ItemStatus` says so, as its star does on screen.
     pub model: Option<usize>,
+    /// The label of each entry that is a form of the block at the end of
+    /// the candidates (`すべてカタカナ`, …): its `ItemStatus`, as on screen
+    /// at the end of its row.
+    pub labels: Vec<Option<&'static str>>,
     /// Whether this is the list of suggestions.
     pub suggestions: bool,
     /// The place of the first entry in the whole list, from 0.
@@ -837,8 +841,12 @@ unsafe extern "system" fn property_value(
                         UIA_SelectionItemIsSelectedPropertyId => {
                             Value::Bool(view.selected == Some(index))
                         }
-                        UIA_ItemStatusPropertyId if view.model == Some(index) => {
-                            Value::Text(MODEL_STATUS)
+                        UIA_ItemStatusPropertyId => {
+                            match view.labels.get(index).copied().flatten() {
+                                Some(label) => Value::Text(label),
+                                None if view.model == Some(index) => Value::Text(MODEL_STATUS),
+                                None => Value::Empty,
+                            }
                         }
                         UIA_IsKeyboardFocusablePropertyId | UIA_HasKeyboardFocusPropertyId => {
                             Value::Bool(false)

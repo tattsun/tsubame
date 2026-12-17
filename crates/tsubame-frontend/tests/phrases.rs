@@ -188,7 +188,12 @@ fn a_reading_the_engine_has_no_phrases_for_is_one_phrase() {
     rig.key(Key::Space);
     assert_eq!(rig.preedit(), "[xyz]");
     rig.key(Key::Space);
-    assert_eq!(rig.all_candidates(), ["xyz"]);
+    // The reading as it is, and the block of its forms (in which the
+    // kana forms are the letters too: there are no kana to write).
+    assert_eq!(
+        rig.all_candidates(),
+        ["xyz", "xyz", "xyz", "ｘｙｚ", "xyz", "Xyz", "xyz"]
+    );
     rig.key(Key::Enter);
     assert_eq!(rig.document, "xyz");
 }

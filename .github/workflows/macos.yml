@@ -289,15 +289,16 @@ jobs:
           target/release/tsubame dict build \
             --mozc crates/tsubame-core/tests/fixtures/mozc-mini --output target/mini.dic
       # What the input method makes of what an application says about its
-      # text (ranges, lengths, where a line is), and how it finds the
-      # settings app in its bundle: Swift alone, without the Rust core or a
-      # window.
+      # text (ranges, lengths, where a line is), how it finds the settings
+      # app in its bundle, and how it reads the core's replies (the labels
+      # of the candidate list's block of character forms): Swift alone,
+      # without the Rust core or a window.
       - name: Tests of the values applications give the input method
         if: success() || failure()
         run: |
           swiftc -O -swift-version 5 -warnings-as-errors \
             crates/tsubame-imk/swift/ClientValues.swift crates/tsubame-imk/swift/Log.swift \
-            crates/tsubame-imk/swift/SettingsApp.swift \
+            crates/tsubame-imk/swift/SettingsApp.swift crates/tsubame-imk/swift/Reply.swift \
             crates/tsubame-imk/swift-tests/main.swift -o target/client-values-tests
           target/client-values-tests
       - name: Tests of the Mach service

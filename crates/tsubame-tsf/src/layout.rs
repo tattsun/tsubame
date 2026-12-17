@@ -10,7 +10,10 @@
 //! Windows 11's lists have. A list of more than one page has two buttons
 //! at the left of that line, for the previous and the next page. The
 //! language model's candidate has a small star at the right end of its
-//! row, for which a list that has it is a little wider. Under all that, a
+//! row, for which a list that has it is a little wider. The entries of the
+//! block of forms at the end of the candidates (`すべてカタカナ`, …) have
+//! their label there instead, right-aligned, and a list that shows one is
+//! wide enough for its widest label after its widest entry. Under all that, a
 //! note may follow, after a thin line across the window: the lines that
 //! say the application runs an older version of tsubame (`notice`), which
 //! the window is as wide as it needs to be for. Every size is given at 96
@@ -97,6 +100,10 @@ pub struct Measured {
     pub line: i32,
     /// Whether an entry has the star of the language model's candidate.
     pub star: bool,
+    /// The width of the widest label at the end of an entry's row, 0 if
+    /// no entry has one. (The model's candidate is never in the block of
+    /// forms, so a row has a star or a label, not both.)
+    pub label: i32,
     /// The note under the list, if there is one: the width of its widest
     /// line, and how many lines it has.
     pub note: Option<(i32, usize)>,
@@ -131,7 +138,12 @@ impl Layout {
             0
         };
         let star = if measured.star { m.gap * 4 + m.star } else { 0 };
-        let width = (2 * edge + 2 * m.padding + number + measured.widest + star)
+        let label = if measured.label > 0 {
+            label_gap(m) + measured.label
+        } else {
+            0
+        };
+        let width = (2 * edge + 2 * m.padding + number + measured.widest + star.max(label))
             .max(2 * edge + 2 * m.padding + buttons + measured.footer.unwrap_or(0))
             .max(2 * edge + 2 * m.padding + measured.note.map_or(0, |(width, _)| width))
             .max(m.slot * 4);
@@ -178,6 +190,12 @@ impl Layout {
         let right = right - self.metrics.padding;
         let top = top + (bottom - top - size) / 2;
         [right - size, top, right, top + size]
+    }
+
+    /// Where the labels of the entries end: they are right-aligned at the
+    /// end of their rows, inside the fill's padding.
+    pub fn label_right(&self) -> i32 {
+        self.slot(0)[2] - self.metrics.padding
     }
 
     /// Where the numbers start.
@@ -288,6 +306,13 @@ fn note_height(m: Metrics, measured: &Measured) -> i32 {
     })
 }
 
+/// The room between an entry's text and its label: wider than the one
+/// before the star, so that the label reads as a note about the entry and
+/// not as more of its text.
+fn label_gap(m: Metrics) -> i32 {
+    m.gap * 8
+}
+
 /// The size of a page button: square, as high as a selected entry's fill.
 fn button(m: Metrics) -> i32 {
     m.slot - 2 * m.fill_inset
@@ -355,6 +380,49 @@ mod tests {
                 assert!(((top - slot[1]) - (slot[3] - bottom)).abs() <= 1);
                 assert_eq!((right - left, bottom - top), (m.star, m.star));
             }
+        }
+    }
+
+    #[test]
+    fn a_label_has_room_at_the_end_of_its_row() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let m = metrics(dpi);
+            let measured = Measured {
+                rows: 9,
+                number: scale(8, dpi),
+                widest: scale(120, dpi),
+                footer: Some(scale(30, dpi)),
+                pages: true,
+                line: scale(18, dpi),
+                ..Measured::default()
+            };
+            let plain = Layout::new(m, measured);
+            let label = scale(70, dpi);
+            let labelled = Layout::new(m, Measured { label, ..measured });
+            assert_eq!(labelled.width, plain.width + label_gap(m) + label, "{dpi}");
+            // The label ends where the line under the entries does, and
+            // starts after the widest entry with room between them.
+            assert_eq!(labelled.label_right(), labelled.footer_right());
+            assert!(
+                labelled.label_right() - label
+                    >= labelled.text_x() + measured.widest + label_gap(m),
+                "{dpi}"
+            );
+            assert!(labelled.label_right() < labelled.slot(0)[2]);
+            // A page with the model's star and a label is as wide as the
+            // wider of the two needs, not both.
+            let both = Layout::new(
+                m,
+                Measured {
+                    label,
+                    star: true,
+                    ..measured
+                },
+            );
+            assert_eq!(both.width, labelled.width, "{dpi}");
+            // Labels change nothing else.
+            assert_eq!(labelled.height, plain.height);
+            assert_eq!(labelled.text_x(), plain.text_x());
         }
     }
 
@@ -435,6 +503,7 @@ mod tests {
             pages: false,
             line: 20,
             star: false,
+            label: 0,
             note: None,
         }
     }
@@ -494,6 +563,7 @@ mod tests {
                 pages: false,
                 line: 20,
                 star: false,
+                label: 0,
                 note: None,
             },
         );

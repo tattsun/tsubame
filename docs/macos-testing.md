@@ -130,6 +130,11 @@ Studio Code, Slack, Discord, ...):
 * Press Space again after converting: the candidate window opens below
   the text. The arrow keys and Space move in it, Return chooses, and a
   click on an entry chooses it.
+* The end of the list is the same six forms each time, with a label at
+  the right: すべてひらがな, すべてカタカナ, 全角英字, 半角英字, 先頭だけ大文字
+  and すべて小文字. `neko` Space and then ↑ goes straight to the last of
+  them; are the labels easy to read, in light and dark mode, and does
+  VoiceOver read them? ([candidate-list.md](candidate-list.md))
 * The 英数 and かな keys of a JIS keyboard switch Japanese input off and
   on; the input menu in the menu bar switches between the five modes.
 * F6 to F10 convert what is typed to hiragana, katakana, half-width

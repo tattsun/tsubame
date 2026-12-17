@@ -350,7 +350,7 @@ most of them are worth trying both ways.
 | Space | a full-width space (Shift+Space: an ordinary one) | convert; in the suggestion list, the next suggestion | next candidate (Shift+Space: previous); the second press opens the list |
 | 変換 | reconvert (再変換): the selection, or with nothing selected the phrase at the cursor, becomes a conversion again | convert | next candidate |
 | Tab, Shift+Tab | | enter the suggestion list at the first, the last suggestion; in it, next, previous | next, previous candidate |
-| ↑ ↓, PageUp, PageDown | | ↓ and ↑ as Tab and Shift+Tab | move in the candidate list, a page at a time |
+| ↑ ↓, PageUp, PageDown | | ↓ and ↑ as Tab and Shift+Tab | move in the candidate list, a page at a time; ↑ from the first candidate goes to the end of the list, the forms with labels ([candidate-list.md](candidate-list.md)) |
 | ← →, Home, End | | move the cursor inside what was typed | move to another phrase |
 | Delete | | delete what is behind the cursor | |
 | Shift+←, Shift+→ | | | make the focused phrase shorter, longer |
@@ -515,6 +515,14 @@ number (CONTRIBUTING.md, "Shared files"). -->
    PageUp, and forward again: nothing should move or appear twice. Pick a
    kanji far down with its digit and press Enter: what you saw is what is
    typed. Try `shou`, `kan` and `ki` too.
+1. **The forms at the end of the list.** `neko` Space, then ↑: the list
+   should open at its end, on `neko` labelled すべて小文字, with
+   先頭だけ大文字, 半角英字, 全角英字, すべてカタカナ and すべてひらがな
+   above it. Is each label easy to read, in light, dark and high contrast,
+   and on the selected row? Enter commits what is selected; ↓ from the end
+   goes back to the first candidate. `kusawww`: 半角英字 should be
+   `kusawww`. Does Narrator read the label after the entry? With kana
+   input (Alt+あ) only the two kana forms should be there.
 1. **The space bar with nothing typed**: a full-width space. Shift+Space: an
    ordinary one. Tell us if you want the ordinary one by default.
 1. **Learning.** Convert something, pick the second or third candidate,
