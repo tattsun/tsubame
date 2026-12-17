@@ -73,10 +73,18 @@ done
 
 # Built for the team: the host says so, and the input method's requirement
 # of the host names the team.
+#
+# built_for_team <program>: whether the program's file holds both parts of
+# a team build's requirement. The programs put the requirement together
+# when they run (tsubame-ipc's signing.rs), so its words up to the Team ID
+# and the Team ID itself are apart in the file, never one string. A
+# development build has no Team ID built in.
+built_for_team() {
+  grep -a -F -q 'certificate leaf[subject.OU] = "' "$1" && grep -a -F -q "$team" "$1"
+}
 first=$("$host" signing | head -n 1)
 [ "$first" = "team      $team" ] || problem "the host was not built for team $team (it says: $first)"
-grep -a -F -q "certificate leaf[subject.OU] = \"$team\"" "$macos/tsubame" ||
-  problem "the input method was not built for team $team"
+built_for_team "$macos/tsubame" || problem "the input method was not built for team $team"
 
 # The settings app's requirement of the host names the team. The program
 # puts the requirement together when it runs, so the Team ID and the words

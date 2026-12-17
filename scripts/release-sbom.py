@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Assembles the software bill of materials of a Windows release.
+"""Assembles the software bill of materials of a release, for Windows or
+macOS.
 
     release-sbom.py --version <a.b.c> --output <file.cdx.json>
-                    --installer <tsubame.msi>
+                    --installer <tsubame.msi or tsubame.pkg>
                     --sbom-tool <cargo-cyclonedx version> <its crate's SHA-256>
+                    [--platform windows|macos] [--xcode <version>]
                     [--postal-edition <edition>] <crate SBOM>...
 
 The crate SBOMs are what `cargo cyclonedx` writes for the crates whose
@@ -17,11 +19,14 @@ the files that pin it in this repository:
   revision, size, SHA-256);
 - the dictionary's sources: Mozc's dictionary data (scripts/fetch-data.sh:
   commit) and Japan Post's postal codes (the edition the build used);
-- the tools that built the installer (WiX Toolset, pinned in
-  scripts/build-installer.ps1) and this SBOM (cargo-cyclonedx).
+- the tools that built the installer (on Windows WiX Toolset, pinned in
+  scripts/build-installer.ps1; on macOS the runner's Xcode, by version)
+  and this SBOM (cargo-cyclonedx).
 
 The result is one CycloneDX 1.5 document whose subject is the installer,
-with its SHA-256. Standard library only.
+with its SHA-256. For macOS that is the unsigned installer package the
+release workflow built; the owner's signed one is made from it
+(docs/release.md). Standard library only.
 """
 
 import argparse
@@ -56,7 +61,15 @@ def lock_value(text, key):
     return match.group(1)
 
 
-def extra_components(postal_edition):
+# Where the inference program and the model are, in what is installed.
+PLACES = {
+    "windows": {"infer": "tsubame-infer.exe", "model": "models\\{}.gguf"},
+    "macos": {"infer": "tsubame-infer", "model": "Contents/Resources/models/{}.gguf"},
+}
+
+
+def extra_components(postal_edition, platform="windows"):
+    places = PLACES[platform]
     llama = read("crates/tsubame-infer/llama.cpp.lock")
     commit = lock_value(llama, "commit")
     components = [
@@ -68,7 +81,7 @@ def extra_components(postal_edition):
             "purl": f"pkg:github/ggml-org/llama.cpp@{commit}",
             "licenses": [{"license": {"id": "MIT"}}],
             "hashes": [{"alg": "SHA-256", "content": lock_value(llama, "archive_sha256")}],
-            "description": "Compiled from source into tsubame-infer.exe; the hash is of the "
+            "description": f"Compiled from source into {places['infer']}; the hash is of the "
             "source archive (see crates/tsubame-infer/llama.cpp.lock)",
         }
     ]
@@ -86,7 +99,8 @@ def extra_components(postal_edition):
             "licenses": [{"license": {"id": "CC-BY-SA-4.0"}}],
             "hashes": [{"alg": "SHA-256", "content": digest}],
             "externalReferences": [{"type": "distribution", "url": url}],
-            "description": f"The neural lane's model, {size} bytes, installed as models\\{name}.gguf",
+            "description": f"The neural lane's model, {size} bytes, installed as "
+            + places["model"].format(name),
         }
         if purl:
             component["purl"] = purl
@@ -119,18 +133,29 @@ def extra_components(postal_edition):
     return components
 
 
-def tools(sbom_tool):
-    wix = read("scripts/build-installer.ps1")
-    version = re.search(r"^\$WixVersion = '([^']+)'", wix, re.M).group(1)
-    digest = re.search(r"^\$WixSha256 = '([0-9a-f]+)'", wix, re.M).group(1)
-    return [
-        {
+def tools(sbom_tool, platform="windows", xcode=None):
+    if platform == "macos":
+        if not xcode:
+            sys.exit("error: --xcode is needed for macOS")
+        builder = {
+            "type": "application",
+            "name": "Xcode",
+            "version": xcode,
+            "description": "The runner's Xcode: swiftc, the linker, pkgbuild and productbuild",
+        }
+    else:
+        wix = read("scripts/build-installer.ps1")
+        version = re.search(r"^\$WixVersion = '([^']+)'", wix, re.M).group(1)
+        digest = re.search(r"^\$WixSha256 = '([0-9a-f]+)'", wix, re.M).group(1)
+        builder = {
             "type": "application",
             "name": "WiX Toolset",
             "version": version,
             "purl": f"pkg:nuget/wix@{version}",
             "hashes": [{"alg": "SHA-256", "content": digest}],
-        },
+        }
+    return [
+        builder,
         {
             "type": "application",
             "name": "cargo-cyclonedx",
@@ -147,6 +172,8 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--installer", required=True)
     parser.add_argument("--postal-edition", default="unknown")
+    parser.add_argument("--platform", choices=sorted(PLACES), default="windows")
+    parser.add_argument("--xcode", help="the Xcode version that built a macOS release")
     parser.add_argument(
         "--sbom-tool",
         nargs=2,
@@ -167,7 +194,7 @@ def main():
             key = component.get("purl") or component.get("bom-ref") or component["name"]
             components.setdefault(key, component)
         dependencies.extend(bom.get("dependencies", []))
-    for component in extra_components(args.postal_edition):
+    for component in extra_components(args.postal_edition, args.platform):
         components.setdefault(component["bom-ref"], component)
 
     # One entry per ref in the dependency graph (several crate SBOMs share
@@ -184,13 +211,18 @@ def main():
         "version": 1,
         "metadata": {
             "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "tools": {"components": tools(args.sbom_tool)},
+            "tools": {"components": tools(args.sbom_tool, args.platform, args.xcode)},
             "component": {
                 "type": "application",
                 "bom-ref": "tsubame-installer",
                 "name": "tsubame",
                 "version": args.version,
-                "description": f"The Windows installer {installer_name}",
+                "description": (
+                    f"The Windows installer {installer_name}"
+                    if args.platform == "windows"
+                    else f"The macOS installer package {installer_name}, unsigned, from which "
+                    "the owner's signed and notarized package is made"
+                ),
                 "licenses": [{"expression": "MIT OR Apache-2.0"}],
                 "hashes": [{"alg": "SHA-256", "content": sha256(args.installer)}],
             },

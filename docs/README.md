@@ -103,6 +103,9 @@ are in English.
 - [installer.md](installer.md): the Windows installer (MSI): its pages,
   what it does in order, upgrades while tsubame is in use, uninstalling,
   what runs elevated.
+- [macos-installer.md](macos-installer.md): the macOS installer package
+  and the uninstaller package: what they put where, their scripts, what
+  CI checks.
 - [updater.md](updater.md): automatic updates: what the updater contacts
   and sends, how a release is authenticated, how to switch it off.
 - [release.md](release.md): how a release is built, published, checked and

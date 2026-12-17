@@ -36,3 +36,8 @@ TSUBAME_LAUNCH_AGENTS=/Library/LaunchAgents
 # in the installed bundle, and not the command-line tool that is also named
 # tsubame.
 TSUBAME_IM_PROCESS="^$TSUBAME_INPUT_METHODS/tsubame\.app/Contents/MacOS/tsubame( |\$)"
+
+# The installer package's receipt (build-pkg.sh; pkgutil --pkg-info shows
+# it once installed), and the uninstaller package's, which leaves none.
+TSUBAME_PKG_ID=io.github.tattsun.tsubame.pkg
+TSUBAME_UNINSTALL_PKG_ID=io.github.tattsun.tsubame.uninstall

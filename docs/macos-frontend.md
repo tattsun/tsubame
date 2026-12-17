@@ -570,8 +570,9 @@ tsubame.app/Contents/
   [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) `<app> [identity]`
   signs every program with its own entitlements file and the hardened
   runtime, inside out, then the bundle: ad hoc by default, with a
-  Developer ID when one is named ([Signing](#signing)). An installer
-  (TSU-85) wraps the two.
+  Developer ID when one is named ([Signing](#signing)). The installer
+  package ([macos-installer.md](macos-installer.md)) puts the signed
+  bundle into `/Library/Input Methods`.
 * **Trying it by hand**: [`install.sh`](../packaging/macos/install.sh) and
   [`uninstall.sh`](../packaging/macos/uninstall.sh) put the bundle into
   `/Library/Input Methods` and the agent into `/Library/LaunchAgents`,
@@ -641,13 +642,27 @@ starts serving the Mach service.
    the team; the hash in both `Info.plist` files the host's; the
    entitlements exactly the files'. It refuses
    a development build, with each reason; CI runs it on its own bundle and
-   requires the refusal.
-4. Notarization and the installer: TSU-85.
+   requires the refusal, among the reasons that the host and the input
+   method were built for no team. Whether a program was built for the team
+   is read from its file: the host says so (`tsubame-host signing`), and
+   the input method's file holds the words of a team build's requirement
+   and the Team ID. The programs put the requirement together when they
+   run, so the two are apart in the file and are looked for one by one.
+   `build-release.sh` runs it on the unsigned team build and requires that
+   it finds no program built otherwise, so the check is tried on every
+   release build and every night, without a certificate.
+4. The installer package around it, both packages signed with the
+   Developer ID Installer identity, notarized and stapled.
 
-So a development build cannot be signed with a Developer ID, and cannot be
-notarized. None of the release path runs on CI, which has no certificate;
-[macos-testing.md](macos-testing.md#a-release-signed-with-the-developer-id)
-lists what to check with one.
+For a published release, the release workflow does step 1 (with the Team
+ID from a repository variable) and the owner's
+[`scripts/sign-macos.sh`](../scripts/sign-macos.sh) does the rest on the
+owner's Mac, from the workflow's attested files
+([release.md](release.md#macos)). So a development build cannot be signed
+with a Developer ID, and cannot be notarized. Signing does not run on CI,
+which has no certificate; CI builds the release files with a stand-in
+Team ID, and [macos-testing.md](macos-testing.md#a-release-signed-with-the-developer-id)
+lists what to check with a signed one.
 
 ## Decisions
 
@@ -704,6 +719,8 @@ and on demand (`-f only=frontend`):
 | `ci-typing.sh`, applications that type into the input method themselves | M2's guard ([above](#applications-in-app-sandbox)): a test window outside App Sandbox and a copy signed with App Sandbox each make key events of their own (`s a k a n a w o`, Tab) and hand them on in four ways: to their input context (`NSTextInputContext.handleEvent`), to their own event queue (`NSApp.postEvent`), to their window (`NSWindow.sendEvent`), and as Quartz events posted to their own process (`CGEventPostToPid`). In both, in every way, those keys must not reach the input method: nothing may be composed, and only the letters as made may go into the text; if they do, the step fails and says that the decision on applications in App Sandbox rests on it. Outside App Sandbox, a phrase typed first with key events must be learned (the host's counts rise), so that the window's own keys would find it among the suggestions. In App Sandbox, typed keys must be converted and learned, `sakanawota`, Tab must select that phrase from the suggestions, and the copy's App Sandbox container must exist |
 | [`check-inference.sh`](../packaging/macos/check-inference.sh) | after the typing test, the installed bundle's inference process: started by the host from the bundle, in a sandbox of its own, and denied every operation in the table [above](#the-inference-process) by the kernel, where the host and the input method get the answers their own confinement gives; its memory and processor time |
 | `tsubame bench typing --through-host` with the bundle's programs | what the neural lane costs: start-up, memory, key to verified result, and the keystroke path with the lane idle and verifying ([above](#the-inference-process)) |
+| [`ci-pkg.sh`](../packaging/macos/ci-pkg.sh), at the end | the installer package and the uninstaller package, made from the bundle typed through and installed by macOS's `installer`: over `install.sh`'s copy and a per-user one, then where only a per-user copy is, each time removed again; the bundle lands in `/Library/Input Methods` and nowhere else, owned by root, the agent runs the installed host and the host answers, and the uninstaller leaves nothing ([macos-installer.md](macos-installer.md#what-ci-checks)) |
+| [`build-release.sh`](../packaging/macos/build-release.sh) with a stand-in Team ID, last, on macOS 26 | what the release workflow builds ([release.md](release.md#macos)): the bundle built for a team (`0000000000`), with the real dictionary, the model and the licences, through the import check, as a tar file and in both packages, unsigned; `check-release.sh` finds every program built for the team (it refuses the bundle only for what signing adds); `sign-bundle.sh` refuses to sign it ad hoc |
 
 The `settings` job of `macos.yml`, on macOS 15 and macOS 26, every night
 and on demand (`-f only=settings`):
