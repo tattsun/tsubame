@@ -209,7 +209,7 @@ use std::sync::Arc;
 
 use tsubame_ipc::proto::codec::is_reconvert_range;
 use tsubame_ipc::proto::{
-    Candidate, Composition, Display, Edit, EnterMode, FixedPhrase, MAX_READING_BYTES,
+    Candidate, Chosen, Composition, Display, Edit, EnterMode, FixedPhrase, MAX_READING_BYTES,
     MAX_RECONVERT_BYTES, Phrase, PieceState, Suggestion, SuggestionSource, Update, Want,
 };
 use tsubame_ipc::settings::{LIVE, LIVE_ENTER};
@@ -1024,6 +1024,8 @@ struct Segment {
     /// Where the engine's list goes on, if it may (protocol 8): asked for
     /// when the user moves past the last candidate there is.
     more: Option<More>,
+    /// The candidate a conversion key (F6–F10) wrote, if one did.
+    keyed: Option<usize>,
 }
 
 /// The rest of a phrase's list, which the host has and has not sent yet.
@@ -1043,6 +1045,7 @@ impl Segment {
             selected: 0,
             complete: false,
             more: None,
+            keyed: None,
         }
     }
 
@@ -1106,6 +1109,21 @@ struct Conversion {
 impl Conversion {
     fn text(&self) -> String {
         self.segments.iter().map(Segment::text).collect()
+    }
+
+    /// Whether the user chose this text, and how: a phrase written another
+    /// way than the engine first had it, by a conversion key (or the whole
+    /// reading written out by one) or from its candidates. `None`: every
+    /// phrase is as the engine first wrote it, which the user accepted.
+    fn chosen(&self) -> Option<Chosen> {
+        let keyed = |segment: &Segment| segment.keyed == Some(segment.selected);
+        if self.plain || self.segments.iter().any(|s| s.selected != 0 && keyed(s)) {
+            Some(Chosen::Key)
+        } else if self.segments.iter().any(|s| s.selected != 0) {
+            Some(Chosen::List)
+        } else {
+            None
+        }
     }
 
     /// The segment that has the focus.
@@ -2570,7 +2588,7 @@ impl Machine {
     pub fn composition_terminated(&mut self, engine: &mut dyn Engine) -> Outcome {
         let mut out = Outcome::default();
         self.last = None;
-        let (text, teach) = match std::mem::replace(&mut self.state, State::Idle) {
+        let (text, teach, chosen) = match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => return out,
             State::Composing(mut typing) => {
                 let text = match typing.suggestion() {
@@ -2581,18 +2599,23 @@ impl Machine {
                     self.synced = None;
                 }
                 let _ = self.synchronise(&mut typing, engine);
-                (text, teaches(&typing, self.synced))
+                (text, teaches(&typing, self.synced), None)
             }
             State::Converting(mut conversion) => {
                 let _ = self.synchronise(&mut conversion.typing, engine);
-                (conversion.text(), teaches(&conversion.typing, self.synced))
+                let chosen = conversion.chosen();
+                (
+                    conversion.text(),
+                    teaches(&conversion.typing, self.synced),
+                    chosen,
+                )
             }
             State::Live(live) => {
                 self.sync_live(&live, engine);
-                (live.shown_text(), true)
+                (live.shown_text(), true, None)
             }
         };
-        self.tell_committed(&text, teach, engine);
+        self.tell_committed(&text, teach, chosen, engine);
         // Where the cursor is now is anybody's guess: nothing to take back.
         self.undo = None;
         out.changed = true;
@@ -3078,6 +3101,7 @@ impl Machine {
                 let keys = typing.keys_of(0, count(&reading));
                 let mut segment = Segment::new(reading.clone(), reading.clone());
                 segment.selected = segment.offer(rewritten(action, &reading, &keys, &reading));
+                segment.keyed = Some(segment.selected);
                 out.changed = true;
                 State::Converting(Conversion {
                     typing,
@@ -3956,6 +3980,7 @@ impl Machine {
                 if let Some(segment) = conversion.focused() {
                     let text = rewritten(action, &segment.reading, &keys, segment.text());
                     segment.selected = segment.offer(text);
+                    segment.keyed = Some(segment.selected);
                     conversion.touched = true;
                     out.changed = true;
                 }
@@ -4331,7 +4356,8 @@ impl Machine {
         // from, also when it is a new host that never saw that reading.
         let _ = self.synchronise(&mut conversion.typing, engine);
         let teach = teaches(&conversion.typing, self.synced);
-        self.commit_as(conversion.text(), teach, engine, out);
+        let chosen = conversion.chosen();
+        self.commit_with(conversion.text(), teach, chosen, engine, out);
     }
 
     /// Applies a pushed update to a conversion, if one has arrived for its
@@ -4493,20 +4519,38 @@ impl Machine {
     /// Makes `text` final and tells the engine; `teach` false: tells it
     /// only that the composition is over.
     fn commit_as(&mut self, text: String, teach: bool, engine: &mut dyn Engine, out: &mut Outcome) {
+        self.commit_with(text, teach, None, engine, out);
+    }
+
+    /// [`Self::commit_as`], saying whether (and how) the user chose `text`.
+    fn commit_with(
+        &mut self,
+        text: String,
+        teach: bool,
+        chosen: Option<Chosen>,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) {
         if text.is_empty() {
             self.abandon(engine);
             out.changed = true;
             return;
         }
         out.add_commit(&text);
-        self.tell_committed(&text, teach, engine);
+        self.tell_committed(&text, teach, chosen, engine);
     }
 
     /// Tells the engine that the composition ended with `text` in the
     /// document. Best effort: the text is in the document either way.
     /// With `teach` false the engine only hears that the composition is
-    /// over.
-    fn tell_committed(&mut self, text: &str, teach: bool, engine: &mut dyn Engine) {
+    /// over. `chosen`: the user chose the text, which the engine is told.
+    fn tell_committed(
+        &mut self,
+        text: &str,
+        teach: bool,
+        chosen: Option<Chosen>,
+        engine: &mut dyn Engine,
+    ) {
         let connection = engine.connection();
         // Whether the host has the reading this text was made from.
         let in_step = connection.is_some() && connection == self.synced;
@@ -4518,7 +4562,10 @@ impl Machine {
                 Policy::Disabled => false,
             };
         let told = if commit {
-            engine.commit(text)
+            match chosen {
+                Some(how) => engine.commit_chosen(text, how),
+                None => engine.commit(text),
+            }
         } else {
             // The engine only hears that the composition is over.
             engine.cancel()

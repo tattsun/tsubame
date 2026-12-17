@@ -1477,9 +1477,24 @@ impl State {
         if let Some(core) = &mut self.core {
             core.session.set_private(keeps_nothing);
         }
+        // A commit the user chose (12) is a commit; what it teaches counts
+        // as their choice (`Session::commit_chosen`).
+        let (request, chosen) = match request {
+            Request::CommitChosen { text, .. } => (Request::Commit { text }, true),
+            request => (request, false),
+        };
+        // A commit, learned from as `chosen` says.
+        let learn = |session: &mut tsubame_core::Session, text: &str, shown: Option<&str>| {
+            if chosen {
+                session.commit_chosen(text, shown);
+            } else {
+                session.commit_shown(text, shown);
+            }
+        };
 
         match request {
             Request::Hello { .. } => unreachable!("handled above"),
+            Request::CommitChosen { .. } => unreachable!("made a commit above"),
             Request::Status => {
                 let dictionary_entries = match &*lock(&shared.engine) {
                     Engine::Ready { dictionary, .. } => dictionary.num_entries(),
@@ -1603,8 +1618,13 @@ impl State {
                     && reconverted.revision == self.revision
                     && let Some(core) = &mut self.core
                 {
-                    core.session
-                        .commit_reconversion(&text, &reconverted.original);
+                    if chosen {
+                        core.session
+                            .commit_reconversion_chosen(&text, &reconverted.original);
+                    } else {
+                        core.session
+                            .commit_reconversion(&text, &reconverted.original);
+                    }
                     self.left_context.clear();
                     self.left_context.push_str(core.session.left_context());
                     let revision = self.clear_composition(conn);
@@ -1616,13 +1636,14 @@ impl State {
                 // was still kana, the policy held those words back. What
                 // was on screen is what the policy displays, what the
                 // frontend was given, or for a moment after a push the
-                // display it replaced. A commit of something else corrects
-                // what the policy would have shown.
+                // display it replaced (not for a text the user chose: that
+                // is never what they accepted). A commit of something else
+                // corrects what the policy would have shown.
                 let live = self.live.as_ref().and_then(|composing| {
                     let policy = composing.policy.as_ref()?;
                     let displayed = policy.text();
-                    let accepted =
-                        text == displayed || composing.was_displayed(&text, Instant::now());
+                    let accepted = text == displayed
+                        || (!chosen && composing.was_displayed(&text, Instant::now()));
                     Some((displayed, policy.planned_text(), accepted))
                 });
                 if let (Some(core), Some((displayed, planned, accepted))) = (&mut self.core, live) {
@@ -1637,13 +1658,13 @@ impl State {
                         .map(|(reading, _)| reading.clone());
                     if let Some(reading) = suggested {
                         core.session.set_reading(&reading);
-                        core.session.commit_shown(&text, None);
+                        learn(&mut core.session, &text, None);
                     } else if text == displayed && displayed != planned {
                         core.session.commit_unlearned(&text);
                     } else if accepted {
                         core.session.commit_shown(&text, Some(&text));
                     } else {
-                        core.session.commit_shown(&text, Some(&planned));
+                        learn(&mut core.session, &text, Some(&planned));
                     }
                     self.left_context.clear();
                     self.left_context.push_str(core.session.left_context());
@@ -1683,7 +1704,7 @@ impl State {
                         if let Some(reading) = suggested {
                             core.session.set_reading(&reading);
                         }
-                        core.session.commit_shown(&text, shown.as_deref());
+                        learn(&mut core.session, &text, shown.as_deref());
                         self.left_context.clear();
                         self.left_context.push_str(core.session.left_context());
                     }
