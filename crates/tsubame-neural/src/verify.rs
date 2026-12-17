@@ -36,6 +36,11 @@
 //!   never);
 //! * a constraint whose word the user has corrected away from is not
 //!   applied ([`VerifyOptions::refuse_corrected`]).
+//!
+//! A word kept that way is not carried to the next keystroke
+//! ([`VerifyOptions::carry_stop`]): the user's word for a short reading
+//! must not stop the dictionary from writing a longer word over it once
+//! more is typed.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -79,6 +84,19 @@ pub struct VerifyOptions {
     /// Start from the confirmed part of the previous result when the new
     /// reading continues the previous one.
     pub carry: bool,
+    /// What is carried ends before the first word that the model objected
+    /// to by at least this much and that stayed as it was: a word the user
+    /// taught (see `taught_margin`), or one the lattice could not change
+    /// the way the model wanted. Such a word may fit only the reading so
+    /// far; once more is typed, the dictionary may write that stretch as
+    /// one longer word (`りぽじ` read as `リポ時` before `とり` comes). Carried,
+    /// the word would stay however the reading grew. The next keystroke
+    /// starts there from the dictionary's conversion instead, and the dead
+    /// ends found so far are still not walked into again. Infinite: all
+    /// that was confirmed is carried, as before TSU-94. 1, the default, is
+    /// `min_margin`'s default: every objection that was strong enough to
+    /// act on.
+    pub carry_stop: f32,
     /// When no path spells what the model wants directly after constraints
     /// it was just granted, take those constraints back as well (see
     /// "Dead ends" in docs/architecture.md). Off, only the constraint that
@@ -113,6 +131,7 @@ impl Default for VerifyOptions {
             time_budget: None,
             min_margin: 1.0,
             carry: true,
+            carry_stop: 1.0,
             rollback: true,
             settled_kana: 12,
             admission: Admission::default(),
@@ -1024,8 +1043,8 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
         Status::Agreed | Status::Unresolved | Status::LimitReached => Some(Carry {
             left_context: request.left_context.clone(),
             reading: request.reading.chars().collect(),
+            confirmed: carried_end(&draft, &known, locked, confirmed, options.carry_stop),
             candidate: draft.clone(),
-            confirmed,
             rejected: settled,
         }),
         // Keep what an interrupted request had to start from.
@@ -1037,6 +1056,41 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
     result.confirmed = confirmed;
     result.admitted = admitted;
     result
+}
+
+/// How much of the final `draft` the next keystroke may start from: the
+/// `confirmed` text, up to the start of the first word in it that one of
+/// the objections `known` to hold for the draft is about, if that
+/// objection's margin is at least `stop` ([`VerifyOptions::carry_stop`]).
+/// An objection that holds for the final draft is one that was not
+/// followed. Objections to locked text do not count: it cannot move.
+fn carried_end(
+    draft: &Candidate,
+    known: &[Disagreement],
+    locked: usize,
+    confirmed: usize,
+    stop: f32,
+) -> usize {
+    known
+        .iter()
+        .filter(|objection| {
+            objection.margin >= stop && objection.at >= locked && objection.at < confirmed
+        })
+        .filter_map(|objection| word_start(draft, objection.at))
+        .fold(confirmed, usize::min)
+}
+
+/// The byte at which the word of `candidate` that byte `at` lies in
+/// begins.
+fn word_start(candidate: &Candidate, at: usize) -> Option<usize> {
+    let mut start = 0;
+    for segment in &candidate.segments {
+        if start + segment.surface.len() > at {
+            return Some(start);
+        }
+        start += segment.surface.len();
+    }
+    None
 }
 
 /// The objections in `known`, made to a draft with text `old`, that still

@@ -11,6 +11,7 @@ pub mod learning;
 pub mod live;
 pub mod machine;
 pub mod neural;
+pub mod recovery;
 pub mod reverse;
 pub mod simmodel;
 pub mod stats;

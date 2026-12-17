@@ -33,6 +33,11 @@ use tsubame_ipc::proto::{Display, LiveStatus, MAX_POLICY_BYTES, Suggestion};
 use tsubame_ipc::settings::{self, LIVE, LIVE_POLICY, LIVE_PRESET, LIVE_UNSURE};
 
 use crate::conn::Conn;
+
+/// How long after a push the display it replaced may still be on the
+/// frontend's screen. The Windows frontend looks for pushes every 25 ms;
+/// this leaves room for a busy one.
+pub(crate) const LATE_PUSH: Duration = Duration::from_millis(500);
 use crate::settings::Settings;
 use crate::{Shared, lock};
 
@@ -263,6 +268,10 @@ pub(crate) struct Composing {
     pub(crate) deferred: bool,
     /// The display the frontend was last given.
     pub(crate) shown: Option<Display>,
+    /// The text of the display that a push replaced, and when: for a
+    /// moment the frontend may still show it ([`Composing::was_displayed`]).
+    /// Cleared by a reply, which the frontend shows at once.
+    pub(crate) replaced: Option<(String, Instant)>,
     /// The suggestions of the last edit, which every display of the
     /// composition carries until the next one.
     pub(crate) suggestions: Vec<Suggestion>,
@@ -288,8 +297,22 @@ impl Composing {
             wake: None,
             deferred: false,
             shown: None,
+            replaced: None,
             suggestions: Vec::new(),
         }
+    }
+
+    /// Whether `text` is what the frontend was displaying: the display it
+    /// was last given, or, for [`LATE_PUSH`] after a push replaced it, the
+    /// display before (a frontend looks for pushes every so often, and a
+    /// commit may leave before it has drawn the last one).
+    pub(crate) fn was_displayed(&self, text: &str, now: Instant) -> bool {
+        self.shown
+            .as_ref()
+            .is_some_and(|shown| shown.text() == text)
+            || self.replaced.as_ref().is_some_and(|(old, at)| {
+                old == text && now.saturating_duration_since(*at) < LATE_PUSH
+            })
     }
 
     /// An order went out at `at`.
