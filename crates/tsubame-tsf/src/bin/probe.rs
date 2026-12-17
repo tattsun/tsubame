@@ -96,14 +96,17 @@
 //!
 //! `strict` types in a program that runs in strict mode: it starts itself
 //! again with strict Control Flow Guard and, where the machine has them,
-//! strict shadow stacks that refuse DLLs not marked /CETCOMPAT, as some
-//! browsers start their processes, and there checks that the policies are
-//! in force, that two control DLLs from `--controls` (`no-guard.dll`,
-//! built without Control Flow Guard, and `no-cet.dll`, without /CETCOMPAT)
-//! are refused (where given), and that the text service loads and types
-//! (see `probe/strict.rs`). Where there are no shadow stacks it says so and
-//! checks Control Flow Guard alone. Learning and live conversion are off
-//! while it types and put back after.
+//! strict shadow stacks, as some browsers start their processes, and there
+//! checks that the policies are in force, that a control DLL from
+//! `--controls` built without Control Flow Guard (`no-guard.dll`) is
+//! refused (where given), and that the text service loads and types. Before
+//! that it starts itself without a window, where shadow stacks also refuse
+//! DLLs not marked /CETCOMPAT, and checks that `no-guard.dll` and
+//! `no-cet.dll` (built without /CETCOMPAT) are refused there and the text
+//! service's DLL is loaded: a process with that policy cannot show a
+//! window on today's Windows (see `probe/strict.rs`). Where there are no
+//! shadow stacks it says so and checks Control Flow Guard alone. Learning
+//! and live conversion are off while it types and put back after.
 //!
 //! `ordinary` runs another program the way an ordinary program runs when
 //! the user is an administrator but has not chosen "Run as administrator":
@@ -11761,6 +11764,12 @@ mod probe {
             {
                 let controls = (arguments[2] != "-").then(|| PathBuf::from(&arguments[2]));
                 strict::strict_child(arguments[1] == "on", controls.as_deref())
+            }
+            Some("strict-load")
+                if arguments.len() == 3 && ["on", "off"].contains(&arguments[1].as_str()) =>
+            {
+                let controls = (arguments[2] != "-").then(|| PathBuf::from(&arguments[2]));
+                strict::strict_load(arguments[1] == "on", controls.as_deref())
             }
             Some("ordinary") if arguments.len() >= 2 => {
                 run_as_ordinary_program(&arguments[1], &arguments[2..])

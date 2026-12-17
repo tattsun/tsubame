@@ -2000,9 +2000,9 @@ The text service's DLL is loaded into every program the user types in, so
 it is part of each of those programs: a fault in it is a fault there, and a
 program may refuse it. Some programs start their processes with strict
 Control Flow Guard, which loads no DLL built without it, and Windows can
-give a process strict shadow stacks that refuse every DLL not marked
-compatible with them (TSU-100). Until 0.4.0 nothing asked for either: the
-Rust MSVC targets pass the linker `/NOLOGO` only.
+give a process shadow stacks in strict mode, and refuse every DLL not
+marked compatible with them (TSU-100). Until 0.4.0 nothing asked for
+either: the Rust MSVC targets pass the linker `/NOLOGO` only.
 
 **What every program and DLL of the package is built with** (since
 TSU-100; `.cargo/config.toml`, for every `*-pc-windows-msvc` target):
@@ -2010,7 +2010,7 @@ TSU-100; `.cargo/config.toml`, for every `*-pc-windows-msvc` target):
 | | Flag | What it does |
 |---|---|---|
 | Control Flow Guard | `-C control-flow-guard` (the linker's `/guard:cf`) | an indirect call may only go to a function the program lists as a target |
-| Shadow stack compatibility | `-C link-arg=/CETCOMPAT`, x86 and x64 | marks the file as working with the processor's shadow stack, which checks every return address (CET); ARM64 has no such mark |
+| Shadow stack compatibility | `-C link-arg=/CETCOMPAT`, x86 and x64 | marks the file as working with the processor's shadow stack, which checks every return address (CET); ARM64 has no such mark. Where the processor has shadow stacks, Windows gives a program so marked shadow stacks by itself (the CI runners' do: the probe has them without asking), in compatibility mode, where a violation ends the process if it happens in a module so marked |
 | Where imports are loaded from | `-C link-arg=/DEPENDENTLOADFLAG:0x800` | the DLLs a file imports are looked for in System32 only (`LOAD_LIBRARY_SEARCH_SYSTEM32`), never in the program's own directory or the current one, where somebody could have put a DLL of the same name; everything tsubame imports is part of Windows (the import check above) |
 | Address space layout randomization, data execution prevention | the linker's defaults (`/DYNAMICBASE`, `/HIGHENTROPYVA` for 64-bit files, `/NXCOMPAT`) | checked, not set |
 
@@ -2051,15 +2051,20 @@ program gets it when rustc links it.
   everything else; the check must refuse each, for that one reason.
 * *A program in strict mode types.* The probe starts itself, as an
   ordinary program, with strict Control Flow Guard and, where the machine
-  can give a process shadow stacks (`IsUserCetAvailableInEnvironment`),
-  strict shadow stacks that refuse DLLs not marked `/CETCOMPAT`
-  (`tsubame-tsf-probe strict`, `src/bin/probe/strict.rs`). There it checks
-  that the policies are in force and that the control DLLs are refused,
+  can give a process shadow stacks (`IsUserCetAvailableInEnvironment`;
+  the CI runners can), strict shadow stacks, under which any shadow stack
+  violation ends the process (`tsubame-tsf-probe strict`,
+  `src/bin/probe/strict.rs`). There it checks that the policies are in
+  force and that the control DLL without Control Flow Guard is refused,
   then selects tsubame and types in a rich edit and a plain edit control,
-  the candidate window open and paged. Where the machine has no shadow
-  stacks it says so (a note in the log and the job's summary) and checks
-  Control Flow Guard alone, in which case the DLL without `/CETCOMPAT`
-  must load.
+  the candidate window open and paged.
+* *The DLL loads where unmarked DLLs are refused.* Before that the probe
+  starts itself without a window, with the same policies and the one that
+  refuses DLLs not marked `/CETCOMPAT`, and checks that both control DLLs
+  are refused and the text service's DLL, as Windows registered it, is
+  loaded. Where the machine has no shadow stacks the probe says so (a note
+  in the log and the job's summary) and checks Control Flow Guard alone,
+  in which case the DLL without `/CETCOMPAT` must load.
 
 **What it cannot prove.**
 
@@ -2068,6 +2073,33 @@ program gets it when rustc links it.
   program needs an unstable compiler option (`-Zbuild-std`).
 * The strict pass runs the 64-bit probe. The 32-bit and ARM64 DLLs are
   checked for the bits, not loaded into a process in strict mode.
+* Typing where unmarked DLLs are refused. On the runners' Windows (Server
+  2025, build 26100) no process with that policy can show a window: when
+  a process first shows one, Windows' text input framework
+  (`textinputframework.dll`) loads `CoreUIComponents.dll`, which is not
+  marked `/CETCOMPAT`, and the process ends there (exit code `0x675`,
+  `ERROR_FAIL_FAST_EXCEPTION`). So no program the user types in runs with
+  it today, and the probe types without it.
+
+**What it costs**, on the CI runner (Windows Server 2025, an AMD processor
+of family 25 with 4 logical cores, which has shadow stacks): the commit
+before the change and the change, built on one runner and timed
+alternately, in two runs of six rounds (branch
+`hardening-cost-measurement`, runs 50066988619 and 50068306671); medians
+of the twelve. The engine host and the command-line tool ran with shadow
+stacks, which Windows gave them for `/CETCOMPAT`; the benchmarks use the
+test dictionary of 13 entries and, for the neural lane, the real model.
+
+| | Before | With the hardening | |
+|---|---|---|---|
+| Size of the programs and DLLs | | | +0.2 % to +2.3 % (the text service's DLL: x64 +1.0 %, x86 +2.2 %) |
+| A key through the engine host (`bench ipc`), p50 / p95 | 58.6 / 78.8 µs | 59.3 / 79.9 µs | +1.2 % / +1.4 % |
+| The same with live conversion on, p50 | 69.3 µs | 69.2 µs | none |
+| A request the host answers without converting, p50 | 47.2 µs | 47.8 µs | +1.3 % |
+| A phrase's list of candidates in one request, p50 | 6.61 ms | 7.26 ms | +9.9 % (the twelve timings: 6.55 to 7.08 ms before, 7.08 to 7.44 ms with) |
+| Neural lane in one process, a key to its verified result, p50 | 25.7 ms | 26.5 ms | +2.9 % |
+| Neural lane through the host, a key every 120 ms, p50 | 27.7 ms | 28.6 ms | +3.0 % |
+| The engine host's memory when ready | 9.0 MiB | 9.3 MiB | +0.3 MiB |
 * It says nothing about the other mitigations a program may set: the one
   that loads only DLLs signed by Microsoft (see [Sandboxed
   applications](#sandboxed-applications), "Still open") refuses tsubame

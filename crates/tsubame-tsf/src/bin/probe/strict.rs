@@ -1,27 +1,46 @@
-//! Typing in a program that runs in strict mode (TSU-100): with strict
-//! Control Flow Guard, which loads no program or DLL built without it, and,
-//! where the machine has them, strict shadow stacks that refuse every DLL
-//! not marked compatible with them (/CETCOMPAT). Browsers and other
+//! The text service in a program that runs in strict mode (TSU-100): with
+//! strict Control Flow Guard, which loads no program or DLL built without
+//! it, and, where the machine has them, strict shadow stacks, under which
+//! every shadow stack violation ends the process. Browsers and other
 //! hardened programs start some of their processes like that, and the text
 //! service's DLL is loaded into each process the user types in.
 //!
-//! `strict` starts `strict-child`, this program again, with those
-//! mitigation policies, and reports what it reports. The child first checks
-//! that the policies are in force and that two control DLLs are refused
-//! (one built without Control Flow Guard, one without /CETCOMPAT), then
-//! selects tsubame and types through it in a rich edit control and a plain
-//! edit control, the candidate window open. Learning and live conversion
-//! are switched off while it types and put back after, as `run` does.
+//! `strict` starts this program again twice, each time with mitigation
+//! policies, and reports what the two report:
+//!
+//! * `strict-load`, a process without a window, with those policies and,
+//!   where there are shadow stacks, the one that refuses every DLL not
+//!   marked compatible with them (/CETCOMPAT). It checks that the policies
+//!   are in force, that two control DLLs are refused (one built without
+//!   Control Flow Guard, one without /CETCOMPAT), and that the text
+//!   service's DLL, as Windows registered it, is loaded.
+//! * `strict-child`, with strict Control Flow Guard and strict shadow
+//!   stacks, without that last policy. It checks that they are in force and
+//!   that the DLL without Control Flow Guard is refused, then selects
+//!   tsubame and types through it in a rich edit control and a plain edit
+//!   control, the candidate window open. Learning and live conversion are
+//!   switched off while it types and put back after, as `run` does.
+//!
+//! No program the user types in can refuse DLLs without /CETCOMPAT, on the
+//! Windows the runners have (Server 2025, build 26100): when a process
+//! first shows a window, Windows' text input framework
+//! (textinputframework.dll) loads CoreUIComponents.dll, which is not
+//! marked, and a process with that policy ends there with exit code 0x675
+//! (ERROR_FAIL_FAST_EXCEPTION). Hence the two processes.
 
-use core::ptr::null;
-use std::path::Path;
+use core::ptr::{null, null_mut};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tsubame_ipc::settings::LIVE;
 use tsubame_tsf::com::{HWND, WPARAM, wide};
-use tsubame_tsf::guids::DLL_NAME;
+use tsubame_tsf::guids::{CLSID_TSUBAME_TEXT, DLL_NAME};
 use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, WAIT_OBJECT_0};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+};
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, GetProcessMitigationPolicy, InitializeProcThreadAttributeList,
@@ -52,8 +71,11 @@ const STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON: u64 = 1 << 8;
 /// default, compatibility mode, only in modules marked /CETCOMPAT).
 const CET_USER_SHADOW_STACKS_STRICT_MODE: u64 = 3 << 28;
 /// PROCESS_CREATION_MITIGATION_POLICY2_BLOCK_NON_CET_BINARIES_ALWAYS_ON:
-/// a DLL not marked /CETCOMPAT is not loaded.
+/// a DLL not marked /CETCOMPAT is not loaded. For `strict-load` only: a
+/// process with it cannot show a window (see the top of this file).
 const BLOCK_NON_CET_BINARIES_ALWAYS_ON: u64 = 1 << 36;
+/// What a process that ends that way exits with (ERROR_FAIL_FAST_EXCEPTION).
+const FAIL_FAST_EXIT: u32 = 0x675;
 
 // What GetProcessMitigationPolicy says, as the bits of the first (and only)
 // word of each structure.
@@ -177,14 +199,14 @@ pub fn strict(controls: Option<&Path>, expect_medium: bool) -> i32 {
     if cet {
         println!(
             "probe: note    strict/shadow-stacks: available ({why}; the processor's CPUID: \
-             {processor:?}): the child runs with strict shadow stacks that refuse DLLs not \
-             marked /CETCOMPAT"
+             {processor:?}): the DLL is loaded in a process with strict shadow stacks that \
+             refuse DLLs not marked /CETCOMPAT, and types in one with strict shadow stacks"
         );
     } else {
         println!(
             "probe: note    strict/shadow-stacks: SKIPPED, this machine cannot give a process \
-             shadow stacks ({why}; the processor's CPUID says CET_SS: {processor:?}): the child \
-             runs with strict Control Flow Guard only"
+             shadow stacks ({why}; the processor's CPUID says CET_SS: {processor:?}): the \
+             processes run with strict Control Flow Guard only"
         );
     }
     if failed {
@@ -193,9 +215,8 @@ pub fn strict(controls: Option<&Path>, expect_medium: bool) -> i32 {
     let Ok(exe) = std::env::current_exe() else {
         return 2;
     };
-    let command = format!(
-        "\"{}\" strict-child {} \"{}\"",
-        exe.display(),
+    let arguments = format!(
+        "{} \"{}\"",
         if cet { "on" } else { "off" },
         // A backslash before the closing quote would quote it.
         controls.map_or("-".into(), |controls| controls
@@ -204,37 +225,58 @@ pub fn strict(controls: Option<&Path>, expect_medium: bool) -> i32 {
             .trim_end_matches('\\')
             .to_string())
     );
-    let mut policies = [
+    let strict = [
         CONTROL_FLOW_GUARD_ALWAYS_ON,
-        STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON,
+        STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON
+            | if cet {
+                CET_USER_SHADOW_STACKS_STRICT_MODE
+            } else {
+                0
+            },
     ];
+    let mut refusing = strict;
     if cet {
-        policies[1] |= CET_USER_SHADOW_STACKS_STRICT_MODE | BLOCK_NON_CET_BINARIES_ALWAYS_ON;
+        refusing[1] |= BLOCK_NON_CET_BINARIES_ALWAYS_ON;
     }
+    let loaded = child(
+        "strict/load-child",
+        &format!("\"{}\" strict-load {arguments}", exe.display()),
+        &refusing,
+    );
+    let typed = child(
+        "strict/child",
+        &format!("\"{}\" strict-child {arguments}", exe.display()),
+        &strict,
+    );
+    i32::from(loaded != 0 || typed != 0)
+}
+
+/// Runs `command` with `policies`, says so, and passes on its exit code; a
+/// failure under `name` if the process ended without saying what failed.
+fn child(name: &str, command: &str, policies: &[u64; 2]) -> i32 {
     println!(
         "probe: starting the probe again with the mitigation policies {:#018x} {:#018x}",
         policies[0], policies[1]
     );
-    match run_with_policies(&command, &policies) {
+    match run_with_policies(command, policies) {
         Ok(0) => 0,
         // Its own lines say what failed.
         Ok(1) => 1,
         Ok(code) => {
-            // A process that Control Flow Guard or a shadow stack ended
-            // exits with STATUS_STACK_BUFFER_OVERRUN (fail fast).
             println!(
-                "probe: FAILED  strict/child: the process in strict mode exited with {code:#x}{}",
-                if code == 0xC000_0409 {
-                    " (STATUS_STACK_BUFFER_OVERRUN: a fail-fast exit, which is what Control Flow \
-                     Guard and shadow stacks end a process with)"
-                } else {
-                    ""
+                "probe: FAILED  {name}: the process in strict mode exited with {code:#x}{}",
+                match code {
+                    // Control Flow Guard and shadow stacks end a process
+                    // with a fail-fast exit.
+                    0xC000_0409 => " (STATUS_STACK_BUFFER_OVERRUN: a fail-fast exit)",
+                    FAIL_FAST_EXIT => " (ERROR_FAIL_FAST_EXCEPTION: a fail-fast exit)",
+                    _ => "",
                 }
             );
             1
         }
         Err(reason) => {
-            println!("probe: FAILED  strict/child: {reason}");
+            println!("probe: FAILED  {name}: {reason}");
             1
         }
     }
@@ -334,6 +376,134 @@ fn load(path: &Path) -> Result<(), std::io::Error> {
     }
 }
 
+/// The process without a window, which refuses DLLs not marked /CETCOMPAT
+/// where there are shadow stacks: checks that the policies are in force,
+/// that the control DLLs are refused, and that the text service's DLL is
+/// loaded. `controls` is the directory of the control DLLs, if any.
+pub fn strict_load(cet: bool, controls: Option<&Path>) -> i32 {
+    let mut failed = false;
+    let mut check = |name: &str, ok: bool, detail: String| {
+        if ok {
+            println!("probe: ok      strict/{name}: {detail}");
+        } else {
+            println!("probe: FAILED  strict/{name}: {detail}");
+            failed = true;
+        }
+    };
+    let guard = mitigation(ProcessControlFlowGuardPolicy);
+    check(
+        "load-control-flow-guard",
+        guard.is_some_and(|flags| flags & CFG_ENABLED != 0 && flags & CFG_STRICT != 0),
+        format!(
+            "Control Flow Guard is on, in strict mode: the policy's flags {}",
+            guard.map_or("unknown".into(), |flags| format!("{flags:#x}"))
+        ),
+    );
+    let stacks = mitigation(ProcessUserShadowStackPolicy);
+    let detail = format!(
+        "the shadow stack policy's flags {} (asked for: {})",
+        stacks.map_or("unknown".into(), |flags| format!("{flags:#x}")),
+        if cet {
+            "strict, refusing DLLs not marked /CETCOMPAT"
+        } else {
+            "nothing"
+        }
+    );
+    if cet {
+        let wanted = SHADOW_STACK_ENABLED | SHADOW_STACK_STRICT | SHADOW_STACK_BLOCKS_OTHERS;
+        check(
+            "load-shadow-stacks",
+            stacks.is_some_and(|flags| flags & wanted == wanted),
+            detail,
+        );
+    } else {
+        println!("probe: note    strict/load-shadow-stacks: SKIPPED: {detail}");
+    }
+
+    // The checks can fail: a DLL without what the policies ask for is
+    // refused. The one with Control Flow Guard and without /CETCOMPAT is
+    // loaded where there are no shadow stacks, which shows that the first
+    // one was refused for what it lacks.
+    if let Some(controls) = controls {
+        let without_guard = load(&controls.join(CONTROL_WITHOUT_GUARD));
+        check(
+            "load-refuses-without-guard",
+            without_guard.is_err(),
+            format!(
+                "{CONTROL_WITHOUT_GUARD}, built without Control Flow Guard: {}",
+                describe(&without_guard)
+            ),
+        );
+        let without_cet = load(&controls.join(CONTROL_WITHOUT_CET));
+        check(
+            "load-refuses-without-cet",
+            without_cet.is_err() == cet,
+            format!(
+                "{CONTROL_WITHOUT_CET}, built with Control Flow Guard and without /CETCOMPAT: \
+                 {} (expected: {})",
+                describe(&without_cet),
+                if cet { "refused" } else { "loaded" }
+            ),
+        );
+    } else {
+        println!(
+            "probe: note    strict/load-controls: no control DLLs given (--controls): whether \
+             DLLs without the hardening are refused here is not checked"
+        );
+    }
+
+    match registered_dll() {
+        Some(dll) => {
+            let loaded = load(&dll);
+            check(
+                "load-tsubame",
+                loaded.is_ok(),
+                format!(
+                    "the text service's DLL, as Windows registered it ({}): {}",
+                    dll.display(),
+                    describe(&loaded)
+                ),
+            );
+        }
+        None => check(
+            "load-tsubame",
+            false,
+            format!("the text service's class {CLSID_TSUBAME_TEXT} is not registered (64-bit)"),
+        ),
+    }
+    i32::from(failed)
+}
+
+/// The DLL Windows loads for the text service's class in a 64-bit process:
+/// the default value of its InprocServer32 key on this machine.
+fn registered_dll() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let key = wide(&format!(
+        "SOFTWARE\\Classes\\CLSID\\{CLSID_TSUBAME_TEXT}\\InprocServer32"
+    ));
+    let mut buffer = [0u16; 1024];
+    let mut size = size_of_val(&buffer) as u32;
+    // SAFETY: `key` is NUL-terminated and outlives the call (a null value
+    // name reads the key's default value); `buffer` has `size` bytes for
+    // the string RRF_RT_REG_SZ restricts the result to.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            null(),
+            RRF_RT_REG_SZ | RRF_NOEXPAND | RRF_SUBKEY_WOW6464KEY,
+            null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let length = buffer.iter().position(|&unit| unit == 0)?;
+    Some(PathBuf::from(OsString::from_wide(&buffer[..length])))
+}
+
 /// The process in strict mode: checks that it is, and types through the
 /// text service. `controls` is the directory of the control DLLs, if any.
 pub fn strict_child(cet: bool, controls: Option<&Path>) -> i32 {
@@ -349,17 +519,13 @@ pub fn strict_child(cet: bool, controls: Option<&Path>) -> i32 {
         ),
     );
     let stacks = mitigation(ProcessUserShadowStackPolicy);
-    let wanted = SHADOW_STACK_ENABLED | SHADOW_STACK_STRICT | SHADOW_STACK_BLOCKS_OTHERS;
     let detail = format!(
         "the shadow stack policy's flags {} (asked for: {})",
         stacks.map_or("unknown".into(), |flags| format!("{flags:#x}")),
-        if cet {
-            "strict, blocking others"
-        } else {
-            "nothing"
-        }
+        if cet { "strict" } else { "nothing" }
     );
     if cet {
+        let wanted = SHADOW_STACK_ENABLED | SHADOW_STACK_STRICT;
         probe.check(
             "strict/shadow-stacks",
             stacks.is_some_and(|flags| flags & wanted == wanted),
@@ -369,10 +535,9 @@ pub fn strict_child(cet: bool, controls: Option<&Path>) -> i32 {
         probe.note("strict/shadow-stacks", format!("SKIPPED: {detail}"));
     }
 
-    // The checks can fail: a DLL without what the policies ask for is
-    // refused. The one with Control Flow Guard and without /CETCOMPAT is
-    // loaded where there are no shadow stacks, which shows that the first
-    // one was refused for what it lacks.
+    // The check can fail: a DLL built without Control Flow Guard is refused
+    // here too. (Whether one without /CETCOMPAT is refused is checked by
+    // `strict-load`: this process does not refuse such DLLs.)
     if let Some(controls) = controls {
         let without_guard = load(&controls.join(CONTROL_WITHOUT_GUARD));
         probe.check(
@@ -381,17 +546,6 @@ pub fn strict_child(cet: bool, controls: Option<&Path>) -> i32 {
             format!(
                 "{CONTROL_WITHOUT_GUARD}, built without Control Flow Guard: {}",
                 describe(&without_guard)
-            ),
-        );
-        let without_cet = load(&controls.join(CONTROL_WITHOUT_CET));
-        probe.check(
-            "strict/refuses-without-cet",
-            without_cet.is_err() == cet,
-            format!(
-                "{CONTROL_WITHOUT_CET}, built with Control Flow Guard and without /CETCOMPAT: \
-                 {} (expected: {})",
-                describe(&without_cet),
-                if cet { "refused" } else { "loaded" }
             ),
         );
     } else {
