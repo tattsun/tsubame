@@ -76,6 +76,18 @@ A run that has not finished yet may be linked as such. A dispatched `ci.yml`
 run also repeats the automatic jobs; they are not skipped there, so that a
 check never reports "skipped" for a commit on which it failed.
 
+### When to merge `main` into a pull request
+
+A pull request's checks already run on the pull request merged with
+`main` as `main` was at the push. Merging `main` in starts all of them
+again, the half-hour Windows job included, on runners every pull request
+shares. So merge `main` in only when the pull request conflicts with it,
+when something that landed touches the same files or the same numbers (a
+protocol message or version, a limit), and once just before the pull
+request is merged, so that its last green checks include the `main` it
+lands on. Not every time `main` moves: from 2026-12-12 to 2026-12-17, more
+than half of the pull requests' Windows runs were on such merges.
+
 ### On `main` and every night
 
 The same measurements run on every push to `main` (the held-out half of the
