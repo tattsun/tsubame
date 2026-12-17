@@ -23,17 +23,17 @@ review before it was a check:
   `run-id`) checks which repository that run's code came from
   (`head_repository`): a pull request from a fork can have a branch named
   like any of ours;
-* in windows.yml, every step that restores or saves a cache (an
-  `actions/cache` action, a known caching action, or a `cache:` input) is
-  skipped with `without-caches`, by a condition that cannot be true
-  without it; release.yml runs windows.yml with it, has no such step of
-  its own, and keeps the signing action from restoring its tools from a
-  cache, so that a release is built from nothing a cache could have put
-  there;
+* in windows.yml and macos.yml, every step that restores or saves a cache
+  (an `actions/cache` action, a known caching action, or a `cache:` input)
+  is skipped with `without-caches`, by a condition that cannot be true
+  without it; release.yml runs both with it, calls no other workflow, has
+  no such step of its own, and keeps the signing action from restoring its
+  tools from a cache, so that a release is built from nothing a cache
+  could have put there;
 * release.yml first checks that the commit is on main (a job `on-main`
-  with `git merge-base --is-ancestor`), and the job that runs windows.yml
-  needs it, so that nothing is built for a release from a commit no review
-  merged;
+  with `git merge-base --is-ancestor`), and every other job needs it,
+  itself or through the jobs it needs, so that nothing is built for a
+  release from a commit no review merged;
 * a job that calls a workflow of this repository (`uses:
   ./.github/workflows/...`) grants its token, scope by scope, at least
   what the called workflow asks for: its top-level `permissions:`, and
@@ -72,6 +72,9 @@ LEVELS = {"none": 0, "read": 1, "write": 2}
 # A context named in an expression: the first name of a dotted reference
 # (`matrix.runner` names `matrix`, not `runner`).
 CONTEXT = re.compile(r"(?<![\w.])(github|inputs|steps|needs|env|vars|secrets|runner|job|jobs|strategy|matrix)\b")
+# The workflows release.yml runs: their cache steps must be skipped in a
+# release. A call of any other is refused.
+RELEASE_CALLED = ("windows.yml", "macos.yml")
 
 
 def indent(line):
@@ -214,7 +217,7 @@ def check(name, text):
             if "head_repository" not in "\n".join(lines[start:end]):
                 problems.append(f"{name}:{number + 1}: another run's artifact, without checking that run's head_repository")
     steps = sorted({step_bounds(lines, n) for n, line in enumerate(lines) if re.match(r"^\s*-\s", line)})
-    if name.endswith("windows.yml"):
+    if name.endswith(RELEASE_CALLED):
         for start, end in steps:
             if not is_cache_step(lines, start, end):
                 continue
@@ -231,16 +234,21 @@ def check(name, text):
                     value(other, "cache-dependencies") == "false" for other in lines[start:end]
                 ):
                     problems.append(f"{name}:{start + 1}: the signing action without cache-dependencies: false")
-        calls = [n for n, line in enumerate(lines) if value(line, "uses") == "./.github/workflows/windows.yml"]
+        calls = [n for n, line in enumerate(lines) if (value(line, "uses") or "").startswith("./")]
+        called = set()
         for number in calls:
+            workflow = pathlib.PurePosixPath(value(lines[number], "uses")).name
+            called.add(workflow)
+            if workflow not in RELEASE_CALLED:
+                problems.append(f"{name}:{number + 1}: {workflow} is called, and nothing checks its cache steps")
             # The job's keys are at the indentation of `uses:`.
             body = lines[job_start(lines, number) : job_end(lines, number)]
             if not any(value(other, "without-caches") == "true" for other in body):
-                problems.append(f"{name}:{number + 1}: windows.yml is called without `without-caches: true`")
-            if not any("on-main" in re.split(r"[\s,\[\]]+", value(other, "needs") or "") for other in body):
-                problems.append(f"{name}:{number + 1}: windows.yml is called before the commit is known to be on main")
-        if not calls:
-            problems.append(f"{name}: windows.yml is not called")
+                problems.append(f"{name}:{number + 1}: {workflow} is called without `without-caches: true`")
+        for workflow in RELEASE_CALLED:
+            if workflow not in called:
+                problems.append(f"{name}: {workflow} is not called")
+        problems += before_on_main(name, lines)
         on_main = [n for n, line in enumerate(lines) if re.match(r"^  on-main:\s*$", line)]
         checked = any(
             "merge-base --is-ancestor" in script and "origin/main" in script
@@ -249,6 +257,62 @@ def check(name, text):
         )
         if not checked:
             problems.append(f"{name}: no job `on-main` checks that the commit is on main")
+    return problems
+
+
+def needs_of(lines, start, end):
+    """The jobs a job (lines start..end) needs, or None if this check cannot
+    read its `needs:`: one name, a list in brackets, or a block list."""
+    at = key_of_job(lines, start, end, "needs")
+    if at is None:
+        return []
+    text = value(lines[at], "needs")
+    if text:
+        if text.startswith("["):
+            if not text.endswith("]"):
+                return None
+            text = text[1:-1]
+        names = [n.strip().strip("'\"") for n in text.split(",")] if text.strip() else []
+    else:
+        names = []
+        for line in lines[at + 1 : scalar_end(lines, at)]:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            match = re.match(r"^\s*-\s+([A-Za-z0-9_-]+)\s*(?:#.*)?$", line)
+            if not match:
+                return None
+            names.append(match[1])
+    if not all(re.fullmatch(r"[A-Za-z0-9_-]+", n) for n in names):
+        return None
+    return names
+
+
+def before_on_main(name, lines):
+    """The jobs of a release workflow that can start before `on-main` has
+    passed: neither they nor any job they need, all the way down, needs
+    it."""
+    found = jobs(lines)
+    graph = {}
+    problems = []
+    for job, (start, end) in found.items():
+        needs = needs_of(lines, start, end)
+        if needs is None:
+            problems.append(f"{name}:{start + 1}: the `needs:` of job `{job}` cannot be read; write a name, a list in brackets or a block list")
+            needs = []
+        graph[job] = needs
+    if "on-main" not in graph:
+        return problems
+
+    def reaches(job, seen):
+        if job == "on-main":
+            return True
+        if job in seen or job not in graph:
+            return False
+        return any(reaches(other, seen | {job}) for other in graph[job])
+
+    for job, (start, _) in found.items():
+        if job != "on-main" and not reaches(job, frozenset()):
+            problems.append(f"{name}:{start + 1}: job `{job}` can start before `on-main` has checked that the commit is on main")
     return problems
 
 
@@ -471,17 +535,19 @@ jobs:
           git fetch origin +refs/heads/main:refs/remotes/origin/main
           git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
 """
-    assert check("release.yml", cache.replace("jobs:\n", "jobs:\n" + on_main + "  test:\n    needs: on-main\n    uses: ./.github/workflows/windows.yml\n    with:\n      without-caches: true\n")), (
-        "self-test: a cache step in release.yml was not caught"
+    calls = (
+        "  test:\n    needs: on-main\n    uses: ./.github/workflows/windows.yml\n    with:\n      without-caches: true\n"
+        "  test-macos:\n    needs: on-main\n    uses: ./.github/workflows/macos.yml\n    with:\n      without-caches: true\n"
     )
+    cached_release = cache.replace("jobs:\n", "jobs:\n" + on_main + calls).replace("  a:\n", "  a:\n    needs: test\n")
+    assert [p.split(": ", 1)[1] for p in check("release.yml", cached_release)] == ["a cache step in a release"], (
+        "self-test: a cache step in release.yml was not caught", check("release.yml", cached_release)
+    )
+    assert check("macos.yml", cache), "self-test: an ungated cache step in macos.yml was not caught"
     signing = """permissions: {}
 jobs:
-""" + on_main + """  test:
-    needs: on-main
-    uses: ./.github/workflows/windows.yml
-    with:
-      without-caches: true
-  sign:
+""" + on_main + calls + """  sign:
+    needs: [test, test-macos]
     steps:
       - name: Sign
         uses: Azure/artifact-signing-action@0123456789abcdef0123456789abcdef01234567
@@ -499,6 +565,22 @@ jobs:
     uses: ./.github/workflows/windows.yml
     permissions:
       contents: read
+  test-macos:
+    needs: on-main
+    uses: ./.github/workflows/macos.yml
+    with:
+      without-caches: true
+  release:
+    needs:
+      - test
+      # A comment in the list.
+      - test-macos
+    steps:
+      - run: echo
+  draft:
+    needs: [release]
+    steps:
+      - run: echo
 """
     assert check("release.yml", release), "self-test: a release with caches was not caught"
     release_ok = release.replace("    permissions:\n      contents", "    with:\n      without-caches: true\n    permissions:\n      contents")
@@ -513,6 +595,17 @@ jobs:
     assert check("release.yml", release_ok.replace("  on-main:", "  later:").replace("needs: on-main", "needs: later")), (
         "self-test: a release without an on-main job was not caught"
     )
+    # Every job needs on-main, itself or through what it needs.
+    for what, text in {
+        "a job that needs nothing": release_ok.replace("  draft:\n    needs: [release]\n", "  draft:\n"),
+        "a job that needs only a job that needs nothing": release_ok.replace("      - test-macos\n", "      - other\n") + "  other:\n    steps:\n      - run: echo\n",
+        "a call that needs nothing": release_ok.replace("  test-macos:\n    needs: on-main\n", "  test-macos:\n"),
+        "needs it cannot read": release_ok.replace("needs: [release]", "needs: ${{ fromJSON('[]') }}"),
+        "macos.yml not called": release_ok.replace("./.github/workflows/macos.yml", "./.github/workflows/windows.yml"),
+        "another workflow called": release_ok.replace("./.github/workflows/macos.yml", "./.github/workflows/ci.yml"),
+        "macos.yml called with caches": release_ok.replace("    with:\n      without-caches: true\n  release:", "  release:"),
+    }.items():
+        assert check("release.yml", text), f"self-test: {what} was not caught"
     # A call grants what the called workflow asks for. The first tag run of
     # v0.3.0 did not start: windows.yml's read-dump job, skipped there,
     # asked for `actions: read`, and release.yml granted `contents: read`.

@@ -699,15 +699,43 @@ what was learned (TSU-89, after the beta); opening the data folder;
 looking for updates (tsubame on macOS makes no connection: a new version
 is installed by hand)
 
+### What the macOS beta lacks next to the Windows beta
+
+The epic's contract asks for what the Windows beta offers on macOS as
+well. This list compares the macOS package (the input method, its
+settings app, the engine host and the inference program,
+[macos-installer.md](macos-installer.md)) with the Windows MSI. It was
+made on 2026-12-16 by an AI reading the code and the documents (TSU-85);
+nobody has checked it on a Mac. On 2026-12-17 TSU-84 (also an AI) took
+out what the settings app ([above](#row-mac-settings)) has, and shortened
+the rest to what is still missing. The list is kept here only: the README and the
+official site say which features only the Windows version has, and list
+no gaps (the owner's decision, 2026-12-17).
+
+| Gap on macOS | What the Windows beta has | Where it stands |
+|---|---|---|
+| No command-line tool in the package | `tools\tsubame.exe` | the package holds the input method, its settings app, the engine host and the inference program |
+| The settings app opens only from the Finder or with `open`: no menu item opens it | the settings program, from the Start menu and the indicator's menu | TSU-84 adds 設定を開く… to the input menu |
+| No import offer at first use, and no key or menu item that adds a word | the offer, Ctrl+F7 and the indicator's menu | the settings app adds, changes, deletes and imports words (macOS's own user dictionary included); the input menu has no items of its own, and F7 converts to katakana ([`keys.rs`](../crates/tsubame-imk/src/keys.rs)) |
+| What was learned cannot be cleared all at once | clearing | TSU-89, after the beta; the settings app switches learning off and on, and 覚えたこと's lists forget single entries |
+| Unsure phrases have no dashed underline (TSU-77), and phrases the model changed have no mark (TSU-86) | both | the host sends the unsure style; the input method draws it as ordinary converted text ([`Session.swift`](../crates/tsubame-imk/swift/Session.swift)); it does not draw the model's mark either ([section 2](#2-conversion-and-editing)) |
+| No macOS test types with live conversion on | on by default, checked by automation | the settings app's 入力 page changes its settings, and the host applies them as on Windows; the input method's tests switch it off |
+| The input history cannot be cleared all at once | clearing | TSU-89, after the beta; the settings app's サジェスト page has the suggestions' settings, its 入力履歴 list deletes single entries, and suggestions are shown in the candidate window (checked on CI) |
+| No key switches to kana input, and kana input has been tried in unit tests only | Alt+ImeOn | the settings app's 全般 page switches it on; the keys are translated for JIS and US keyboards |
+| No private mode | a switch, and the fields a program marks private | macOS has no such field mark that tsubame reads; secure input (password fields) is handled ([above](#8-environments-on-macos)) |
+| No automatic updates | the updater | decided: none in the first beta ([updater.md](updater.md#macos)); a newer package installs over the older one and keeps the user's data ([macos-installer.md](macos-installer.md)) |
+| No script that collects what a bug report needs | `diagnose.ps1` | `tsubame-host status` shows the host's state |
+| Reconversion and the special conversions (dates, symbols, numbers) have not been tried in an application on macOS | built for Windows, checked by automation | wired to Control+Shift+R; the special conversions are the engine's |
+
 ## 9. Distribution and operations
 
 | Feature | Microsoft IME | Google / Mozc | macOS built-in | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| An installer an ordinary person can run | part of Windows | Product ✅ an MSI on Windows, a package on macOS. Mozc: source only; installers are short-lived CI artifacts | part of macOS | ◐ an MSI package (per machine, silent if asked), built and tested by automation for every change, with pages in Japanese and English (terms of use with the question about automatic updates, progress, a last page that says what happened); unsigned; the first release, v0.1.0, on 2026-12-14. The zip file and PowerShell scripts remain for development. On macOS, only a script for testers, which installs into `/Library` with an administrator's password; no installer yet (TSU-85) | **P1** | M-ime-support; Z `win32/installer/`, `mac/installer/`, `docs/build_mozc_in_windows.md`; R-installer, R-windows-testing |
-| Signed code | signed by Microsoft | ❓ not confirmed for Windows; the macOS build has signing and hardened-runtime steps | signed by Apple | ❌ unsigned: not loaded where Smart App Control is on, warnings elsewhere. On macOS, CI's packages are development builds signed ad hoc, with a provenance attestation from the nightly run; signing with a Developer ID is prepared (the Team ID is given at build time, and a script refuses anything else as a release) and not done yet | **P1** | Z `mac/tweak_installer_files.py`; P-smart-app-control; R-windows-testing |
+| An installer an ordinary person can run | part of Windows | Product ✅ an MSI on Windows, a package on macOS. Mozc: source only; installers are short-lived CI artifacts | part of macOS | ◐ an MSI package (per machine, silent if asked), built and tested by automation for every change, with pages in Japanese and English (terms of use with the question about automatic updates, progress, a last page that says what happened); unsigned; the first release, v0.1.0, on 2026-12-14. The zip file and PowerShell scripts remain for development. On macOS, an installer package (per machine, into `/Library`, with pages in Japanese and English that end with logging out and in and adding tsubame in System Settings) and an uninstaller package, both built and installed by automation every night; not released yet. The script for testers remains for development | **P1** | M-ime-support; Z `win32/installer/`, `mac/installer/`, `docs/build_mozc_in_windows.md`; R-installer, R-macos-installer, R-windows-testing |
+| Signed code | signed by Microsoft | ❓ not confirmed for Windows; the macOS build has signing and hardened-runtime steps | signed by Apple | ❌ unsigned: not loaded where Smart App Control is on, warnings elsewhere. On macOS, a release's bundle is built by CI for the owner's team and left unsigned; the owner signs it with a Developer ID, packages, notarizes and staples it on their own Mac with a script from the repository, which first checks the files' provenance; not released yet. CI's packages for testers are development builds signed ad hoc, with a provenance attestation from the nightly run | **P1** | Z `mac/tweak_installer_files.py`; P-smart-app-control; R-windows-testing |
 | Appears in the user's keyboards after installing; can be made the default | default for Japanese | ✅ enables its profile; a first-run dialog offers to make it the default | — | ◐ the installer enables it for the user who installs it (`InstallLayoutOrTip`); other users add it in Settings; nothing offers to make it the default | P2 | Z `win32/custom_action/custom_action.cc`, `gui/post_install_dialog/`; R-installer, R-windows-frontend, R-windows-testing |
 | Brings the previous input method's dictionary along at first run | — | ✅ Microsoft IME's user dictionary | — | ◐ [note](#row-previous-dictionary) | **P1** | G-help (166752); R-windows-frontend, R-user-data |
-| Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ◐ a program of its own, installed by the MSI: if the machine's answer is yes, once a day (or *Check now* on the settings window's 更新 page) it asks this project's GitHub Releases for a signed update manifest and installs a newer release with no window, dictionary and model included; nothing identifying is sent. Releases offer updates since v0.1.0 (2026-12-14), with a signed update manifest; while the installers are not code-signed it checks the manifest's signature and the installer's size and SHA-256, not an Authenticode signature. No Group Policy template yet (the policy value works) | P2 | M-supportblog-new-ime; Z `docs/about_branding.md`; R-updater, R-windows-testing |
+| Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ◐ a program of its own, installed by the MSI: if the machine's answer is yes, once a day (or *Check now* on the settings window's 更新 page) it asks this project's GitHub Releases for a signed update manifest and installs a newer release with no window, dictionary and model included; nothing identifying is sent. Releases offer updates since v0.1.0 (2026-12-14), with a signed update manifest; while the installers are not code-signed it checks the manifest's signature and the installer's size and SHA-256, not an Authenticode signature. No Group Policy template yet (the policy value works). On macOS none in the first beta: a newer package is installed by hand ([updater.md](updater.md#macos)) | P2 | M-supportblog-new-ime; Z `docs/about_branding.md`; R-updater, R-windows-testing |
 | Uninstalling | — | ✅ | — | ✅ in Settings > Apps (the MSI), tested by automation; running programs keep the DLL until they exit, and it is deleted when Windows next starts | P2 | Z `win32/installer/installer_64bit.wxs`; R-installer, R-windows-testing |
 | A settings screen | ✅ four pages in Windows Settings | ✅ a dialog with six tabs | ✅ in System Settings | ◐ [note](#row-settings-screen) | **P1** | M-ime-support, m-atmarkit-settings; Z `gui/config_dialog/`; A-settings; R-windows-frontend |
 | Management by an organisation | ✅ Group Policy (about ten policies that apply to the Japanese IME) and MDM | ❓ no policy templates found; an ordinary MSI | ❓ no documented keys | ❌ | P2 | M-policy-eaime, M-policy-textinput; Z `win32/installer/`; A-developer-docs |
@@ -1222,6 +1250,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | R-learning | [learning.md](learning.md) |
 | R-live-conversion | [live-conversion.md](live-conversion.md) |
 | R-macos-frontend | [macos-frontend.md](macos-frontend.md#what-ci-checks): what CI's macOS runners showed, read by an AI model from the jobs' logs and screenshots |
+| R-macos-installer | [macos-installer.md](macos-installer.md) |
 | R-msix | [msix.md](msix.md): an experiment on the CI runner on 2026-12-11, written and read by an AI model |
 | R-readme | The top-level README until December 2026, whose sections are now [architecture.md](architecture.md), [development.md](development.md), [benchmarks.md](benchmarks.md), [supply-chain.md](supply-chain.md) and [roadmap.md](roadmap.md); and the README for users since then ([Japanese](../README.md), [English](../README.en.md)) |
 | R-reconversion | [reconversion.md](reconversion.md) |

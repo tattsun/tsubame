@@ -1,0 +1,14 @@
+#!/bin/sh
+# The installer package, before its files are put in place (as root): ends
+# the engine host and the input method in every graphical session, so that
+# no program of an earlier tsubame runs while its files are replaced.
+set -u
+here=$(dirname "$0")
+. "$here/ids.sh"
+. "$here/sessions.sh"
+on_this_mac "${3:-/}"
+for uid in $(gui_users); do
+  stop_for "$uid"
+  echo "tsubame preinstall: stopped tsubame for user $uid"
+done
+exit 0
