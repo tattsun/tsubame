@@ -37,6 +37,7 @@ gh workflow run release.yml --ref main -f version=0.5.0 -f commit=<the merge com
 | `part` | `both` | `windows`, `macos` or `both` |
 | `publish` | `false` | `false`: a trial or a rehearsal, which publishes nothing |
 | `owner-signs` | `false` | Leave the manifest for the owner to sign by hand ([Owner-signed releases](#owner-signed-releases)) |
+| `release-files-changed` | `false` | `true` exactly when a release file changed since the release published last (below): it puts a marker in the run's name, which the approval shows |
 
 The run is named after the version, the part and whether it publishes, so
 the approval says what it approves. Only one run per version runs at a
@@ -50,7 +51,7 @@ run may do:
 
 | Ref the run is started on | `publish` | Mode |
 |---|---|---|
-| `main` | `false` | **trial**: built, tested, attested and signed with the real credentials after the approval; nothing published, no tag |
+| `main` | `false` | **trial**: built, tested, attested and signed with the real credentials after the approval; nothing published, no tag. Its manifest is a trial's, which every updater refuses |
 | `main` | `true` | **release** of a new version: the approved job makes the tag `v<version>` |
 | `v<version>` | `true` | **release** that finishes a version whose tag exists: `part=macos` later, or `part=windows` when publishing failed after the tag was made |
 | `v<version>` | `false` | **trial** |
@@ -66,7 +67,30 @@ run may do:
   published;
 - the tag `v<version>` is on another commit; or, in a release started on
   `main`, the tag exists at all (finish that version on the tag);
-- a release has no notes file.
+- a release has no notes file;
+- `release-files-changed` is not what changed (below).
+
+**Release files.** Some files decide what the approved jobs run and whom
+the updaters trust: `.github/workflows/`, `scripts/release-*`,
+`scripts/check-workflows.py`, `scripts/sign-*`, `packaging/update/`,
+`crates/tsubame-update/src/keys.rs` and `packaging/github-known-hosts`.
+`main` requires CI to pass, not a review, so the approval is the only
+gate on them ([release-ci.md](release-ci.md#what-guards-a-release)).
+`on-main` lists those that changed since the release published last (all
+of them before the first). When any did, the run must be started with
+`-f release-files-changed=true`, and without it when none did; it stops
+otherwise, with the list. So the marker that input puts in the run's name
+(**RELEASE FILES CHANGED**), which the approval screen shows, is there
+exactly when it should be. The run's summary lists the files with a link
+to their changes, and `windows-sign`'s name carries the marker too.
+
+**Trials leave nothing a release could use.** A trial's or a rehearsal's
+manifest says `"product": "tsubame-trial"`, which every updater refuses,
+from the first version on ([updater.md](updater.md#the-ci-key),
+"Trials"). So a trial still proves that the CI key signs and that the
+updater accepts its chain, but its manifest cannot be put in the real
+release of that version. The owner's signing scripts refuse it as well,
+and it is not attested.
 
 `scripts/check-workflows.py` fails CI if any other job can start without
 `on-main` (every job needs it, itself or through the jobs it needs), or if
@@ -140,7 +164,8 @@ which way the manifest is signed, and why.
      GitHub's own runners
      ([`release-provenance.sh`](../scripts/release-provenance.sh));
    - writes the manifest `tsubame-update-2.json` for the MSI
-     ([`release-manifest.py`](../scripts/release-manifest.py));
+     ([`release-manifest.py`](../scripts/release-manifest.py)), a trial's
+     in a trial;
    - signs it with the CI key
      ([`release-sign-windows.sh`](../scripts/release-sign-windows.sh)). The
      key goes from the secret into an `ssh-agent` started in that step and
@@ -165,12 +190,15 @@ which way the manifest is signed, and why.
    ([`release-verify-windows.sh`](../scripts/release-verify-windows.sh)).
    The release's own updater, from the tested package, reads the signed
    files offline, as the updater of the release published last would
-   (`tsubame-update verify-release`, [updater.md](updater.md)). In a
-   rehearsal no updater trusts the keys, so `ssh-keygen` checks the
+   (`tsubame-update verify-release`, [updater.md](updater.md)). A trial's
+   or a rehearsal's manifest must be refused by the updater as a
+   release's, and a trial's is verified with `verify-release --trial`. In
+   a rehearsal no updater trusts the keys, so `ssh-keygen` checks the
    stand-in signatures instead. A manifest the owner still has to sign is
    only read.
-6. **`windows-attest-signed`** records the provenance of the manifest. The
-   owner's signing scripts check it before the owner signs one by hand.
+6. **`windows-attest-signed`** (releases only) records the provenance of
+   the manifest. The owner's signing scripts check it before the owner
+   signs one by hand.
 7. **`windows-publish`** (releases only) publishes the GitHub release, with
    the notes file and every Windows file, marked *latest*. For an
    owner-signed release it makes a draft instead
@@ -235,9 +263,10 @@ noise for a pull request's proof.
 - only `windows-sign` (and later `macos-sign`) are in the environment,
   only in trials and releases, and only they have secrets: each by name,
   in a step's `env:`;
-- the signing, attest and publishing jobs run no build tool and nothing
-  that was built, in their scripts or in the repository's scripts those
-  run;
+- the signing, attest and publishing jobs run only what an allowlist
+  names: `set`, `cd`, `printf`, `echo`, `sha256sum`, `cmp`, `tr` and the
+  release scripts, with no command substitution; no build tool and
+  nothing that was built appears in those scripts either;
 - the signing jobs use no action but checkout, download-artifact,
   upload-artifact and SignPath's, and may read the repository and
   attestations, nothing more;
@@ -246,9 +275,13 @@ noise for a pull request's proof.
 - only `windows-publish` and `macos-attach` may write to the repository,
   only in a release and after a signing job;
 - no Windows job needs a macOS job;
-- the stand-ins run in rehearsals only, with the same signing script.
+- the stand-ins run in rehearsals only, with the same signing script;
+- every job's key, and every expression (also over several lines), is
+  one the check reads.
 
-Each rule has a self-test with an example of the mistake.
+Each rule has a self-test with an example of the mistake. It is a lint
+that keeps honest mistakes out, not a boundary: whoever can change
+`main` can change it too, which is what the release files' marker is for.
 
 **Caches.** A release restores none. `macos.yml` restores the same kinds
 on its own runs as `windows.yml`, and is called with `without-caches` too;
@@ -284,10 +317,14 @@ added ([Signing](#signing)).
 When a run reaches `windows-sign`, GitHub notifies the owner (the mobile
 app, or email). On the phone: the notification → **Review deployments** →
 tick `release` → **Approve and deploy**. The page shows the run's name
-(version, part, whether it publishes) and its commit. The run's summary,
-written by `on-main`, says the mode, the tag, and whether the CI key or
-the owner signs the manifest, and why. Approve only a run that Home
-announced, for the version and commit it named.
+(version, part, whether it publishes, and **RELEASE FILES CHANGED** when
+release files changed since the release published last) and its commit.
+The run's summary, written by `on-main`, says the mode, the tag, and
+whether the CI key or the owner signs the manifest, and why. Approve only
+a run that Home announced, for the version and commit it named. With the
+marker, first read the summary's list of release files and their
+changes (its link): what the approved job runs is what is on `main`, and
+`main` requires CI to pass, not a review.
 
 The token Home and the agents use cannot approve a deployment. An AI agent
 checked this on 2026-12-17 with a request that changes nothing: GitHub
@@ -356,8 +393,10 @@ to try them.
 1. Home: the version's pull request (the version in `Cargo.toml`, and the
    notes in `packaging/release-notes/<version>.md`), reviewed and merged.
 2. Home: `gh workflow run release.yml --ref main -f version=<version> -f
-   commit=<its merge commit> -f publish=true`, and tells the owner the
-   version and commit.
+   commit=<its merge commit> -f publish=true` (with `-f
+   release-files-changed=true` when release files changed since the last
+   release; `on-main` says so if it is missing), and tells the owner the
+   version and commit, and which release files changed.
 3. The owner: the approval, on the phone ([The approval](#the-approval)).
    Once Authenticode is on, also the signing request in SignPath.
 4. The run publishes the Windows part. Check it from a Windows computer
@@ -543,7 +582,20 @@ public keys, a statement and its signature.
    gh repo deploy-key add tag-key.pub --allow-write --title "release tags"
    gh secret set --env release RELEASE_TAG_KEY < tag-key
    ```
-   Then delete both files.
+   Then delete both files. Then check that it is the only deploy key that
+   may write, since the creation bypass of `Release tag creation` covers
+   every deploy key; and that no other ruleset lets deploy keys pass:
+   ```
+   gh api 'repos/{owner}/{repo}/keys' --jq '.[] | [.id, .title, .read_only] | @tsv'
+   gh api 'repos/{owner}/{repo}/rulesets' --jq '.[] | [.id, .name] | @tsv'
+   gh api 'repos/{owner}/{repo}/rulesets/<id>' --jq '.name, .bypass_actors'
+   ```
+   The first must show `release tags` with `false` and every other key
+   with `true` (delete any other that may write, or add it again read
+   only). For every ruleset but `Release tag creation`, the last must show
+   no actor of type `DeployKey`: not for `Default Branch`, which guards
+   `main`, nor for `Release tags`. Do the same check whenever a deploy key
+   is added.
 6. **The CI key for the update manifest.**
    ```
    ssh-keygen -t rsa -b 4096 -N "" -C "tsubame-update-ci" -f ci-key

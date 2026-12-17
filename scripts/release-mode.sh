@@ -3,8 +3,9 @@
 # (docs/release-ci.md, "Modes"). Every other job needs on-main and reads
 # the mode from its outputs.
 #
-# The environment: VERSION, COMMIT, PART, PUBLISH, OWNER_SIGNS (the
-# inputs), GH_TOKEN (to ask which release was published last), and
+# The environment: VERSION, COMMIT, PART, PUBLISH, OWNER_SIGNS,
+# RELEASE_FILES_CHANGED (the inputs), GH_TOKEN (to ask which release was
+# published last), and
 # GitHub's GITHUB_REF, GITHUB_SHA, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY.
 # Needs a clone with the whole history and the tags.
 #
@@ -23,11 +24,21 @@
 # keys.rs naming other keys than the release published last, or no
 # statement naming a CI key. A trial still signs with the CI key when the
 # statement allows it, as a proof.
+#
+# The release files: those that decide what the approved jobs run and whom
+# the updaters trust (below, `critical`). When one changed since the
+# release published last, the run must be started with
+# release-files-changed=true, which puts a marker in the run's name, shown
+# on the approval screen; and without it when none did, so that the
+# marker always means it. The summary lists them with a link to the
+# changes. main requires CI to pass, not a review (docs/release-ci.md,
+# "What guards a release").
 
 set -euo pipefail
 
 fail() { echo "::error::$*"; exit 1; }
-: "${VERSION:?}" "${COMMIT:?}" "${PART:?}" "${PUBLISH:?}" "${OWNER_SIGNS:?}" "${GITHUB_REF:?}" "${GITHUB_SHA:?}"
+: "${VERSION:?}" "${COMMIT:?}" "${PART:?}" "${PUBLISH:?}" "${OWNER_SIGNS:?}" "${RELEASE_FILES_CHANGED:?}"
+: "${GITHUB_REF:?}" "${GITHUB_SHA:?}"
 out=${GITHUB_OUTPUT:-/dev/stdout}
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 
@@ -87,6 +98,38 @@ fi
 rm -f latest.err
 [ -z "$latest_tag" ] || latest=${latest_tag#v}
 
+# The release files changed since the release published last (all of them
+# when none is).
+critical() {
+    case "$1" in
+        .github/workflows/* | scripts/release-* | scripts/check-workflows.py | scripts/sign-* | \
+            packaging/update/* | crates/tsubame-update/src/keys.rs | packaging/github-known-hosts) return 0 ;;
+    esac
+    return 1
+}
+if [ -n "$latest_tag" ]; then
+    git rev-parse --verify --quiet "refs/tags/$latest_tag^{commit}" > /dev/null || fail "this clone has no tag $latest_tag"
+    git diff --no-renames --name-only "refs/tags/$latest_tag" "$GITHUB_SHA" > changed.txt
+    since="since $latest_tag"
+else
+    git ls-tree -r --name-only "$GITHUB_SHA" > changed.txt
+    since="(no release is published yet)"
+fi
+changed=()
+while IFS= read -r file; do
+    if critical "$file"; then changed+=("$file"); fi
+done < changed.txt
+rm -f changed.txt
+files_changed=false
+[ "${#changed[@]}" -eq 0 ] || files_changed=true
+if [ "$files_changed" = true ] && [ "$RELEASE_FILES_CHANGED" != true ]; then
+    printf '  %s\n' "${changed[@]}"
+    fail "${#changed[@]} release files changed $since (listed above): start the run again with -f release-files-changed=true, so that the approval shows it"
+fi
+if [ "$files_changed" = false ] && [ "$RELEASE_FILES_CHANGED" = true ]; then
+    fail "no release file changed $since: start the run again without release-files-changed, so that the marker keeps its meaning"
+fi
+
 # Whether the CI key may sign: why not, if not.
 keys() { git show "$1:crates/tsubame-update/src/keys.rs" | grep -E '^pub const (SIGNING|SPARE)(_FINGERPRINT)?: '; }
 statement=packaging/update/ci-key.json
@@ -140,6 +183,7 @@ signing=$(sed -n 's/^  SIGNING: "\([a-z0-9-]*\)"$/\1/p' .github/workflows/releas
     echo "owner-signs=$owner_signs"
     echo "latest=$latest"
     echo "signing=$signing"
+    echo "release-files-changed=$files_changed"
 } >> "$out"
 
 case "$mode" in
@@ -163,5 +207,18 @@ esac
     fi
     echo "| The CI key signs in this run | $ci_signs |"
     echo "| Authenticode | $signing |"
+    echo "| Release files changed $since | ${#changed[@]} |"
+    if [ "$files_changed" = true ]; then
+        echo
+        echo "### Release files changed $since: read them before approving"
+        echo
+        echo "These decide what the approved jobs run and whom the updaters trust, and main requires CI to pass, not a review."
+        [ -z "$latest_tag" ] || echo "The changes: https://github.com/${GITHUB_REPOSITORY:-tattsun/tsubame}/compare/$latest_tag...$GITHUB_SHA"
+        echo
+        printf -- '- `%s`\n' "${changed[@]}"
+    fi
 } >> "$summary"
+if [ "$files_changed" = true ]; then
+    echo "::warning title=Release files changed $since::${#changed[@]} files that decide what the approved jobs run changed: the run's summary lists them. Read them before approving."
+fi
 echo "mode $mode; windows $windows, macos $macos; tag $tag exists: $tag_exists; CI key signs: $ci_signs; owner signs: $owner_signs${why:+ ($why)}"

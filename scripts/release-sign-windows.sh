@@ -5,17 +5,23 @@
 # (docs/release-ci.md, "Windows"). It builds nothing and runs no program
 # that was built: Python and OpenSSH on the downloaded files.
 #
-#     scripts/release-sign-windows.sh --version <a.b.c> --built <dir> --out <dir>
-#                                     [--owner-signs] [--stand-in <dir>]
+#     scripts/release-sign-windows.sh --version <a.b.c> --mode <mode> --ci-signs <true|false>
+#                                     --built <dir> --out <dir> [--stand-in <dir>]
 #
+#     --mode <mode>      on-main's: rehearsal, trial or release. Anything but
+#                        a release writes a trial's manifest ("product":
+#                        "tsubame-trial"), which every updater refuses, so
+#                        that it is useless in a release (docs/updater.md)
+#     --ci-signs         on-main's: false leaves the manifest unsigned, for
+#                        the owner (scripts/sign-update-manifest.ps1)
 #     --built <dir>      the files windows-package made (the MSI, the SBOM),
 #                        their SHA-256 and provenance checked already
 #     --out <dir>        where the release's Windows files go (new, empty)
-#     --owner-signs      write the manifest, leave it unsigned for the owner
-#                        (scripts/sign-update-manifest.ps1)
 #     --stand-in <dir>   a rehearsal: the owner's key is <dir>/owner.pub and
 #                        the statement <dir>/ci-key.json, not keys.rs and
 #                        packaging/update; no bridge release is fetched
+#
+# It writes `manifest-sha256` to GITHUB_OUTPUT, if that is set.
 #
 # The environment: UPDATE_CI_KEY, the CI key's private half (unless
 # --owner-signs), which goes into an ssh-agent started here and never onto
@@ -34,21 +40,28 @@
 
 set -euo pipefail
 
-version= built= out= owner_signs= stand_in=
-usage() { echo "usage: $0 --version <a.b.c> --built <dir> --out <dir> [--owner-signs] [--stand-in <dir>]" >&2; exit 2; }
+version= mode= ci_signs= built= out= owner_signs= stand_in=
+usage() { echo "usage: $0 --version <a.b.c> --mode <rehearsal|trial|release> --ci-signs <true|false> --built <dir> --out <dir> [--stand-in <dir>]" >&2; exit 2; }
 fail() { echo "::error::$*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --version) [ $# -ge 2 ] || usage; version=$2; shift ;;
+        --mode) [ $# -ge 2 ] || usage; mode=$2; shift ;;
+        --ci-signs) [ $# -ge 2 ] || usage; ci_signs=$2; shift ;;
         --built) [ $# -ge 2 ] || usage; built=$2; shift ;;
         --out) [ $# -ge 2 ] || usage; out=$2; shift ;;
-        --owner-signs) owner_signs=1 ;;
         --stand-in) [ $# -ge 2 ] || usage; stand_in=$2; shift ;;
         *) usage ;;
     esac
     shift
 done
 [ -n "$version" ] && [ -n "$built" ] && [ -n "$out" ] || usage
+case "$mode" in rehearsal | trial | release) ;; *) usage ;; esac
+case "$ci_signs" in true) ;; false) owner_signs=1 ;; *) usage ;; esac
+[ -z "$stand_in" ] || [ "$mode" = rehearsal ] || fail "stand-in keys are for a rehearsal only"
+[ "$mode" != rehearsal ] || [ -n "$stand_in" ] || fail "a rehearsal signs with stand-in keys only"
+trial=()
+[ "$mode" = release ] || trial=(--trial)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$version is not a version"
 : "${MINIMUM_VERSION:?}" "${SIGNING:?}"
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -112,8 +125,9 @@ fi
 authenticode=on
 [ "$SIGNING" = off ] && authenticode=off
 python3 -I "$root/scripts/release-manifest.py" --version "$version" --minimum-version "$MINIMUM_VERSION" \
-    --authenticode "$authenticode" --publisher "${PUBLISHER:-}" \
+    --authenticode "$authenticode" --publisher "${PUBLISHER:-}" "${trial[@]}" \
     --output "$out/$manifest" "$out/$msi"
+[ "$mode" = release ] || echo "a $mode: the manifest is a trial's (\"product\": \"tsubame-trial\"), which every updater refuses"
 
 # 3. Its signature with the CI key, unless the owner signs.
 signed=
@@ -181,3 +195,4 @@ fi
     sha256sum -- "${files[@]}" > SHA256SUMS
     cat SHA256SUMS
 )
+[ -z "${GITHUB_OUTPUT:-}" ] || echo "manifest-sha256=$(sha256sum "$out/$manifest" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

@@ -21,8 +21,8 @@ review before it was a check:
 * a step that downloads another run's artifact (`gh run download`, the
   API's `actions/artifacts/<id>/zip`, or the download action with a
   `run-id`) checks which repository that run's code came from
-  (`head_repository`): a pull request from a fork can have a branch named
-  like any of ours;
+  (`head_repository`, outside a comment): a pull request from a fork can
+  have a branch named like any of ours;
 * in windows.yml and macos.yml, every step that restores or saves a cache
   (an `actions/cache` action, a known caching action, or a `cache:` input)
   is skipped with `without-caches`, by a condition that cannot be true
@@ -45,13 +45,17 @@ review before it was a check:
   - a secret appears only in those two jobs, by name (`secrets.NAME`),
     only in a step's `env:` (or SignPath's `api-token:`), and no call
     passes `secrets: inherit`; windows.yml and macos.yml name no
-    environment and no secret;
+    environment and no secret. Every expression is read whole, also over
+    several lines, and so are `if:` conditions;
   - the two signing jobs use no action but checkout, download-artifact,
     upload-artifact and SignPath's, and are granted `contents: read` and
     `attestations: read`, nothing else;
   - the signing jobs, the attest jobs (`*-attest-*`) and the publishing
-    jobs run no build tool and no program of the files they downloaded,
-    in their scripts or in the repository's shell scripts those run;
+    jobs run only what an allowlist names: a few commands (`set`, `cd`,
+    `printf`, `echo`, `sha256sum`, `cmp`, `tr`) and the release scripts
+    (RELEASE_SCRIPTS), with no command substitution, backticks or
+    here-documents; and no build tool or program of the files they
+    downloaded appears in those scripts or the shell scripts they run;
   - `id-token: write` is granted only to the attest jobs, which use no
     action but download-artifact and attest, and to the call of
     macos.yml;
@@ -64,6 +68,8 @@ review before it was a check:
     (`needs.on-main.outputs.mode == 'rehearsal'`, an `&&` term, no `||`),
     with no environment and no secret, and run the signing job's
     `scripts/release-sign-*.sh`;
+* every job's key is one this check reads (plain or quoted, alone on its
+  line), so that no job escapes the rules above;
 * a job that calls a workflow of this repository (`uses:
   ./.github/workflows/...`) grants its token, scope by scope, at least
   what the called workflow asks for: its top-level `permissions:`, and
@@ -257,7 +263,7 @@ def check(name, text, read=lambda path: None):
                 problems.append(f"{where}: a checkout without persist-credentials: false")
         if uses.lower().startswith("actions/download-artifact@"):
             if any(value(other, "run-id") is not None for other in lines[start:end]):
-                if not any("head_repository" in other for other in lines[start:end]):
+                if not any("head_repository" in code(other) for other in lines[start:end]):
                     problems.append(f"{where}: another run's artifact, without checking that run's head_repository")
     for number, _, script in run_blocks(lines):
         for expression in EXPRESSION.findall(script.replace("\n", " ")):
@@ -270,8 +276,10 @@ def check(name, text, read=lambda path: None):
             problems.append(f"{name}:{number + 1}: an expression this check cannot read in a run script")
         if re.search(r"\bgh\s+run\s+download\b|\bactions/artifacts/\S*/zip\b", script):
             start, end = step_bounds(lines, number)
-            if "head_repository" not in "\n".join(lines[start:end]):
+            if "head_repository" not in "\n".join(code(other) for other in lines[start:end]):
                 problems.append(f"{name}:{number + 1}: another run's artifact, without checking that run's head_repository")
+    for number in unreadable_job_keys(lines):
+        problems.append(f"{name}:{number + 1}: a job key this check cannot read; write `<id>:` alone on its line")
     steps = sorted({step_bounds(lines, n) for n, line in enumerate(lines) if re.match(r"^\s*-\s", line)})
     if name.endswith(RELEASE_CALLED):
         for start, end in steps:
@@ -319,8 +327,10 @@ def check(name, text, read=lambda path: None):
         for number in outside_scripts(lines):
             if value(lines[number], "environment") is not None:
                 problems.append(f"{name}:{number + 1}: an environment in a workflow release.yml calls")
+        for number, _ in secret_uses(lines):
+            problems.append(f"{name}:{number + 1}: a secret in a workflow release.yml calls")
         for number, line in enumerate(lines):
-            if "secrets." in line.split("#")[0] or value(line, "secrets") is not None:
+            if value(code(line), "secrets") is not None:
                 problems.append(f"{name}:{number + 1}: a secret in a workflow release.yml calls")
     return problems
 
@@ -427,6 +437,126 @@ def builds(lines, start, end, read):
     return found
 
 
+# What a job that signs, attests or publishes may run: these commands, and
+# these scripts of the repository, which the rules above read in turn. An
+# allowlist: anything else is refused, whatever it is.
+ALLOWED_COMMANDS = ("set", "cd", "printf", "echo", "sha256sum", "cmp", "tr")
+RELEASE_SCRIPTS = (
+    "scripts/release-provenance.sh",
+    "scripts/release-sign-windows.sh",
+    "scripts/release-tag.sh",
+    "scripts/release-publish-windows.sh",
+    "scripts/release-attach-macos.sh",
+)
+
+
+def secret_uses(lines):
+    """(line, expression) of every expression that names `secrets`, outside
+    comments, also one written over several lines (from the line it starts
+    on), and of every `if:` written without `${{ }}` that does."""
+    text = "\n".join(code(line) for line in lines)
+    found = []
+    for match in re.finditer(r"\$\{\{(.*?)\}\}", text, re.S):
+        if SECRET.search(match[1]):
+            found.append((text.count("\n", 0, match.start()), match[1]))
+    for number, line in enumerate(lines):
+        condition = value(code(line), "if")
+        if condition and "${{" not in condition and SECRET.search(condition):
+            found.append((number, condition))
+    return sorted(found)
+
+
+def commands(script):
+    """The simple commands of a shell script, each a list of its words
+    (quotes kept), split at unquoted `;`, `&`, `|`, brackets and line ends;
+    or None if it has what this check does not follow: command
+    substitution, backticks, here-documents, process substitution."""
+    found, words, word, quote, i = [], [], "", None, 0
+
+    def end_word():
+        nonlocal word
+        if word:
+            words.append(word)
+        word = ""
+
+    def end_command():
+        end_word()
+        if words:
+            found.append(list(words))
+        words.clear()
+
+    while i < len(script):
+        c = script[i]
+        if quote == "'":
+            word += c
+            quote = None if c == "'" else quote
+        elif c == "`" or script.startswith("$(", i) or script.startswith("<(", i) or script.startswith(">(", i):
+            return None
+        elif quote == '"':
+            if c == "\\" and i + 1 < len(script):
+                word += script[i : i + 2]
+                i += 1
+            else:
+                word += c
+                quote = None if c == '"' else quote
+        elif c == "\\" and script.startswith("\\\n", i):
+            end_word()
+            i += 1
+        elif c == "\\" and i + 1 < len(script):
+            word += script[i : i + 2]
+            i += 1
+        elif c in "'\"":
+            word += c
+            quote = c
+        elif c == "#" and not word:
+            while i < len(script) and script[i] != "\n":
+                i += 1
+            continue
+        elif script.startswith("<<", i):
+            return None
+        elif c in ";&|()\n":
+            end_command()
+        elif c in " \t":
+            end_word()
+        else:
+            word += c
+        i += 1
+    if quote:
+        return None
+    end_command()
+    return found
+
+
+def not_allowed(lines, start, end):
+    """(line, why) of what the `run:` scripts of a job (lines start..end)
+    run that is not allowed ([`ALLOWED_COMMANDS`], [`RELEASE_SCRIPTS`])."""
+    found = []
+    for n, _, script in run_blocks(lines):
+        if not start < n < end:
+            continue
+        indicator = value(lines[n], "run") or value(lines[n], "script") or ""
+        if not BLOCK_SCALAR.match(indicator):
+            # A plain scalar, as written (value() takes quotes off its ends),
+            # continued on the lines after it.
+            raw = re.sub(r"^\s*(?:-\s+)?['\"]?(?:run|script)['\"]?\s*:\s*", "", lines[n])
+            script = " ".join([raw, *script.split("\n")[1:]])
+        elif indicator.startswith(">"):
+            script = " ".join(script.split("\n"))
+        parsed = commands(script)
+        if parsed is None:
+            found.append((n, "runs a script this check cannot follow (command substitution, backticks or a here-document)"))
+            continue
+        for words in parsed:
+            while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+                words = words[1:]
+            if not words or words[0] in ("{", "}"):
+                continue
+            command = words[0].strip("'\"")
+            if command not in ALLOWED_COMMANDS and command not in RELEASE_SCRIPTS:
+                found.append((n, f"runs `{words[0]}`: a job that signs, attests or publishes runs only {', '.join(ALLOWED_COMMANDS)} and the release scripts"))
+    return found
+
+
 def check_release_layout(name, lines, read):
     """The rules of release.yml's layout (see the top of this file)."""
     problems = []
@@ -457,15 +587,14 @@ def check_release_layout(name, lines, read):
     def owner(n):
         return next((job for job, (start, end) in found.items() if start <= n < end), None)
 
-    for number, line in enumerate(lines):
-        if not any(SECRET.search(expression) for expression in EXPRESSION.findall(code(line))):
-            continue
+    for number, expression in secret_uses(lines):
+        line = lines[number]
         job = owner(number)
         where = f"{name}:{number + 1}"
         if job not in SIGNING_JOBS:
             problems.append(f"{where}: a secret {f'in `{job}`' if job else 'outside the jobs'}; only {' and '.join(SIGNING_JOBS)} have secrets")
             continue
-        if any(re.search(r"(?<![\w.-])secrets\b(?!\.[A-Za-z_])", expression) for expression in EXPRESSION.findall(code(line))):
+        if re.search(r"(?<![\w.-])secrets\b(?!\.[A-Za-z_])", expression):
             problems.append(f"{where}: every secret at once; name the one the step needs (`secrets.NAME`)")
         key = re.match(r"^\s*([A-Za-z0-9_-]+)\s*:", line)
         parent = next((m for m in range(number - 1, -1, -1) if code(lines[m]).strip() and indent(lines[m]) < indent(line)), 0)
@@ -504,6 +633,8 @@ def check_release_layout(name, lines, read):
         elif environment is not None:
             problems.append(f"{where}: `{job}` names an environment; only {' and '.join(SIGNING_JOBS)} do")
         if job in SIGNING_JOBS or job in PUBLISHING_JOBS or "-attest-" in job:
+            for n, why in not_allowed(lines, start, end):
+                problems.append(f"{name}:{n + 1}: `{job}` {why}")
             for n, tool, what in builds(lines, start, end, read):
                 problems.append(f"{name}:{n + 1}: `{job}` runs `{tool}` ({what}); it builds nothing and runs nothing built")
         if scopes.get("id-token") == 2 and not (
@@ -722,17 +853,45 @@ def permissions_at(lines, at):
     return 0, scopes
 
 
-def jobs(lines):
-    """{job id: (line of its key, line after the job)} of the top-level
-    `jobs:` block, job keys two spaces in."""
-    top = [n for n, line in enumerate(lines) if re.match(r"^jobs\s*:\s*$", line)]
+# A job's key, two spaces in: plain, or quoted.
+JOB_KEY = re.compile(r"""^  (?:"([^"\n]+)"|'([^'\n]+)'|([A-Za-z0-9_-]+))\s*:\s*(?:#.*)?$""")
+
+
+def jobs_block(lines):
+    """The first line of the top-level `jobs:` block's contents and the line
+    after it, or None."""
+    top = [n for n, line in enumerate(lines) if re.match(r"^(?:jobs|'jobs'|\"jobs\")\s*:\s*(?:#.*)?$", line)]
     if not top:
-        return {}
+        return None
     end = top[0] + 1
     while end < len(lines) and (not lines[end].strip() or lines[end].lstrip().startswith("#") or indent(lines[end]) > 0):
         end += 1
-    keys = [n for n in range(top[0] + 1, end) if re.match(r"^  [A-Za-z0-9_-]+\s*:\s*(?:#.*)?$", lines[n])]
-    return {lines[n].split(":")[0].strip(): (n, (keys[i + 1] if i + 1 < len(keys) else end)) for i, n in enumerate(keys)}
+    return top[0] + 1, end
+
+
+def jobs(lines):
+    """{job id: (line of its key, line after the job)} of the top-level
+    `jobs:` block, job keys two spaces in, plain or quoted."""
+    block = jobs_block(lines)
+    if block is None:
+        return {}
+    start, end = block
+    keys = [n for n in range(start, end) if JOB_KEY.match(lines[n])]
+    ids = [next(group for group in JOB_KEY.match(lines[n]).groups() if group is not None) for n in keys]
+    return {ids[i]: (n, (keys[i + 1] if i + 1 < len(keys) else end)) for i, n in enumerate(keys)}
+
+
+def unreadable_job_keys(lines):
+    """The lines two spaces into the `jobs:` block that are not a job's key
+    this check reads (a job written as a flow mapping, say)."""
+    block = jobs_block(lines)
+    if block is None:
+        return []
+    return [
+        n
+        for n in range(*block)
+        if indent(lines[n]) == 2 and code(lines[n]).strip() and not JOB_KEY.match(lines[n])
+    ]
 
 
 def key_of_job(lines, start, end, key):
@@ -1256,8 +1415,35 @@ jobs:
         "a stand-in outside a rehearsal": (layout.replace("needs.on-main.outputs.mode == 'rehearsal' && ", ""), None),
         "a stand-in with ||": (layout.replace("'rehearsal' && needs.on-main", "'rehearsal' || needs.on-main"), None),
         "a stand-in that signs otherwise": (layout.replace('KEY="$(cat keys/ci)" scripts/release-sign-windows.sh', "ssh-keygen -Y sign -f keys/ci"), None),
+        # Found by the security review of #157 and #158: each passed before.
+        "a quoted job id": (layout.replace("  windows-package:\n    needs: [on-main, windows-test]\n", '  "windows-package":\n    needs: [on-main, windows-test]\n    permissions:\n      contents: write\n'), None),
+        "a quoted signing job id, outside the environment": (layout.replace("  windows-sign:\n", "  'windows-sign':\n").replace(sign_job, sign_job.replace("    environment: release\n", "")), None),
+        "a job key with an anchor": (layout + "  other: &other\n    permissions:\n      contents: write\n", None),
+        "a signing job that runs another program": (layout.replace("        run: scripts/release-sign-windows.sh --built built\n", "        run: python3 -I sign.py\n"), None),
+        "a signing job that runs a program by a variable": (layout.replace("        run: scripts/release-sign-windows.sh --built built\n", '        run: |\n          tool=built/tsubame-update\n          "$tool" verify\n'), None),
+        "a signing job with command substitution": (layout.replace("        run: scripts/release-sign-windows.sh --built built\n", '        run: echo "$(cargo build)"\n'), None),
+        "a signing job with a shell inside": (layout.replace("        run: scripts/release-sign-windows.sh --built built\n", "        run: bash -c 'cargo build'\n"), None),
+        "a signing job with a here-document": (layout.replace("        run: scripts/release-sign-windows.sh --built built\n", "        run: |\n          sh <<EOF\n          cargo build\n          EOF\n"), None),
+        "an attest job that runs another program": (layout.replace("      - run: sha256sum -c want\n", "      - run: python3 check.py\n"), None),
+        "a secret over two lines elsewhere": (layout.replace("      - run: scripts/release-publish-windows.sh signed\n", "      - env:\n          T: ${{\n            secrets.KEY }}\n        run: scripts/release-publish-windows.sh signed\n"), None),
+        "a secret over two lines at the top level": (layout.replace("jobs:\n", "env:\n  KEY: ${{\n    secrets.KEY\n  }}\njobs:\n", 1), None),
+        "a secret in a condition": (layout.replace("      - run: scripts/release-publish-windows.sh signed\n", "      - if: secrets.KEY != ''\n        run: scripts/release-publish-windows.sh signed\n"), None),
     }.items():
         assert check("release.yml", text, read or scripts.get), f"self-test: {what} was not caught"
+    over_two_lines = layout.replace("KEY: ${{ secrets.KEY }}", "KEY: ${{\n            secrets.KEY }}")
+    assert over_two_lines != layout
+    assert check("release.yml", over_two_lines, scripts.get) == [], check("release.yml", over_two_lines, scripts.get)
+    for what, text in {
+        "a secret by index": gated.replace("          path: x\n", "          path: x\n          key: ${{ secrets['KEY'] }}\n"),
+        "a secret over two lines": gated.replace("          path: x\n", "          path: x\n          key: ${{\n            secrets.KEY }}\n"),
+        "every secret": gated.replace("          path: x\n", "          path: x\n          key: ${{ toJSON(secrets) }}\n"),
+    }.items():
+        assert check("windows.yml", text), f"self-test: {what} in windows.yml was not caught"
+    for what, text in {
+        "the artifact's head_repository in a comment": good.replace(script, f"        uses: actions/download-artifact{pin}\n        with:\n          run-id: ${{{{ inputs.run }}}}\n          # head_repository: checked elsewhere\n"),
+        "the run's head_repository in a comment": good.replace(script, '        run: |\n          # head_repository: checked elsewhere\n          gh run download "$RUN"\n'),
+    }.items():
+        assert check("bad.yml", text), f"self-test: {what} was not caught"
     assert check("windows.yml", cache.replace("    steps:\n", "    environment: release\n    steps:\n")), (
         "self-test: an environment in windows.yml was not caught"
     )

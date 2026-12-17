@@ -12,10 +12,13 @@
 # The release's own updater (from the package windows.yml tested) checks
 # the files offline as the updater of that version would (`tsubame-update
 # verify-release`): the manifest and the statement, the manifest of the
-# updaters before the bridge release when it is signed, and the MSI. In a
-# rehearsal it cannot take part, since it trusts only the owner's keys:
-# ssh-keygen checks the stand-in signatures instead. A manifest left for
-# the owner is read, not verified.
+# updaters before the bridge release when it is signed, and the MSI. A
+# trial's or a rehearsal's manifest is a trial's ("product":
+# "tsubame-trial"): the updater must refuse to read it as a release's, and
+# a trial's is verified with `verify-release --trial`. In a rehearsal the
+# updater cannot verify, since it trusts only the owner's keys: ssh-keygen
+# checks the stand-in signatures instead. A manifest left for the owner is
+# read, not verified.
 
 set -euo pipefail
 fail() { echo "::error::$*"; exit 1; }
@@ -29,7 +32,19 @@ statement=tsubame-update-key.json
 msi="tsubame-$VERSION-x64.msi"
 
 (cd "$signed" && sha256sum -c SHA256SUMS)
-"$updater" read-manifest "$signed/$manifest"
+trial=()
+if [ "$MODE" = release ]; then
+    "$updater" read-manifest "$signed/$manifest"
+else
+    # A trial's or a rehearsal's manifest: the updater must refuse it, as
+    # every updater does, so that it is useless in a release.
+    if "$updater" read-manifest "$signed/$manifest" > "$RUNNER_TEMP/read.txt" 2>&1; then
+        fail "the updater read a $MODE's manifest: updaters would install from it"
+    fi
+    grep -q "product" "$RUNNER_TEMP/read.txt" || fail "the updater refused the $MODE's manifest, but not for its product: $(cat "$RUNNER_TEMP/read.txt")"
+    echo "the updater refuses this $MODE's manifest: $(cat "$RUNNER_TEMP/read.txt")"
+    trial=(--trial)
+fi
 cmp -s "$signed/$manifest" "$signed/$bridge" && same=1 || same=
 
 if [ "$MODE" = rehearsal ]; then
@@ -66,7 +81,7 @@ if [ -f "$signed/$bridge.sig" ]; then
 else
     echo "$bridge has no signature yet (no bridge release is pinned): the owner signs it, or it is a trial's"
 fi
-"$updater" verify-release "$(cygpath -w "$check")" "$installed" | tee "$RUNNER_TEMP/verified.txt"
+"$updater" verify-release "$(cygpath -w "$check")" "$installed" "${trial[@]}" | tee "$RUNNER_TEMP/verified.txt"
 {
     echo "### The signed files, as the updater of $installed reads them"
     echo '```'

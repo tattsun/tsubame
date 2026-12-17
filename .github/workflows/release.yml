@@ -16,7 +16,8 @@ name: Release
 #     attestation, nothing published; the proof of a pull request;
 #   - a trial, on main or the version's tag, with publish=false: built,
 #     tested, attested and signed with the real credentials after the
-#     owner's approval, nothing published, no tag;
+#     owner's approval, nothing published, no tag. Its manifest is a
+#     trial's ("product": "tsubame-trial"), which every updater refuses;
 #   - a release, on main (a new version: the approved job makes the tag)
 #     or on the version's tag (to finish one), with publish=true.
 # Anything else stops there, and every other job needs it. The commit must
@@ -34,10 +35,13 @@ name: Release
 # What is released is what was tested: windows.yml and macos.yml run whole,
 # on the same commit, without caches, and the Windows installer is built
 # from the package windows.yml built and tested.
+# The name shows on the approval screen. on-main stops a run whose
+# release-files-changed input is not what changed since the release
+# published last, so the marker is always there when it should be.
 run-name: >-
   tsubame ${{ inputs.version }}, ${{ inputs.part }}:
   ${{ inputs.publish && 'publish' || 'publish nothing' }}${{ inputs.owner-signs && ', the owner signs' || '' }}
-  (${{ github.ref_name }})
+  (${{ github.ref_name }})${{ inputs.release-files-changed && ' [RELEASE FILES CHANGED since the last release: read the summary before approving]' || '' }}
 
 on:
   workflow_dispatch:
@@ -61,6 +65,10 @@ on:
         default: false
       owner-signs:
         description: "Leave the update manifest for the owner to sign by hand (docs/release.md)"
+        type: boolean
+        default: false
+      release-files-changed:
+        description: "Files that decide what the approved jobs run changed since the last release (on-main checks it; the approval shows it)"
         type: boolean
         default: false
 
@@ -111,6 +119,7 @@ jobs:
       owner-signs: ${{ steps.mode.outputs.owner-signs }}
       latest: ${{ steps.mode.outputs.latest }}
       signing: ${{ steps.mode.outputs.signing }}
+      release-files-changed: ${{ steps.mode.outputs.release-files-changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,6 +133,7 @@ jobs:
           PART: ${{ inputs.part }}
           PUBLISH: ${{ inputs.publish }}
           OWNER_SIGNS: ${{ inputs.owner-signs }}
+          RELEASE_FILES_CHANGED: ${{ inputs.release-files-changed }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/release-mode.sh
 
@@ -319,7 +329,9 @@ jobs:
   # `v<version>` on the commit with the tag key (scripts/release-tag.sh).
   # Each secret reaches only the step that uses it.
   windows-sign:
-    name: "Windows: signed (after the approval)"
+    name: >-
+      Windows: signed (after the approval)${{ needs.on-main.outputs.release-files-changed == 'true'
+      && ' [release files changed: read the summary]' || '' }}
     needs: [on-main, windows-package, windows-attest-built]
     if: ${{ needs.on-main.outputs.signs == 'true' && needs.on-main.outputs.windows == 'true' }}
     environment: release
@@ -349,20 +361,20 @@ jobs:
           printf '%s  %s\n%s  %s\n' "$MSI_SHA256" "tsubame-$VERSION-x64.msi" "$SBOM_SHA256" "tsubame-$VERSION-x64.cdx.json" > want
           (cd built && sha256sum -c ../want)
           scripts/release-provenance.sh "built/tsubame-$VERSION-x64.msi"
+      # A trial's manifest is a trial's, which every updater refuses: the
+      # proof that the CI key signs, useless in a release.
       - name: The update manifest, signed by the CI key
         id: sign
         env:
           VERSION: ${{ needs.on-main.outputs.version }}
+          MODE: ${{ needs.on-main.outputs.mode }}
           CI_SIGNS: ${{ needs.on-main.outputs.ci-signs }}
           UPDATE_CI_KEY: ${{ needs.on-main.outputs.ci-signs == 'true' && secrets.UPDATE_CI_KEY || '' }}
           PUBLISHER: ${{ env.SIGNING != 'off' && vars.PUBLISHER_NAME || '' }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          owner=()
-          [ "$CI_SIGNS" = true ] || owner=(--owner-signs)
-          scripts/release-sign-windows.sh --version "$VERSION" --built built --out signed "${owner[@]}"
-          echo "manifest-sha256=$(sha256sum signed/tsubame-update-2.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        run: >-
+          scripts/release-sign-windows.sh --version "$VERSION" --mode "$MODE" --ci-signs "$CI_SIGNS"
+          --built built --out signed
       - name: The tag, made with the tag key
         if: ${{ needs.on-main.outputs.mode == 'release' && needs.on-main.outputs.tag-exists == 'false' }}
         env:
@@ -418,8 +430,7 @@ jobs:
           keys="$RUNNER_TEMP/stand-in"
           scripts/release-stand-in-keys.sh "$keys" stand-in
           UPDATE_CI_KEY="$(cat "$keys/ci")" scripts/release-sign-windows.sh --version "$VERSION" \
-            --built built --out signed --stand-in stand-in
-          echo "manifest-sha256=$(sha256sum signed/tsubame-update-2.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+            --mode rehearsal --ci-signs true --built built --out signed --stand-in stand-in
           echo "the stand-in keys' public halves (stand-in/), for windows-verify; their private halves stay here"
       - name: Upload the signed files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -480,11 +491,12 @@ jobs:
         run: scripts/release-verify-windows.sh signed package/tsubame-update.exe "${LATEST:-$MINIMUM_VERSION}"
 
   # Provenance of the update manifest this run wrote (the signing scripts
-  # check it before the owner signs one by hand).
+  # check it before the owner signs one by hand). A release only: a
+  # trial's manifest is attested by nothing.
   windows-attest-signed:
     name: "Windows: provenance of the manifest"
     needs: [on-main, windows-sign, windows-verify]
-    if: ${{ !cancelled() && needs.on-main.outputs.signs == 'true' && needs.windows-verify.result == 'success' }}
+    if: ${{ !cancelled() && needs.on-main.outputs.mode == 'release' && needs.windows-verify.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
