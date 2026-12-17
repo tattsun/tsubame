@@ -47,9 +47,15 @@ commit of it), so that only what a review merged is released:
    skipped; that is why the first tag run of v0.3.0 did not start. Pull
    requests never run `release.yml`, so `scripts/check-workflows.py` fails
    CI on such a call.
-   **`macos.yml`, whole**, on the same commit, beside it: the macOS tests,
-   the frontend's typing test on macOS 15 and 26, and the installer
-   packages installed and removed ([macos-installer.md](macos-installer.md#what-ci-checks)).
+   **`macos-team`** looks at the repository variable `APPLE_TEAM_ID`
+   ([macOS](#macos)). Unset, the release has no macOS files: the macOS jobs
+   below are skipped, the run's summary and its annotations say so, and
+   the Windows release goes on. Set to anything but a Team ID, it stops
+   the release.
+   **`macos.yml`, whole**, on the same commit, beside `windows.yml`, when
+   the variable is set: the macOS tests, the frontend's typing test on
+   macOS 15 and 26, and the installer packages installed and removed
+   ([macos-installer.md](macos-installer.md#what-ci-checks)).
    Its call allows `contents: read`, `id-token: write` and `attestations:
    write`, because its `attest` job, which records the nightly testers'
    package's provenance and is skipped in a release, asks for the last
@@ -82,8 +88,8 @@ commit of it), so that only what a review merged is released:
    - on a tag, or by hand with `attest=true`: GitHub attestations, the
      build provenance of the installer and the SBOM bound to it;
    - the files as a workflow artifact, kept 14 days.
-   **The macOS release job**, after `macos.yml` passed, on a macOS 26
-   runner ([macOS](#macos)):
+   **The macOS release job**, when the variable is set and after
+   `macos.yml` passed, on a macOS 26 runner ([macOS](#macos)):
    - fetches llama.cpp, the model and the dictionary data, each checked
      against its SHA-256 by its script, and builds the dictionary;
    - builds the bundle for the owner's team (the repository variable
@@ -104,7 +110,12 @@ commit of it), so that only what a review merged is released:
 3. **A tag only**: a *draft* release with the files of both, and one
    `SHA256SUMS` for all of them. The owner signs the manifest, signs and
    notarizes the macOS packages, reads the draft and publishes it; nothing
-   in the workflow publishes, and nothing in it can sign.
+   in the workflow publishes, and nothing in it can sign. Without
+   `APPLE_TEAM_ID` the draft has Windows' files only, and its notes begin
+   with **No macOS files in this release**. A macOS job that failed, or
+   was skipped because `macos.yml` failed, stops the draft while the
+   variable is set: a release does not lose its macOS files without
+   saying so.
 
 Why attestations are not made on every run by hand: they are signed through
 Sigstore and recorded in its public transparency log, permanently, with
@@ -347,7 +358,10 @@ written in the repository. It is not a credential, and it is not secret
 once a release is out: every program signed with the Developer ID shows it
 (`codesign -dv`). It becomes public a little earlier, in the release job's
 log and in the unsigned files of its workflow artifact, which anyone can
-download. Without the variable the macOS job stops, and with it the
+download. Without the variable a release has no macOS files, says so
+in the run's summary and in the draft's notes, and the Windows release
+goes on (the owner's decision, 2026-12-17: a Windows release is not held
+up by the Apple account). A value that is not a Team ID stops the
 release.
 
 **What CI tests of it, and what it cannot.** `macos.yml` runs whole on the
