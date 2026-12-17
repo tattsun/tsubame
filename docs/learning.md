@@ -1028,6 +1028,29 @@ What this says:
   the first rule does not come into play, and the histories are far
   shorter than a half-life.
 
+* **A commit of what the model wrote cancels the lessons it contradicts**
+  (TSU-94, [run
+  50063567237](https://github.com/tattsun/tsubame/actions/runs/50063567237),
+  on an EPYC 9V74). Sentence by sentence against run 49988691603 above,
+  the only differences come from the machine. On this one, one
+  AJIMEE-Bench sentence and one KNB dev sentence are displayed right with
+  nothing learned, so the sets of wrong displays have 9 and 28. A long KNB
+  dev sentence is displayed differently from one typing to the next: it
+  was right after two corrections, committed as shown first, and was not
+  played corrected at once. A wrong display corrected at once is right
+  after one correction in 8 of 9 on AJIMEE-Bench and 16 of 27 on KNB dev,
+  committed as shown first in 8 of 9 and 16 of 28, and the commit as shown
+  leaves no pair behind. The display follows the hiragana within two
+  choices in 26 of 38 IT sentences and 31 of 51 on AJIMEE-Bench, with 8.7
+  and 18.0 pairs, and another candidate in 37 of 38 and 49 of 51. Every
+  user here starts with nothing learned and makes every choice and
+  correction their own, so such a commit has nothing to cancel. KNB
+  learning with verification gives 1286 again (74 fixed, 32 broken).
+  There the users commit what they meant, often what the model wrote, so
+  such commits do cancel lessons: the users end with 3,278 pairs instead
+  of 3,302, and the guard fixes 40 sentences and breaks 26 (41 and 27
+  before).
+
 * **One step for the reading in kana was tried and not adopted** (TSU-94,
   branch `experiment-kana-one-step-not-adopted`). A commit of the reading
   in kana as it was typed (F6, F7, the kana candidate) took one step
