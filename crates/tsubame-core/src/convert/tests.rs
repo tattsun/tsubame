@@ -383,14 +383,14 @@ fn typed_laughter_converts_as_letters() {
     let dict = mini_dict();
     let mut session = Session::new(Arc::clone(&dict));
     for (keys, reading, best) in [
-        ("kyouhawww", "きょうはwww", "今日はwww"),
-        ("kyouhaww", "きょうはww", "今日はww"),
-        ("kyouhaww.", "きょうはww。", "今日はww。"),
-        ("wwwkyouha", "wwwきょうは", "www今日は"),
+        ("kyouhawww", "きょうはｗｗｗ", "今日はｗｗｗ"),
+        ("kyouhaww", "きょうはｗｗ", "今日はｗｗ"),
+        ("kyouhaww.", "きょうはｗｗ。", "今日はｗｗ。"),
+        ("wwwkyouha", "ｗｗｗきょうは", "ｗｗｗ今日は"),
         (
             "kyouhawwwwwwtenki",
-            "きょうはwwwwwwてんき",
-            "今日はwwwwww天気",
+            "きょうはｗｗｗｗｗｗてんき",
+            "今日はｗｗｗｗｗｗ天気",
         ),
         // A doubled consonant before a vowel is a small tsu as ever.
         ("kyouhawwa", "きょうはっわ", "今日はっわ"),

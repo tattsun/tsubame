@@ -12,9 +12,10 @@ page is about a rule of the composer's own, beyond the table: how a run of
 one key ends. (Its other rule, a sound mark of kana input joining the kana
 before it, is in the module's documentation.)
 
-The rule below was chosen, and this page written, by an AI model (TSU-112).
-Its cases are checked by the tests named at the end, not yet by people
-typing with it.
+The rule below was chosen, and this page written, by an AI model (TSU-112);
+the project's owner chose the width of laughter and accepted the rest. Its
+cases are checked by the tests named at the end, not yet by people typing
+with it.
 
 ## Runs of one key: laughter
 
@@ -31,37 +32,45 @@ after the run:
   `きって`, `matcha` `まっちゃ`, and `sugggoi` `すっっごい` (written that
   way for emphasis).
 * **Nothing does** (the reading ends, or punctuation, a symbol, a digit, a
-  space or a consonant that cannot follow): the run is letters, as typed.
-  `www` is `www`, `ww。` is `ww。`.
-
-Until the key after it decides, the run is pending and shown as typed.
+  space or a consonant that cannot follow): the run is letters. `www` is
+  `ｗｗｗ`, `ww。` is `ｗｗ。`, `kkk` is `kkk`.
 
 `w` is the letter of laughter, the one consonant that Japanese text writes
 on its own, and it goes a little further:
 
-* A run of `w` is held from its second key, so `ww` shows `ww`, never
-  `っw`.
+* A run of `w` is held from its second key, so `ww` shows `ｗｗ`, never
+  `っw`. The held run is letters in the reading at once (the host's `kana`,
+  nothing pending), though the next key may still make kana of it.
+* Its letters are full-width, `ｗｗｗ`, as Japanese text writes laughter.
+  The first `w` is a pending key like any other, shown as typed (`w`),
+  until the second makes the run; a single `w` at the end stays `w`.
 * Three or more `w` are letters even before a kana; only the last begins
-  the kana: `wwwa` is `wwわ`, `kusawwwwakaru` `草wwwわかる`. Two are still
-  a doubled consonant (`wwa` → `っわ`): that is how `わっわ` and `うっわ`
-  are typed.
+  the kana: `wwwa` is `ｗｗわ`, `kusawwwwakaru` `草ｗｗｗわかる`. Two are
+  still a doubled consonant (`wwa` → `っわ`): that is how `わっわ` and
+  `うっわ` are typed.
+* Backspace takes the last letter off a run and the rest is still held:
+  `www`, Backspace, `a` is `っわ`. When one `w` is left it is a pending key
+  again, as it was before the second was typed (`ww`, Backspace shows `w`).
 
 For every other key a pair is doubled at once, as before: `kitt` shows
 `きっt`, and Backspace then leaves `きっ` (a way to type a small tsu on
 its own). A third key of the run takes that small tsu back and the run is
-held: `kkk` shows `kkk` and gives `kkk`, and so do `zzz` and `xxx`. A pair
-at the end of a reading stays as the table makes it (`hmm` gives `hっm`).
+pending, as typed, until the key after it decides: `kkk` shows `kkk` and
+gives `kkk`, and so do `zzz` and `xxx`. A pair at the end of a reading
+stays as the table makes it (`hmm` gives `hっm`).
 
 | Typed | Shown while typing | Gives |
 |---|---|---|
-| `ww` | `w`, `ww` | `ww` |
-| `www`, `wwwwww` | `w`, `ww`, `www`, … | `www`, `wwwwww` |
-| `kusawww` | …, `くさw`, `くさww`, `くさwww` | `草www` (converted) |
-| `ww.` | `w`, `ww`, `ww。` | `ww。` |
-| `wwkusa` | …, `wwk`, `wwく`, … | `wwくさ` |
-| `wwa` | `w`, `ww`, `っわ` | `っわ` |
-| `wawwa` | `w`, `わ`, `わw`, `わww`, `わっわ` | `わっわ` |
-| `wwwa` | `w`, `ww`, `www`, `wwわ` | `wwわ` |
+| `ww` | `w`, `ｗｗ` | `ｗｗ` |
+| `www`, `wwwwww` | `w`, `ｗｗ`, `ｗｗｗ`, … | `ｗｗｗ`, `ｗｗｗｗｗｗ` |
+| `kusawww` | …, `くさw`, `くさｗｗ`, `くさｗｗｗ` | `草ｗｗｗ` (converted) |
+| `kusaw` | …, `くさ`, `くさw` | `草w` (converted; one `w` is as typed) |
+| `ww.` | `w`, `ｗｗ`, `ｗｗ。` | `ｗｗ。` |
+| `wwkusa` | …, `ｗｗk`, `ｗｗく`, … | `ｗｗくさ` |
+| `wwa` | `w`, `ｗｗ`, `っわ` | `っわ` |
+| `wawwa` | `w`, `わ`, `わw`, `わｗｗ`, `わっわ` | `わっわ` |
+| `wwwa` | `w`, `ｗｗ`, `ｗｗｗ`, `ｗｗわ` | `ｗｗわ` |
+| `www`, Backspace ×2 | …, `ｗｗｗ`, `ｗｗ`, `w` | `w` |
 | `kitte` | `k`, `き`, `きt`, `きっt`, `きって` | `きって` |
 | `att`, Backspace | `あ`, `あt`, `あっt`, `あっ` | `あっ` |
 | `kkk`, `zzz` | `k`, `っk`, `kkk` | `kkk`, `zzz` |
@@ -71,32 +80,38 @@ at the end of a reading stays as the table makes it (`hmm` gives `hっm`).
 
 ### Width, and the other forms
 
-The letters are as typed, half-width, the width every letter has in a
-composition: a Latin word (`Windows`) and a key no rule takes are kept so
-too. (Digits are shown full-width only outside a stretch with a letter in
-it; symbols are full-width.) There is no setting for the width of letters;
-if one is added, laughter should follow it.
+The letters of a run of `w` are full-width, shown and committed so: the
+owner's choice (TSU-112), as other input methods write laughter. Only they
+are: every other letter in a composition is as typed, half-width, as
+before (a single `w`, the letters of `kkk`, a Latin word such as `Windows`,
+a key no rule takes). Digits are shown full-width only outside a stretch
+with an ASCII letter in it; symbols are full-width. There is no setting for
+the width of letters typed in Japanese input yet; if one is added, it
+should cover laughter as well.
 
 F9 writes the keys typed full-width (`ｗｗｗ`, then `ＷＷＷ`, `Ｗｗｗ`), F10
-half-width (`www`, `WWW`, `Www`), as for any keys. F6 to F8 write the
-reading as kana, and letters have no kana: they stay `www`. A small tsu on
-its own is typed `xtu` or `ltu` (or a pair and Backspace), so `っっw` is
+half-width (`www`, `WWW`, `Www`), as for any keys. F6 and F7 write the
+reading as hiragana and katakana, and letters have no kana: they stay
+`ｗｗｗ`. F8 writes it half-width, letters too: `ﾈｺwww`. A small tsu on its
+own is typed `xtu` or `ltu` (or a pair and Backspace), so `っっw` is
 `xtuxtuw`.
 
 ### Conversion, live conversion, learning
 
 Letters in a reading pass through the conversion as they are, and the
-words around them convert as without them: `kusawww` Space offers `草www`.
+words around them convert as without them: `kusawww` Space offers `草ｗｗｗ`.
 
-In live conversion a run that is still pending is shown after the
-converted text, as typed (`草www`), and Enter commits it so, whichever
-Enter the user chose: the policy converts the kana, and the pending keys
-are committed as they are shown. The neural lane is given the kana before
-them, as for any pending keys
-([In the engine host](live-conversion.md#in-the-engine-host)); once the run
-has ended it is part of the reading, and the model reads the letters with
-the rest. A commit with laughter in it teaches what the same commit without
-it teaches; the letters themselves are no word to learn.
+In live conversion a held run of `w` is part of the reading, so it is
+converted and shown with the rest (`草ｗｗｗ`), and Enter commits it so,
+whichever Enter the user chose. It is the word at the caret: with the
+default policy the word before it is shown converted (`nekoww` shows
+`猫ｗｗ`), where a single pending `w` leaves that word as kana (`ねこw`), as
+any pending key does. The neural lane reads the letters with the rest
+([In the engine host](live-conversion.md#in-the-engine-host)). A run of
+another key that is still pending is shown after the converted text, as
+typed, like any pending keys. A commit with laughter in it teaches what
+the same commit without it teaches; the letters themselves are no word to
+learn.
 
 ### A user's own table
 
@@ -108,15 +123,19 @@ double that way is left to the table, whatever its rules for the pair
 second key, three or more letters before a kana) applies to the key `w`
 in any table that doubles it.
 
-The table's own rules come first: a run that is a rule's input, or the
-start of one, is that rule's. A table with `www → w` putting `ww` back, say,
-gives `www` for laughter by itself, and `wwwwa` is then `wwっわ`. Whether a
+The table's own rules come first: a run that is a rule's input is that
+rule's, and a run that is the start of a longer rule waits for it (a run
+of `w` waits as letters, `ｗｗ`). A table with `www → w` putting `ww` back,
+say, makes laughter by itself; the `w` it writes is laughter too and
+full-width, so `www` gives `ｗｗｗ` with it as well, and `wwwwa` is then
+`ｗｗっわ`. Other letters a table writes stay as it writes them. Whether a
 kana follows a run is read from the table too: the key after the run makes
 one with the run's last key if the two are a rule or the start of one.
 
 A run is held for at most 15 keys (one fewer than a rule's input may
-have, so the pending keys stay as short as any table can make them); the
-keys before those are letters before the run is decided.
+have, so the keys the next key is read with stay as short as any table
+can make them); the keys before those are letters before the run is
+decided.
 
 ## Where it is tested
 
@@ -136,4 +155,5 @@ keys before those are letters before the run is decided.
 * `crates/tsubame-frontend/tests/keys.rs`
   (`laughter_is_letters_and_f9_f10_write_it_out`) and `tests/live.rs`
   (`laughter_is_shown_and_committed_as_letters`): through the state
-  machine and a real host, typing, F6 to F10, Space and every Enter.
+  machine and a real host, typing, Backspace, F6 to F10, Space and every
+  Enter.

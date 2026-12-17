@@ -475,12 +475,13 @@ number (CONTRIBUTING.md, "Shared files"). -->
    (`Windows11wotukau` Space). `PCwokau` should give `PCを買う`. Is this what
    Microsoft IME and Google Japanese Input do for you? Where it differs,
    which do you want?
-1. **Laughter.** `kusawww` should show `くさwww` as you type and give
-   `草www`, never `っっw`; so should `ww` alone, and `ww.` gives `ww。`.
-   A doubled consonant is as before: `wwa` gives `っわ`, `kitte` `きって`,
-   `sugggoi` `すっっごい`; `kkk` and `zzz` at the end are letters
-   ([romaji.md](romaji.md)). The letters are half-width, as typed; F9
-   gives `ｗｗｗ`. Which width do you want for laughter?
+1. **Laughter.** `kusawww` should show `くさｗｗｗ` as you type and give
+   `草ｗｗｗ`, never `っっw`; so should `ww` alone (`ｗｗ`), and `ww.` gives
+   `ｗｗ。`. The letters are full-width; F10 gives `www`, F9 `ｗｗｗ`. A
+   doubled consonant is as before: `wwa` gives `っわ`, `kitte` `きって`,
+   `sugggoi` `すっっごい`; `kkk` and `zzz` at the end are letters, as typed
+   ([romaji.md](romaji.md)). Does laughter come out as you expect in
+   every program, live conversion on and off?
 1. **The cursor inside what you type.** Type `nekosakana`, press ← three
    times, type `ga`: ねこがさかな, and the cursor should be visible where
    you type. Delete, Backspace, Home, End. Does every program show the

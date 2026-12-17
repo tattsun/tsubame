@@ -134,8 +134,9 @@ Studio Code, Slack, Discord, ...):
   on; the input menu in the menu bar switches between the five modes.
 * F6 to F10 convert what is typed to hiragana, katakana, half-width
   katakana, full-width and half-width letters.
-* Laughter: `kusawww` shows `くさwww` and gives `草www`, never `っっw`;
-  `ww.` gives `ww。`, and `wwa` is still `っわ` ([romaji.md](romaji.md)).
+* Laughter: `kusawww` shows `くさｗｗｗ` and gives `草ｗｗｗ`, never `っっw`;
+  `ww.` gives `ｗｗ。`, `wwa` is still `っわ`, and F10 writes `www`
+  ([romaji.md](romaji.md)).
 * The keys are those of ことえり, the Japanese input method that comes
   with macOS: Control+J, K, L and ; also convert what is typed to
   hiragana, katakana, full-width and half-width letters. Microsoft IME's

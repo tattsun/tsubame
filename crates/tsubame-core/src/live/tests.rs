@@ -634,27 +634,29 @@ fn laughter_is_shown_as_letters_while_it_is_typed() {
         shown.push(desk.shown());
     }
     assert!(shown.iter().all(|s| !s.contains('っ')), "{shown:?}");
-    assert_eq!(shown[6..], ["今日はw", "今日はww", "今日はwww"]);
-    assert_eq!(desk.live.pending(), "www");
-    // Enter: the policy converts what it holds; the pending letters stay
-    // as they are, and are committed so.
+    assert_eq!(shown[6..], ["今日はw", "今日はｗｗ", "今日はｗｗｗ"]);
+    // The held run is letters of the reading, with nothing pending.
+    assert_eq!(desk.live.pending(), "");
+    assert_eq!(desk.session.reading(), "きょうはｗｗｗ");
+    // Enter: the policy converts what it holds, and the letters are
+    // committed as they are shown.
     desk.live.flush(desk.now, &mut desk.session);
-    assert_eq!(desk.shown(), "今日はwww");
-    assert_eq!(composer.reading(), "きょうはwww");
+    assert_eq!(desk.shown(), "今日はｗｗｗ");
+    assert_eq!(composer.reading(), "きょうはｗｗｗ");
 
-    // Punctuation ends the run: the letters join the reading.
+    // Punctuation ends the run: the letters stay.
     desk.romaji(&mut composer, ".");
     assert_eq!(desk.live.pending(), "");
-    assert_eq!(desk.session.reading(), "きょうはwww。");
+    assert_eq!(desk.session.reading(), "きょうはｗｗｗ。");
     desk.live.flush(desk.now, &mut desk.session);
-    assert_eq!(desk.shown(), "今日はwww。");
+    assert_eq!(desk.shown(), "今日はｗｗｗ。");
 
     // Laughter before a word: the last `w` begins it.
     let mut desk = Desk::with(Config::parse("eager").unwrap(), false);
     let mut composer = Composer::new();
     desk.romaji(&mut composer, "wwwwatasi");
-    assert_eq!(desk.session.reading(), "wwwわたし");
-    assert_eq!(desk.shown(), "www私");
+    assert_eq!(desk.session.reading(), "ｗｗｗわたし");
+    assert_eq!(desk.shown(), "ｗｗｗ私");
     // A doubled consonant is as ever.
     let mut desk = Desk::with(Config::parse("eager").unwrap(), false);
     let mut composer = Composer::new();

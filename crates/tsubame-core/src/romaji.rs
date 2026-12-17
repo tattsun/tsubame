@@ -30,15 +30,18 @@
 //!   run is what the table makes of it: `っわ`, `きって`, and `すっっごい`
 //!   for `sugggoi`;
 //! * otherwise (the reading ends, or punctuation, a digit or another
-//!   consonant follows) the run is letters, as typed: `www`, `ww。`.
+//!   consonant follows) the run is letters: `ｗｗｗ`, `ｗｗ。`, `kkk`.
 //!
-//! Until then the run is pending and shown as typed. For `w`, the letter of
-//! laughter (`草www`), that is from its second key, and three or more `w`
-//! are letters before a kana too, but for the last (`wwwa` → `wwわ`). For
+//! `w` is the letter of laughter (`草ｗｗｗ`). A run of it is held from its
+//! second key: it is shown as letters in the kana, full-width, while the
+//! next key may still take it back (`ww` then `a` is `っわ`). Three or more
+//! are letters before a kana too, but for the last (`wwwa` → `ｗｗわ`).
+//! Backspace takes one off, and a single `w` is a pending key again. For
 //! any other key a pair is doubled at once as always (`kitt` shows `きっt`,
-//! and Backspace leaves `きっ`), and a third key takes the small tsu back:
-//! `kkk` shows and gives `kkk`. A table's own rule for a longer run (`www`)
-//! comes first. `docs/romaji.md` has the cases.
+//! and Backspace leaves `きっ`), a third key takes the small tsu back, and
+//! the run is pending and stays as typed: `kkk` shows and gives `kkk`. A
+//! table's own rule for a longer run (`www`) comes first; the `w` it writes
+//! is laughter too. `docs/romaji.md` has the cases.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -361,10 +364,15 @@ impl RomajiTable {
     }
 }
 
-/// The letter of laughter (`草www`), the one consonant that Japanese text
-/// writes on its own: a run of it is held as typed from its second key,
-/// and three or more are letters even before a kana (module docs).
+/// The key of laughter (`草ｗｗｗ`), the one consonant that Japanese text
+/// writes on its own: a run of it is held from its second key, and three
+/// or more are letters even before a kana (module docs).
 const LAUGHTER: char = 'w';
+
+/// How laughter is written: the full-width form of [`LAUGHTER`], as
+/// Japanese text writes it. Only the letters of a run are; a single `w`
+/// and every other letter stay as typed.
+const LAUGHTER_LETTER: char = 'ｗ';
 
 /// Most keys of a run the composer holds: one fewer than a rule's input
 /// may have, so that the pending keys stay as short as the table's. Keys
@@ -400,6 +408,10 @@ pub struct Composer {
     /// its pair made, and the key is pending again (`kk` → `っ` + `k`). The
     /// same key once more takes the small tsu back: a run of three is held.
     doubled: Option<char>,
+    /// How many of the last kana are a run of [`LAUGHTER`] the composer
+    /// holds: they are shown as letters (`ｗｗ`), but the next key may still
+    /// make kana of them (`っわ`). Nothing is pending while there is one.
+    held: usize,
 }
 
 impl Default for Composer {
@@ -422,6 +434,7 @@ impl Composer {
             kana: String::new(),
             pending: String::new(),
             doubled: None,
+            held: 0,
         }
     }
 
@@ -437,6 +450,8 @@ impl Composer {
             self.kana.push(joined);
             return;
         }
+        // (A held run ends in `ｗ`, which takes no sound mark.)
+        self.take_back_run();
         if doubled == Some(key) {
             // The third key of a run: the pair before it is no doubled
             // consonant yet, and the run is held as typed with this key.
@@ -454,20 +469,34 @@ impl Composer {
         // back less than they consume, a run ends in fewer keys than it
         // had), so this terminates.
         while !self.pending.is_empty() {
-            if self.table.prefixes.contains(&self.pending) {
+            let held = self.held_run();
+            let laughter = held.is_some() && self.pending.starts_with(LAUGHTER);
+            let waits = self.table.prefixes.contains(&self.pending);
+            let rule = self.table.rules.get(&self.pending);
+            if laughter && (waits || held == Some(2) || rule.is_none()) {
+                // Laughter, unless the table has a rule for the run itself:
+                // letters until the next key decides. (Its pair is not
+                // doubled yet, and the table's longer rule may still come.)
+                self.hold_run();
+                break;
+            }
+            if waits {
                 // A longer rule could still match; wait for the next key.
                 break;
             }
-            let held = self.held_run();
-            match (self.table.rules.get(&self.pending), held) {
-                // A held pair is not doubled yet: the next key decides.
-                (Some(_), Some(2)) => break,
+            match (rule, held) {
                 (Some(rule), _) => {
                     doubled = match leading_run(&self.pending) {
                         Some((key, 2, "")) if self.table.doubling(key).is_some() => Some(key),
                         _ => None,
                     };
-                    self.kana.push_str(&rule.output);
+                    if laughter && rule.output.chars().all(|c| c == LAUGHTER) {
+                        // The table's own letters of laughter (`www → w`).
+                        let letters = rule.output.chars().map(|_| LAUGHTER_LETTER);
+                        self.kana.extend(letters);
+                    } else {
+                        self.kana.push_str(&rule.output);
+                    }
                     self.pending.clear();
                     self.pending.push_str(&rule.pending);
                     continue;
@@ -517,6 +546,23 @@ impl Composer {
         (rest.is_empty() && n >= least && self.table.doubling(key).is_some()).then_some(n)
     }
 
+    /// Holds the pending run of [`LAUGHTER`] as letters in the kana. Of a
+    /// run longer than [`MAX_HELD_RUN`] the first keys are letters for good.
+    fn hold_run(&mut self) {
+        let n = self.pending.chars().count();
+        self.kana.extend(std::iter::repeat_n(LAUGHTER_LETTER, n));
+        self.pending.clear();
+        self.held = n.min(MAX_HELD_RUN);
+    }
+
+    /// Makes the held run keys again, pending, for the key after it.
+    fn take_back_run(&mut self) {
+        for _ in 0..std::mem::take(&mut self.held) {
+            self.kana.pop();
+            self.pending.push(LAUGHTER);
+        }
+    }
+
     /// Decides a run of two or more of one key the table doubles, at the
     /// start of the pending keys, now that another key follows it. Returns
     /// false if the pending keys do not start with one.
@@ -531,15 +577,20 @@ impl Composer {
             return false;
         };
         let rest = rest.to_string();
+        let letter = if key == LAUGHTER {
+            LAUGHTER_LETTER
+        } else {
+            key
+        };
         if !self.table.continues(key, next) {
-            // Nothing that makes a kana with it: letters, as typed.
-            self.kana.extend(std::iter::repeat_n(key, n));
+            // Nothing that makes a kana with it: letters.
+            self.kana.extend(std::iter::repeat_n(letter, n));
             self.pending = rest;
             return true;
         }
         if key == LAUGHTER && n >= 3 {
             // Laughter before a word (`wwwwakaru`): the last `w` begins it.
-            self.kana.extend(std::iter::repeat_n(key, n - 1));
+            self.kana.extend(std::iter::repeat_n(letter, n - 1));
         } else {
             // A doubled consonant, as the table has it: a small tsu for
             // each key but the last.
@@ -560,8 +611,22 @@ impl Composer {
 
     /// Deletes the last pending key, or the last kana if nothing is pending.
     /// Returns false if there was nothing to delete.
+    ///
+    /// Of a held run of `w` (laughter, module docs) the last letter goes
+    /// and the rest is still held, but a single `w` left is a pending key
+    /// again, as it was before the second was typed.
     pub fn backspace(&mut self) -> bool {
         self.doubled = None;
+        if self.held > 0 {
+            self.kana.pop();
+            self.held -= 1;
+            if self.held == 1 {
+                self.kana.pop();
+                self.held = 0;
+                self.pending.push(LAUGHTER);
+            }
+            return true;
+        }
         self.pending.pop().is_some() || self.kana.pop().is_some()
     }
 
@@ -570,6 +635,7 @@ impl Composer {
         self.kana.clear();
         self.pending.clear();
         self.doubled = None;
+        self.held = 0;
     }
 
     /// True if nothing has been typed (or everything was deleted).
@@ -577,7 +643,9 @@ impl Composer {
         self.kana.is_empty() && self.pending.is_empty()
     }
 
-    /// Kana produced so far, without the pending keys.
+    /// Kana produced so far, without the pending keys. A run of `w` the
+    /// composer holds is here as the letters it shows (`ｗｗ`), though the
+    /// next key may still make kana of it (`っわ`).
     pub fn kana(&self) -> &str {
         &self.kana
     }
@@ -595,7 +663,7 @@ impl Composer {
     /// The reading to convert: kana plus the pending keys resolved as far as
     /// they can be (a trailing `n` becomes `ん`). Pending keys that are not a
     /// complete rule are kept as typed, and so is a run that nothing
-    /// followed: `ww` is letters.
+    /// followed: `kkk` is letters (and `ww` is `ｗｗ`, already in the kana).
     pub fn reading(&self) -> String {
         let mut reading = self.kana.clone();
         match self.table.rules.get(&self.pending) {
@@ -906,25 +974,36 @@ mod tests {
 
     #[test]
     fn laughter_is_letters() {
-        // TSU-112's list: shown and read as letters.
-        for keys in ["www", "wwww", "ww", "wwwwww"] {
-            assert_eq!(shown(keys).1, keys);
-            assert_eq!(shown(keys).0.last().unwrap(), keys);
+        // TSU-112's list: shown and read as letters, full-width.
+        for (keys, letters) in [
+            ("www", "ｗｗｗ"),
+            ("wwww", "ｗｗｗｗ"),
+            ("ww", "ｗｗ"),
+            ("wwwwww", "ｗｗｗｗｗｗ"),
+        ] {
+            assert_eq!(shown(keys).1, letters);
+            assert_eq!(shown(keys).0.last().unwrap(), letters);
         }
-        assert_eq!(shown("kusawww").1, "くさwww");
-        assert_eq!(kana("ww."), "ww。");
-        assert_eq!(kana("kusawww."), "くさwww。");
-        // Shown as typed from the second key: there is no `っw` on the way.
+        assert_eq!(shown("kusawww").1, "くさｗｗｗ");
+        assert_eq!(kana("ww."), "ｗｗ。");
+        assert_eq!(kana("kusawww."), "くさｗｗｗ。");
+        // Letters from the second key: there is no `っw` on the way. The
+        // first `w` is a pending key, as typed, like any other.
         let (steps, _) = shown("kusawww");
-        assert_eq!(steps[4..], ["くさw", "くさww", "くさwww"]);
+        assert_eq!(steps[4..], ["くさw", "くさｗｗ", "くさｗｗｗ"]);
+        // A held run is in the kana, and nothing is pending.
+        assert_eq!(compose("kusaww"), ("くさｗｗ".to_string(), String::new()));
+        // A single `w` is no laughter: a letter as typed, as before.
+        assert_eq!(shown("kusaw").1, "くさw");
+        assert_eq!(kana("kusaw."), "くさw。");
         // Before what cannot follow `w`: punctuation, a symbol as frontends
         // send it, a digit, a consonant, a space.
-        assert_eq!(kana("ww,"), "ww、");
-        assert_eq!(kana("www！"), "www！");
-        assert_eq!(kana("ww1"), "ww1");
-        assert_eq!(kana("wwkusa"), "wwくさ");
-        assert_eq!(kana("www "), "www ");
-        assert_eq!(compose("wwwk"), ("www".to_string(), "k".to_string()));
+        assert_eq!(kana("ww,"), "ｗｗ、");
+        assert_eq!(kana("www！"), "ｗｗｗ！");
+        assert_eq!(kana("ww1"), "ｗｗ1");
+        assert_eq!(kana("wwkusa"), "ｗｗくさ");
+        assert_eq!(kana("www "), "ｗｗｗ ");
+        assert_eq!(compose("wwwk"), ("ｗｗｗ".to_string(), "k".to_string()));
     }
 
     #[test]
@@ -934,13 +1013,17 @@ mod tests {
         assert_eq!(kana("uwwa"), "うっわ");
         assert_eq!(kana("wwo"), "っを");
         // Three or more are laughter before a word: the last `w` begins it.
-        assert_eq!(kana("wwwa"), "wwわ");
-        assert_eq!(kana("kusawwwwakaru"), "くさwwwわかる");
-        // While a pair is pending it shows as typed, and becomes っ only
+        assert_eq!(kana("wwwa"), "ｗｗわ");
+        assert_eq!(kana("kusawwwwakaru"), "くさｗｗｗわかる");
+        // While a pair is held it shows as letters, and becomes っ only
         // with the vowel.
         let (steps, reading) = shown("wawwa");
-        assert_eq!(steps, ["w", "わ", "わw", "わww", "わっわ"]);
+        assert_eq!(steps, ["w", "わ", "わw", "わｗｗ", "わっわ"]);
         assert_eq!(reading, "わっわ");
+        let (steps, _) = shown("wwwwa");
+        assert_eq!(steps, ["w", "ｗｗ", "ｗｗｗ", "ｗｗｗｗ", "ｗｗｗわ"]);
+        // A key that can only begin a kana with `w` makes it a small tsu.
+        assert_eq!(compose("wwy"), ("っ".to_string(), "wy".to_string()));
     }
 
     #[test]
@@ -1014,14 +1097,28 @@ mod tests {
         );
         c.push_str("ta");
         assert_eq!(c.kana(), "あった");
-        // A held run loses its last key and stays held; what follows decides.
+        // A held run loses its last letter and stays held; what follows
+        // decides.
         let mut c = Composer::new();
         c.push_str("www");
-        c.backspace();
-        assert_eq!(c.preedit(), "ww");
-        assert_eq!(c.reading(), "ww");
+        assert!(c.backspace());
+        assert_eq!(c.preedit(), "ｗｗ");
+        assert_eq!(c.reading(), "ｗｗ");
         c.push('a');
         assert_eq!(c.kana(), "っわ");
+        // A single `w` left is a pending key again, as after typing one.
+        let mut c = Composer::new();
+        c.push_str("kusaww");
+        assert!(c.backspace());
+        assert_eq!(
+            compose("kusaw"),
+            (c.kana().to_string(), c.pending().to_string())
+        );
+        c.push('a');
+        assert_eq!(c.kana(), "くさわ");
+        c.push_str("www");
+        assert!(c.backspace() && c.backspace() && c.backspace());
+        assert_eq!(c.preedit(), "くさわ");
         let mut c = Composer::new();
         c.push_str("kkk");
         c.backspace();
@@ -1047,16 +1144,21 @@ mod tests {
 
     #[test]
     fn a_long_run_stays_within_the_bound() {
-        let keys = "w".repeat(40);
+        let letters = "ｗ".repeat(40);
         let mut c = Composer::new();
-        for key in keys.chars() {
-            c.push(key);
-            assert!(c.pending().chars().count() <= MAX_HELD_RUN);
+        for _ in 0..40 {
+            c.push('w');
+            assert!(c.held <= MAX_HELD_RUN && c.pending().chars().count() <= 1);
         }
-        assert_eq!(c.preedit(), keys);
-        assert_eq!(c.reading(), keys);
+        assert_eq!(c.preedit(), letters);
+        assert_eq!(c.reading(), letters);
+        let mut before = c.clone();
         c.push('.');
-        assert_eq!(c.kana(), format!("{keys}。"));
+        assert_eq!(c.kana(), format!("{letters}。"));
+        // Before a kana: the held keys and this one are within a rule's
+        // input, and the last `w` begins the kana.
+        before.push('a');
+        assert_eq!(before.kana(), format!("{}わ", "ｗ".repeat(39)));
         let mut c = Composer::new();
         c.push_str(&"k".repeat(40));
         assert!(c.pending().chars().count() <= MAX_HELD_RUN);
@@ -1074,8 +1176,8 @@ mod tests {
         let pair = |s: &str| (s.to_string(), s.to_string());
         // A table that doubles `w` and `k` as the built-in one does.
         let doubles = "wa\tわ\nka\tか\na\tあ\nww\tっ\tw\nkk\tっ\tk\n.\t。\n";
-        assert_eq!(typed(doubles, "www"), pair("www"));
-        assert_eq!(typed(doubles, "ww."), pair("ww。"));
+        assert_eq!(typed(doubles, "www"), pair("ｗｗｗ"));
+        assert_eq!(typed(doubles, "ww."), pair("ｗｗ。"));
         assert_eq!(typed(doubles, "wwa"), pair("っわ"));
         assert_eq!(typed(doubles, "kkk"), pair("kkk"));
         assert_eq!(typed(doubles, "kka"), pair("っか"));
@@ -1094,10 +1196,13 @@ mod tests {
             ("っk".into(), "っk".into())
         );
         // The table's own rule for a longer run comes first: here `www → w`
-        // putting back `ww`.
+        // putting back `ww`. The `w` it writes is laughter as well.
         let longer = "wa\tわ\nww\tっ\tw\nwww\tw\tww\n";
-        assert_eq!(typed(longer, "www"), pair("www"));
-        assert_eq!(typed(longer, "wwwwa"), pair("wwっわ"));
+        assert_eq!(typed(longer, "www"), pair("ｗｗｗ"));
+        assert_eq!(typed(longer, "wwwwa"), pair("ｗｗっわ"));
+        // Its other letters are written as the table has them.
+        let other = "wa\tわ\nww\tっ\tw\nwww\tW\tww\n";
+        assert_eq!(typed(other, "www"), pair("Wｗｗ"));
     }
 
     #[test]
@@ -1201,7 +1306,7 @@ mod tests {
             "ん",
             "っ",
             "あっ",
-            "くさwww。",
+            "くさｗｗｗ。",
             "わっわ",
             "zzz",
         ] {

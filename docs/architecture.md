@@ -113,7 +113,8 @@ Inside the core:
   ([default table](../crates/tsubame-core/src/romaji_default.tsv)); a user's
   table is read in Google Japanese Input's format, with bounds. Beyond the
   table it decides how a run of one key ends: a run that no kana follows is
-  letters, so `www` is laughter and not `っっw` ([romaji.md](romaji.md)).
+  letters, so `www` is laughter (`ｗｗｗ`, full-width) and not `っっw`
+  ([romaji.md](romaji.md)).
 * **`dict`**: a compiled binary dictionary that is memory-mapped and read in
   place, and the builder that produces it. Sources are pluggable through the
   `DictionarySource` trait; Mozc's open-source dictionary is the first one.

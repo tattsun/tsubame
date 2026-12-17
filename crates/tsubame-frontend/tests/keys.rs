@@ -89,30 +89,49 @@ fn the_letters_are_the_keys_that_were_typed() {
 #[test]
 fn laughter_is_letters_and_f9_f10_write_it_out() {
     let mut rig = Rig::new();
-    rig.type_keys("nekoww");
-    assert_eq!(rig.preedit(), "ねこww");
+    // One `w` is a pending key as typed; the second makes the run, which
+    // is full-width.
+    rig.type_keys("nekow");
+    assert_eq!(rig.preedit(), "ねこw");
     rig.type_keys("w");
-    assert_eq!(rig.preedit(), "ねこwww");
+    assert_eq!(rig.preedit(), "ねこｗｗ");
+    rig.type_keys("w");
+    assert_eq!(rig.preedit(), "ねこｗｗｗ");
+    // F9 and F10 write the keys: full-width and half-width.
     rig.key(Key::FullAlphanumeric);
     assert_eq!(rig.preedit(), "[ｎｅｋｏｗｗｗ]");
     rig.key(Key::HalfAlphanumeric);
     assert_eq!(rig.preedit(), "[nekowww]");
+    // F6 to F8 write the kana, and keep the letters (F8 in half-width).
     rig.key(Key::Hiragana);
-    assert_eq!(rig.preedit(), "[ねこwww]");
+    assert_eq!(rig.preedit(), "[ねこｗｗｗ]");
+    rig.key(Key::Katakana);
+    assert_eq!(rig.preedit(), "[ネコｗｗｗ]");
+    rig.key(Key::HalfKatakana);
+    assert_eq!(rig.preedit(), "[ﾈｺwww]");
     rig.key(Key::Escape);
     rig.key(Key::Enter);
-    assert_eq!(rig.document, "ねこwww");
+    assert_eq!(rig.document, "ねこｗｗｗ");
 
     // The laughter alone, and before punctuation.
     rig.type_keys("ww");
+    assert_eq!(rig.preedit(), "ｗｗ");
+    rig.key(Key::HalfAlphanumeric);
+    assert_eq!(rig.preedit(), "[ww]");
+    rig.key(Key::HalfAlphanumeric);
+    assert_eq!(rig.preedit(), "[WW]");
+    rig.key(Key::HalfAlphanumeric);
+    assert_eq!(rig.preedit(), "[Ww]");
     rig.key(Key::FullAlphanumeric);
     assert_eq!(rig.preedit(), "[ｗｗ]");
+    rig.key(Key::FullAlphanumeric);
+    assert_eq!(rig.preedit(), "[ＷＷ]");
     rig.key(Key::Enter);
-    assert_eq!(rig.document, "ねこwwwｗｗ");
+    assert_eq!(rig.document, "ねこｗｗｗＷＷ");
     rig.type_keys("ww.");
-    assert_eq!(rig.preedit(), "ww。");
+    assert_eq!(rig.preedit(), "ｗｗ。");
     rig.key(Key::Enter);
-    assert_eq!(rig.document, "ねこwwwｗｗww。");
+    assert_eq!(rig.document, "ねこｗｗｗＷＷｗｗ。");
 
     // Converted: the letters stay as they are, the words convert.
     rig.document.clear();
@@ -120,16 +139,31 @@ fn laughter_is_letters_and_f9_f10_write_it_out() {
     rig.key(Key::Space);
     assert_eq!(rig.machine.phase(), Phase::Converting);
     let shown: String = rig.preedit().replace(['[', ']', '|'], "");
-    assert_eq!(shown, "猫がwww");
+    assert_eq!(shown, "猫がｗｗｗ");
     rig.key(Key::Enter);
-    assert_eq!(rig.document, "猫がwww");
+    assert_eq!(rig.document, "猫がｗｗｗ");
 
-    // A doubled consonant is a small tsu as ever.
+    // A doubled consonant is a small tsu as ever, and a single `w` is a
+    // letter as typed, like every other.
     rig.document.clear();
     rig.type_keys("wwa");
     assert_eq!(rig.preedit(), "っわ");
     rig.key(Key::Enter);
-    assert_eq!(rig.document, "っわ");
+    rig.type_keys("kusaw");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "っわくさw");
+
+    // Backspace takes one letter off; one `w` left is a pending key again.
+    rig.document.clear();
+    rig.type_keys("www");
+    rig.key(Key::Backspace);
+    assert_eq!(rig.preedit(), "ｗｗ");
+    rig.key(Key::Backspace);
+    assert_eq!(rig.preedit(), "w");
+    rig.type_keys("a");
+    assert_eq!(rig.preedit(), "わ");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "わ");
 }
 
 #[test]

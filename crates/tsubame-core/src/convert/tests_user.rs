@@ -397,15 +397,16 @@ fn laughter_teaches_what_the_words_before_it_teach() {
     let dict = mini_dict();
     let user = UserData::new(Arc::clone(&dict));
     let mut session = Session::with_user_data(Arc::clone(&user));
-    assert_eq!(best(&mut session, "はしをわたるwww"), "橋を渡るwww");
-    let report = session.commit("端を渡るwww");
+    // The reading as typing `hasiwowataruwww` makes it.
+    assert_eq!(best(&mut session, "はしをわたるｗｗｗ"), "橋を渡るｗｗｗ");
+    let report = session.commit("端を渡るｗｗｗ");
     assert!(report.recognized && report.learned > 0);
     session.clear();
     assert_eq!(best(&mut session, "はしをわたる"), "端を渡る");
-    assert_eq!(best(&mut session, "はしをわたるww"), "端を渡るww");
+    assert_eq!(best(&mut session, "はしをわたるｗｗ"), "端を渡るｗｗ");
     let lessons = lessons(&user);
     assert!(lessons.iter().any(|l| l.1.contains('端')), "{lessons:?}");
-    assert!(!lessons.iter().any(|l| l.0.contains('w')), "{lessons:?}");
+    assert!(!lessons.iter().any(|l| l.0.contains('ｗ')), "{lessons:?}");
 }
 
 #[test]
