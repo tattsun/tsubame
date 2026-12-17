@@ -34,8 +34,10 @@ commit of it), so that only what a review merged is released:
    ([Protecting the release tags](#protecting-the-release-tags)).
 1. **`windows.yml`, whole**, on the same commit: build, the import check,
    the fresh-machine installation, typing through it, the installer's own
-   tests, uninstalling. What is released is what passed, except the
-   installer's custom actions DLL: the release job builds it again from
+   tests, uninstalling. Its tests run in three jobs at once, each on the
+   package its build job uploaded: the files this release signs. What is
+   released is what passed, except the installer's custom actions DLL:
+   the release job builds it again from
    the same commit and source (and checks its imports), and the installer
    built around it is not installed again before it is released.
    The job that calls it allows windows.yml's jobs at most `contents: read`

@@ -82,11 +82,11 @@ env:
 
 jobs:
   # As in ci.yml: a pull request that changes only documentation (Markdown
-  # at the top or under docs/, and the site) skips the frontend job below,
-  # which GitHub counts as passed for the checks a merge requires. This job
-  # runs on pull requests only: on every other event, a release's call of
-  # this workflow included, it is skipped and the frontend job runs as
-  # before; if it fails, the frontend job runs too (docs/ci.md, "Pull
+  # at the top or under docs/, and the site) skips the build, the tests and
+  # the last check below, which GitHub counts as passed for the checks a
+  # merge requires. This job runs on pull requests only: on every other
+  # event, a release's call of this workflow included, it is skipped and
+  # they run as before; if it fails, they run too (docs/ci.md, "Pull
   # requests that change only documentation").
   changes:
     name: what the pull request changes
@@ -138,13 +138,22 @@ jobs:
           tar -xzf "$work/windows.crate" -C "$work"
           python3 -I scripts/check-com-vtables.py "$work/windows-$version" | tee -a "$GITHUB_STEP_SUMMARY"
 
-  frontend:
-    name: build, install, type through it (Windows)
+  # The build: everything the package and the installer are made of,
+  # checked as it is built, then uploaded for the tests below (and for
+  # release.yml, which builds its installer from this package).
+  package:
+    name: build the package (Windows)
     needs: changes
     if: ${{ !cancelled() && inputs.read-dump == '' && needs.changes.outputs.docs-only != 'true' }}
     runs-on: windows-latest
-    # Longer only when the Delete key is repeated on request (below).
-    timeout-minutes: ${{ inputs.repeat-delete != '' && 150 || 40 }}
+    timeout-minutes: 30
+    outputs:
+      # 'true' once the package and what the tests take besides it are
+      # uploaded: the tests run on them even when a later step here failed,
+      # as they did when this was one job.
+      package: ${{ steps.upload-package.outcome == 'success' && steps.upload-inputs.outcome == 'success' }}
+      # 'true' once the installer is uploaded too.
+      installer: ${{ steps.upload-installer.outcome == 'success' && steps.upload-inputs.outcome == 'success' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -449,6 +458,130 @@ jobs:
           grep -qxF 'authenticode true' "$temp/signed.txt"
           grep -qxF 'publisher "Example \"Publisher\" \\ Ltd"' "$temp/signed.txt"
 
+      # What the tests take from this job besides the package and the
+      # installer, kept for a day: the control DLLs, the settings checker,
+      # the evaluation items the model is verified with, the two other
+      # installers, the text service that says it is an older version and,
+      # on request, the text service to compare with.
+      - name: Stage what the tests take besides the package
+        id: inputs
+        if: ${{ !cancelled() && hashFiles('dist/tsubame-windows/tsubame-host.exe') != '' }}
+        run: |
+          set -euo pipefail
+          inputs=dist/test-inputs
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          mkdir -p "$inputs/control"
+          cp target/control/needs-runtime.dll target/control/no-register.dll "$inputs/control/"
+          cp target/x86_64-pc-windows-msvc/release/tsubame-settings-check.exe data/ajimee/evaluation_items.json "$inputs/"
+          cp "$temp/older.dll" "$inputs/"
+          for file in "$temp/installer/earlier.msi" "$temp/installer/broken.msi" "$temp/compare.dll"; do
+            if [ -f "$file" ]; then cp "$file" "$inputs/"; fi
+          done
+      - name: Upload the package
+        id: upload-package
+        if: ${{ !cancelled() && hashFiles('dist/tsubame-windows/tsubame-host.exe') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tsubame-windows
+          path: dist/tsubame-windows
+          if-no-files-found: error
+          retention-days: 30
+      # Before the evidence, as the package: `read-dump` takes the newest
+      # of each uploaded before the evidence it reads.
+      - name: Upload the symbols
+        if: ${{ !cancelled() && hashFiles('dist/tsubame-windows-symbols/*.pdb') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tsubame-windows-symbols
+          path: dist/tsubame-windows-symbols
+          if-no-files-found: error
+          retention-days: 30
+      # What a tester installs with a double click: the installer, without
+      # the model (fetch-model.ps1 is installed with it).
+      - name: Upload the installer
+        id: upload-installer
+        if: ${{ !cancelled() && steps.msi.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tsubame-windows-installer
+          path: dist/tsubame.msi
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload what the tests take besides the package
+        id: upload-inputs
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-test-inputs
+          path: dist/test-inputs
+          if-no-files-found: error
+          retention-days: 1
+
+  # The tests of the package, in three parts on three runners at once, each
+  # on a simulated fresh Windows of its own. They used to follow the build
+  # in one job, 24 minutes of the 30 it took: the steps are those of that
+  # job, in the same order, each in the part its `if:` names.
+  # A step that names no part runs in every part (making the machine look
+  # fresh, installing, the checks of what was installed), or is in the part
+  # of the step it depends on (`steps.<id>`). The model, uninstalling and
+  # the installer share a part: the installer is tested after install.ps1's
+  # installation has been uninstalled while its files were in use, as
+  # before (docs/ci.md, "The Windows jobs").
+  tests:
+    name: ${{ matrix.title }} (Windows)
+    needs: package
+    if: ${{ !cancelled() && inputs.read-dump == '' && needs.package.outputs.package == 'true' }}
+    runs-on: windows-latest
+    # Longer only when the Delete key is repeated on request (below).
+    timeout-minutes: ${{ inputs.repeat-delete != '' && matrix.part == 'ordinary' && 150 || 30 }}
+    strategy:
+      # A part that fails stops no other: each reports what it found.
+      fail-fast: false
+      matrix:
+        include:
+          - part: ordinary
+            title: "type through it: ordinary and sandboxed programs, settings"
+          - part: elevated
+            title: "type through it: elevated programs, failed installations"
+          - part: installer
+            title: "the model, then the installer"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # What the build job uploaded in this run: the package as a tester
+      # gets it, the installer, and the rest the steps take from the build.
+      - name: The package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tsubame-windows
+          path: dist/tsubame-windows
+      - name: The installer
+        if: ${{ matrix.part == 'installer' && needs.package.outputs.installer == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tsubame-windows-installer
+          path: dist
+      - name: The rest the tests take from the build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-test-inputs
+          path: dist/test-inputs
+      - name: Put the rest where the steps look for it, as in the build
+        run: |
+          set -euo pipefail
+          inputs=dist/test-inputs
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          mkdir -p target/control target/x86_64-pc-windows-msvc/release data/ajimee "$temp/installer"
+          cp "$inputs"/control/*.dll target/control/
+          cp "$inputs/tsubame-settings-check.exe" target/x86_64-pc-windows-msvc/release/
+          cp "$inputs/evaluation_items.json" data/ajimee/
+          for file in earlier.msi broken.msi; do
+            if [ -f "$inputs/$file" ]; then cp "$inputs/$file" "$temp/installer/"; fi
+          done
+          cp "$inputs/older.dll" "$temp/"
+          if [ -f "$inputs/compare.dll" ]; then cp "$inputs/compare.dll" "$temp/"; fi
+
       # From here to "Put the Visual C++ runtime back", this machine is made
       # to look like a fresh Windows in the one respect that broke the first
       # package: the Visual C++ runtime DLLs are renamed away, and the steps
@@ -485,6 +618,7 @@ jobs:
       # fail with the reason in words and leave nothing behind. The first
       # case is the first tester's: a DLL that needs the Visual C++ runtime.
       - name: Installations that must fail say why and leave nothing behind
+        if: ${{ matrix.part == 'elevated' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -569,7 +703,7 @@ jobs:
       # run restarts itself at medium integrity, the level of a program
       # started from the Start menu; the other two run elevated.
       - name: Type through it (64-bit program, ordinary integrity level)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 'ordinary' && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -588,7 +722,7 @@ jobs:
       # run). In there it must convert with what was taught, teach nothing,
       # be refused everything else, and type through the text service.
       - name: Type through it (sandboxed program, AppContainer)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 'ordinary' && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -599,8 +733,12 @@ jobs:
             ForEach-Object { $log.WriteLine($_); $_ }
           $log.Close()
           if ($LASTEXITCODE) { exit 1 }
+      # Also in the installer part, before the model steps there: as the
+      # ordinary programs' host is not running yet, the probe starts it
+      # ("An earlier test may have ended it", probe.rs), and the marks
+      # below type through it, as they did when this was one job.
       - name: Type through it (sandboxed program, low integrity level)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part != 'elevated' && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -612,7 +750,7 @@ jobs:
           $log.Close()
           if ($LASTEXITCODE) { exit 1 }
       - name: Type through it (64-bit program, elevated)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 'elevated' && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -624,7 +762,7 @@ jobs:
           $log.Close()
           if ($LASTEXITCODE) { exit 1 }
       - name: Type through it (32-bit program, elevated)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 'elevated' && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -635,8 +773,29 @@ jobs:
             ForEach-Object { $log.WriteLine($_); $_ }
           $log.Close()
           if ($LASTEXITCODE) { exit 1 }
+      # In the installer part, what the two elevated runs above leave in the
+      # elevated part: the elevated programs' engine host, which the model
+      # steps ask from this (elevated) shell. Started as the text service
+      # starts it (crates/tsubame-tsf/src/host.rs), and kept until the job
+      # ends, as a host the text service starts is.
+      - name: Start the elevated programs' engine host, as the text service does
+        if: ${{ !cancelled() && matrix.part == 'installer' && steps.install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          Start-Process -FilePath "$dir\tsubame-host.exe" -WindowStyle Hidden `
+            -ArgumentList @('serve', '--dict', "`"$dir\tsubame.dic`"", '--quiet')
+          $answer = ''
+          foreach ($try in 1..60) {
+            $answer = & "$dir\tsubame-host.exe" status 2>&1 | Out-String
+            if ($answer -notmatch 'is not running') { break }
+            Start-Sleep -Milliseconds 500
+          }
+          Write-Host $answer
+          if ($answer -match 'is not running') { Write-Host 'the elevated programs host did not start'; exit 1 }
       - name: Key handling time
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part != 'installer' }}
         run: |
           {
             echo '### Time spent in the text service per key (shared CI runner, expect noise)'
@@ -657,7 +816,7 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Diagnostics script
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 'ordinary' && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -703,7 +862,7 @@ jobs:
       # and the settings from the mode button's menu. See
       # crates/tsubame-settings/src/bin/check.rs.
       - name: "The settings program: each window, through the host, with screenshots"
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 'ordinary' && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -729,18 +888,19 @@ jobs:
       # An application that runs an older version of the text service than
       # the host, as one opened before an update does (TSU-96): the
       # installed 64-bit text service is swapped by renaming (as in "Time
-      # keys" below) for the one built above that says it is 0.1.0, and the
+      # keys" below) for the one the build job built that says it is 0.1.0
+      # (it comes in windows-test-inputs), and the
       # probe checks the note under its first list (`older`, see
       # crates/tsubame-tsf/src/bin/probe.rs): its text, what a screen reader
       # is told, that it stays while light and dark are switched and that
       # the next list has none. Then again in a process of its own, in high
       # contrast. Each is photographed (evidence/older-*.bmp). The installed
       # file is renamed back; the test one is deleted, or, if a program
-      # still has it loaded, left to the uninstallation, which sets such
-      # files aside. No name here starts with tsubame_tsf.dll.old-, the
+      # still has it loaded, left to the uninstallation of this part, which
+      # sets such files aside. No name here starts with tsubame_tsf.dll.old-, the
       # installer's, which the settings window looks for.
       - name: An application that runs an older version says so under its first list
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 'installer' && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -804,7 +964,7 @@ jobs:
       # The checker gives the program only a few named variables of this
       # step's environment (check/environment.rs).
       - name: "On request: Delete in the list of what was learned, again and again"
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.repeat-delete != '' }}
+        if: ${{ !cancelled() && matrix.part == 'ordinary' && steps.install.outcome == 'success' && inputs.repeat-delete != '' }}
         shell: powershell
         env:
           ATTEMPTS: ${{ inputs.repeat-delete }}
@@ -840,7 +1000,7 @@ jobs:
           Write-Host "put back: $(@(Get-WinUserLanguageList | ForEach-Object { "$($_.LanguageTag) [$(@($_.InputMethodTips) -join ' ')]" }) -join ', ')"
           if ($failed) { exit 1 }
       - name: Start-up of the installed host
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 'ordinary' && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -921,7 +1081,7 @@ jobs:
       # a pull request's run without these steps measured 1.64 on that kind
       # of runner too, so they were probably not the cause.
       - name: Time keys through both versions of the text service, alternately
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.compare != '' }}
+        if: ${{ !cancelled() && matrix.part == 'elevated' && steps.install.outcome == 'success' && inputs.compare != '' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -973,7 +1133,7 @@ jobs:
           }
           if ($failed) { exit 1 }
       - name: Key timing, both versions
-        if: ${{ !cancelled() && inputs.compare != '' && hashFiles('evidence/keys/*.txt') != '' }}
+        if: ${{ !cancelled() && matrix.part == 'elevated' && inputs.compare != '' && hashFiles('evidence/keys/*.txt') != '' }}
         run: |
           python -I scripts/key-timing.py evidence/keys/*.txt | tee -a "$GITHUB_STEP_SUMMARY"
       # On demand (`compare-live`): the same, through this version only,
@@ -983,7 +1143,7 @@ jobs:
       # since it is on by default. Before a model is installed, as on every
       # user's machine until the installer brings one.
       - name: Time keys with live conversion off and on, alternately
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.compare-live }}
+        if: ${{ !cancelled() && matrix.part == 'elevated' && steps.install.outcome == 'success' && inputs.compare-live }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -1014,7 +1174,7 @@ jobs:
           }
           if ($failed) { exit 1 }
       - name: Key timing, live conversion off and on
-        if: ${{ !cancelled() && inputs.compare-live && hashFiles('evidence/keys-live/*.txt') != '' }}
+        if: ${{ !cancelled() && matrix.part == 'elevated' && inputs.compare-live && hashFiles('evidence/keys-live/*.txt') != '' }}
         run: |
           python -I scripts/key-timing.py --baseline off evidence/keys-live/*.txt | tee -a "$GITHUB_STEP_SUMMARY"
       # The neural lane as installed: no model at first (checked above), then
@@ -1025,14 +1185,14 @@ jobs:
       # empty; the script checks the file's SHA-256 either way. Nothing of
       # it goes into the package or any artifact.
       - name: Cache the model
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && !inputs.without-caches }}
+        if: ${{ !cancelled() && matrix.part == 'installer' && steps.install.outcome == 'success' && !inputs.without-caches }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: data/models-windows
           key: model-windows-${{ hashFiles('crates/tsubame-neural/models.lock') }}
       - name: Fetch the model with the package's script
         id: model
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 'installer' && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -1141,7 +1301,7 @@ jobs:
           Write-Host "profile folders: $($folders.Count), registrations: $($registered.Count)"
           if ($folders.Count -or $registered.Count) { exit 1 }
       - name: Neural lane as installed
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'installer' }}
         run: |
           if [ -f evidence/neural-typing.txt ]; then
             {
@@ -1198,7 +1358,7 @@ jobs:
           }
 
       - name: Uninstall
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 'installer' && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -1234,7 +1394,7 @@ jobs:
       # each step checks. Silent, as an administrator or management
       # software would run it.
       - name: "Installer: a failed installation is taken back"
-        if: ${{ !cancelled() && steps.msi.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 'installer' && needs.package.outputs.installer == 'true' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -1242,7 +1402,7 @@ jobs:
           exit $LASTEXITCODE
       - name: "Installer: install (an earlier build)"
         id: msi-install
-        if: ${{ !cancelled() && steps.msi.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 'installer' && needs.package.outputs.installer == 'true' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -1308,7 +1468,7 @@ jobs:
       # pressed through with UI Automation, in English and in Japanese
       # (pictures of them in evidence/installer).
       - name: "Installer: its pages, in English and Japanese"
-        if: ${{ !cancelled() && steps.msi.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 'installer' && needs.package.outputs.installer == 'true' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -1319,7 +1479,7 @@ jobs:
       # task (docs/updater.md). A few minutes, so not on pull requests: on
       # main, for releases, and when the workflow is started by hand.
       - name: "Installer: an update replaces the running updater"
-        if: ${{ !cancelled() && steps.msi.outcome == 'success' && github.event_name != 'pull_request' }}
+        if: ${{ !cancelled() && matrix.part == 'installer' && needs.package.outputs.installer == 'true' && github.event_name != 'pull_request' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
@@ -1337,41 +1497,37 @@ jobs:
             }
           }
 
-      - name: Upload the package
-        if: ${{ !cancelled() && hashFiles('dist/tsubame-windows/tsubame-host.exe') != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tsubame-windows
-          path: dist/tsubame-windows
-          if-no-files-found: error
-          retention-days: 30
-      # Before the evidence, as the package: `read-dump` takes the newest
-      # of each uploaded before the evidence it reads.
-      - name: Upload the symbols
-        if: ${{ !cancelled() && hashFiles('dist/tsubame-windows-symbols/*.pdb') != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tsubame-windows-symbols
-          path: dist/tsubame-windows-symbols
-          if-no-files-found: error
-          retention-days: 30
-      # What a tester installs with a double click: the installer, without
-      # the model (fetch-model.ps1 is installed with it).
-      - name: Upload the installer
-        if: ${{ !cancelled() && steps.msi.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tsubame-windows-installer
-          path: dist/tsubame.msi
-          if-no-files-found: error
-          retention-days: 30
       - name: Upload what the probe saw
         if: ${{ !cancelled() && hashFiles('evidence/*') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-probe-evidence
+          name: windows-probe-evidence-${{ matrix.part }}
           path: evidence
           retention-days: 30
+
+  # The check a pull request waits for (the ruleset requires it by this
+  # name): it passes only if the build and every part of the tests passed.
+  # It runs when one of them failed too (`!cancelled()`): a check that is
+  # skipped counts as passed (scripts/check-workflows.py checks this). It is
+  # skipped with them for a pull request that changes only documentation;
+  # `changes` runs on pull requests only, so on every other event it may
+  # have been skipped.
+  frontend:
+    name: build, install, type through it (Windows)
+    needs: [changes, package, tests]
+    if: ${{ !cancelled() && inputs.read-dump == '' && needs.changes.outputs.docs-only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci-all-passed.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: The build and every part of the tests passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 -I -B scripts/ci-all-passed.py --may-be-skipped changes
 
   # On request (`-f read-dump=<artifact number>`), instead of the jobs above:
   # the dumps in an evidence artifact of an earlier run of this workflow
@@ -1416,10 +1572,12 @@ jobs:
           name="$(api "actions/artifacts/$ARTIFACT" --jq .name)"
           created="$(api "actions/artifacts/$ARTIFACT" --jq .created_at)"
           run="$(api "actions/artifacts/$ARTIFACT" --jq .workflow_run.id)"
-          if [ "$name" != windows-probe-evidence ]; then
-            echo "error: artifact $ARTIFACT is $name, not the evidence of this workflow" >&2
-            exit 1
-          fi
+          # One for each part of the tests (windows-probe-evidence-<part>),
+          # or one for the whole job in runs from before they were split.
+          case "$name" in
+            windows-probe-evidence | windows-probe-evidence-*) ;;
+            *) echo "error: artifact $ARTIFACT is $name, not the evidence of this workflow" >&2; exit 1 ;;
+          esac
           # Only a run of this repository's own code: a pull request from a
           # fork can have a branch named like any of ours, and its artifacts
           # are its own.
@@ -1435,8 +1593,10 @@ jobs:
           fi
           head="$(api "actions/runs/$run" --jq .head_sha)"
           event="$(api "actions/runs/$run" --jq .event)"
-          # The package and the symbols of the same attempt: the newest of
-          # each uploaded before the evidence (the job uploads them first).
+          # The package and the symbols the evidence came from: the newest of
+          # each uploaded before it (the build job uploads them before the
+          # tests start; a part of the tests that is run again takes the
+          # build of the attempt before).
           newest() {
             api "actions/runs/$run/artifacts?per_page=100" \
               --jq "[.artifacts[] | select(.name == \"$1\" and .created_at <= \"$created\")] | sort_by(.created_at) | last | .id // empty"
