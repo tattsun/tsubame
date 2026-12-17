@@ -195,8 +195,10 @@ does.
 **Version 12** adds one request, `COMMIT_CHOSEN`, marked (12) below: a
 `COMMIT` that says the user chose the text, from the candidates or with a
 conversion key. The host learns from it as from `COMMIT`, and counts the
-choice: a spelling chosen twice is held against the language model, one
-chosen once is only put first ([learning.md](learning.md#how-sure-a-lesson-is)).
+choice: a spelling the user replaced with a choice is not brought back by
+the language model, and the one written in its place is held against the
+model once it was chosen twice ([learning.md](learning.md#how-sure-a-lesson-is)).
+A spelling learned from plain commits only is put first.
 A frontend sends it only on a connection that agreed on version 12 or
 later, and `COMMIT` otherwise; an older host has only `COMMIT`, and no
 lesson is then held against the model. Nothing existing was renumbered
@@ -315,9 +317,10 @@ What they do:
   frontend sends it when some phrase of the text is not the one the host
   put first; a text the user accepted as converted or as displayed is a
   `COMMIT`. The host does everything it does for `COMMIT`, and counts the
-  choice into what it learns: a spelling the user chose twice, without a
-  plain commit turning it around in between, is held against the
-  language model; one learned only from plain commits, or chosen once,
+  choice into what it learns: a spelling the user replaced with a choice
+  is not brought back by the language model; the one written in its place
+  is held against the model once the user chose it twice, without a plain
+  commit turning it around in between; one learned only from plain commits
   is only put first ([learning.md](learning.md#how-sure-a-lesson-is)).
   The host does not tell the two values apart yet.
 * **`UNDO_COMMIT`** (2) takes the last `COMMIT` of this connection back:

@@ -259,7 +259,9 @@ fn what_was_learned_is_saved_privately_and_survives_a_restart() {
         && exists(&fixture, DICTIONARY_FILE)
         && exists(&fixture, HISTORY_FILE)));
     let learned = file(&fixture, LEARNING_FILE).unwrap();
-    assert!(learned.starts_with("#tsubame-learning\t3\n"), "{learned}");
+    // A plain commit counts no choice, as the lessons of the files before
+    // choices were counted: the file keeps that version.
+    assert!(learned.starts_with("#tsubame-learning\t1\n"), "{learned}");
     assert!(learned.contains("ねこ\tネコ\t"), "{learned}");
     assert_eq!(saved_entries(&fixture).unwrap(), "つばめ\t燕\t名詞\t\n");
     #[cfg(unix)]

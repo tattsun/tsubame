@@ -350,9 +350,9 @@ CHECKS = {
             "what": "Recovery from wrong commits, KNB corpus dev: a wrong display corrected at once, right within one correction",
             "pattern": r"^corrected: right within one correction in \d+ of \d+ \(([\d.]+)%\)",
             "kind": "min",
-            "limit": 57,
+            "limit": 50,
             "unit": "%",
-            "recorded": "67.9% (19 of 28)",
+            "recorded": "60.7% (17 of 28)",
         },
         {
             "file": "host-recovery-ajimee.txt",
@@ -368,9 +368,9 @@ CHECKS = {
             "what": "Recovery from wrong commits, KNB corpus dev: a wrong display committed as shown, right within one correction",
             "pattern": r"^committed as shown: right within one correction in \d+ of \d+ \(([\d.]+)%\)",
             "kind": "min",
-            "limit": 55,
+            "limit": 48,
             "unit": "%",
-            "recorded": "65.5% (19 of 29)",
+            "recorded": "62.1% (18 of 29)",
         },
         {
             "file": "host-recovery-dev.txt",

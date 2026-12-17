@@ -32,6 +32,7 @@ fn no_fading() -> LearningParams {
 fn every_lesson_holds() -> LearningParams {
     LearningParams {
         protect_after: 0,
+        refuse_after: 0,
         ..LearningParams::default()
     }
 }
@@ -288,6 +289,7 @@ fn one_correction_turns_a_strong_lesson_around() {
     // The lesson is turned around: 箸 is now the spelling passed over.
     let (chopsticks, bridge) = corrected(LearningParams {
         protect_after: 0,
+        refuse_after: 0,
         ..no_fading()
     });
     assert!(chopsticks > 0 && bridge < 0, "{chopsticks} {bridge}");
@@ -296,6 +298,7 @@ fn one_correction_turns_a_strong_lesson_around() {
     let (chopsticks, bridge) = corrected(LearningParams {
         cancel_contrary: false,
         protect_after: 0,
+        refuse_after: 0,
         ..no_fading()
     });
     assert!(chopsticks < -2000 && bridge < 0, "{chopsticks} {bridge}");
@@ -307,6 +310,7 @@ fn one_correction_turns_a_strong_lesson_around() {
         Arc::clone(&dict),
         LearningParams {
             protect_after: 0,
+            refuse_after: 0,
             ..no_fading()
         },
     );
@@ -1034,12 +1038,14 @@ fn a_learned_word_keeps_its_class_with_the_same_dictionary() {
     assert!(session.add_word(0, 3, "天機", noun_class(9000)));
     session.commit("天機");
     assert_eq!(learned_class(&user, "てんき", "天機"), Some((NOUN, NOUN)));
+    // A plain commit counts no choice, as a lesson of a file from before
+    // choices were counted: the file keeps that format (version 2).
     let file = user.learning_file();
     assert!(
-        file.starts_with("#tsubame-learning\t3\n") && file.contains("\n#classes\ttest-classes\n"),
+        file.starts_with("#tsubame-learning\t2\n") && file.contains("\n#classes\ttest-classes\n"),
         "{file}"
     );
-    assert!(file.contains(&format!("\tw\t{NOUN},{NOUN}\t0\n")), "{file}");
+    assert!(file.contains(&format!("\tw\t{NOUN},{NOUN}\n")), "{file}");
 
     // Read back for the same dictionary: the same class.
     let same = UserData::with_params(Arc::clone(&dict), no_fading());
@@ -1072,7 +1078,7 @@ fn a_learned_word_keeps_its_class_with_the_same_dictionary() {
         Some((UNKNOWN, UNKNOWN))
     );
     let file = kana.learning_file();
-    assert!(file.starts_with("#tsubame-learning\t3\n"), "{file}");
+    assert!(file.starts_with("#tsubame-learning\t1\n"), "{file}");
     assert!(!file.contains("#classes"), "{file}");
     let again = UserData::with_params(Arc::clone(&dict), no_fading());
     again.load_learning(&file).unwrap();
@@ -1080,23 +1086,25 @@ fn a_learned_word_keeps_its_class_with_the_same_dictionary() {
 }
 
 #[test]
-fn lessons_from_files_before_choices_were_counted_count_one() {
+fn lessons_from_files_before_choices_were_counted_count_none() {
     // Files of versions 1 and 2, as builds before TSU-94 wrote them: every
     // lesson was taught by a commit nobody marked. They are read whole,
-    // each lesson as one choice: it re-ranks, and holds against another
-    // lane only once the user chooses the same again.
+    // each lesson as no choice, as one of a plain commit: it re-ranks, and
+    // holds against another lane only once the user chooses it.
     let dict = mini_dict();
     let wrote = UserData::with_params(
         Arc::clone(&dict),
         LearningParams {
             protect_after: 0,
+            refuse_after: 0,
             ..no_fading()
         },
     );
     let mut session = Session::with_user_data(Arc::clone(&wrote));
     session.set_reading("はし");
     session.commit("箸");
-    // Written as version 3 with 0 choices; made into the old format.
+    // Written in the old format already (no lesson has a choice); made
+    // into version 1 from the lines.
     let new = wrote.learning_file();
     let mut old = String::from("#tsubame-learning\t1\n");
     for line in new.lines().skip(1) {
@@ -1123,13 +1131,18 @@ fn lessons_from_files_before_choices_were_counted_count_one() {
     let mut session = Session::with_user_data(Arc::clone(&user));
     assert_eq!(best(&mut session, "はし"), "箸");
     assert_eq!(user.taught("はし", "箸"), 0);
-    // One more choice of the same, over what another lane showed, and it
-    // holds; the file says so in version 3.
+    assert_eq!(user.taught("はし", "橋"), 0);
+    // Chosen once, over what another lane showed: the spelling replaced
+    // holds (the other lane may not bring it back); the file says so in
+    // version 3. Chosen twice, the spelling chosen holds too.
+    session.set_reading("はし");
+    session.commit_chosen("箸", Some("橋"));
+    assert_eq!(user.taught("はし", "箸"), 0);
+    assert!(user.taught("はし", "橋") > 0);
+    assert!(user.learning_file().starts_with("#tsubame-learning\t3\n"));
     session.set_reading("はし");
     session.commit_chosen("箸", Some("橋"));
     assert!(user.taught("はし", "箸") < 0);
-    assert!(user.taught("はし", "橋") > 0);
-    assert!(user.learning_file().starts_with("#tsubame-learning\t3\n"));
 }
 
 #[test]
