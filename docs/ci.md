@@ -67,7 +67,8 @@ or test. A first job in `ci.yml` and in `windows.yml`, `what the pull
 request changes`, finds that out
 ([`scripts/ci-docs-only.py`](../scripts/ci-docs-only.py)): it compares the
 merge GitHub makes of the pull request into its base with the base. For
-such a pull request the Windows job, the Windows build and tests, the
+such a pull request the Windows package's build, its tests and their last
+check ([below](#the-windows-jobs)), `build + tests (windows-latest)`, the
 neural crates' jobs, the dictionary benchmarks and cargo-deny are
 skipped, and `fmt, clippy, tests (Linux)` runs only the workflow rules,
 the links between the documents and the site, and the icon. GitHub counts
@@ -568,8 +569,8 @@ Windows (no Visual C++ runtime):
 | `build the package (Windows)` | Clippy, the builds (x64, x86, ARM64, the inference program), the dictionary, the package and its import check, the installer. Uploads the package, its symbols, the installer, and what the tests take besides them (`windows-test-inputs`, kept for a day). |
 | `type through it: ordinary and sandboxed programs, settings (Windows)` | Installs the package. The probe as an ordinary program, in an AppContainer and at low integrity; the diagnostics script; the settings program; the host's start-up. |
 | `type through it: elevated programs, failed installations (Windows)` | The installations that must fail, then installs the package. The probe elevated, 64-bit and 32-bit; on request, keys timed against another version or with live conversion off and on. |
-| `the model, then the installer (Windows)` | Installs the package. The probe at low integrity, which starts the ordinary programs' engine host, and the elevated programs' host started as the text service starts it: the model steps use both, as they used the hosts the probe runs before them left when this was one job. The model, then uninstalling, then the installer's tests: after install.ps1's installation was uninstalled while its files were in use, as before. |
-| `build, install, type through it (Windows)` | Passes only if all of the above passed (`scripts/ci-all-passed.py`). This is the check pull requests wait for. |
+| `the model, then the installer (Windows)` | Installs the package. The probe at low integrity, which starts the ordinary programs' engine host, and the elevated programs' host started as the text service starts it: the model steps use both, as they used the hosts the probe runs before them left when this was one job. The note of an application that runs an older version of the text service (TSU-96); the model; then uninstalling, then the installer's tests. As in the one job, install.ps1's installation is uninstalled while its files are in use, with the model installed and its inference process running, which the uninstallation must remove and stop. |
+| `build, install, type through it (Windows)` | Passes only if all of the above passed (`scripts/ci-all-passed.py`). This is the check pull requests wait for. Skipped with them for a pull request that changes only documentation ([above](#pull-requests-that-change-only-documentation)). |
 
 Each part runs the steps it is named in, in the order they had in the one
 job, on the package exactly as uploaded. A part that fails does not stop
@@ -580,14 +581,31 @@ The last check runs even when a part failed (`!cancelled()`): a check that
 is skipped counts as passed, and a pull request could then be merged with
 a failed part. `scripts/check-workflows.py` fails CI if it would be
 skipped, or if a job needs a job it stands for and it does not need that
-job too.
+job too. It needs `changes` to see a documentation-only pull request, and
+`changes` is skipped on every other event, so the script may find that
+one job skipped (`--may-be-skipped changes`) and no other.
 
-This was one job until it was split, 30 minutes in run 49981591959 (`main`,
-2026-12-17): 6 for the build, 24 for the tests one after the other. From
-that run's steps, the parts take about 7, 7 and 11 minutes, so a run
-takes about 19. The four jobs use about 3 runner minutes more than the
-one did, mostly in each part's own start and installation. A release
-runs the same jobs: `release.yml` calls the whole workflow.
+This was one job until it was split, 30.1 minutes in run 49981591959
+(`main`, 2026-12-17): 6.2 for the build, 23.7 for the tests one after the
+other. Split (run 49995141459, a pull request on 2026-12-17), the build
+ran 5.2 minutes and the parts 6.3 (ordinary), 7.9 (elevated) and 12.3
+(the model and the installer), each with 13 to 16 seconds before its
+first test for the checkout and the downloads; the last check, a few
+seconds. So 17.6 minutes of running from the start of the build to the
+last check, against 30. The tests of TSU-96, added afterwards, take about
+a minute more in the installer part and 20 seconds in the build. The
+four jobs ran 31.8 runner minutes, against 30.1 for the one.
+
+When every runner is busy, the parts wait for runners again after the
+build ([Runners](#runners)). In that run the build waited 9.4 minutes
+and the parts 7.0 to 11.4 minutes more, so push to done took 38.5
+minutes, about what the one job would have taken after the same first
+wait. The split saves time when runners are free, and on every re-run:
+"Re-run failed jobs" on one part ran that part again for 6.2 minutes and
+the last check for 9 seconds, on the package the first attempt had
+uploaded, instead of the whole job's 30 minutes.
+
+A release runs the same jobs: `release.yml` calls the whole workflow.
 
 ### The Windows evidence and summary
 
