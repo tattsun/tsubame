@@ -321,17 +321,37 @@ decided after trying it.
 
 ### A release signed with the Developer ID
 
-The steps are in [macos-frontend.md](macos-frontend.md#signing). With the
-team's Developer ID Application certificate in the login keychain:
+`scripts/sign-macos.sh` signs, packages, notarizes and staples a release
+from the release workflow's unsigned files, and checks what it can
+([release.md](release.md#signing-and-notarizing-on-the-owners-mac)). What
+it cannot check, on the owner's Mac, with the signed package from the
+draft:
 
-1. Build with `TSUBAME_TEAM_ID=<team>`, sign with `sign-bundle.sh <app>
-   "<identity>"`. `tsubame.app/Contents/MacOS/tsubame-host signing` must
-   say the team.
-2. `check-release.sh <app> <team>` must pass. Try it on a development
-   build too: it must refuse it.
-3. Install the release with `./install.sh` (no `--verified`: it keeps the
-   quarantine mark of a release) and type: conversion must work, which
-   shows that the requirements naming the team are met by the team's own
-   signatures (CI can only try those of a development build).
-4. After notarization (TSU-85): a release downloaded with a browser must
-   start without any step around the quarantine mark.
+1. Downloaded with a browser (so that it has the quarantine mark), the
+   package opens in Installer with no warning about its developer, and no
+   step around the quarantine mark is needed. Its pages are in the Mac's
+   language (Japanese or English).
+2. After installing, logging out and in, and adding tsubame in System
+   Settings: conversion works in TextEdit, Safari and Terminal. That shows
+   that the requirements naming the team are met by the team's own
+   signatures; CI can only try those of a development build.
+3. In Terminal:
+
+   ```sh
+   "/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame-host" signing
+   "/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame-host" status --mach-service io.github.tattsun.tsubame.host
+   spctl --assess --type execute --verbose=2 "/Library/Input Methods/tsubame.app"
+   pkgutil --pkg-info io.github.tattsun.tsubame.pkg
+   ```
+
+   The first says the team; the second gets the host's answer; the third
+   says `accepted` and `source=Notarized Developer ID`; the fourth shows
+   the version.
+4. The same package installed again over itself: after logging out and
+   in, conversion still works, and what was learned is still there.
+5. `tsubame-uninstall.pkg`, downloaded the same way: it opens with no
+   warning, removes tsubame (`/Library/Input Methods/tsubame.app` and
+   `/Library/LaunchAgents/io.github.tattsun.tsubame.host.plist` are gone,
+   and `pkgutil --pkg-info io.github.tattsun.tsubame.pkg` finds nothing),
+   and keeps `~/Library/Application Support/tsubame`. Note whether
+   tsubame is still listed in System Settings before logging out.
