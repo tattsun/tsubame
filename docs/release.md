@@ -1,11 +1,13 @@
-# Releases (Windows)
+# Releases
 
 [`release.yml`](../.github/workflows/release.yml) builds a release: the
-installer with the language model, `SHA256SUMS`, a software bill of
-materials, build provenance, and the manifest the updater reads. The owner
-signs that manifest by hand and publishes the release
-([Publishing a release](#publishing-a-release)). The first, v0.1.0, was
-published on 2026-12-14.
+Windows installer with the language model, the macOS bundle and its
+installer and uninstaller packages, unsigned ([macOS](#macos)),
+`SHA256SUMS`, software bills of materials, build provenance, and the
+manifest the Windows updater reads. The owner signs that manifest by hand,
+signs and notarizes the macOS packages on their own Mac, and publishes the
+release ([Publishing a release](#publishing-a-release)). The first,
+v0.1.0, was published on 2026-12-14, for Windows only.
 
 ## How it runs
 
@@ -24,8 +26,9 @@ commit of it), so that only what a review merged is released:
    built, if `main` does not contain the commit: a tag on such a commit,
    or a run started by hand from a branch ahead of `main`, releases
    nothing.
-   `scripts/check-workflows.py` fails CI if the job that runs `windows.yml`
-   does not need it or if its check is taken out. It cannot stop someone
+   `scripts/check-workflows.py` fails CI if any other job of the release
+   can start without it (every job needs it, itself or through the jobs it
+   needs) or if its check is taken out. It cannot stop someone
    who may push to `main` or move a tag; who may create, move or delete a
    `v*` tag is a ruleset's to say
    ([Protecting the release tags](#protecting-the-release-tags)).
@@ -44,6 +47,19 @@ commit of it), so that only what a review merged is released:
    skipped; that is why the first tag run of v0.3.0 did not start. Pull
    requests never run `release.yml`, so `scripts/check-workflows.py` fails
    CI on such a call.
+   **`macos-team`** looks at the repository variable `APPLE_TEAM_ID`
+   ([macOS](#macos)). Unset, the release has no macOS files: the macOS jobs
+   below are skipped, the run's summary and its annotations say so, and
+   the Windows release goes on. Set to anything but a Team ID, it stops
+   the release.
+   **`macos.yml`, whole**, on the same commit, beside `windows.yml`, when
+   the variable is set: the macOS tests, the frontend's typing test on
+   macOS 15 and 26, and the installer packages installed and removed
+   ([macos-installer.md](macos-installer.md#what-ci-checks)).
+   Its call allows `contents: read`, `id-token: write` and `attestations:
+   write`, because its `attest` job, which records the nightly testers'
+   package's provenance and is skipped in a release, asks for the last
+   two; its other jobs keep `macos.yml`'s `contents: read`.
 2. **The release job** takes the package that job built and tested:
    - builds the installer's custom actions;
    - fetches the model from the address in `models.lock` (an immutable
@@ -72,17 +88,45 @@ commit of it), so that only what a review merged is released:
    - on a tag, or by hand with `attest=true`: GitHub attestations, the
      build provenance of the installer and the SBOM bound to it;
    - the files as a workflow artifact, kept 14 days.
-3. **A tag only**: a *draft* release with those files. The owner signs the
-   manifest, reads the draft and publishes it; nothing in the workflow
-   publishes, and nothing in it can sign the manifest.
+   **The macOS release job**, when the variable is set and after
+   `macos.yml` passed, on a macOS 26 runner ([macOS](#macos)):
+   - fetches llama.cpp, the model and the dictionary data, each checked
+     against its SHA-256 by its script, and builds the dictionary;
+   - builds the bundle for the owner's team (the repository variable
+     `APPLE_TEAM_ID`), with its licences and `BUILD-INFO.txt`, runs the
+     import check on it, and makes, all unsigned
+     ([`build-release.sh`](../packaging/macos/build-release.sh)):
+     `tsubame-<version>-macos-arm64-unsigned.tar.gz` (the bundle),
+     `tsubame-<version>-macos-arm64-unsigned.pkg` (the installer package)
+     and `tsubame-uninstall-unsigned.pkg` (the uninstaller package);
+   - the SBOM, `tsubame-<version>-macos-arm64.cdx.json`, as for Windows,
+     of the crates `build-bundle.sh` builds into the bundle, with the
+     runner's Xcode as the tool that built it;
+   - `SHA256SUMS` of those files;
+   - on a tag, or by hand with `attest=true`: the build provenance of the
+     tar file and both packages, and the SBOM bound to the installer
+     package;
+   - the files as a workflow artifact, kept 14 days.
+3. **A tag only**: a *draft* release with the files of both, and one
+   `SHA256SUMS` for all of them. The owner signs the manifest, signs and
+   notarizes the macOS packages, reads the draft and publishes it; nothing
+   in the workflow publishes, and nothing in it can sign. Without
+   `APPLE_TEAM_ID` the draft has Windows' files only, and its notes begin
+   with **No macOS files in this release**. A macOS job that failed, or
+   was skipped because `macos.yml` failed, stops the draft while the
+   variable is set: a release does not lose its macOS files without
+   saying so.
 
 Why attestations are not made on every run by hand: they are signed through
 Sigstore and recorded in its public transparency log, permanently, with
 the repository, workflow and commit. That is the point for a release, and
 noise for a trial run.
 
-**Caches.** A release restores none. `windows.yml` restores four on its
-own runs: the llama.cpp source archive (checked against its SHA-256 again
+**Caches.** A release restores none. `macos.yml` restores the same kinds
+on its own runs as `windows.yml`, and is called with `without-caches` too;
+`scripts/check-workflows.py` holds both to the rule below and refuses a
+call of any other workflow from `release.yml`. `windows.yml` restores four
+on its own runs: the llama.cpp source archive (checked against its SHA-256 again
 after restoring), the llama.cpp build (not checked again: compiled
 objects), the dictionary data (checked file by file again, except the
 extracted KNB corpus, trusted by a marker of its archive; it is measured
@@ -296,6 +340,57 @@ commit there exactly so, without a prefix), and `--deny-self-hosted-runners`
 to GitHub's own runners. `tsubame-update.json` is attested the same way.
 Once signing is on, Windows shows the publisher when the installer is
 opened, and `Get-AuthenticodeSignature tsubame-<version>-x64.msi` checks it.
+
+## macOS
+
+The macOS files of a release are built by the release workflow and signed
+by the owner. CI holds no Apple credential, and is not to: no certificate,
+no notarization password or key (the macOS beta's contract). The owner
+signs, notarizes and staples on their own Mac with
+`scripts/sign-macos.sh`, which comes with the next part of TSU-85.
+
+**The bundle is built for the owner's team.** The two ends of the Mach
+service check each other's code signature, and a release requires the
+team's ([macos-frontend.md](macos-frontend.md#signing)). The Team ID is
+compiled into the programs, so the release job needs it when it builds
+them: it comes from the repository variable `APPLE_TEAM_ID` and is never
+written in the repository. It is not a credential, and it is not secret
+once a release is out: every program signed with the Developer ID shows it
+(`codesign -dv`). It becomes public a little earlier, in the release job's
+log and in the unsigned files of its workflow artifact, which anyone can
+download. Without the variable a release has no macOS files, says so
+in the run's summary and in the draft's notes, and the Windows release
+goes on (the owner's decision, 2026-12-17: a Windows release is not held
+up by the Apple account). A value that is not a Team ID stops the
+release.
+
+**What CI tests of it, and what it cannot.** `macos.yml` runs whole on the
+same commit, and tests a development build of the same code, signed ad
+hoc, the installer packages included. The release bundle differs from it
+by the Team ID compiled in: its programs accept only each other's
+signatures by the team, so unsigned, or signed ad hoc, they do not work
+together, and nothing on CI types through it. What CI checks of the
+release bundle: that it was built for the team (`tsubame-host signing`),
+the import check, and, every night with a stand-in Team ID
+(`0000000000`), that `build-release.sh` makes all three files from such a
+build, with the licences in the bundle, and that `sign-bundle.sh` refuses
+to sign it ad hoc. The owner tries the signed package on their own Mac
+before publishing.
+
+**Once, before the first macOS release** (the owner, in GitHub's web
+interface): the repository → **Settings** → **Secrets and variables** →
+**Actions** → **Variables** → **New repository variable**: name
+`APPLE_TEAM_ID`, value the Team ID of the Apple Developer account that
+signs (developer.apple.com → Account → Membership details → *Team ID*:
+ten upper-case letters and digits). A variable, not a secret: it grants
+nothing.
+
+| File | Made by | For |
+|---|---|---|
+| `tsubame-<version>-macos-arm64-unsigned.tar.gz` | the release workflow | the bundle the owner signs |
+| `tsubame-<version>-macos-arm64-unsigned.pkg` | the release workflow | what the signed package is compared with |
+| `tsubame-uninstall-unsigned.pkg` | the release workflow | the uninstaller the owner signs |
+| `tsubame-<version>-macos-arm64.cdx.json` | the release workflow | the SBOM, bound to the unsigned installer package |
 
 ## Signing
 
