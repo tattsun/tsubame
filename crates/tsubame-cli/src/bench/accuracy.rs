@@ -155,6 +155,10 @@ pub struct Outcome {
     pub kind: Option<ErrorKind>,
     /// What the kind was decided on: the differing stretch, the missing word.
     pub detail: String,
+    /// Whether the best candidate is accepted or differs from an accepted
+    /// output only in spelling ([`super::spelling`]); `None` until
+    /// [`Report::judge_spelling`] has been run.
+    pub spelling: Option<bool>,
 }
 
 impl Outcome {
@@ -180,7 +184,7 @@ pub struct Report {
     pub outcomes: Vec<Outcome>,
 }
 
-fn is_kanji(c: char) -> bool {
+pub(crate) fn is_kanji(c: char) -> bool {
     matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}' | '々' | '〆' | '〇')
 }
 
@@ -188,11 +192,11 @@ fn is_hiragana(c: char) -> bool {
     matches!(c, '\u{3041}'..='\u{3096}' | '\u{309d}' | '\u{309e}')
 }
 
-fn is_katakana(c: char) -> bool {
+pub(crate) fn is_katakana(c: char) -> bool {
     matches!(c, '\u{30a1}'..='\u{30fa}' | '\u{30fd}' | '\u{30fe}')
 }
 
-fn surface(segments: &[Segment]) -> String {
+pub(crate) fn surface(segments: &[Segment]) -> String {
     segments.iter().map(|s| s.surface.as_str()).collect()
 }
 
@@ -226,7 +230,7 @@ pub(crate) fn chunks<'a>(
 
 /// The stretches where two strings differ, as (part of `a`, part of `b`)
 /// pairs, from a longest-common-subsequence alignment of their characters.
-fn differences(a: &str, b: &str) -> Vec<(String, String)> {
+pub(crate) fn differences(a: &str, b: &str) -> Vec<(String, String)> {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     // lcs[i][j]: length of the longest common subsequence of a[i..], b[j..].
@@ -481,6 +485,7 @@ pub fn evaluate(
             cer: min_cer(&item.expected, output),
             kind,
             detail,
+            spelling: None,
         });
     }
     Report { n_best, outcomes }
@@ -549,6 +554,30 @@ impl Report {
         percent(self.top1(), self.items())
     }
 
+    /// Decides for every item whether its best candidate is right up to
+    /// spelling. `session` is used for the lattice of each reading (and
+    /// left holding the last one): a plain one on the dictionary the
+    /// results were made with, or with the same user dictionary.
+    pub fn judge_spelling(&mut self, session: &mut Session, items: &[Item]) {
+        for (item, outcome) in items.iter().zip(&mut self.outcomes) {
+            outcome.spelling = Some(
+                outcome.correct()
+                    || super::spelling::right_up_to_spelling(session, item, &outcome.output),
+            );
+        }
+    }
+
+    /// Items right up to spelling, if they were judged.
+    pub fn spelling(&self) -> Option<usize> {
+        let judged = self.outcomes.iter().all(|o| o.spelling.is_some());
+        (judged && !self.outcomes.is_empty()).then(|| {
+            self.outcomes
+                .iter()
+                .filter(|o| o.spelling == Some(true))
+                .count()
+        })
+    }
+
     pub fn mean_cer_percent(&self) -> f64 {
         if self.outcomes.is_empty() {
             0.0
@@ -606,6 +635,21 @@ impl Report {
                 100.0 * lo,
                 100.0 * hi
             );
+        }
+        if let Some(right) = self.spelling() {
+            let _ = writeln!(out, "right up to spelling  {}", proportion(right, n));
+            let by_cluster =
+                self.by_cluster(items, |o| f64::from(u8::from(o.spelling == Some(true))));
+            if let Some((lo, hi)) = by_cluster.as_deref().and_then(cluster_bootstrap) {
+                let clusters = by_cluster.as_ref().map_or(0, Vec::len);
+                let _ = writeln!(
+                    out,
+                    "                      {:21}95% CI {:.1}-{:.1}  (resampling the {clusters} authors/documents)",
+                    "",
+                    100.0 * lo,
+                    100.0 * hi
+                );
+            }
         }
         if self.n_best > 1 {
             let top_n = self.outcomes.iter().filter(|o| o.rank.is_some()).count();
@@ -774,12 +818,12 @@ impl Report {
     pub fn render_dump(&self, items: &[Item]) -> String {
         let clean = dump_field;
         let mut out = String::from(
-            "#index\tcorrect\trank\tcer\tkind\tdetail\treading\toutput\texpected\tcategory\tcluster\tcandidates\n",
+            "#index\tcorrect\trank\tcer\tkind\tdetail\treading\toutput\texpected\tcategory\tcluster\tcandidates\tspelling\n",
         );
         for (item, outcome) in items.iter().zip(&self.outcomes) {
             let _ = writeln!(
                 out,
-                "{}\t{}\t{}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 clean(&item.index),
                 u8::from(outcome.correct()),
                 outcome.rank.unwrap_or(0),
@@ -792,6 +836,9 @@ impl Report {
                 clean(&item.category),
                 clean(&item.cluster),
                 clean(&outcome.ranked.join(CANDIDATE_SEPARATOR)),
+                outcome
+                    .spelling
+                    .map_or("", |right| if right { "1" } else { "0" }),
             );
         }
         out
@@ -810,22 +857,41 @@ fn dump_field(s: &str) -> String {
 /// Compares this run with an earlier one saved by [`Report::render_dump`],
 /// item by item.
 pub fn compare(report: &Report, items: &[Item], baseline: &str) -> Result<String, String> {
-    let mut before: BTreeMap<&str, bool> = BTreeMap::new();
+    // Per item of the baseline: right, and right up to spelling if the dump
+    // has that column (older dumps do not).
+    let mut before: BTreeMap<&str, (bool, Option<bool>)> = BTreeMap::new();
+    let mut spelling_column = None;
     for (n, line) in baseline.lines().enumerate() {
         // The header is the first line; an index may itself start with `#`.
-        if (n == 0 && line.starts_with("#index\t")) || line.is_empty() {
+        if n == 0 && line.starts_with("#index\t") {
+            spelling_column = line.split('\t').position(|name| name == "spelling");
             continue;
         }
-        let mut fields = line.split('\t');
-        match (fields.next(), fields.next()) {
-            (Some(index), Some("1")) => before.insert(index, true),
-            (Some(index), Some("0")) => before.insert(index, false),
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        let correct = match fields.get(1) {
+            Some(&"1") => true,
+            Some(&"0") => false,
             _ => return Err(format!("not a line of an accuracy dump: `{line}`")),
         };
+        let spelling =
+            spelling_column
+                .and_then(|at| fields.get(at))
+                .and_then(|field| match *field {
+                    "1" => Some(true),
+                    "0" => Some(false),
+                    _ => None,
+                });
+        before.insert(fields[0], (correct, spelling));
     }
     let (mut fixed, mut broken, mut common) = (0usize, 0usize, 0usize);
+    // The same up to spelling, over the items both runs judged.
+    let (mut spelling_fixed, mut spelling_broken, mut spelling_common) = (0usize, 0usize, 0usize);
     for (item, outcome) in items.iter().zip(&report.outcomes) {
-        let Some(&was_correct) = before.get(dump_field(&item.index).as_str()) else {
+        let Some(&(was_correct, was_spelling)) = before.get(dump_field(&item.index).as_str())
+        else {
             continue;
         };
         common += 1;
@@ -833,6 +899,14 @@ pub fn compare(report: &Report, items: &[Item], baseline: &str) -> Result<String
             (false, true) => fixed += 1,
             (true, false) => broken += 1,
             _ => {}
+        }
+        if let (Some(was), Some(is)) = (was_spelling, outcome.spelling) {
+            spelling_common += 1;
+            match (was, is) {
+                (false, true) => spelling_fixed += 1,
+                (true, false) => spelling_broken += 1,
+                _ => {}
+            }
         }
     }
     if common == 0 {
@@ -854,6 +928,15 @@ pub fn compare(report: &Report, items: &[Item], baseline: &str) -> Result<String
         100.0 * (fixed as f64 - broken as f64) / common as f64,
         sign_test(fixed, broken)
     );
+    if spelling_common == common {
+        let _ = writeln!(
+            out,
+            "  up to spelling: fixed {spelling_fixed}, broken {spelling_broken}: {:+.2} points; \
+             exact sign test p = {:.4}",
+            100.0 * (spelling_fixed as f64 - spelling_broken as f64) / common as f64,
+            sign_test(spelling_fixed, spelling_broken)
+        );
+    }
     Ok(out)
 }
 
@@ -1036,6 +1119,7 @@ mod tests {
             cer: if rank == Some(1) { 0.0 } else { 1.0 },
             kind: (rank != Some(1)).then_some(ErrorKind::KanjiExpected),
             detail: "かな -> 仮名".to_string(),
+            spelling: None,
         }
     }
 
@@ -1074,8 +1158,10 @@ mod tests {
         let dump = before.render_dump(&items);
         assert_eq!(dump.lines().count(), 7);
         assert!(dump.contains(
-            "\n4\t0\t3\t1.0000\tkanji-expected\tかな -> 仮名\tかな\tかな\t仮名\t\tb\tかな | カナ\n"
+            "\n4\t0\t3\t1.0000\tkanji-expected\tかな -> 仮名\tかな\tかな\t仮名\t\tb\tかな | カナ\t\n"
         ));
+        // Not judged up to spelling: no such line, and no such comparison.
+        assert!(!text.contains("right up to spelling"), "{text}");
 
         let after = Report {
             n_best: 10,
@@ -1091,6 +1177,34 @@ mod tests {
         let comparison = compare(&after, &items, &dump).unwrap();
         assert!(
             comparison.contains("fixed 3, broken 1: +33.33 points; exact sign test p = 0.6250"),
+            "{comparison}"
+        );
+        assert!(!comparison.contains("up to spelling"), "{comparison}");
+
+        // Judged up to spelling, both runs: a second score and a second
+        // comparison.
+        let judged = |report: &Report, spelling: [bool; 6]| {
+            let mut report = report.clone();
+            for (outcome, right) in report.outcomes.iter_mut().zip(spelling) {
+                outcome.spelling = Some(right);
+            }
+            report
+        };
+        let before_judged = judged(&before, [true, true, true, false, false, true]);
+        let text = before_judged.render(&items, false);
+        assert!(
+            text.contains("right up to spelling   66.7%  (4/6)"),
+            "{text}"
+        );
+        let dump = before_judged.render_dump(&items);
+        assert!(dump.starts_with("#index\tcorrect\t"));
+        assert!(dump.contains("\tかな | カナ\t0\n"), "{dump}");
+        let after_judged = judged(&after, [true, true, true, true, true, false]);
+        let comparison = compare(&after_judged, &items, &dump).unwrap();
+        assert!(
+            comparison.contains(
+                "up to spelling: fixed 2, broken 1: +16.67 points; exact sign test p = 1.0000"
+            ),
             "{comparison}"
         );
         assert!(compare(&after, &items, "nonsense").is_err());

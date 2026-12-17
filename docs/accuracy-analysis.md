@@ -20,7 +20,10 @@ and CI checks them there.
   are written acceptably**: the author wrote `おいしい`, `いろいろ`, `とき`
   and the engine `美味しい`, `色々`, `時`, or the reverse. Counting those as
   right, verification is at about 91–92% on KNB dev, not 57%. The
-  sentences a reader would call wrong are about 6% of the set.
+  sentences a reader would call wrong are about 6% of the set. `bench
+  accuracy` now reports a conservative mechanical version of this count
+  beside top-1 ([right up to
+  spelling](benchmarks.md#right-up-to-spelling), TSU-116).
 * **On AJIMEE-Bench the failures are real.** It lists several accepted
   spellings per item, so 26 of its 27 failures are real mistakes, mostly
   rare or technical ones (`弱冠`, `大政翼賛会`, `弁識`, `遮光下`) and names.
@@ -170,7 +173,7 @@ were removed entirely and nothing else changed.
 
 | Cause | KNB dev | AJIMEE-Bench | What a fix costs |
 | --- | --- | --- | --- |
-| Spelling against one reference | 697 by the strict score (32 points); a score that accepts other spellings shows it at once | 1 | Nothing in the engine: a second score, and accepted spellings added to the set by hand |
+| Spelling against one reference | 697 by the strict score (32 points); a score that accepts other spellings shows it at once ([right up to spelling](benchmarks.md#right-up-to-spelling) since TSU-116) | 1 | Nothing in the engine: a second score, and accepted spellings added to the set by hand |
 | The same author's spelling, learned from their commits | about 127 (5.9 points), of which learning gets about 42 today | — (no authors) | Learning work; no latency |
 | Wrong words the model chooses | 90–99 | 24 | A better model: size and time (above) or training |
 | Proper nouns and jargon | 23–45 | 2 | Dictionary data, with its licence; the user's own dictionary |

@@ -42,6 +42,15 @@ def accuracy(file, what, floor, recorded):
     }
 
 
+SPELLING = r"^right up to spelling\s+([\d.]+)%\s+\((\d+/\d+)\)"
+
+
+def spelling(file, what, floor, recorded):
+    """As `accuracy`, for the score that accepts other spellings of the same
+    words (docs/benchmarks.md, "Right up to spelling")."""
+    return dict(accuracy(file, what, floor, recorded), pattern=SPELLING)
+
+
 # Per job: (output file, what is measured, pattern whose first group is the
 # figure, "min" / "max" / "equal", limit, unit, what CI recorded before).
 # A new limit goes at the end of its job's group, so that two pull requests
@@ -142,6 +151,8 @@ CHECKS = {
             "unit": "",
             "recorded": "0",
         },
+        spelling("accuracy-knbc-dev.txt", "KNB corpus dev, dictionary lane, right up to spelling",
+                 71.5, "72.3%"),
     ],
     "neural": [
         accuracy("neural-ajimee.txt", "AJIMEE-Bench, with verification", 78, "86.5%"),
@@ -188,6 +199,8 @@ CHECKS = {
             "unit": "%",
             "recorded": "43.6%",
         },
+        spelling("neural-knbc-dev.txt", "KNB corpus dev, with verification, right up to spelling",
+                 81, "RECORDED_NEURAL"),
     ],
     "neural-host": [
         {
@@ -382,6 +395,8 @@ CHECKS = {
             "unit": "",
             "recorded": "0",
         },
+        spelling("host-accuracy-dev.txt", "KNB corpus dev, through the host, right up to spelling",
+                 81, "RECORDED_NEURAL"),
     ],
 }
 

@@ -226,6 +226,8 @@ looked at.
 ```text
 top-1 accuracy         46.5%  (1007/2167)  95% CI 44.4-48.6
                                            95% CI 41.6-49.9  (resampling the 39 authors/documents)
+right up to spelling   72.3%  (1567/2167)  95% CI 70.4-74.2
+                                           95% CI 69.7-74.9  (resampling the 39 authors/documents)
 ```
 
 * **The first interval** (Wilson score) treats items as independent draws. It
@@ -242,6 +244,15 @@ top-1 accuracy         46.5%  (1007/2167)  95% CI 44.4-48.6
   matter. The report gives how many were fixed and broken and an exact sign
   test. A change that fixes 30 items and breaks 10 is a 0.9-point gain on dev
   with p = 0.002; no interval on a single run could show that.
+* **Right up to spelling** also counts a sentence as right when it writes
+  the same words as an accepted output in another spelling (kana or kanji
+  of one word, digits or kanji numerals, width, okurigana), by the
+  mechanical rule of
+  [benchmarks.md](benchmarks.md#right-up-to-spelling). It has both
+  intervals, and `--baseline` counts fixed and broken items by it too. It
+  accepts some sentences a reader would not (about 1 point of KNB dev with
+  verification, 3 to 4 in the dictionary lane) and misses others; the
+  categories and failure kinds below are by top-1.
 * **Categories** (context, length, topic, content of the expected text) each
   come with their own interval; small ones are wide. "With" and "without
   context" are different items, not an ablation: those without context are
@@ -353,11 +364,15 @@ What this says about what to work on:
 * **One reference per item.** As above: about 30% of all dev items fail only
   on spelling (31% by the mechanical kinds, 59% of failures in the labelled
   sample). The failure-kind table makes this visible but the headline number
-  does not discount it. A fair fix needs either
-  several accepted spellings per item (hand work) or a comparison that treats
-  a word's kana and kanji forms as equal (which needs word identity, not just
-  text). Until then, read gains in the last five failure kinds with suspicion,
-  and prefer changes that move "different kanji".
+  does not discount it. The second score, [right up to
+  spelling](benchmarks.md#right-up-to-spelling), treats a word's kana and
+  kanji forms as equal by its reading, without word identity: it cannot
+  tell `時` for `とき` from `絵` for `え`, so it accepts some real mistakes
+  and, being conservative, misses some acceptable spellings. Several
+  accepted spellings per item, checked by a person, would settle it; that
+  is hand work and waits. Until then, read gains in the last five failure
+  kinds with suspicion, compare runs by both scores, and prefer changes
+  that move "different kanji".
 * **The reading check and the failure labelling were done by an AI model,
   not by a human annotator**, each in a single pass: 198 items for readings
   and 129 failures for kinds, with no second opinion and no agreement measure.

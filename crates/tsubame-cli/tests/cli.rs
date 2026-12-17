@@ -244,6 +244,8 @@ fn runs_the_benchmarks() {
     for expected in [
         // Two items say very little: the interval is nearly everything.
         "top-1 accuracy         50.0%  (1/2)        95% CI 9.5-90.5",
+        // The second item has no path for its accepted output.
+        "right up to spelling   50.0%  (1/2)",
         "top-10 accuracy        50.0%  (1/2)",
         "mean CER (top-1)",
         "  with                  0.0%  (0/1)",
@@ -283,6 +285,10 @@ fn runs_the_benchmarks() {
     ]));
     assert!(
         summary.contains("top-1 accuracy         50.0%"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("right up to spelling   50.0%"),
         "{summary}"
     );
     assert!(!summary.contains("by left context"), "{summary}");
@@ -621,10 +627,11 @@ fn asks_through_the_engine_host_as_the_candidate_window_does() {
         .collect();
     assert_eq!(lines.len(), 3, "{lines:?}");
     // The phrase's own list: its reading in kana, not the whole reading's
-    // partly katakana spellings that the whole-reading list has.
+    // partly katakana spellings that the whole-reading list has. The last
+    // field: `魚を` for `肴を` is another word, not another spelling.
     assert!(
         lines[1].starts_with("1\t0\t2\t")
-            && lines[1].ends_with("\t魚を | 肴を | さかなを | サカナヲ"),
+            && lines[1].ends_with("\t魚を | 肴を | さかなを | サカナヲ\t0"),
         "{}",
         lines[1]
     );
