@@ -14,12 +14,12 @@
 use std::fmt;
 
 use super::{
-    Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EntryList,
-    ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, HistoryEntry, HistoryPage, LessonKind,
-    LessonPage, ListedLesson, LiveStatus, MAX_CANDIDATES, MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES,
-    MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN,
-    MAX_KEYS_BYTES, MAX_LISTED, MAX_LISTED_BYTES, MAX_MODEL_NAME_BYTES, MAX_PAGE_ITEMS,
-    MAX_PHRASES, MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES, MAX_READING_BYTES,
+    Candidate, CandidateList, Chosen, Composition, Display, DisplayPiece, Edit, EngineState,
+    EntryList, ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, HistoryEntry, HistoryPage,
+    LessonKind, LessonPage, ListedLesson, LiveStatus, MAX_CANDIDATES, MAX_COMMIT_BYTES,
+    MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES,
+    MAX_FRAME_LEN, MAX_KEYS_BYTES, MAX_LISTED, MAX_LISTED_BYTES, MAX_MODEL_NAME_BYTES,
+    MAX_PAGE_ITEMS, MAX_PHRASES, MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES, MAX_READING_BYTES,
     MAX_RECONVERT_BYTES, MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES,
     MAX_SEARCH_BYTES, MAX_SEGMENTS, MAX_SETTING_NAME_BYTES, MAX_SETTING_VALUE_BYTES,
     MAX_SUGGESTION_BYTES, MAX_SUGGESTIONS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState,
@@ -46,6 +46,7 @@ const T_PHRASE_CANDIDATES: u8 = 0x1a;
 // Protocol 8, next to the request it pages; its reply is its type with the
 // high bit set.
 const T_PHRASE_PAGE: u8 = 0x1b;
+const T_COMMIT_CHOSEN: u8 = 0x1c;
 const T_USER_DATA: u8 = 0x20;
 const T_SET_LEARNING: u8 = 0x21;
 const T_CLEAR_LEARNING: u8 = 0x22;
@@ -483,6 +484,10 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
             w.string("prefix", prefix, MAX_PREFIX_BYTES)
         }),
         Request::Commit { text } => framed(out, T_COMMIT, seq, |w| {
+            w.string("text", text, MAX_COMMIT_BYTES)
+        }),
+        Request::CommitChosen { text, how } => framed(out, T_COMMIT_CHOSEN, seq, |w| {
+            w.u8(how.code());
             w.string("text", text, MAX_COMMIT_BYTES)
         }),
         Request::Cancel => framed(out, T_CANCEL, seq, |_| Ok(())),
@@ -1492,6 +1497,13 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
         T_COMMIT => Request::Commit {
             text: r.string(MAX_COMMIT_BYTES)?,
         },
+        T_COMMIT_CHOSEN => {
+            let how = Chosen::from_code(r.u8()?).ok_or(DecodeError::InvalidValue)?;
+            Request::CommitChosen {
+                how,
+                text: r.string(MAX_COMMIT_BYTES)?,
+            }
+        }
         T_CANCEL => Request::Cancel,
         T_SET_LEFT_CONTEXT => Request::SetLeftContext {
             text: r.string(MAX_CONTEXT_BYTES)?,
@@ -2030,6 +2042,14 @@ mod tests {
             },
             Request::Commit {
                 text: "今日はいい天気ですね".to_string(),
+            },
+            Request::CommitChosen {
+                text: "今日は良い天気ですね".to_string(),
+                how: Chosen::List,
+            },
+            Request::CommitChosen {
+                text: "キョウハ".to_string(),
+                how: Chosen::Key,
             },
             Request::Cancel,
             Request::SetLeftContext {

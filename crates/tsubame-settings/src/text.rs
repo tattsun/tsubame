@@ -859,13 +859,15 @@ pub fn count(lang: Lang, count: Count, value: Option<u32>) -> String {
 }
 
 /// The state of automatic updates, a few lines: the installed version,
-/// who decides, and what the updater last found (`None`: not read yet).
+/// the programs that still run an older one, who decides, and what the
+/// updater last found (`None`: not read yet).
 pub fn updates_state(lang: Lang, updates: Option<&Updates>, installed: &str) -> String {
     let Lang::Ja = lang;
     let mut lines = vec![format!("インストールされているバージョン: {installed}")];
     let Some(updates) = updates else {
         return lines.join("\n");
     };
+    lines.extend(older_programs(lang, &updates.older));
     if !updates.installed {
         lines.push(
             "この方法で入れた tsubame には自動更新がありません(インストーラーで入れると使えます)。"
@@ -888,6 +890,22 @@ pub fn updates_state(lang: Lang, updates: Option<&Updates>, installed: &str) -> 
     lines.push(format!("最後の確認: {}", checked_at(last)));
     lines.push(check_found(last));
     lines.join("\n")
+}
+
+/// The lines that name the programs that still run an older version of
+/// the text service (none if there are none).
+pub fn older_programs(lang: Lang, names: &[String]) -> Vec<String> {
+    let Lang::Ja = lang;
+    if names.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        format!(
+            "次のアプリでは前のバージョンの tsubame が動いています: {}",
+            names.join("、")
+        ),
+        "アプリを開き直すと新しいバージョンになります。".to_string(),
+    ]
 }
 
 /// When the updater's last check ended, as the page shows it:
@@ -1859,6 +1877,7 @@ mod tests {
             policy: None,
             installed: true,
             last: LastCheck::parse("checked 2026-12-12T10:00:00Z\noutcome up-to-date\n"),
+            older: Vec::new(),
         });
         let said = safety(Lang::Ja, Safety::Network, &settings);
         assert!(said.starts_with(first));
@@ -1990,6 +2009,7 @@ mod tests {
                 last: LastCheck::parse(&format!(
                     "checked 2026-12-12T10:00:00Z\noutcome {outcome}\nversion 0.1.1\n"
                 )),
+                older: vec!["Microsoft Edge".to_string(), "メモ帳".to_string()],
             };
             said.push(updates_state(Lang::Ja, Some(&updates), "0.1.0"));
         }
@@ -2392,5 +2412,38 @@ mod tests {
             item_label_on(Lang::Ja, System::MacOs, Item::Safety(Safety::Private)),
             "パスワード欄"
         );
+    }
+
+    #[test]
+    fn the_updates_page_names_the_programs_that_still_run_an_older_version() {
+        let mut updates = Updates {
+            answer: Some(true),
+            policy: None,
+            installed: true,
+            last: LastCheck::parse(
+                "checked 2026-12-12T10:00:00Z\noutcome updated\nversion 0.4.0\n",
+            ),
+            older: Vec::new(),
+        };
+        let none = updates_state(Lang::Ja, Some(&updates), "0.4.0");
+        assert!(!none.contains("前のバージョン"), "{none}");
+        updates.older = vec!["Microsoft Edge".to_string(), "メモ帳".to_string()];
+        let named = updates_state(Lang::Ja, Some(&updates), "0.4.0");
+        let lines: Vec<&str> = named.lines().collect();
+        assert_eq!(lines[0], "インストールされているバージョン: 0.4.0");
+        assert_eq!(
+            lines[1],
+            "次のアプリでは前のバージョンの tsubame が動いています: Microsoft Edge、メモ帳"
+        );
+        assert_eq!(lines[2], "アプリを開き直すと新しいバージョンになります。");
+        // The rest is as it was.
+        assert_eq!(lines[3..], none.lines().collect::<Vec<_>>()[1..]);
+        // An installation without the updater names them too.
+        let script = Updates {
+            older: vec!["メモ帳".to_string()],
+            ..Updates::default()
+        };
+        assert!(updates_state(Lang::Ja, Some(&script), "0.4.0").contains(": メモ帳"));
+        assert!(older_programs(Lang::Ja, &[]).is_empty());
     }
 }

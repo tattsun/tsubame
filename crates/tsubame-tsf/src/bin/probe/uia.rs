@@ -9,7 +9,9 @@
 //! the probe's thread handles its messages ([`pumping`]): that is how UI
 //! Automation reaches the window's provider. Events are watched by a
 //! handler registered on the desktop for the whole tree ([`Watcher`]), as a
-//! screen reader's are.
+//! screen reader's are; so are notifications, the sentences an element
+//! asks a screen reader to read out (`Watcher::notices`, through
+//! `IUIAutomation5`).
 //!
 //! The interfaces are declared by hand, and `scripts/check-com-vtables.py`
 //! compares them with Microsoft's `windows` crate in CI.
@@ -30,8 +32,9 @@ use windows_sys::Win32::System::Com::{
 };
 use windows_sys::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4, VariantClear};
 use windows_sys::Win32::UI::Accessibility::{
-    CUIAutomation, TreeScope, TreeScope_Children, TreeScope_Subtree, UIA_CONTROLTYPE_ID,
-    UIA_EVENT_ID, UIA_InvokePatternId, UIA_MenuClosedEventId, UIA_MenuOpenedEventId,
+    CUIAutomation, CUIAutomation8, NotificationKind, NotificationProcessing, TreeScope,
+    TreeScope_Children, TreeScope_Subtree, UIA_CONTROLTYPE_ID, UIA_EVENT_ID,
+    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_MenuClosedEventId, UIA_MenuOpenedEventId,
     UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PositionInSetPropertyId,
     UIA_SelectionItem_ElementSelectedEventId, UIA_SelectionItemIsSelectedPropertyId,
     UIA_SizeOfSetPropertyId,
@@ -68,6 +71,14 @@ pub struct Event {
     pub element: Element,
 }
 
+/// A notification a [`Watcher::notices`] heard: what a screen reader is
+/// asked to read out, and the name of the kind of notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub activity: String,
+}
+
 /// Runs `body` with UI Automation, in a thread of its own in the
 /// multithreaded apartment, calling `pump` on this thread until it is done.
 pub fn pumping<T: Send + 'static>(
@@ -84,12 +95,20 @@ pub fn pumping<T: Send + 'static>(
 }
 
 fn in_apartment<T>(body: impl FnOnce(&IUIAutomation) -> Result<T, String>) -> Result<T, String> {
+    in_apartment_of(&CUIAutomation, "CUIAutomation", body)
+}
+
+fn in_apartment_of<A: Interface, T>(
+    class: &GUID,
+    what: &str,
+    body: impl FnOnce(&A) -> Result<T, String>,
+) -> Result<T, String> {
     // SAFETY: initialises COM for this thread; undone below.
     let hr = unsafe { CoInitializeEx(null_mut(), COINIT_MULTITHREADED as u32) };
     if hr < 0 {
         return Err(format!("CoInitializeEx failed: {hr:#010x}"));
     }
-    let result = create(&CUIAutomation, "CUIAutomation").and_then(|automation| body(&automation));
+    let result = create(class, what).and_then(|automation| body(&automation));
     // SAFETY: balances the successful CoInitializeEx above; every COM
     // pointer of `body` has been released by now.
     unsafe { CoUninitialize() };
@@ -106,6 +125,16 @@ pub fn list(automation: &IUIAutomation, window: HWND) -> Result<List, String> {
     Ok(List {
         list: describe(&root)?,
         entries,
+    })
+}
+
+/// The help text of the element of `window` (`HelpText`), which a screen
+/// reader reads after its name.
+pub fn help_text(automation: &IUIAutomation, window: HWND) -> Result<String, String> {
+    let root = element_of(automation, window)?;
+    Ok(match property(&root, UIA_HelpTextPropertyId)? {
+        Value::Text(text) => text,
+        _ => String::new(),
     })
 }
 
@@ -271,12 +300,13 @@ fn text(get: impl FnOnce(*mut BSTR) -> HRESULT, what: &str) -> Result<String, St
 
 // -- Events ---------------------------------------------------------------------
 
-/// The events of input methods' lists (opened, closed, selected), as a
-/// screen reader registers for them: on the desktop, for every element.
+/// The events of input methods' lists (opened, closed, selected), or the
+/// notifications of any element, as a screen reader registers for them: on
+/// the desktop, for every element.
 #[derive(Debug)]
-pub struct Watcher {
+pub struct Watcher<T = Event> {
     stop: Arc<AtomicBool>,
-    seen: Arc<Mutex<Vec<Event>>>,
+    seen: Arc<Mutex<Vec<T>>>,
     thread: Option<JoinHandle<Result<(), String>>>,
 }
 
@@ -286,23 +316,57 @@ const WATCHED: [(UIA_EVENT_ID, &str); 3] = [
     (UIA_SelectionItem_ElementSelectedEventId, "selected"),
 ];
 
-impl Watcher {
+impl Watcher<Event> {
     /// Registers, calling `pump` until it has.
     pub fn start(pump: &dyn Fn()) -> Result<Watcher, String> {
+        Watcher::listen(pump, |seen, stop, ready| {
+            in_apartment(|automation| {
+                let result = watch(automation, &seen, &stop, &ready);
+                // Nothing more comes once this returns.
+                // SAFETY: a live interface.
+                unsafe { automation.RemoveAllEventHandlers() };
+                result
+            })
+        })
+    }
+}
+
+impl Watcher<Notice> {
+    /// Registers for every element's notifications, calling `pump` until
+    /// it has.
+    pub fn notices(pump: &dyn Fn()) -> Result<Watcher<Notice>, String> {
+        Watcher::listen(pump, |seen, stop, ready| {
+            in_apartment_of(
+                &CUIAutomation8,
+                "CUIAutomation8",
+                |automation: &IUIAutomation5| {
+                    let result = listen(automation, &seen, &stop, &ready);
+                    // SAFETY: a live interface.
+                    unsafe { automation.RemoveAllEventHandlers() };
+                    result
+                },
+            )
+        })
+    }
+}
+
+impl<T: Clone + Send + 'static> Watcher<T> {
+    /// Runs `register` on a thread of its own, which says when it has
+    /// registered (1 in `ready`) and then waits for `stop`.
+    fn listen(
+        pump: &dyn Fn(),
+        register: impl FnOnce(Arc<Mutex<Vec<T>>>, Arc<AtomicBool>, Arc<AtomicU32>) -> Result<(), String>
+        + Send
+        + 'static,
+    ) -> Result<Watcher<T>, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let ready = Arc::new(AtomicU32::new(0));
         let thread = {
             let (stop, seen, ready) = (stop.clone(), seen.clone(), ready.clone());
             std::thread::spawn(move || {
-                in_apartment(|automation| {
-                    let result = watch(automation, &seen, &stop, &ready);
-                    // Nothing more comes once this returns.
-                    // SAFETY: a live interface.
-                    unsafe { automation.RemoveAllEventHandlers() };
-                    result
-                })
-                .inspect_err(|_| ready.store(2, Ordering::Release))
+                let failed = ready.clone();
+                register(seen, stop, ready).inspect_err(|_| failed.store(2, Ordering::Release))
             })
         };
         let until = Instant::now() + Duration::from_secs(10);
@@ -327,7 +391,7 @@ impl Watcher {
     }
 
     /// What was seen so far.
-    pub fn seen(&self) -> Vec<Event> {
+    pub fn seen(&self) -> Vec<T> {
         self.seen
             .lock()
             .map(|seen| seen.clone())
@@ -375,11 +439,46 @@ fn watch(
                 null_mut(),
                 handler.cast(),
             );
-            handler_release(handler.cast());
+            release::<Handler>(handler.cast());
             hr
         };
         check(hr, "AddAutomationEventHandler")?;
     }
+    ready.store(1, Ordering::Release);
+    while !stop.load(Ordering::Acquire) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+fn listen(
+    automation: &IUIAutomation5,
+    seen: &Arc<Mutex<Vec<Notice>>>,
+    stop: &AtomicBool,
+    ready: &AtomicU32,
+) -> Result<(), String> {
+    let mut raw = null_mut();
+    // SAFETY: a live interface; the out-pointer is valid.
+    check(
+        unsafe { automation.GetRootElement(&mut raw) },
+        "GetRootElement",
+    )?;
+    // SAFETY: on success, an element with a reference for us.
+    let desktop = unsafe { IUIAutomationElement::from_raw(raw) }.ok_or("no desktop")?;
+    let listener = Listener::create(seen.clone());
+    // SAFETY: live interfaces; UI Automation takes a reference to the
+    // listener, and the one made here is given up after the call.
+    let hr = unsafe {
+        let hr = automation.AddNotificationEventHandler(
+            desktop.as_raw(),
+            TreeScope_Subtree,
+            null_mut(),
+            listener.cast(),
+        );
+        release::<Listener>(listener.cast());
+        hr
+    };
+    check(hr, "AddNotificationEventHandler")?;
     ready.store(1, Ordering::Release);
     while !stop.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(20));
@@ -399,9 +498,9 @@ struct Handler {
 
 static HANDLER: IUIAutomationEventHandlerVtbl = IUIAutomationEventHandlerVtbl {
     base: IUnknownVtbl {
-        QueryInterface: handler_query,
-        AddRef: handler_add_ref,
-        Release: handler_release,
+        QueryInterface: query::<Handler>,
+        AddRef: add_ref::<Handler>,
+        Release: release::<Handler>,
     },
     HandleAutomationEvent: handle_event,
 };
@@ -418,13 +517,64 @@ impl Handler {
     }
 }
 
+/// `IUIAutomationNotificationEventHandler`: notes each notification in
+/// `seen`.
+#[repr(C)]
+struct Listener {
+    vtbl: &'static IUIAutomationNotificationEventHandlerVtbl,
+    references: AtomicU32,
+    seen: Arc<Mutex<Vec<Notice>>>,
+}
+
+static LISTENER: IUIAutomationNotificationEventHandlerVtbl =
+    IUIAutomationNotificationEventHandlerVtbl {
+        base: IUnknownVtbl {
+            QueryInterface: query::<Listener>,
+            AddRef: add_ref::<Listener>,
+            Release: release::<Listener>,
+        },
+        HandleNotificationEvent: handle_notification,
+    };
+
+impl Listener {
+    /// With one reference, for the caller.
+    fn create(seen: Arc<Mutex<Vec<Notice>>>) -> *mut Listener {
+        Box::into_raw(Box::new(Listener {
+            vtbl: &LISTENER,
+            references: AtomicU32::new(1),
+            seen,
+        }))
+    }
+}
+
+/// A COM object of this file: the interface it implements besides
+/// `IUnknown`, and its count of references.
+trait Object {
+    const IID: GUID;
+    fn references(&self) -> &AtomicU32;
+}
+
+impl Object for Handler {
+    const IID: GUID = IUIAutomationEventHandler::IID;
+    fn references(&self) -> &AtomicU32 {
+        &self.references
+    }
+}
+
+impl Object for Listener {
+    const IID: GUID = IUIAutomationNotificationEventHandler::IID;
+    fn references(&self) -> &AtomicU32 {
+        &self.references
+    }
+}
+
 const IID_IUNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
 
 fn same(a: &GUID, b: &GUID) -> bool {
     a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
 }
 
-unsafe extern "system" fn handler_query(
+unsafe extern "system" fn query<O: Object>(
     this: *mut c_void,
     iid: *const GUID,
     out: *mut *mut c_void,
@@ -437,8 +587,8 @@ unsafe extern "system" fn handler_query(
     // SAFETY: COM's contract: `iid` points to an identifier, `out` is
     // valid for writes, `this` is a live handler.
     unsafe {
-        if same(&*iid, &IID_IUNKNOWN) || same(&*iid, &IUIAutomationEventHandler::IID) {
-            handler_add_ref(this);
+        if same(&*iid, &IID_IUNKNOWN) || same(&*iid, &O::IID) {
+            add_ref::<O>(this);
             *out = this;
             0
         } else {
@@ -448,19 +598,20 @@ unsafe extern "system" fn handler_query(
     }
 }
 
-unsafe extern "system" fn handler_add_ref(this: *mut c_void) -> u32 {
+unsafe extern "system" fn add_ref<O: Object>(this: *mut c_void) -> u32 {
     // SAFETY: COM's contract for `this`.
-    let handler = unsafe { &*this.cast::<Handler>() };
-    handler.references.fetch_add(1, Ordering::Relaxed) + 1
+    let object = unsafe { &*this.cast::<O>() };
+    object.references().fetch_add(1, Ordering::Relaxed) + 1
 }
 
-unsafe extern "system" fn handler_release(this: *mut c_void) -> u32 {
+unsafe extern "system" fn release<O: Object>(this: *mut c_void) -> u32 {
     // SAFETY: COM's contract for `this`.
-    let handler = unsafe { &*this.cast::<Handler>() };
-    let remaining = handler.references.fetch_sub(1, Ordering::AcqRel) - 1;
+    let object = unsafe { &*this.cast::<O>() };
+    let remaining = object.references().fetch_sub(1, Ordering::AcqRel) - 1;
     if remaining == 0 {
-        // SAFETY: the last reference is gone; made by `Handler::create`.
-        drop(unsafe { Box::from_raw(this.cast::<Handler>()) });
+        // SAFETY: the last reference is gone; made by `Box::into_raw` in
+        // the object's `create`.
+        drop(unsafe { Box::from_raw(this.cast::<O>()) });
     }
     remaining
 }
@@ -489,6 +640,46 @@ unsafe extern "system" fn handle_event(
         });
     }
     0
+}
+
+unsafe extern "system" fn handle_notification(
+    this: *mut c_void,
+    _sender: *mut c_void,
+    _kind: NotificationKind,
+    _processing: NotificationProcessing,
+    display: BSTR,
+    activity: BSTR,
+) -> HRESULT {
+    // SAFETY: COM's contract for `this`; the strings are the caller's,
+    // valid for the call (or null), and only read.
+    let (listener, text, activity) = unsafe {
+        (
+            &*this.cast::<Listener>(),
+            borrowed(display),
+            borrowed(activity),
+        )
+    };
+    if let Ok(mut seen) = listener.seen.lock() {
+        seen.push(Notice { text, activity });
+    }
+    0
+}
+
+/// A copy of a BSTR someone else owns.
+///
+/// # Safety
+/// `text` must be null or a live BSTR.
+unsafe fn borrowed(text: BSTR) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    // SAFETY: the caller's; a BSTR's length precedes it.
+    unsafe {
+        String::from_utf16_lossy(core::slice::from_raw_parts(
+            text,
+            SysStringLen(text) as usize,
+        ))
+    }
 }
 
 fn check(hr: HRESULT, what: &str) -> Result<(), String> {
@@ -779,4 +970,82 @@ interface!(IUIAutomationInvokePattern, IUIAutomationInvokePatternVtbl, 0xfb377fb
 
 interface!(IUIAutomationEventHandler, IUIAutomationEventHandlerVtbl, 0x146c3c17_f12e_4e22_8c27_f894b9b79c69;
     fn HandleAutomationEvent(sender: *mut c_void, eventid: UIA_EVENT_ID) -> HRESULT;
+);
+
+// IUIAutomation and the interfaces after it, up to the one that registers
+// for notifications (Windows 10 1709): their methods in one vtable, as each
+// extends the one before (IUIAutomation's, then from AutoSetFocus on
+// IUIAutomation2's, 3's, 4's and 5's).
+interface!(IUIAutomation5, IUIAutomation5Vtbl, 0x25f700c8_d816_4057_a9dc_3cbdee77e256;
+    skip CompareElements;
+    skip CompareRuntimeIds;
+    fn GetRootElement(root: *mut *mut c_void) -> HRESULT;
+    skip ElementFromHandle;
+    skip ElementFromPoint;
+    skip GetFocusedElement;
+    skip GetRootElementBuildCache;
+    skip ElementFromHandleBuildCache;
+    skip ElementFromPointBuildCache;
+    skip GetFocusedElementBuildCache;
+    skip CreateTreeWalker;
+    skip ControlViewWalker;
+    skip ContentViewWalker;
+    skip RawViewWalker;
+    skip RawViewCondition;
+    skip ControlViewCondition;
+    skip ContentViewCondition;
+    skip CreateCacheRequest;
+    skip CreateTrueCondition;
+    skip CreateFalseCondition;
+    skip CreatePropertyCondition;
+    skip CreatePropertyConditionEx;
+    skip CreateAndCondition;
+    skip CreateAndConditionFromArray;
+    skip CreateAndConditionFromNativeArray;
+    skip CreateOrCondition;
+    skip CreateOrConditionFromArray;
+    skip CreateOrConditionFromNativeArray;
+    skip CreateNotCondition;
+    skip AddAutomationEventHandler;
+    skip RemoveAutomationEventHandler;
+    skip AddPropertyChangedEventHandlerNativeArray;
+    skip AddPropertyChangedEventHandler;
+    skip RemovePropertyChangedEventHandler;
+    skip AddStructureChangedEventHandler;
+    skip RemoveStructureChangedEventHandler;
+    skip AddFocusChangedEventHandler;
+    skip RemoveFocusChangedEventHandler;
+    fn RemoveAllEventHandlers() -> HRESULT;
+    skip IntNativeArrayToSafeArray;
+    skip IntSafeArrayToNativeArray;
+    skip RectToVariant;
+    skip VariantToRect;
+    skip SafeArrayToRectNativeArray;
+    skip CreateProxyFactoryEntry;
+    skip ProxyFactoryMapping;
+    skip GetPropertyProgrammaticName;
+    skip GetPatternProgrammaticName;
+    skip PollForPotentialSupportedPatterns;
+    skip PollForPotentialSupportedProperties;
+    skip CheckNotSupported;
+    skip ReservedNotSupportedValue;
+    skip ReservedMixedAttributeValue;
+    skip ElementFromIAccessible;
+    skip ElementFromIAccessibleBuildCache;
+    skip AutoSetFocus;
+    skip SetAutoSetFocus;
+    skip ConnectionTimeout;
+    skip SetConnectionTimeout;
+    skip TransactionTimeout;
+    skip SetTransactionTimeout;
+    skip AddTextEditTextChangedEventHandler;
+    skip RemoveTextEditTextChangedEventHandler;
+    skip AddChangesEventHandler;
+    skip RemoveChangesEventHandler;
+    fn AddNotificationEventHandler(element: *mut c_void, scope: TreeScope, cacherequest: *mut c_void, handler: *mut c_void) -> HRESULT;
+    skip RemoveNotificationEventHandler;
+);
+
+interface!(IUIAutomationNotificationEventHandler, IUIAutomationNotificationEventHandlerVtbl, 0xc7cb2637_e6c2_4d0c_85de_4948c02175c7;
+    fn HandleNotificationEvent(sender: *mut c_void, kind: NotificationKind, processing: NotificationProcessing, display: BSTR, activity: BSTR) -> HRESULT;
 );
