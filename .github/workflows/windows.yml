@@ -81,6 +81,30 @@ env:
   TSUBAME_LLAMA_CPU: x86-64-v3
 
 jobs:
+  # As in ci.yml: a pull request that changes only documentation (Markdown
+  # at the top or under docs/, and the site) skips the frontend job below,
+  # which GitHub counts as passed for the checks a merge requires. This job
+  # runs on pull requests only: on every other event, a release's call of
+  # this workflow included, it is skipped and the frontend job runs as
+  # before; if it fails, the frontend job runs too (docs/ci.md, "Pull
+  # requests that change only documentation").
+  changes:
+    name: what the pull request changes
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.files.outputs.docs-only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge of the pull request into its base, and the base.
+          fetch-depth: 2
+      - name: Files changed against the base
+        id: files
+        run: python3 -I -B scripts/ci-docs-only.py >> "$GITHUB_OUTPUT"
+
   com-declarations:
     name: COM declarations match Microsoft's bindings
     if: ${{ inputs.read-dump == '' }}
@@ -116,7 +140,8 @@ jobs:
 
   frontend:
     name: build, install, type through it (Windows)
-    if: ${{ inputs.read-dump == '' }}
+    needs: changes
+    if: ${{ !cancelled() && inputs.read-dump == '' && needs.changes.outputs.docs-only != 'true' }}
     runs-on: windows-latest
     # Longer only when the Delete key is repeated on request (below).
     timeout-minutes: ${{ inputs.repeat-delete != '' && 150 || 40 }}
