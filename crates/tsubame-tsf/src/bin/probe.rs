@@ -8036,9 +8036,31 @@ mod probe {
     impl Look {
         /// Whether these are the colours of `theme`.
         fn matches(&self, theme: &str) -> bool {
+            let Some((palette, mark)) = Look::palette(theme) else {
+                return false;
+            };
+            self.theme == theme
+                && self.background == palette.flyout.colorref()
+                && self.selected == palette.list_selected.colorref()
+                && (!mark || self.mark == palette.accent.colorref())
+        }
+
+        /// Whether the text service says it drew `theme` and the room
+        /// inside the frame has its colour: for a list with no entry
+        /// selected (the suggestions), where `matches` would look at a
+        /// selection that is not there.
+        fn fills_as(&self, theme: &str) -> bool {
+            Look::palette(theme).is_some_and(|(palette, _)| {
+                self.theme == theme && self.background == palette.flyout.colorref()
+            })
+        }
+
+        /// The palette of `theme`, and whether its selected entry has a
+        /// mark.
+        fn palette(theme: &str) -> Option<(Palette, bool)> {
             // SAFETY: GetSysColor only reads.
             let sys = |index| Rgb::from_colorref(unsafe { GetSysColor(index) });
-            let (palette, mark) = match theme {
+            Some(match theme {
                 "light" => (Palette::light(), true),
                 "dark" => (Palette::dark(), true),
                 "high-contrast" => (
@@ -8053,12 +8075,8 @@ mod probe {
                     }),
                     false,
                 ),
-                _ => return false,
-            };
-            self.theme == theme
-                && self.background == palette.flyout.colorref()
-                && self.selected == palette.list_selected.colorref()
-                && (!mark || self.mark == palette.accent.colorref())
+                _ => return None,
+            })
         }
     }
 
@@ -10031,6 +10049,9 @@ mod probe {
                 contrast,
                 format!("high contrast switched on: {contrast}"),
             );
+            // Windows starts its accessibility helper for the switch, which
+            // can take the foreground for a moment (see `model_lists`).
+            pump(Duration::from_secs(3));
         }
         let foreground = take_foreground(frame);
         probe.focus(rich);
@@ -10098,12 +10119,31 @@ mod probe {
         let note = tsubame_tsf::notice::text();
         let shown = counter("notes_shown");
         let announced = counter("notes_announced");
-        probe.focus(plain);
-        probe.focus(rich);
-        probe.japanese();
-        probe.clear(rich);
-        type_text(OLDER_TEXT);
-        let first = open_first_list();
+        // Typed again, once, if no list came and the note was not shown:
+        // something else may have had the foreground (high contrast's
+        // helper, above).
+        let mut first = None;
+        let mut typed = Vec::new();
+        for attempt in 0..2 {
+            if attempt > 0 {
+                let _ = take_foreground(frame);
+                pump(Duration::from_millis(500));
+            }
+            probe.focus(plain);
+            probe.focus(rich);
+            probe.japanese();
+            probe.clear(rich);
+            type_text(OLDER_TEXT);
+            first = open_first_list();
+            typed.push(format!(
+                "{} ({})",
+                code_points(&text_of(rich)),
+                first.unwrap_or("no list")
+            ));
+            if first.is_some() || counter("notes_shown") > shown {
+                break;
+            }
+        }
         let noted = wait_for(Duration::from_secs(3), || counter("notes_shown") > shown);
         pump(Duration::from_millis(300));
         let state = diagnostic("note").unwrap_or_default();
@@ -10111,9 +10151,11 @@ mod probe {
             "older/note",
             first.is_some() && noted && counter("notes_shown") == shown + 1 && state == "shown",
             format!(
-                "the first list ({}) has the note: {noted} (shown {} time(s)); the note: {state}",
+                "the first list ({}) has the note: {noted} (shown {} time(s)); the note: \
+                 {state}; typed: {}",
                 first.unwrap_or("none came"),
-                counter("notes_shown") - shown
+                counter("notes_shown") - shown,
+                typed.join(", then ")
             ),
         );
         let help = list_help_text();
@@ -10143,7 +10185,7 @@ mod probe {
         );
         let theme = diagnostic("theme").unwrap_or_default();
         if high_contrast {
-            let look = window_look().is_some_and(|look| look.matches("high-contrast"));
+            let look = window_look().is_some_and(|look| look.fills_as("high-contrast"));
             probe.check(
                 "older/high-contrast",
                 look,
@@ -10164,7 +10206,7 @@ mod probe {
             let set = set_apps_theme(value);
             let looks = set
                 && wait_for(Duration::from_secs(5), || {
-                    window_look().is_some_and(|look| look.matches(switched_to))
+                    window_look().is_some_and(|look| look.fills_as(switched_to))
                 });
             pump(Duration::from_millis(300));
             let state = diagnostic("note").unwrap_or_default();
@@ -10180,7 +10222,7 @@ mod probe {
             marks_picture(&probe, frame, switched_to);
             let back = set_apps_theme(was);
             wait_for(Duration::from_secs(5), || {
-                window_look().is_some_and(|look| look.matches(&theme))
+                window_look().is_some_and(|look| look.fills_as(&theme))
             });
             probe.check(
                 "cleanup/older-theme",

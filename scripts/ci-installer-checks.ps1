@@ -324,18 +324,22 @@ function Get-HolderId([string]$Answer) {
     return 0
 }
 
-# The process ids the settings program's checker prints for the programs
-# of this user, in this session, that Restart Manager says have a text
-# service set aside by an update loaded (`--older-apps`, as an ordinary
-# program, as the settings window asks): written to the evidence as
-# older-apps-<When>.txt.
+# The programs of this user, in this session, that Restart Manager says
+# have a text service set aside by an update loaded, as the settings
+# program's checker prints them (`--older-apps`, as an ordinary program,
+# as the settings window asks): process id -> name. Written to the
+# evidence as older-apps-<When>.txt.
 function Get-OlderApps([string]$Checker, [string]$When) {
     $lines = @(& $Checker --older-apps $Dir --integrity medium)
     $code = $LASTEXITCODE
     foreach ($line in $lines) { Write-Host "  $line" }
     Write-Evidence "older-apps-$When.txt" $lines
     Check ($code -eq 0) "$When, Restart Manager answered the settings program's question (exit code $code)"
-    return @($lines | ForEach-Object { if ($_ -match '^older-apps: (\d+) ') { [int]$Matches[1] } })
+    $named = @{}
+    foreach ($line in $lines) {
+        if ($line -match '^older-apps: (\d+) (.+)$') { $named[[int]$Matches[1]] = $Matches[2] }
+    }
+    return $named
 }
 
 # The checker's pictures (BMP) in the evidence, as PNG.
@@ -1404,13 +1408,14 @@ switch ($Step) {
             # What the settings window tells the user (TSU-96): Restart
             # Manager names the two programs for the files set aside, and
             # the Updates page shows their name (the description in their
-            # version information: Windows PowerShell), in the light and
+            # version information, Windows PowerShell's), in the light and
             # the dark look (settings-updates-older*.png).
             $named = Get-OlderApps $checker 'upgraded'
-            Check ($id64 -ne 0 -and $id32 -ne 0 -and $named -contains $id64 -and $named -contains $id32) `
-                "Restart Manager names both programs that have the earlier text service loaded ($id64, $id32 among: $($named -join ', '))"
+            $both = $id64 -ne 0 -and $id32 -ne 0 -and $named.ContainsKey($id64) -and $named.ContainsKey($id32)
+            Check $both "Restart Manager names both programs that have the earlier text service loaded ($id64, $id32 among: $(@($named.Keys) -join ', '))"
+            $holderName = if ($both) { $named[$id64] } else { 'Windows PowerShell' }
             $page = @(& $checker --integrity medium --program (Join-Path $Dir 'tsubame-settings.exe') --out $Evidence `
-                --updates-page 'Windows PowerShell')
+                --updates-page $holderName)
             $code = $LASTEXITCODE
             foreach ($line in $page) { Write-Host "  $line" }
             Write-Evidence 'updates-page.txt' $page
@@ -1420,8 +1425,8 @@ switch ($Step) {
             foreach ($id in $holding) { try { Stop-Process -Id $id -Force } catch { } }
             foreach ($holder in $holders) { $holder.WaitForExit(10000) | Out-Null }
             $named = Get-OlderApps $checker 'after-holders-ended'
-            Check (@($holding | Where-Object { $named -contains $_ }).Count -eq 0) `
-                "once the programs ended, Restart Manager names neither of them (named: $($named -join ', '))"
+            Check (@($holding | Where-Object { $named.ContainsKey($_) }).Count -eq 0) `
+                "once the programs ended, Restart Manager names neither of them (named: $(@($named.Keys) -join ', '))"
 
             Check (-not (Test-LeftProfile 'tsubame.inference.14.0')) "the installing user's profile left behind by an engine host is gone"
             $other.Refresh()

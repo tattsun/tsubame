@@ -3230,7 +3230,7 @@ mod check {
         for file in crate::older::set_aside(dir) {
             println!(
                 "older-apps: set aside {}",
-                file.file_name().unwrap_or_default().to_string_lossy()
+                file.strip_prefix(dir).unwrap_or(&file).display()
             );
         }
         let started = Instant::now();
@@ -3241,7 +3241,7 @@ mod check {
                 for program in &older {
                     println!("older-apps: {} {}", program.pid, program.name);
                 }
-                println!("older-apps: {} program(s), in {took} ms", older.len());
+                println!("older-apps: found {} program(s) in {took} ms", older.len());
                 0
             }
             Err(code) => {
