@@ -236,7 +236,7 @@ CHECKS = {
             "recorded": "99.3 to 99.9% (main before TSU-32: 96.1 to 97.6%)",
         },
         accuracy("host-accuracy-ajimee.txt", "AJIMEE-Bench, through the host", 78, "86.5%"),
-        accuracy("host-accuracy-dev.txt", "KNB corpus dev, through the host", 53, "57.4%"),
+        accuracy("host-accuracy-dev.txt", "KNB corpus dev, through the host", 53, "57.7%"),
         {
             "file": "host-accuracy-ajimee.txt",
             "what": "AJIMEE-Bench: items whose first candidate differs, host against one process",

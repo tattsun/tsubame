@@ -95,7 +95,9 @@ the run on `main` after that pull request was merged.
 "Fixed / broken" counts sentences that were wrong and became right, and the
 reverse, against the dictionary lane on the same items (`--dump`, then
 `--baseline`); all three differences are far outside chance (exact sign
-test).
+test). Later changes are listed below; since the latest of them (TSU-117),
+KNB dev is 57.7% (1,250; 286 fixed, 43 broken against the dictionary lane)
+and AJIMEE-Bench is unchanged, in the CI run of its pull request.
 
 ```sh
 target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --dump before.tsv

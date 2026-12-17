@@ -202,7 +202,7 @@ Latency of the dictionary lane has no limit.
 | One key every 120 ms, three busy threads (one core free): verified while current | at least 50% | 78.3 to 98.0% (before TSU-32: 4.7 to 11.5%) | 28.3 points |
 | The same: the busy threads' work beside the lane, against beside a connection without it | at least 97% | 99.3 to 99.9% (before TSU-32: 96.1 to 97.6%) | 2.3 points |
 | AJIMEE-Bench through the host, top-1 | at least 78% | 86.5% | as in one process |
-| KNB dev through the host, top-1 | at least 53% | 57.4% | as in one process |
+| KNB dev through the host, top-1 | at least 53% | 57.7% | as in one process |
 | Sentences whose first candidate differs from one process (AJIMEE-Bench; KNB dev) | exactly 0 | 0 | none |
 | Special conversions: readings whose list differs from one process | exactly 0 | 0 | none |
 | Special conversions: the expected candidate among the first ten | 100% | 100% | none |
