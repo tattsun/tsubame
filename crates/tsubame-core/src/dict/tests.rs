@@ -401,7 +401,7 @@ fn finds_special_classes_in_mozc_id_def() {
 
 #[test]
 fn records_the_kind_of_each_class_and_the_parts_of_speech() {
-    use super::class::{DEPENDENT, FUNCTION, NUMBER, PREFIX};
+    use super::class::{DEPENDENT, FUNCTION, NUMBER, PERSON, PREFIX, PROPER};
     use super::source::parse_mozc_class_info;
 
     // Lines as Mozc's id.def has them.
@@ -419,8 +419,10 @@ fn records_the_kind_of_each_class_and_the_parts_of_speech() {
 10 記号,句点,*,*,*,*,*
 11 名詞,サ変接続,*,*,*,*,*
 12 名詞,一般,*,*,*,*,二つ目
+13 名詞,固有名詞,地域,一般,*,*,*
+14 名詞,固有名詞,人名,姓,*,*,*
 ";
-    let (flags, lines) = parse_mozc_class_info(id_def, Path::new("id.def"), 14).unwrap();
+    let (flags, lines) = parse_mozc_class_info(id_def, Path::new("id.def"), 16).unwrap();
     assert_eq!(
         flags,
         [
@@ -437,6 +439,8 @@ fn records_the_kind_of_each_class_and_the_parts_of_speech() {
             DEPENDENT,
             0,
             0,
+            PROPER,
+            PROPER | PERSON,
             // Not listed: an ordinary word.
             0,
         ]
@@ -445,13 +449,13 @@ fn records_the_kind_of_each_class_and_the_parts_of_speech() {
     // map to the dictionary form, not to the first form listed.
     assert_eq!(
         lines,
-        "pos.noun=1\npos.suru-noun=11\npos.number=7\npos.prefix=8\npos.counter=9\n\
-         pos.verb-godan=4\n"
+        "pos.noun=1\npos.family-name=14\npos.place=13\npos.suru-noun=11\npos.number=7\n\
+         pos.prefix=8\npos.counter=9\npos.verb-godan=4\n"
     );
-    for bad in ["x 名詞", "70000 名詞", "14 名詞,一般", "名詞"] {
+    for bad in ["x 名詞", "70000 名詞", "16 名詞,一般", "名詞"] {
         assert!(
             matches!(
-                parse_mozc_class_info(bad, Path::new("id.def"), 14),
+                parse_mozc_class_info(bad, Path::new("id.def"), 16),
                 Err(BuildError::Parse { .. })
             ),
             "{bad}"

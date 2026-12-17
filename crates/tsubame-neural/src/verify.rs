@@ -47,6 +47,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tsubame_core::dict::class;
 use tsubame_core::live::Verification;
 use tsubame_core::{Candidate, Dictionary, Entry, Rewriter, Session};
 
@@ -119,6 +120,15 @@ pub struct VerifyOptions {
     /// Do not apply a constraint that brings in a word the user has
     /// corrected away from.
     pub refuse_corrected: bool,
+    /// The margin an objection needs when it is against a proper noun of
+    /// the system dictionary, instead of `min_margin`: a word that the
+    /// dictionary has only as the name of a place, a person or an
+    /// organisation ([`tsubame_core::dict::class::PROPER`]). The model knows few of the names the dictionary has,
+    /// and reads one it does not know as common words that sound alike
+    /// (`先斗町` as `ポンと朝`). Equal to `min_margin`: no special treatment;
+    /// infinite: such a word is never changed. What the user taught or
+    /// registered follows `taught_margin` and `refuse_corrected` instead.
+    pub proper_margin: f32,
     /// Which of the model's hesitations the result reports
     /// ([`Verified::doubts`]).
     pub doubts: DoubtOptions,
@@ -137,6 +147,7 @@ impl Default for VerifyOptions {
             admission: Admission::default(),
             taught_margin: f32::INFINITY,
             refuse_corrected: true,
+            proper_margin: 3.0,
             doubts: DoubtOptions::default(),
         }
     }
@@ -314,6 +325,10 @@ pub struct Verified {
     /// Objections of the model that were not followed because the user has
     /// taught otherwise.
     pub kept: u32,
+    /// Objections of the model that were not followed because they were
+    /// against a proper noun of the dictionary and not sure enough
+    /// ([`VerifyOptions::proper_margin`]).
+    pub names_kept: u32,
     pub usage: Usage,
     /// Where the model hesitated in the result, in order and not
     /// overlapping, if the request asked ([`VerifyRequest::doubts`]) and as
@@ -485,6 +500,47 @@ impl Lattice for Session {
             None => 0,
         }
     }
+}
+
+/// True if the system dictionary has `word` only as a name: of a place,
+/// an organisation or a thing ([`tsubame_core::dict::class::PROPER`]), and
+/// not as an ordinary word.
+///
+/// Mozc lists many common words as names too (`団` and `方` as family
+/// names, `ボタン` as a given name, `モカ` and `十六日` as places), and the
+/// model's choice between such a word and another is an ordinary one: a
+/// spelling that the dictionary has as any other kind of word as well (a
+/// common noun, a number, a suffix) does not count. Nor does one whose
+/// cheapest entry as a name is a person's: many places share their name
+/// with a family (`鴨川`, `四条`), but a word the dictionary knows mostly as
+/// a given or family name is often a homophone that the lattice picked
+/// wrongly (`麻衣子` for `舞妓`), and the model is right to change it. What
+/// the user taught about the word, either way, follows its own rules.
+pub(crate) fn is_dictionary_name<L: Lattice + ?Sized>(
+    lattice: &mut L,
+    word: &tsubame_core::Segment,
+) -> bool {
+    if !word.known {
+        return false;
+    }
+    let dictionary = lattice.dictionary();
+    // The cheapest of the word's entries as a name, and whether it is a
+    // person's.
+    let mut name: Option<(i16, bool)> = None;
+    for id in dictionary.lookup(&word.reading) {
+        if dictionary.surface(id) != word.surface {
+            continue;
+        }
+        let entry = dictionary.entry(id);
+        let flags = dictionary.class_flags(entry.left_id);
+        if flags & class::PROPER == 0 {
+            return false;
+        }
+        if name.is_none_or(|(cost, _)| entry.cost < cost) {
+            name = Some((entry.cost, flags & class::PERSON != 0));
+        }
+    }
+    matches!(name, Some((_, false))) && lattice.taught(&word.reading, &word.surface) == 0
 }
 
 /// The word of `candidate` that byte `at` of its text lies in.
@@ -713,6 +769,7 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
         admitted: Vec::new(),
         passes: 0,
         kept: 0,
+        names_kept: 0,
         usage: Usage::default(),
         doubts: Vec::new(),
         marks: Vec::new(),
@@ -866,6 +923,17 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
                     .is_some_and(|word| lattice.taught(&word.reading, &word.surface) < 0)
             {
                 result.kept += 1;
+                unresolved = true;
+                continue;
+            }
+            // A name the dictionary has: the model is to be surer than
+            // usual before it rewrites one.
+            if disagreement.margin < options.proper_margin
+                && !in_number
+                && word_at(&draft, disagreement.at)
+                    .is_some_and(|word| is_dictionary_name(&mut *lattice, word))
+            {
+                result.names_kept += 1;
                 unresolved = true;
                 continue;
             }

@@ -420,19 +420,22 @@ pub fn parse_mozc_conjugations(
     Ok(lines)
 }
 
-/// What kind of word a class of Mozc's `id.def` is, from the first two
-/// fields of its name: bits of [`crate::dict::class`].
+/// What kind of word a class of Mozc's `id.def` is, from the first fields
+/// of its name: bits of [`crate::dict::class`].
 fn mozc_class_flags(name: &str) -> u8 {
-    use crate::dict::class::{DEPENDENT, FUNCTION, NUMBER, PREFIX};
+    use crate::dict::class::{DEPENDENT, FUNCTION, NUMBER, PERSON, PREFIX, PROPER};
     let mut fields = name.split(',');
     let major = fields.next().unwrap_or("");
     let minor = fields.next().unwrap_or("");
+    let third = fields.next().unwrap_or("");
     match (major, minor) {
         ("助詞" | "助動詞", _) => DEPENDENT | FUNCTION,
         ("動詞" | "形容詞" | "名詞", "非自立" | "接尾") => DEPENDENT,
         ("記号", "句点" | "読点" | "括弧閉") => DEPENDENT,
         ("接頭詞", _) | ("記号", "括弧開") => PREFIX,
         ("名詞", "数") => NUMBER,
+        ("名詞", "固有名詞") if third == "人名" => PROPER | PERSON,
+        ("名詞", "固有名詞") => PROPER,
         _ => 0,
     }
 }

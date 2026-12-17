@@ -9,7 +9,7 @@ use tsubame_neural::{
 };
 
 /// Options shared by every command that can run the neural lane.
-pub const OPTIONS: [Opt; 16] = [
+pub const OPTIONS: [Opt; 17] = [
     flag("neural"),
     value("model", Some('m')),
     value("model-name", None),
@@ -19,6 +19,7 @@ pub const OPTIONS: [Opt; 16] = [
     value("gpu-layers", None),
     value("inference-limit", None),
     value("min-margin", None),
+    value("proper-margin", None),
     flag("no-carry"),
     value("carry-stop", None),
     flag("no-admit"),
@@ -41,6 +42,9 @@ NEURAL LANE OPTIONS (convert, bench accuracy, bench typing):
                               build at present [default: 0]
         --inference-limit <N> Forward passes over a draft per request [default: 8]
         --min-margin <X>      Ignore disagreements weaker than X nats [default: 1]
+        --proper-margin <X>   The same for a proper noun of the dictionary (a
+                              place, a person, an organisation); `never`, or
+                              `off` for the --min-margin [default: 3]
         --no-carry            Do not start from the previous keystroke's result
         --carry-stop <X>      Carry it only up to the first word the model objected
                               to by X nats and that stayed; `never` [default: 1]
@@ -135,6 +139,22 @@ impl Config {
                 .filter(|x| x.is_finite() && *x >= 0.0)
                 .ok_or_else(|| format!("`--min-margin` expects a number >= 0, got `{text}`"))?;
         }
+        match args.get("proper-margin") {
+            None => {}
+            Some("never") => verify.proper_margin = f32::INFINITY,
+            Some("off") => verify.proper_margin = verify.min_margin,
+            Some(text) => {
+                verify.proper_margin = text
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|x| x.is_finite() && *x >= 0.0)
+                    .ok_or_else(|| {
+                        format!(
+                            "`--proper-margin` expects a number >= 0, `never` or `off`, got `{text}`"
+                        )
+                    })?;
+            }
+        }
         verify.carry = !args.flag("no-carry");
         match args.get("carry-stop") {
             None => {}
@@ -180,11 +200,12 @@ impl Config {
             None => String::new(),
         };
         format!(
-            "{} ({}), inference limit {}, min margin {}{context}",
+            "{} ({}), inference limit {}, min margin {}, proper-noun margin {}{context}",
             self.spec.name,
             self.spec.format.name(),
             self.verify.inference_limit,
-            self.verify.min_margin
+            self.verify.min_margin,
+            self.verify.proper_margin
         )
     }
 }
