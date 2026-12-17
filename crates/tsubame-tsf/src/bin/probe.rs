@@ -408,6 +408,16 @@ mod probe {
         /// Timer messages [`queue_keys`] took out of the queue between the
         /// keys and did not hand on.
         static TIMERS_HELD: Cell<u64> = const { Cell::new(0) };
+        /// The message [`pump`] took longest to handle since
+        /// [`longest_message`] was last asked, and how long.
+        static LONGEST: Cell<(u32, Duration)> = const { Cell::new((0, Duration::ZERO)) };
+    }
+
+    /// The message [`pump`] took longest to handle since this was last
+    /// called, as `0x0113 for 2 ms`; then starts again.
+    fn longest_message() -> String {
+        let (message, took) = LONGEST.with(|longest| longest.replace((0, Duration::ZERO)));
+        format!("{message:#06x} for {} ms", took.as_millis())
     }
 
     /// Starts writing down the keys that reach the windows.
@@ -446,8 +456,15 @@ mod probe {
                             }
                         });
                     }
+                    let handled = Instant::now();
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
+                    let took = handled.elapsed();
+                    LONGEST.with(|longest| {
+                        if took > longest.get().1 {
+                            longest.set((message.message, took));
+                        }
+                    });
                 }
             }
             if Instant::now() >= until {
@@ -2206,6 +2223,13 @@ mod probe {
         if window.is_null() {
             return "no window".to_string();
         }
+        let (class, program) = class_and_program(window);
+        format!("`{class}` of {program}")
+    }
+
+    /// The class of a window and the file name of its program (`?` if it
+    /// cannot be read).
+    fn class_and_program(window: HWND) -> (String, String) {
         let mut class = [0u16; 128];
         // SAFETY: the buffer is valid for its length; a window that is gone
         // gives 0.
@@ -2237,7 +2261,7 @@ mod probe {
                 CloseHandle(process);
             }
         }
-        format!("`{class}` of {program}")
+        (class, program)
     }
 
     struct Probe {
@@ -3106,17 +3130,31 @@ mod probe {
         /// entry's place in the whole list, and Invoke choosing one.
         fn access(&mut self, kind: &str, control: HWND) {
             let step = || pump(Duration::from_millis(5));
+            longest_message();
             let mut watcher = match uia::Watcher::start(&step) {
                 Ok(watcher) => watcher,
                 Err(why) => {
                     self.check(
                         &format!("{kind}/access"),
                         false,
-                        format!("UI Automation's events could not be watched: {why}"),
+                        format!(
+                            "UI Automation's events could not be watched: {why}; the \
+                             longest message on the probe's thread meanwhile: {}",
+                            longest_message()
+                        ),
                     );
                     return;
                 }
             };
+            self.note(
+                &format!("{kind}/access-watcher"),
+                format!(
+                    "registered: {}; the longest message on the probe's thread \
+                     meanwhile: {}",
+                    watcher.started(),
+                    longest_message()
+                ),
+            );
             let answers = counter("access_answers");
             let events = counter("access_events");
             let invoked = counter("entries_invoked");
