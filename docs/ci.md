@@ -64,7 +64,7 @@ Windows icon, `packaging/windows/icon/tsubame.ico`, is what
 A pull request that changes nothing but Markdown at the top of the
 repository or under `docs/`, and the site (`site/`), has no code to build
 or test. A first job in `ci.yml` and in `windows.yml`, `what the pull
-request changes`, finds that out
+request changes`, finds that out (a test of this skip, not to be merged)
 ([`scripts/ci-docs-only.py`](../scripts/ci-docs-only.py)): it compares the
 merge GitHub makes of the pull request into its base with the base. For
 such a pull request the Windows job, the Windows build and tests, the
