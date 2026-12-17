@@ -405,6 +405,8 @@ jobs:
               std::env::args().count()
           }
           SOURCE
+          # Git Bash would take `/CETCOMPAT` for a path and make it one.
+          export MSYS2_ARG_CONV_EXCL='*'
           rustc --crate-type cdylib -C opt-level=1 -C target-feature=+crt-static \
             -C link-arg=/DEPENDENTLOADFLAG:0x800 -C link-arg=/CETCOMPAT \
             --target x86_64-pc-windows-msvc -o "$dir/no-guard.dll" "$dir/control.rs"
