@@ -381,8 +381,6 @@ pub fn items_on(system: System) -> impl Iterator<Item = Item> {
 ///
 /// * private mode, and clearing the input history and what was learned:
 ///   the privacy controls come with the input menu (TSU-89);
-/// * importing a dictionary file, which needs the file the user chooses
-///   opened for the app (coming next);
 /// * the windows of the romaji table and of the user's own key table;
 /// * the marks under phrases the model was unsure of: the macOS input
 ///   method does not draw them yet;
@@ -444,6 +442,7 @@ pub const MAC_PAGES: &[Page] = &[
                     Item::Count(Count::Entries),
                     Item::Action(Action::AddWord),
                     Item::Action(Action::OpenDictionary),
+                    Item::Action(Action::ImportDictionary),
                 ],
             },
             Group {

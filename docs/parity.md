@@ -472,7 +472,7 @@ after the search) and were built as one.
 | Hiding an unwanted word (抑制単語) | ❓ | ✅ | ❌ built-in entries cannot be deleted | ✅ engine | — | Z `protocol/user_dictionary_storage.proto`; A-user-dictionary; R-user-data |
 | Import from Google Japanese Input / Mozc | ❓ | ✅ | ❌ not mentioned | ✅ command line | — | Z `client/user_dictionary/user_dictionary_importer.h`; R-user-data |
 | Import from Microsoft IME | ✅ its own text format (sec.: tab-separated; UTF-16LE with the export dialog's "Unicode" box ticked, Shift-JIS without; its import takes those two) | ✅ the text format (recognised by its `!Microsoft IME` header; UTF-16, UTF-8 or Shift-JIS), and directly from the installed IME at first run | ❌ not mentioned | ◐ [note](#row-import-microsoft-ime) | **P1** | m-atmarkit-import, m-maywork-blog; Z `client/user_dictionary/user_dictionary_importer.cc`, `data/rules/third_party_pos_map.def`, `gui/base/msime_user_dictionary_importer.cc`; G-help (166752); R-user-data |
-| Import from ATOK, Kotoeri, Gboard, macOS's property list | ❓ | ✅ ATOK, Kotoeri, Gboard | ✅ its own property list and text format | ❌ ATOK's and Kotoeri's files are recognised and refused by name | P2 | Z `client/user_dictionary/user_dictionary_importer.h`; A-user-dictionary, A-words-from-file |
+| Import from ATOK, Kotoeri, Gboard, macOS's property list | ❓ | ✅ ATOK, Kotoeri, Gboard | ✅ its own property list and text format | ◐ macOS's property list ([note](#row-import-macos)); ATOK's and Kotoeri's files are recognised and refused by name | P2 | Z `client/user_dictionary/user_dictionary_importer.h`; A-user-dictionary, A-words-from-file, a-km-replacements; R-user-data |
 | Export | ✅ sec.: 一覧の出力 | ✅ | ✅ | ✅ `tsubame userdict list`, in Mozc's format | — | m-hp-faq; Z `gui/dictionary_tool/dictionary_tool.cc`; A-user-dictionary; R-user-data |
 | Several user dictionaries | ❓ | ✅ up to 100 | ◐ the user dictionary plus additional dictionaries | ❌ one | P3 | Z `client/user_dictionary/user_dictionary_storage.cc`; A-settings |
 | Switching system dictionaries on and off | ✅ | ✅ a checkbox per kind | ◐ additional dictionaries | ❌ | P3 | M-ime-support; G-help (166765); A-settings |
@@ -518,7 +518,22 @@ Microsoft's part-of-speech names given Google's as Mozc maps them (two verb
 types that Mozc folds into their rows are kept), the rest reported and
 treated as nouns. Win: also a window that says what the file
 holds before importing, with progress and a report, offered once after
-installation. **Never tried with a real export**
+installation. Mac: the same window in the settings app (辞書と学習 and the
+dictionary tool), with the file chosen in the open panel. **Never tried
+with a real export**
+
+<a id="row-import-macos"></a>**Import from macOS's user dictionary**: the
+file macOS writes when the user dictionary is exported (`ユーザ辞書.plist`,
+or `Text Substitutions.plist` when macOS is in English): an XML property
+list whose items hold the reading as `shortcut` and the word as `phrase`.
+Every word becomes a noun (the file has no part of speech); items whose
+reading is ASCII only (replacements for typing in English, such as `omw`)
+are left out and counted; a binary property list is refused by name. In
+the macOS settings app's import window, the Windows one and
+`tsubame userdict import`. The file's name and how to export it are from
+Apple's guide (A-user-dictionary); its shape is from excerpts on a forum
+(a-km-replacements). **Nobody on the project has seen a real export**: the
+tests use files written to match
 
 Why the top tier: adding a name or a term of one's trade is among the first
 things a user does with an input method, and it has to be possible without a
@@ -664,13 +679,16 @@ preset; live conversion (on and off, the preset, what Enter does);
 suggestions (on and off, how many, from which character, the sources) and
 the size of the input history; the user dictionary (adding a word, and the
 dictionary tool: searching, changing and deleting words) and learning on
-and off; how much was learned, the lists of it with forgetting, and where
+and off; importing a dictionary file (macOS's own user dictionary,
+Microsoft IME's and Google's export) from the file chosen in the open
+panel; how much was learned, the lists of it with forgetting, and where
 the data is kept; what keeps the data safe; the language model's state;
 the version, and how to install a new one. Seen by automation only: CI
-opens and photographs every page and those windows on its runners. Not
-yet: a menu that opens it (it is opened by its path); importing a
-dictionary file (macOS's own user dictionary included) and exporting one;
-the romaji table and the user's own key table; private mode, and clearing the input history and
+opens and photographs every page and those windows on its runners.
+Nobody has chosen a file in the import window's open panel yet: CI tests
+the import through the app's core and a host, and only opens the panel.
+Not yet: a menu that opens it (it is opened by its path); exporting the
+dictionary; the romaji table and the user's own key table; private mode, and clearing the input history and
 what was learned (TSU-89, after the beta); opening the data folder;
 looking for updates (tsubame on macOS makes no connection: a new version
 is installed by hand)
@@ -692,7 +710,7 @@ no gaps (the owner's decision, 2026-12-17).
 |---|---|---|
 | No command-line tool in the package | `tools\tsubame.exe` | the package holds the input method, its settings app, the engine host and the inference program |
 | The settings app opens only from the Finder or with `open`: no menu item opens it | the settings program, from the Start menu and the indicator's menu | TSU-84 adds 設定を開く… to the input menu |
-| Words cannot be imported; no import offer at first use; no key or menu item that adds a word | the import window, the offer, Ctrl+F7 and the indicator's menu | the settings app adds, changes and deletes words (単語の登録, 辞書ツール); the input menu has no items of its own, and F7 converts to katakana ([`keys.rs`](../crates/tsubame-imk/src/keys.rs)) |
+| No import offer at first use, and no key or menu item that adds a word | the offer, Ctrl+F7 and the indicator's menu | the settings app adds, changes, deletes and imports words (macOS's own user dictionary included); the input menu has no items of its own, and F7 converts to katakana ([`keys.rs`](../crates/tsubame-imk/src/keys.rs)) |
 | What was learned cannot be cleared all at once | clearing | TSU-89, after the beta; the settings app switches learning off and on, and 覚えたこと's lists forget single entries |
 | Unsure phrases have no dashed underline (TSU-77), and phrases the model changed have no mark (TSU-86) | both | the host sends the unsure style; the input method draws it as ordinary converted text ([`Session.swift`](../crates/tsubame-imk/swift/Session.swift)); it does not draw the model's mark either ([section 2](#2-conversion-and-editing)) |
 | No macOS test types with live conversion on | on by default, checked by automation | the settings app's 入力 page changes its settings, and the host applies them as on Windows; the input method's tests switch it off |
@@ -1173,6 +1191,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | A-user-dictionary | User dictionary (`jpim10228`) |
 | A-welcome | Welcome (`welcome`) |
 | A-words-from-file | Adding words from a text file (`jpim10226`) |
+| a-km-replacements | Keyboard Maestro forum: [importing Apple's text replacements](https://forum.keyboardmaestro.com/t/is-there-an-automated-way-to-import-apple-keyboard-text-replacement-shortcuts-into-km/19648) (excerpts of the exported file: `phrase` and `shortcut` keys with string values, `&amp;` escaped), 2022-01-20 and 2022-03-20 |
 | a-macfan | Mac Fan: [Japanese input on High Sierra](https://macfan.book.mynavi.jp/article/m88495/), 2018-02-16 |
 | a-mynavi-kanji | Mynavi: [looking up kanji on a Mac](https://news.mynavi.jp/article/20250205-iphone_mac/), 2025-02-05 |
 | a-pcwatch-mac | PC Watch: [macOS Japanese input](https://pc.watch.impress.co.jp/docs/column/macinfo/1412151.html), 2022-05-27 |

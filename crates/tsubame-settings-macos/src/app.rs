@@ -32,6 +32,7 @@ use tsubame_settings::settings::{
 };
 use tsubame_settings::text::{self, Lang, T};
 
+use crate::importing::Importing;
 use crate::json::Object;
 use crate::lists::{Dictionary, Learned};
 
@@ -60,6 +61,8 @@ pub struct App {
     pub(crate) dictionary: Dictionary,
     /// The window of a list of what was learned, while it is open.
     pub(crate) learned: Option<Learned>,
+    /// The import window, while it is open ([`crate::importing`]).
+    pub(crate) importing: Option<Importing>,
 }
 
 impl App {
@@ -78,6 +81,7 @@ impl App {
             message: None,
             dictionary: Dictionary::default(),
             learned: None,
+            importing: None,
         }
     }
 

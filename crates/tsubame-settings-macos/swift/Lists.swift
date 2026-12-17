@@ -18,6 +18,7 @@ struct DictionaryScreen: Decodable, Sendable {
     let add: String
     let edit: String
     let delete: String
+    let importLabel: String
     let close: String
     let cancel: String
     let form: FormTexts

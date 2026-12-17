@@ -34,6 +34,7 @@ pub mod import;
 pub(crate) mod index;
 pub mod learning;
 pub mod listing;
+pub(crate) mod plist;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;

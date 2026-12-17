@@ -15,6 +15,8 @@
 //!   the changes the user makes;
 //! * [`lists`]: the windows the pages open, the dictionary tool and the
 //!   lists of what was learned;
+//! * [`importing`]: the import window, which reads the dictionary file the
+//!   user chose;
 //! * [`json`]: the JSON writing.
 //!
 //! The app reaches the host through the launchd agent's Mach service, as
@@ -26,5 +28,6 @@
 
 pub mod app;
 pub mod ffi;
+pub mod importing;
 pub mod json;
 pub mod lists;

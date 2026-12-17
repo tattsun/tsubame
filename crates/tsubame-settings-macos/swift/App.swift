@@ -56,7 +56,7 @@ struct SettingsApp: App {
             CommandGroup(replacing: .newItem) {}
         }
 
-        // The windows the pages open (ListViews.swift).
+        // The windows the pages open (ListViews.swift, ImportView.swift).
         Window(model.dictionary?.title ?? "", id: "dictionary") {
             DictionaryWindow()
                 .environment(model)
@@ -75,5 +75,11 @@ struct SettingsApp: App {
                 .preferredColorScheme(Launch.colorScheme)
         }
         .defaultSize(width: 620, height: 480)
+        Window(model.importing?.title ?? "", id: "import") {
+            ImportWindow()
+                .environment(model)
+                .preferredColorScheme(Launch.colorScheme)
+        }
+        .defaultSize(width: 620, height: 560)
     }
 }

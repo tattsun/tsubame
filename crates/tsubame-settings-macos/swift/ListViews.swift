@@ -120,6 +120,7 @@ private struct Editing: Identifiable {
 /// added to, changed and deleted from.
 struct DictionaryWindow: View {
     @Environment(Model.self) private var model
+    @Environment(\.openWindow) private var openWindow
     @State private var query = ""
     @State private var selection = Set<Int>()
     @State private var adding = false
@@ -178,6 +179,7 @@ struct DictionaryWindow: View {
                         .lineLimit(2)
                 }
                 Spacer()
+                Button(screen.importLabel) { openWindow(id: "import") }
                 Button(screen.add) { adding = true }
                 Button(screen.edit) {
                     if let place = selection.first, screen.rows.indices.contains(place) {

@@ -473,8 +473,9 @@ Windows settings program does (TSU-84).
   and password fields (and not the Windows line about sandboxed apps),
   the 更新 page saying how to install a new version. Its buttons open the
   Windows program's other windows that apply: 単語の登録, the 辞書ツール
-  (search, change, delete) and the lists of 覚えたこと (search, forget),
-  each a window of its own. Its tests check that what the Mac shows
+  (search, change, delete), 辞書の取り込み (a file another input method
+  or macOS exported) and the lists of 覚えたこと (search, forget), each a
+  window of its own. Its tests check that what the Mac shows
   names nothing of Windows and follows the wording rule. What the Windows
   program has and this one has not yet:
   [parity.md](parity.md#8-environments-on-macos).
@@ -483,7 +484,7 @@ Windows settings program does (TSU-84).
   (`crates/tsubame-settings-macos`), the input method's pattern. The core
   holds the connection to the host and the Windows program's model of the
   settings (`tsubame_settings::Settings`; for the other windows
-  `DictionaryTool`, `WordForm` and `LearnedList`), and gives the window
+  `DictionaryTool`, `WordForm`, `Import` and `LearnedList`), and gives the window
   each page as JSON; the window sends back what the user switched or
   chose, by the item's id, and the rows it means by their place. A list
   of what was learned is read only while its window is open, and the core
@@ -503,17 +504,18 @@ Windows settings program does (TSU-84).
   then refuse it. Against it: an app inside another bundle is harder to
   find than one in `/Applications` (see Known gaps).
 * **What it may do.** App Sandbox, with the host's Mach service as its
-  only exception (one name, as the input method has it). No entitlement
-  for the network or for files: it reads and writes nothing of the user's
-  itself, and everything goes through the host. Its bundle identifier is
+  only exception (one name, as the input method has it), and read access
+  to the one file the user chooses in the import window's open panel
+  (`com.apple.security.files.user-selected.read-only`): the core reads it
+  at once while the window holds the panel's grant, and keeps its entries,
+  not the file. No entitlement for the network, and none to write a file:
+  everything else goes through the host. Its bundle identifier is
   its code signing identifier, `io.github.tattsun.tsubame.settings`
   (`TSUBAME_SETTINGS_ID` in `ids.sh`), which the host accepts
   (`client_requirement` in `signing.rs`, whose tests keep it equal to
   `ids.sh`); it requires `host_requirement(..)` of the service, with the
   hash. It shows where the data folder is from the user's home folder
   (App Sandbox points `HOME` at its container) and opens nothing there.
-  Importing a dictionary file, when it comes, is to use the file the
-  user chose, read only (`com.apple.security.files.user-selected.read-only`).
 * **Why SwiftUI** (a decision; it is a new framework for tsubame): it is
   part of macOS, so no code from outside Apple comes with it. It gives
   the look of System Settings (a sidebar of pages, grouped forms,
@@ -540,6 +542,10 @@ Windows settings program does (TSU-84).
   calls `dlopen` (the import check refused it on the macOS 26 runner; the
   linker's `-why_live` showed the chain). The rows of the sidebar and the
   choices of a menu are tagged by their `ForEach` ids instead.
+  The import window's open panel names the file types it offers with
+  `UTType` (plain text and property lists), which comes through the Swift
+  overlay `libswiftUniformTypeIdentifiers` that the input method links
+  too: no framework beyond SwiftUI.
 * **Opening it**: `open "/Library/Input Methods/tsubame.app/Contents/Helpers/tsubame Settings.app"`,
   or the Finder. No menu opens it yet (Known gaps).
 
@@ -733,9 +739,9 @@ and on demand (`-f only=settings`):
 
 | Check | What it shows |
 |---|---|
-| `cargo test -p tsubame-settings -p tsubame-settings-macos` | the Mac's pages are the Windows program's without what the Mac lacks, and their texts name nothing of Windows; the core shows what a host has, changes it, says when a change was refused, and finds a host again after it went away |
+| `cargo test -p tsubame-settings -p tsubame-settings-macos` | the Mac's pages are the Windows program's without what the Mac lacks, and their texts name nothing of Windows; the core shows what a host has, changes it, says when a change was refused, and finds a host again after it went away; an export of macOS's user dictionary is read and imported through a host |
 | The bundle | the settings app compiles with the runner's Xcode (warnings are errors), is signed with its entitlements under its identifier, with the host's code hash in its `Info.plist`; what it links (`otool -L`, in the log) passes the import check |
-| [`ci-settings.sh`](../packaging/macos/ci-settings.sh) | the bundle installed by `install.sh`, a word added to the user dictionary through the host, then the settings app opened by `open` on each page in the light and the dark appearance (`-TsubamePage`, `-TsubameAppearance`): its window must have the page's title, the host's values, and no error, and is photographed (`screencapture -l`) with what the Accessibility API reads from it beside each photo; the buttons of 辞書と学習 and 覚えたこと, pressed through the Accessibility API, open the dictionary tool (which must show the word added), the word form and the input history, each photographed; the switch for live conversion, pressed through the Accessibility API, changes the host's setting and changes it back (read with `tsubame settings get live`); the kernel says the running app is in a sandbox, refuses it the network and the user's files, and lets it look up the host's service |
+| [`ci-settings.sh`](../packaging/macos/ci-settings.sh) | the bundle installed by `install.sh`, a word added to the user dictionary through the host, then the settings app opened by `open` on each page in the light and the dark appearance (`-TsubamePage`, `-TsubameAppearance`): its window must have the page's title, the host's values, and no error, and is photographed (`screencapture -l`) with what the Accessibility API reads from it beside each photo; the buttons of 辞書と学習 and 覚えたこと, pressed through the Accessibility API, open the dictionary tool (which must show the word added), the word form, the import window (which must say that no file is chosen yet) and the input history, each photographed; in the import window, ファイルを選ぶ… is pressed and the screen photographed, and the log says whether the open panel was found through the Accessibility API (not required yet: the panel is drawn by another process); the switch for live conversion, pressed through the Accessibility API, changes the host's setting and changes it back (read with `tsubame settings get live`); the kernel says the running app is in a sandbox, refuses it the network and the user's files, and lets it look up the host's service |
 
 Found on the way:
 

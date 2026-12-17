@@ -135,6 +135,27 @@ opened() {
   echo "    $4: photographed"
 }
 
+# The open panel of the import window: App Sandbox shows it only to an app
+# that has the entitlement for a file the user chooses. Photographed, with
+# the texts the Accessibility API reads; whether it was found is said, not
+# required, until a run has shown how a sandboxed app's panel appears to
+# that API (the panel is drawn by another process).
+panel() {
+  local name="settings-$1-window-panel"
+  ax press "$TSUBAME_SETTINGS_ID" "ファイルを選ぶ…" > /dev/null || {
+    problem "no button ファイルを選ぶ…"
+    return 1
+  }
+  sleep 3
+  texts > "$evidence/$name.txt"
+  screencapture -x "$evidence/$name.png" || problem "no photo of the open panel"
+  if grep -qE "キャンセル|Cancel" "$evidence/$name.txt"; then
+    echo "    the open panel: shown"
+  else
+    echo "    note: no open panel found through the Accessibility API (see $name.png)"
+  fi
+}
+
 for look in light dark; do
   for index in "${!titles[@]}"; do
     n=$((index + 1))
@@ -171,6 +192,11 @@ for look in light dark; do
           { grep -qF "燕" "$evidence/settings-$look-window-dictionary.txt" ||
             problem "the dictionary tool does not show the word added"; }
         opened "$look" word "単語の登録…" "単語の登録"
+        if opened "$look" import "ほかの IME の辞書を取り込む…" "辞書の取り込み"; then
+          grep -qF "ファイルがまだ選ばれていません" "$evidence/settings-$look-window-import.txt" ||
+            problem "the import window does not say that no file is chosen yet"
+          panel "$look"
+        fi
         ;;
       6) opened "$look" history "入力履歴を表示する…" "入力履歴" ;;
     esac

@@ -59,6 +59,25 @@ char *tsubame_settings_forget(uint32_t list, const uint32_t *rows, size_t count)
 // The list's window closed: the core keeps nothing of it.
 void tsubame_settings_close_learned(void);
 
+// The import window as it is (opened if it was not).
+char *tsubame_settings_import(void);
+
+// Reads the dictionary file at `path`, which the user chose (hold the open
+// panel's grant during the call), called `name` in the window.
+char *tsubame_settings_import_open(const char *path, const char *name);
+
+// Starts adding the file's entries; then call tsubame_settings_import_step
+// until `running` is false.
+char *tsubame_settings_import_start(void);
+char *tsubame_settings_import_step(void);
+
+// Stops a running import; what was added stays.
+char *tsubame_settings_import_stop(void);
+
+// The import window closed: a running import stops, and the core forgets
+// the file's entries.
+void tsubame_settings_close_import(void);
+
 // The question before deleting `n` words (`what` 0) or forgetting `n` rows
 // of a list (1), as plain text to free with tsubame_settings_free. Asks
 // nothing of the host: it may be called from the main thread.

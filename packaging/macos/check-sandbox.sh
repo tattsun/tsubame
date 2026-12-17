@@ -49,15 +49,18 @@ for name in "${TSUBAME_BUNDLE_ID}_Connection" "$TSUBAME_HOST_LABEL"; do
 done
 plutil -lint "$entitlements"
 # The settings app's entitlements are the input method's without
-# InputMethodKit's connection (docs/macos-frontend.md, "The settings app"):
-# what the probe is refused here, the settings app is refused too.
+# InputMethodKit's connection, and with read access to the file the user
+# chooses in the open panel (docs/macos-frontend.md, "The settings app"):
+# what the probe is refused here, the settings app is refused too, unless
+# the user chose the file.
 settings_entitlements="$here/tsubame-settings.entitlements"
 if ! grep -q "<string>$TSUBAME_HOST_LABEL</string>" "$settings_entitlements"; then
   echo "check-sandbox: tsubame-settings.entitlements does not name $TSUBAME_HOST_LABEL (ids.sh)" >&2
   exit 1
 fi
-if grep -Eq "<key>[^<]*(mach-register|security\.network|security\.files|security\.device)" "$settings_entitlements"; then
-  echo "check-sandbox: tsubame-settings.entitlements asks for more than the input method's" >&2
+if grep -E "<key>[^<]*(mach-register|security\.network|security\.files|security\.device)" "$settings_entitlements" |
+  grep -Fvq "<key>com.apple.security.files.user-selected.read-only</key>"; then
+  echo "check-sandbox: tsubame-settings.entitlements asks for more than the input method's and one chosen file" >&2
   exit 1
 fi
 plutil -lint "$settings_entitlements"

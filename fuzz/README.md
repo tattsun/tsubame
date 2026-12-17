@@ -9,7 +9,7 @@ host as the least trusted of its clients meets it:
 | `decode_reply` | The frontend's decoder for replies and updates from the host |
 | `decode_request` | The host's decoder for requests from a frontend |
 | `frames` | The frame splitter fed a stream in arbitrary pieces, with both decoders behind it |
-| `import_file` | Reading a dictionary file exported by another input method (`tsubame_core::user::import`): encodings, formats, limits |
+| `import_file` | Reading a dictionary file exported by another input method (`tsubame_core::user::import`, with macOS's property list in `user::plist`): encodings, formats, limits |
 | `sandboxed_session` | A whole engine host, run in-process, fed request sequences through the endpoint for sandboxed applications (Unix) |
 | `update_address` | The updater's reading of the addresses GitHub redirects it to (`tsubame_update::url`): only `https` to GitHub's two hosts |
 | `update_manifest` | The update manifest and the strict JSON reader under it (`tsubame_update::manifest`, `tsubame_update::json`) |

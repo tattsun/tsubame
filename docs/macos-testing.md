@@ -186,7 +186,11 @@ Studio Code, Slack, Discord, ...):
   apply the next time you type (in an application that is already open
   too). On 辞書と学習, add a word with 単語の登録 and find it in the
   辞書ツール; on 覚えたこと, the lists should show what you typed, and
-  a row you delete there should not come back in conversions. Please note anything that reads wrong, looks wrong in dark mode,
+  a row you delete there should not come back in conversions. If you
+  have words in macOS's own user dictionary, export them (input menu →
+  ユーザ辞書を編集, select the words, Control-click, 書き出す) and import
+  the file with ほかの IME の辞書を取り込む…: nobody has tried this with a
+  real export yet. Please note anything that reads wrong, looks wrong in dark mode,
   or cannot be reached with the keyboard or VoiceOver, and whether you
   would look for it somewhere else.
 
