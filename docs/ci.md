@@ -495,20 +495,52 @@ It has no limits and does not run on `main` or at night. Two figures from
 it are checked on every run of the job through the engine host
 ([above](#neural-lane-through-the-engine-host-neural-lane-through-the-engine-host)).
 
-### The Windows job's evidence and summary
+### The Windows jobs
 
-The `Windows frontend` job keeps what its steps print under `evidence/` (the
-artifact `windows-probe-evidence`) and copies parts of it into the job's
-summary:
+`Windows frontend` builds the package once and tests it in three parts at
+the same time, each on a runner of its own made to look like a fresh
+Windows (no Visual C++ runtime):
+
+| Job | What it does |
+|---|---|
+| `build the package (Windows)` | Clippy, the builds (x64, x86, ARM64, the inference program), the dictionary, the package and its import check, the installer. Uploads the package, its symbols, the installer, and what the tests take besides them (`windows-test-inputs`, kept for a day). |
+| `type through it: ordinary and sandboxed programs, settings (Windows)` | Installs the package. The probe as an ordinary program, in an AppContainer and at low integrity; the diagnostics script; the settings program; the host's start-up. |
+| `type through it: elevated programs, failed installations (Windows)` | The installations that must fail, then installs the package. The probe elevated, 64-bit and 32-bit; on request, keys timed against another version or with live conversion off and on. |
+| `the model, then the installer (Windows)` | Installs the package. The model, then uninstalling, then the installer's tests: after install.ps1's installation was uninstalled while its files were in use, as when this was one job. |
+| `build, install, type through it (Windows)` | Passes only if all of the above passed (`scripts/ci-all-passed.py`). This is the check pull requests wait for. |
+
+Each part runs the steps it is named in, in the order they had in the one
+job, on the package exactly as uploaded. A part that fails does not stop
+the others. "Re-run failed jobs" runs only the failed part and the last
+check again, on the package of the earlier attempt.
+
+The last check runs even when a part failed (`!cancelled()`): a check that
+is skipped counts as passed, and a pull request could then be merged with
+a failed part. `scripts/check-workflows.py` fails CI if it would be
+skipped, or if a job needs a job it stands for and it does not need that
+job too.
+
+This was one job until it was split, 30 minutes in run 49981591959 (`main`,
+2026-12-17): 6 for the build, 24 for the tests one after the other. From
+that run's steps, the parts take about 7, 7 and 11 minutes, so a run
+takes about 19. The four jobs use about 3 runner minutes more than the
+one did, mostly in each part's own start and installation. A release
+runs the same jobs: `release.yml` calls the whole workflow.
+
+### The Windows evidence and summary
+
+Each part of the Windows tests keeps what its steps print under
+`evidence/` (the artifact `windows-probe-evidence-ordinary`, `-elevated` or
+`-installer`) and copies parts of it into its job's summary:
 - the time spent in the text service per key, from the probe's runs;
 - the settings program's checks;
 - the neural lane through the installed host.
 
-The artifact also has the probe's photographs of the mark under a phrase
-the model was unsure of and of the line under one it changed, in the
-probe's own controls, Edge and Notepad, and of the changed phrase's list
-with the model's star in light, dark and high contrast (`marks-*.png`,
-with what the probe found in `probe-marks.txt`; see
+The installer part's artifact also has the probe's photographs of the
+mark under a phrase the model was unsure of and of the line under one it
+changed, in the probe's own controls, Edge and Notepad, and of the changed
+phrase's list with the model's star in light, dark and high contrast
+(`marks-*.png`, with what the probe found in `probe-marks.txt`; see
 [live-conversion.md](live-conversion.md#unsure-phrases) and
 [#changed-phrases](live-conversion.md#changed-phrases)). They are not in
 the summary.
@@ -539,7 +571,7 @@ the run itself and with Windows' own functions only:
   debugger. It holds each thread's registers and stack, the modules
   loaded, the handles and the threads' times, and nothing else of the
   program's memory: not its heap, and not its environment block. It stays
-  in the run's evidence (`windows-probe-evidence`), kept for 30 days like
+  in the run's evidence (`windows-probe-evidence-ordinary`), kept for 30 days like
   the rest, which anyone can download.
 
 The first of these with a dump (run 49710932753, attempt 1, read with
@@ -598,8 +630,10 @@ attempt without a question are in `evidence/repeat-tsubame/` or
 `evidence/repeat-us/`, with a dump for the first two of each.
 
 `-f read-dump=<artifact number>` (`windows.yml`, by hand only) runs nothing
-else. It reads the dumps in that `windows-probe-evidence` artifact of an
-earlier run of the same workflow, from a branch of this repository, with
+else. It reads the dumps in that evidence artifact
+(`windows-probe-evidence-<part>`, or `windows-probe-evidence` from before
+the tests were split) of an earlier run of the same workflow, from a
+branch of this repository, with
 Microsoft's debugger (`cdb` of the Windows SDK on the runner) and symbol
 server (`scripts/read-dump.ps1`). tsubame's own frames are named with the
 symbols of the same build: every Windows run uploads the PDBs of its x64

@@ -137,7 +137,7 @@ updater asks GitHub for a newer release; [updater.md](updater.md) has what
 it checks), progress, and a last page saying what happened. In
 Japanese when Windows' display language is Japanese, English otherwise.
 CI presses through them in both languages and keeps pictures of each page
-in the **windows-probe-evidence** artifact (`installer/page-*.png`). What
+in the **windows-probe-evidence-installer** artifact (`installer/page-*.png`). What
 only a person can judge:
 
 - **How the Japanese reads**: no boxes or question marks, nothing cut off

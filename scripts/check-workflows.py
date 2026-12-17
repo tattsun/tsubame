@@ -45,6 +45,13 @@ review before it was a check:
   start, because windows.yml's `read-dump` job asks for `actions: read`.
   A grant or a request this check cannot read (a flow mapping), and a
   called workflow it cannot find, are refused.
+* a gate, a job that runs scripts/ci-all-passed.py and so stands for the
+  jobs it needs in the checks a pull request waits for (windows.yml's
+  `frontend`, which the ruleset requires), runs when one of them failed:
+  its `if:` has a `!cancelled()` or `always()` term and no `||`, because a
+  check that is skipped counts as passed. It hands them to the script as
+  `NEEDS: ${{ toJSON(needs) }}`, and needs every job that needs one of
+  them, all the way down, so that a part added later cannot escape it.
 
 Line-based on purpose (no YAML library on every runner): it reads the
 files as they are written here, two spaces a level, keys unquoted. What it
@@ -314,6 +321,104 @@ def before_on_main(name, lines):
         if job != "on-main" and not reaches(job, frozenset()):
             problems.append(f"{name}:{start + 1}: job `{job}` can start before `on-main` has checked that the commit is on main")
     return problems
+
+
+GATE_SCRIPT = "scripts/ci-all-passed.py"
+# The script run as a gate (not its self-test).
+GATE_RUN = re.compile(re.escape(GATE_SCRIPT) + r"(?!\s+--self-test)")
+
+
+def runs_on_failure(condition):
+    """Whether a job's `if:` lets it run when a job it needs failed: one of
+    its `&&` terms is `!cancelled()` or `always()`, and nothing is `||`ed.
+    Without either, GitHub adds `success()` to the condition."""
+    text = (condition or "").strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    if "||" in text:
+        return False
+    return any(term.strip() in ("!cancelled()", "always()") for term in text.split("&&"))
+
+
+def check_gates(name, text):
+    """The rules of a gate (the docstring at the top)."""
+    lines = text.split("\n")
+    found = jobs(lines)
+    graph = {job: needs_of(lines, start, end) or [] for job, (start, end) in found.items()}
+    problems = []
+    for job, (start, end) in found.items():
+        if not any(GATE_RUN.search(script) for _, _, script in run_blocks(lines[start:end])):
+            continue
+        needs = needs_of(lines, start, end)
+        if not needs:
+            problems.append(f"{name}:{start + 1}: gate `{job}` needs no job (or its `needs:` cannot be read): it stands for nothing")
+            continue
+        at = key_of_job(lines, start, end, "if")
+        if at is None or not runs_on_failure(value(lines[at], "if")):
+            problems.append(
+                f"{name}:{start + 1}: gate `{job}` is skipped when a job it needs fails, and a skipped check counts as passed:"
+                " its `if:` needs a `!cancelled()` or `always()` term, and no `||`"
+            )
+        if not any(re.match(r"^\s+NEEDS:\s*\$\{\{\s*toJSON\(needs\)\s*\}\}\s*$", line) for line in lines[start:end]):
+            problems.append(f"{name}:{start + 1}: gate `{job}` does not hand `NEEDS: ${{{{ toJSON(needs) }}}}` to {GATE_SCRIPT}")
+        covered = set(needs)
+        changed = True
+        while changed:
+            changed = False
+            for other, theirs in graph.items():
+                if other != job and other not in covered and covered & set(theirs):
+                    problems.append(
+                        f"{name}:{found[other][0] + 1}: job `{other}` needs `{sorted(covered & set(theirs))[0]}`,"
+                        f" which gate `{job}` stands for, and the gate does not need it"
+                    )
+                    covered.add(other)
+                    changed = True
+    return problems
+
+
+def self_test_gates():
+    gate = """name: x
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - run: make
+  tests:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - run: make test
+  gate:
+    name: the required check
+    needs: [build, tests]
+    if: ${{ !cancelled() && inputs.read-dump == '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: every part passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 -I -B scripts/ci-all-passed.py
+"""
+    assert check("gate.yml", gate) == [], check("gate.yml", gate)
+    assert check_gates("gate.yml", gate) == [], check_gates("gate.yml", gate)
+    also = gate.replace("!cancelled() && inputs.read-dump == ''", "always()").replace("needs: [build, tests]", "needs:\n      - build\n      - tests")
+    assert check_gates("gate.yml", also) == [], check_gates("gate.yml", also)
+    tested = gate.replace("      - run: make\n", "      - run: python3 -I scripts/ci-all-passed.py --self-test\n")
+    assert check_gates("gate.yml", tested) == [], check_gates("gate.yml", tested)
+    bad = {
+        "skipped when a part fails, without an `if:`": gate.replace("    if: ${{ !cancelled() && inputs.read-dump == '' }}\n", ""),
+        "skipped when a part fails, by its `if:`": gate.replace("!cancelled() && ", ""),
+        "run when a part fails only sometimes": gate.replace("!cancelled() && inputs.read-dump == ''", "!cancelled() || inputs.read-dump == ''"),
+        "a part it does not stand for": gate.replace("needs: [build, tests]", "needs: [build]"),
+        "a part added later": gate.replace("  gate:\n", "  more:\n    needs: tests\n    runs-on: windows-latest\n    steps:\n      - run: make more\n  gate:\n"),
+        "nothing to stand for": gate.replace("    needs: [build, tests]\n", ""),
+        "another context handed over": gate.replace("toJSON(needs)", "toJSON(jobs)"),
+    }
+    for what, text in bad.items():
+        assert check_gates("gate.yml", text), f"self-test: a gate ({what}) was not caught"
+    print("self-test: every mistake of a gate is caught")
 
 
 def permissions_at(lines, at):
@@ -662,6 +767,7 @@ jobs:
 def main(arguments):
     if arguments[:1] == ["--self-test"]:
         self_test()
+        self_test_gates()
         arguments = arguments[1:]
     workflows = pathlib.Path(".github/workflows")
     paths = [pathlib.Path(a) for a in arguments] or sorted([*workflows.glob("*.yml"), *workflows.glob("*.yaml")])
@@ -673,6 +779,7 @@ def main(arguments):
     files = {path.name: path.read_text(encoding="utf-8") for path in paths}
     for name, text in files.items():
         problems += check(name, text)
+        problems += check_gates(name, text)
 
     def find(uses):
         # A called workflow not named on the command line, from this clone.
