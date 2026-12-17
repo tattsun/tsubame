@@ -74,6 +74,12 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    # Which process is in which session: the programs the Updates page
+    # names (win/older.rs).
+    "Win32_System_RemoteDesktop",
+    # Which programs still have an older text service loaded, as Windows'
+    # Restart Manager reports them (win/older.rs).
+    "Win32_System_RestartManager",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
