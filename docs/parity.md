@@ -647,7 +647,8 @@ not on pull requests. This table records what the input method is measured again
 | 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ | ◐ the keys switch Japanese input off and on (tested in the core); pressing one twice does nothing more | A-character-type; Z `mac/mozc_imk_input_controller.mm` |
 | Input modes in the menu bar | ✅ | ✅ five modes | ✅ five modes with Apple's mode ids, names in Japanese and English, icons; switching from the menu and showing a mode changed by a key (the menu's names seen on CI; the rest tested in the core) | A-input-modes; Z `mac/Info.plist` |
 | An input source per document | ✅ | ❓ |  | A-mac-user-guide |
-| Windows-style keys for people who use both systems | ✅ one switch | ✅ keymap presets |  | A-settings; Z `data/keymap/` |
+| Windows-style keys for people who use both systems | ✅ one switch | ✅ keymap presets | ✅ key presets: ことえり's keys by default, Microsoft IME's or ATOK's on the settings app's キー操作 page or with `tsubame keys preset` | A-settings; Z `data/keymap/` |
+| A settings screen | ✅ in System Settings | ✅ the same dialog as on Windows, from the input menu | ◐ [note](#row-mac-settings) | A-settings; Z `gui/config_dialog/`; R-macos-frontend |
 | Apple silicon | ❓ not stated | Mozc ✅ universal build. Product: the help page still says it runs under Rosetta; press reports from February 2026 say it is native now | the host builds and runs on Apple silicon in CI; decided: Apple silicon only for the beta ([macos-frontend.md](macos-frontend.md#decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); g-arm-reports |
 | Supported versions | — | Mozc: macOS 12 and later. Product help: 11 and later | macOS 26 is the last release for Intel Macs; decided: macOS 15 and later ([macos-frontend.md](macos-frontend.md#decisions)) | Z `docs/build_mozc_in_osx.md`; G-help (166752); Q-macos-26-4 |
 | Password fields | ❓ | ❓ no handling in the source | while macOS has secure input on (a password field, or an application's secure keyboard entry, such as a terminal at a password prompt), macOS itself selects an ASCII input source, and does not select tsubame again when it goes off (seen on CI on both macOS versions), so the keys do not reach tsubame. If tsubame is selected again while it is on, it asks for every key, composes nothing and sends nothing to the host: the keys go to the application as typed, as in a Windows password field. Tested on CI with a window that has secure input on when it opens and one that turns it on in the middle of a composition; not tried in a real password field | Z `mac/` |
@@ -655,29 +656,48 @@ not on pull requests. This table records what the input method is measured again
 | VoiceOver, dark mode of the candidate window | ❓ | ❓ none found in the renderer | ◐ tsubame's own window: the system's colours (light and dark), a list labelled for VoiceOver, the selected candidate announced. Not tried with either | Z `renderer/mac/` |
 | User dictionary on all devices | ✅ iCloud | ❌ | deliberately not | A-user-dictionary |
 
+<a id="row-mac-settings"></a>**A settings screen on macOS**: the settings
+app, 「tsubame の設定」, in App Sandbox inside the input method's bundle
+([macos-frontend.md](macos-frontend.md#the-settings-app)), with the Windows
+program's pages that apply and their texts: romaji or kana input; the key
+preset; live conversion (on and off, the preset, what Enter does);
+suggestions (on and off, how many, from which character, the sources) and
+the size of the input history; the size of the user dictionary and
+learning on and off; how much was learned and where the data is kept; what
+keeps the data safe; the language model's state; the version, and how to
+install a new one. Seen by automation only: CI opens and photographs every
+page on its runners. Not yet: a menu that opens it (it is opened by its
+path); the dictionary windows (adding a word, the dictionary tool,
+importing a file, macOS's own user dictionary included, exporting); the
+lists of what was learned, with forgetting; the romaji table and the
+user's own key table; private mode, and clearing the input history and
+what was learned (TSU-89, after the beta); opening the data folder;
+looking for updates (tsubame on macOS makes no connection: a new version
+is installed by hand)
+
 ### What the macOS beta lacks next to the Windows beta
 
 The epic's contract asks for what the Windows beta offers on macOS as
-well. This list compares the macOS package (the input method, the engine
-host and the inference program, [macos-installer.md](macos-installer.md))
-with the Windows MSI. It was made on 2026-12-16 by an AI reading the code
-and the documents (TSU-85); nobody has checked it on a Mac. TSU-84 builds
-the settings app, which closes the first item and gives the others a place
-to live. The list is kept here only: the README and the official site say
-which features only the Windows version has, and list no gaps (the
-owner's decision, 2026-12-17).
+well. This list compares the macOS package (the input method, its
+settings app, the engine host and the inference program,
+[macos-installer.md](macos-installer.md)) with the Windows MSI. It was
+made on 2026-12-16 by an AI reading the code and the documents (TSU-85);
+nobody has checked it on a Mac. On 2026-12-17 TSU-84 (also an AI) took
+out what the settings app ([above](#row-mac-settings)) has, and shortened
+the rest to what is still missing. The list is kept here only: the README and the
+official site say which features only the Windows version has, and list
+no gaps (the owner's decision, 2026-12-17).
 
 | Gap on macOS | What the Windows beta has | Where it stands |
 |---|---|---|
-| No settings app, and no command-line tool in the package: no setting can be changed | the settings window, nine pages | TSU-84 |
-| The keys are ことえり's only | Microsoft IME's (the default), ATOK's and ことえり's, chosen on the キー操作 page | the host's preset is honoured ([`core.rs`](../crates/tsubame-imk/src/core.rs)); nothing sets it on macOS ([macos-testing.md](macos-testing.md)) |
+| No command-line tool in the package | `tools\tsubame.exe` | the package holds the input method, its settings app, the engine host and the inference program |
+| The settings app opens only from the Finder or with `open`: no menu item opens it | the settings program, from the Start menu and the indicator's menu | TSU-84 adds 設定を開く… to the input menu |
 | Words cannot be added, edited or imported; no import offer at first use | the dictionary tool, the import window, the offer, Ctrl+F7 and the indicator's menu | the host uses the words already in the user dictionary; the input menu has no items of its own, and F7 converts to katakana there ([`keys.rs`](../crates/tsubame-imk/src/keys.rs)) |
-| Learning cannot be switched off or cleared, and there is no 覚えたこと page | the switch, clearing, the lists of what was learned | it learns ([macos-frontend.md](macos-frontend.md#applications-in-app-sandbox)) |
-| No 安全のしくみ page | the page | TSU-84 |
+| What was learned cannot be cleared, and 覚えたこと has no lists of it | clearing, the lists of what was learned | the settings app switches learning off and on and shows how much was learned; the lists come next in TSU-84; clearing is TSU-89, after the beta |
 | Unsure phrases have no dashed underline (TSU-77), and phrases the model changed have no mark (TSU-86) | both | the host sends the unsure style; the input method draws it as ordinary converted text ([`Session.swift`](../crates/tsubame-imk/swift/Session.swift)); it does not draw the model's mark either ([section 2](#2-conversion-and-editing)) |
-| Live conversion's settings cannot be changed, and no macOS test checks live conversion | on by default, with its settings | the host's setting applies as on Windows; the input method's tests switch it off |
-| Suggestions have no settings, and the input history cannot be cleared | on and off, how many, from which character, the sources, clearing | suggestions are shown in the candidate window (checked on CI) |
-| Kana input cannot be switched on | the `input.method` setting, or Alt+ImeOn | the keys are translated for JIS and US keyboards (unit tests only) |
+| No macOS test types with live conversion on | on by default, checked by automation | the settings app's 入力 page changes its settings, and the host applies them as on Windows; the input method's tests switch it off |
+| The input history cannot be cleared | clearing | TSU-89, after the beta; the settings app's サジェスト page has the suggestions' settings, and suggestions are shown in the candidate window (checked on CI) |
+| No key switches to kana input, and kana input has been tried in unit tests only | Alt+ImeOn | the settings app's 全般 page switches it on; the keys are translated for JIS and US keyboards |
 | No private mode | a switch, and the fields a program marks private | macOS has no such field mark that tsubame reads; secure input (password fields) is handled ([above](#8-environments-on-macos)) |
 | No automatic updates | the updater | decided: none in the first beta ([updater.md](updater.md#macos)); a newer package installs over the older one and keeps the user's data ([macos-installer.md](macos-installer.md)) |
 | No script that collects what a bug report needs | `diagnose.ps1` | `tsubame-host status` shows the host's state |
@@ -720,7 +740,8 @@ model; updates. The tables are read from
 and written to files, with a description of a file before it is used; there
 is no editor for single rules or keys. A live conversion policy in full
 (`live.policy`) stays on the command line. Fewer settings than Google's six
-tabs (no punctuation style, no per-mode switches)
+tabs (no punctuation style, no per-mode switches). On macOS: [the
+settings app](#row-mac-settings)
 
 <a id="row-japanese-interface"></a>**Help and settings in Japanese**: the
 settings program and the indicator's menu are in Japanese (all their text in

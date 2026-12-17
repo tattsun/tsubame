@@ -5,7 +5,9 @@
 #
 # The bundle is unsigned; sign-bundle.sh signs it (ad hoc, or with a
 # Developer ID). The layout and what each program may do:
-# docs/macos-frontend.md. Apple silicon only, macOS 15 and later.
+# docs/macos-frontend.md. Apple silicon only, macOS 15 and later. The
+# settings app is a bundle of its own inside it ($TSUBAME_SETTINGS_APP in
+# ids.sh).
 #
 # With --model, the neural lane is in it: the model (one of
 # crates/tsubame-neural/models.lock, from scripts/fetch-model.sh) and the
@@ -53,7 +55,7 @@ fi
 
 cd "$root"
 MACOSX_DEPLOYMENT_TARGET=$minimum cargo build --release --locked --target "$target" \
-  -p tsubame-imk -p tsubame-host
+  -p tsubame-imk -p tsubame-host -p tsubame-settings-macos
 release="$root/target/$target/release"
 
 if [ -n "$model" ] && [ -z "$infer" ]; then
@@ -95,6 +97,29 @@ swiftc -O -swift-version 5 -warnings-as-errors \
   -framework Cocoa -framework InputMethodKit -framework Carbon \
   -Xlinker -dead_strip \
   -o "$app/Contents/MacOS/tsubame"
+
+# The settings app, in SwiftUI over its Rust core's static library, which
+# -dead_strip keeps as small as the input method's.
+settings="$app/$TSUBAME_SETTINGS_APP"
+mkdir -p "$settings/Contents/MacOS" "$settings/Contents/Resources"
+swiftc -O -swift-version 5 -warnings-as-errors -parse-as-library \
+  -target "arm64-apple-macos$minimum" -module-name TsubameSettings \
+  -import-objc-header "$root/crates/tsubame-settings-macos/include/tsubame_settings.h" \
+  "$root"/crates/tsubame-settings-macos/swift/*.swift \
+  -L "$release" -ltsubame_settings_macos \
+  -framework SwiftUI -framework AppKit \
+  -Xlinker -dead_strip \
+  -o "$settings/Contents/MacOS/tsubame-settings"
+sed -e "s/@VERSION@/$version/g" -e "s/@SETTINGS_ID@/$TSUBAME_SETTINGS_ID/g" \
+  -e "s/@HOST_LABEL@/$TSUBAME_HOST_LABEL/g" \
+  "$here/settings/Info.plist.in" > "$settings/Contents/Info.plist"
+plutil -lint -s "$settings/Contents/Info.plist"
+for language in ja en; do
+  mkdir -p "$settings/Contents/Resources/$language.lproj"
+  cp "$here/settings/$language.lproj/InfoPlist.strings" "$settings/Contents/Resources/$language.lproj/"
+  plutil -lint -s "$settings/Contents/Resources/$language.lproj/InfoPlist.strings"
+done
+printf 'APPL????' > "$settings/Contents/PkgInfo"
 
 cp "$release/tsubame-host" "$app/Contents/MacOS/tsubame-host"
 if [ -n "$infer" ]; then

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The settings app (tsubame.app/Contents/Helpers/tsubame Settings.app),
+  which shows and changes the user's settings through the engine host.
+  App Sandbox, and no entitlement for the network, for files or for
+  devices: it can open no file outside its own container and connect to
+  nothing but the engine host. What each process of tsubame may do, and
+  how CI checks it: docs/macos-frontend.md.
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <!--
+    The engine host's Mach service (TSUBAME_HOST_LABEL in ids.sh), as for
+    the input method: the host answers with one end of a new socket pair,
+    after checking that the request comes from the same user and login
+    session and from a program signed as tsubame's.
+  -->
+  <key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+  <array>
+    <string>io.github.tattsun.tsubame.host</string>
+  </array>
+</dict>
+</plist>

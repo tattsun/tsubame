@@ -28,9 +28,9 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "everything, or only the macOS frontend's job"
+        description: "everything, or only the macOS frontend's job, or only the settings app's"
         type: choice
-        options: [everything, frontend]
+        options: [everything, frontend, settings]
         default: everything
       terminal_rounds:
         description: "the frontend's typing test: rounds of typing into Terminal after the usual one (each about 6 s)"
@@ -71,7 +71,7 @@ env:
 jobs:
   build-and-test:
     name: build + tests (macos-latest)
-    if: inputs.only != 'frontend'
+    if: inputs.only != 'frontend' && inputs.only != 'settings'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -114,7 +114,7 @@ jobs:
   # secret.
   neural:
     name: neural lane (macos-latest)
-    if: inputs.only != 'frontend'
+    if: inputs.only != 'frontend' && inputs.only != 'settings'
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -219,6 +219,7 @@ jobs:
 
   frontend:
     name: frontend, host agent + sandbox (${{ matrix.runner }})
+    if: inputs.only != 'settings'
     strategy:
       fail-fast: false
       matrix:
@@ -354,6 +355,7 @@ jobs:
           # build).
           grep -F "the host was not built for team 0000000000" target/check-release-dev.txt
           grep -F "the input method was not built for team 0000000000" target/check-release-dev.txt
+          grep -F "the settings app was not built for team 0000000000" target/check-release-dev.txt
           find target/bundle/tsubame.app -type f | sort
           # The contract's counterpart of the PE import check: what each
           # program links and imports, compared with otool and nm.
@@ -575,6 +577,72 @@ jobs:
           pkgutil --payload-files target/release-try/out/tsubame-*-macos-arm64-unsigned.pkg |
             grep -F 'tsubame.app/Contents/Resources/licenses/THIRD_PARTY_NOTICES'
           cat "$app/Contents/Resources/BUILD-INFO.txt"
+
+  # The settings app (TSU-84; docs/macos-frontend.md, "The settings app"):
+  # its core's tests against a host in the test's own process, then the
+  # bundle without the neural lane, signed ad hoc and installed, and the
+  # app opened on each of its pages in the light and the dark appearance
+  # and photographed (ci-settings.sh). `-f only=settings` runs it alone.
+  settings:
+    name: settings app (${{ matrix.runner }})
+    if: inputs.only != 'frontend'
+    strategy:
+      fail-fast: false
+      matrix:
+        # As the frontend's: the oldest macOS tsubame supports, and the
+        # newest.
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: The runner
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - name: Build
+        run: |
+          cargo build --release --locked -p tsubame-cli
+          target/release/tsubame dict build \
+            --mozc crates/tsubame-core/tests/fixtures/mozc-mini --output target/mini.dic
+      - name: Tests of the settings app's core
+        run: cargo test --release --locked -p tsubame-settings -p tsubame-settings-macos
+      # What the settings app links (otool, before the check that judges
+      # it), its entitlements as signed, and the import check of the whole
+      # bundle with it.
+      - name: The bundle with the settings app
+        id: bundle
+        run: |
+          packaging/macos/build-bundle.sh target/bundle --dict target/mini.dic
+          packaging/macos/sign-bundle.sh target/bundle/tsubame.app
+          settings="target/bundle/tsubame.app/Contents/Helpers/tsubame Settings.app"
+          otool -L "$settings/Contents/MacOS/tsubame-settings"
+          ls -l "$settings/Contents/MacOS"
+          codesign --display --entitlements - "$settings"
+          python3 -I scripts/check-macho-imports.py --cross-check --minos 15.0 \
+            target/bundle/tsubame.app
+          if packaging/macos/check-release.sh target/bundle/tsubame.app 0000000000; then
+            echo "a development build passed check-release.sh"
+            exit 1
+          fi
+      - name: The settings app, page by page, in light and dark
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          TSUBAME_CLI: ${{ github.workspace }}/target/release/tsubame
+        run: packaging/macos/ci-settings.sh target/bundle/tsubame.app target/evidence
+      - name: Keep the photos and what the windows said
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-settings-${{ matrix.runner }}
+          path: target/evidence
+          retention-days: 14
 
   # Provenance of the testers' package (security review of 2026-12-16, M6):
   # which workflow, on which commit and ref, built tsubame-macos.tar.gz,
