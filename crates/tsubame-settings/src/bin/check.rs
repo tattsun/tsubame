@@ -18,6 +18,8 @@
 //!                        [--scale <percent>] [--high-contrast on]
 //!                        [--integrity medium]
 //!                        [--repeat-delete <attempts> [--input tsubame|us]]
+//!                        [--updates-page <application>]
+//! tsubame-settings-check --older-apps <install dir> [--integrity medium]
 //! ```
 //!
 //! When the question that the Delete key asks in a list of what was learned
@@ -25,6 +27,14 @@
 //! (`check/hang.rs`): its input method and focus, every thread's stack and
 //! wait chain, and a dump of its threads. `--repeat-delete` does only that
 //! part of the checks, again and again (`Check::repeat_delete`; TSU-81).
+//!
+//! `--older-apps` prints the programs of this user, in this session, that
+//! still have a text service loaded that an update set aside, as the
+//! settings window's 更新 page finds them (`src/win/older.rs`), and
+//! `--updates-page` checks that the page names `<application>` and
+//! photographs it in the light and the dark look: the installer's upgrade
+//! check runs both while programs hold the earlier build's text service
+//! (`scripts/ci-installer-checks.ps1`, TSU-96).
 //!
 //! The settings program gets only a few named variables of the checker's
 //! environment (`check/environment.rs`), never the workflow step's others;
@@ -59,6 +69,12 @@ mod uia;
 #[cfg(windows)]
 #[path = "check/hang.rs"]
 mod hang;
+
+// The settings window's own code, so that what is checked is what it asks.
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../win/older.rs"]
+mod older;
 
 // Not only on Windows, so that its tests run on every CI runner.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -156,6 +172,7 @@ mod check {
 
     // Control identifiers of the windows (crates/tsubame-settings/src/win).
     const SETTINGS_NEURAL_STATE: i32 = 91;
+    const SETTINGS_UPDATE_STATE: i32 = 95;
     /// The settings window numbers the controls of its items from here, in
     /// the order of the pages (`tsubame_settings::settings::items`).
     const SETTINGS_FIRST_ITEM: i32 = 100;
@@ -2744,6 +2761,63 @@ mod check {
         /// settings with what UI Automation sees of it: in `theme` if
         /// given, and named with the suffix set. With `percent`, checks
         /// that the settings window was made for that scale.
+        /// `--updates-page`: the 更新 page, in the light and the dark look,
+        /// names `application` among the programs that still run an older
+        /// version (`text::older_programs`), and is photographed.
+        fn updates_page(&mut self, application: &str) {
+            let index = PAGES
+                .iter()
+                .position(|page| page.title == T::PageUpdates)
+                .unwrap_or(PAGES.len() - 1);
+            let older = text::older_programs(LANG, &[application.to_string()]);
+            let (Some(first), Some(second)) = (older.first(), older.get(1)) else {
+                return;
+            };
+            let intro = first.split(':').next().unwrap_or(first).to_string();
+            for theme in ["light", "dark"] {
+                self.suffix = if theme == "dark" {
+                    "-dark".to_string()
+                } else {
+                    String::new()
+                };
+                let name = format!("updates-older{}", self.suffix);
+                let Some(opened) = self.open(&name, &["--theme", theme], None, t(T::SettingsTitle))
+                else {
+                    continue;
+                };
+                let class = wide("ListBox");
+                // SAFETY: a lookup among the window's children.
+                let list =
+                    unsafe { FindWindowExW(opened.window, null_mut(), class.as_ptr(), null()) };
+                if !list.is_null() {
+                    choose_page(opened.window, list, index);
+                    sleep(Duration::from_millis(500));
+                }
+                let state = text_of(item(opened.window, SETTINGS_UPDATE_STATE));
+                let line = state
+                    .lines()
+                    .find(|line| line.starts_with(&intro))
+                    .unwrap_or("")
+                    .to_string();
+                self.check(
+                    &format!("{name}/names"),
+                    !list.is_null()
+                        && line
+                            .split_once(": ")
+                            .is_some_and(|(_, names)| names.split('、').any(|n| n == application))
+                        && state.contains(second.as_str()),
+                    format!(
+                        "the 更新 page names {application} among the programs that run the \
+                         earlier version: {}",
+                        state.replace(['\r', '\n'], " ")
+                    ),
+                );
+                self.shoot(&opened, "updates-older");
+                self.close(opened, &name);
+            }
+            self.suffix.clear();
+        }
+
         fn pictures(&mut self, theme: Option<&str>, percent: Option<u32>) {
             let with_theme = |args: &[&'static str]| {
                 let mut args = args.to_vec();
@@ -2985,6 +3059,8 @@ mod check {
         let mut expect_medium = false;
         let mut high_contrast = false;
         let mut repeat_delete = None;
+        let mut updates_page = None;
+        let mut older_apps = None;
         let mut input = Input::AsIs;
         let mut passed_on = Vec::new();
         for pair in arguments.chunks(2) {
@@ -3003,6 +3079,8 @@ mod check {
                     Ok(attempts) => repeat_delete = Some(attempts),
                     Err(_) => return usage(),
                 },
+                "--updates-page" => updates_page = Some(value.clone()),
+                "--older-apps" => older_apps = Some(PathBuf::from(value)),
                 "--input" => {
                     input = match value.as_str() {
                         "tsubame" => Input::Tsubame,
@@ -3021,6 +3099,12 @@ mod check {
                 _ => return usage(),
             }
             passed_on.extend([option.clone(), value.clone()]);
+        }
+        if let Some(dir) = older_apps {
+            if medium {
+                return run_at_medium_integrity(&passed_on);
+            }
+            return print_older_apps(&dir, expect_medium);
         }
         let (Some(program), Some(out)) = (program, out) else {
             return usage();
@@ -3062,6 +3146,11 @@ mod check {
             }
             let _ = host.set_setting(PRIVATE, "");
             let _ = forget_taught(&*host);
+        }
+
+        if let Some(application) = updates_page {
+            check.updates_page(&application);
+            return check.summary();
         }
 
         if let Some(attempts) = repeat_delete {
@@ -3126,11 +3215,48 @@ mod check {
         }
     }
 
+    /// `--older-apps`: one line for each program, its process number and
+    /// its name, then how long Windows took to answer.
+    fn print_older_apps(dir: &Path, expect_medium: bool) -> i32 {
+        let level = integrity_level();
+        println!(
+            "older-apps: integrity level {}",
+            level.map_or("unknown".into(), |level| format!("{level:#x}"))
+        );
+        if expect_medium && level != Some(0x2000) {
+            println!("older-apps: FAILED  not at medium integrity");
+            return 1;
+        }
+        for file in crate::older::set_aside(dir) {
+            println!(
+                "older-apps: set aside {}",
+                file.strip_prefix(dir).unwrap_or(&file).display()
+            );
+        }
+        let started = Instant::now();
+        let found = crate::older::running(dir);
+        let took = started.elapsed().as_millis();
+        match found {
+            Ok(older) => {
+                for program in &older {
+                    println!("older-apps: {} {}", program.pid, program.name);
+                }
+                println!("older-apps: found {} program(s) in {took} ms", older.len());
+                0
+            }
+            Err(code) => {
+                println!("older-apps: FAILED  Restart Manager answered {code} in {took} ms");
+                1
+            }
+        }
+    }
+
     fn usage() -> i32 {
         eprintln!(
             "usage: tsubame-settings-check --program <tsubame-settings.exe> --out <dir> \
              [--scale <percent>] [--high-contrast on] [--integrity medium] \
-             [--repeat-delete <attempts> [--input tsubame|us]]"
+             [--repeat-delete <attempts> [--input tsubame|us]] [--updates-page <application>]\n       \
+             tsubame-settings-check --older-apps <install dir> [--integrity medium]"
         );
         2
     }

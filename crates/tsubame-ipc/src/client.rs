@@ -38,11 +38,11 @@ use std::time::{Duration, Instant};
 use crate::proto::codec::{EncodeError, decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
-    CandidateList, Composition, Display, Edit, EngineState, EntryList, ErrorCode, FixedPhrase,
-    HistoryEntry, HistoryPage, LessonKind, LessonPage, ListedLesson, LiveStatus, MAX_PAGE_ITEMS,
-    MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion,
-    Reply, Request, Setting, SettingValue, Status, SuggestionStatus, TextList, TextPage, Update,
-    UserDataStatus, UserEntry, Want,
+    CHOSEN_VERSION, CandidateList, Chosen, Composition, Display, Edit, EngineState, EntryList,
+    ErrorCode, FixedPhrase, HistoryEntry, HistoryPage, LessonKind, LessonPage, ListedLesson,
+    LiveStatus, MAX_PAGE_ITEMS, MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ,
+    PhraseList, Reconversion, Reply, Request, Setting, SettingValue, Status, SuggestionStatus,
+    TextList, TextPage, Update, UserDataStatus, UserEntry, Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
@@ -403,6 +403,21 @@ impl Client {
     pub fn commit(&self, text: &str) -> Result<(), ClientError> {
         self.ack(&Request::Commit {
             text: text.to_string(),
+        })
+    }
+
+    /// Tells the host that `text` was committed, ending the composition,
+    /// and that the user chose it (`how`) rather than accepted what was
+    /// shown: protocol 12, [`Request::CommitChosen`]. On a connection that
+    /// agreed on an older version the host would refuse that, and this is
+    /// a plain [`Self::commit`].
+    pub fn commit_chosen(&self, text: &str, how: Chosen) -> Result<(), ClientError> {
+        if self.version < CHOSEN_VERSION {
+            return self.commit(text);
+        }
+        self.ack(&Request::CommitChosen {
+            text: text.to_string(),
+            how,
         })
     }
 

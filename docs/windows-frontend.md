@@ -91,6 +91,12 @@ been verified and by whom. For installing and trying a build, see
 * **Phrases come from the host** (`PHRASES`, `PHRASE_CANDIDATES` of protocol
   version 2) instead of being guessed, and choosing or resizing does not
   touch the reading on the connection.
+* **A commit says whether the user chose it** (`COMMIT_CHOSEN` of protocol
+  version 12): a phrase taken from the candidates other than the first, or
+  written out with F6 to F10. The host keeps the language model from
+  bringing back a spelling the user replaced with a choice, and holds a
+  spelling chosen twice against it ([learning.md](learning.md#how-sure-a-lesson-is)).
+  The rule is in the code the macOS frontend shares.
 * **Password and private fields** use the host's secure-input setting; a
   commit that is taken back at once (Ctrl+Z, or deleting it with Backspace)
   is unlearned (`UNDO_COMMIT`).
@@ -333,6 +339,33 @@ the application's window while it is on screen.
   every font. When there is no memory for the picture, the window draws
   plain rectangles and no star. Screen readers are told in the entry's
   `ItemStatus` (below).
+* **An application that runs an older version** (TSU-96). An update
+  cannot replace the text service in a program that has it loaded
+  ([installer.md](installer.md#upgrading-while-tsubame-is-in-use)): that
+  program keeps the text service it had, which talks to the new host,
+  until it is restarted. The text service asks the host for its version
+  once per connection (`HostEngine::host_version`, from `STATUS`, which
+  every protocol version has, sandboxed connections too), so no protocol
+  change was needed. When the host's version is later than the DLL's own,
+  the first list the program shows, of candidates or suggestions, has two
+  lines under a thin rule:
+  「このアプリでは前のバージョンの tsubame が動いています。」
+  「アプリを開き直すと新しいバージョンになります。」
+  (`notice.rs`). The window is made wide and tall enough for them. They
+  stay while that list is on screen, whatever it lists meanwhile, and the
+  process never shows them again once it has gone. Nothing takes the
+  focus, and nothing comes where tsubame composes nothing (password
+  fields, secure desktops). A screen reader is told the note once, after
+  the list's own announcements, as a UI Automation notification
+  (`UiaRaiseNotificationEvent`, looked up at run time, activity
+  `tsubame.older-version`), and finds it as the list's help text while it
+  is shown. In UI-less mode (below) the application draws the list, and
+  the note waits for a list tsubame draws. Text services of v0.1.0 to
+  v0.3.0, made before this note, show nothing; for them, and for every
+  version, the settings program's 更新 page names the programs that still
+  run one ([updater.md](updater.md#installing-while-the-text-service-is-loaded)).
+  The diagnostics report `version=` and `note=` (`unseen`, `shown`,
+  `done`) and count `notes_shown` and `notes_announced`.
 * **Switching while it is open.** The theme is read when the window is
   made, each time it comes on screen, and whenever Windows tells its
   windows that the colours or the theme changed (`WM_SETTINGCHANGE`, which

@@ -401,10 +401,20 @@ mod tests {
         assert_eq!(pairs(&words), [("すずめ", "スズメ")]);
     }
 
+    /// Every lesson holds against another lane (as before TSU-94), so that
+    /// [`UserData::taught`] reads them all.
+    fn holds() -> crate::user::learning::LearningParams {
+        crate::user::learning::LearningParams {
+            protect_after: 0,
+            refuse_after: 0,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn a_forgotten_lesson_is_gone_from_conversions_and_from_the_file() {
         let dict = mini_dict();
-        let user = UserData::new(Arc::clone(&dict));
+        let user = UserData::with_params(Arc::clone(&dict), holds());
         let mut session = Session::with_user_data(Arc::clone(&user));
         assert_eq!(best(&mut session, "はし"), "橋");
         session.set_reading("はし");
@@ -445,7 +455,7 @@ mod tests {
 
         // The file is what is left: a reload brings back nothing forgotten.
         let file = user.learning_file();
-        let again = UserData::new(Arc::clone(&dict));
+        let again = UserData::with_params(Arc::clone(&dict), holds());
         again.load_learning(&file).unwrap();
         assert_eq!(again.lesson_count(), user.lesson_count());
         assert_eq!(again.taught("はし", "箸"), 0);
