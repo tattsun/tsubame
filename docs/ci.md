@@ -513,6 +513,20 @@ with what the probe found in `probe-marks.txt`; see
 [#changed-phrases](live-conversion.md#changed-phrases)). They are not in
 the summary.
 
+It also has the note of an application that runs an older version of the
+text service than the host (TSU-96, [windows-frontend.md](windows-frontend.md#candidate-window)):
+the step "An application that runs an older version says so under its
+first list" installs a text service built to say it is 0.1.0 (the
+variable `TSUBAME_TSF_TEST_VERSION`, read only by
+`crates/tsubame-tsf/src/notice.rs`) in place of the real one, and the
+probe's `older` checks the note's text, its help text and the
+notification a screen reader hears, that it stays while light and dark
+are switched and that the next list has none (`older-*.png`,
+`probe-older.txt`, `probe-older-high-contrast.txt`). The real file is put
+back after. The settings program's 更新 page with the applications it
+names is photographed in the installer's upgrade
+([installer.md](installer.md#what-ci-checks)).
+
 These files are UTF-8 without a byte-order mark. The step "Text under
 evidence is UTF-8" fails on one that is not, and the top of `windows.yml`
 says how a PowerShell step writes them.

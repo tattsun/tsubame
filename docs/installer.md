@@ -257,7 +257,17 @@ next needs one, and the host still speaks the old text service's protocol
 version ([ipc-protocol.md](ipc-protocol.md#handshake-and-versions)), so
 typing goes on. Programs started after the upgrade load the new DLL. The
 last page says so; a silent upgrade (as by the updater,
-[updater.md](updater.md)) says nothing.
+[updater.md](updater.md)) says nothing itself. Afterwards, a program that
+runs a text service of this version or later (not v0.1.0 to v0.3.0) has
+two lines under its first list that say it runs the previous version and
+that reopening it brings the new one
+([windows-frontend.md](windows-frontend.md#candidate-window)), and the
+settings program's 更新 page names the programs that still have a file
+set aside loaded, whichever version they run
+([updater.md](updater.md#installing-while-the-text-service-is-loaded)).
+CI checks both: the note with a text service built to say it is 0.1.0,
+and the page in the upgrade below, where Restart Manager must name both
+programs that hold the earlier build and neither once they have ended.
 
 The machine-wide settings key `HKLM\SOFTWARE\tsubame` (the trace switch of
 `diagnose.ps1`) is removed with the older version, so tracing is off again
@@ -388,7 +398,7 @@ runtime, a search path of Windows' own directories) after the
 | Build | the custom actions DLL passes clippy and the import allow-list (`msi.dll` allowed for it alone); three packages are built from the staged package; each passes Windows Installer's validation (ICE) and contains no custom action or binary but tsubame's DLL, `regsvr32`, Windows' `schtasks.exe` (registering and deleting the updater's task from the installed `update-task.xml`, elevated only) and property settings; tsubame's actions that work in a user's profile run as the user; no directory can be set from a command line; `ENABLEFORUSER`, `NOAUTOSTART` and `UPDATES` are secure; the pages are all there, no control on them starts a custom action, every text has its Japanese, the licence texts are RTF with both licences and the model's notice; the only access list the package sets is the update key's; a model is in a package exactly when one was given |
 | A failed installation | a package whose 64-bit DLL needs the Visual C++ runtime fails with 1603 and leaves no file, registration, entry, shortcut, keyboard, scheduled task or exclusion from Windows Error Reporting |
 | Install | for a user without Japanese among their languages: silent; in Program Files although the command line names another directory; registered in both views at the installed files; in the installing user's keyboards (what that adds to the user's languages is kept as evidence); sign-in entry; the four exclusions from Windows Error Reporting, each as `WerAddExcludedApplication` writes it; no installed file is to be deleted when Windows next starts; the installing user's profile left behind is removed; the canary is intact; the update key with its access list and no answer (nobody answered); the updater's scheduled task, running the installed updater as the local system account, which users may run and not change |
-| Upgrade | as above, the profile of a running host stays, and an answer given since (no) is kept; the scheduled task |
+| Upgrade | as above, the profile of a running host stays, and an answer given since (no) is kept; the scheduled task; a 64-bit and a 32-bit ordinary program that hold the earlier text service keep it, and Restart Manager, asked as the settings window asks it (`tsubame-settings-check --older-apps`, medium integrity), names both for the files set aside; the 更新 page names them (Windows PowerShell) in the light and the dark look (`installer/settings-updates-older*.png`); once they have ended it names neither (`installer/older-apps-*.txt`) |
 | Repair | a missing file and a deleted exclusion from Windows Error Reporting are back; no left-over action ran; the installing user's profile left behind stays; registration, keyboard, sign-in entry; the answer about updates; the deleted scheduled task is back; the canary is intact |
 | What it installed | every installed file is the staged package's, byte for byte (and `update-task.xml`, in UTF-16), and every file of the package is installed but the test probes and the scripts and readme of `install.ps1` (so the import check and everything tested through `install.ps1` holds for it); AppContainers may read the DLLs and no more; three shortcuts with intact Japanese names opening the right windows; the sign-in entry; Settings > Apps; tsubame's icon as Windows takes it out of each file (`ExtractIconEx`), pixel for pixel the committed `tsubame.ico` at the same size: the input profile's in both registry views (an installed DLL, index -101), every program's and DLL's, the three shortcuts' (from the package's copy of the icon, byte for byte the committed file) and the Apps entry's (the product's `ProductIcon`, the same copy); `diagnose.ps1` |
 | Pictures | for a person to look at, nothing failed by them: the screen with the settings program's window (its title bar and taskbar button), the list of input methods opened with Win+Space (tsubame's row shows its icon), and tsubame's entry in Settings > Apps, searched for (`icon-*.png`) |

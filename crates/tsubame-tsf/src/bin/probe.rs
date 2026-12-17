@@ -44,6 +44,8 @@
 //!                       [--integrity medium]
 //! tsubame-tsf-probe marks --screenshot <file.bmp> [--host <tsubame-host.exe>]
 //!                       [--integrity medium]
+//! tsubame-tsf-probe older --screenshot <file.bmp> [--high-contrast on]
+//!                       [--host <tsubame-host.exe>] [--integrity medium]
 //! tsubame-tsf-probe exports <tsubame_tsf.dll>
 //! tsubame-tsf-probe ordinary <program> [<argument>...]
 //! ```
@@ -77,6 +79,19 @@
 //! the line's colour, to say which programs draw it. Learning is off while
 //! it types, and the live conversion and theme settings are put back
 //! after.
+//!
+//! `older` checks the note an application that runs an older version of
+//! the text service than the host shows under its first list (TSU-96). CI
+//! runs it with a text service built to say it is 0.1.0
+//! (`TSUBAME_TSF_TEST_VERSION`) installed in place of the real one, so that
+//! the host is newer. The note must be under the first list the probe
+//! opens (the suggestions, or else the candidates), with its text as the
+//! list's help text and told to a screen reader once as a notification;
+//! it must stay while light and dark are switched with the list open, and
+//! be gone, for good, once the list has closed: the next list has none.
+//! Each is photographed. With `--high-contrast on` it switches high
+//! contrast on before the first list (and off at the end). Learning is off
+//! while it types; nothing is committed.
 //!
 //! `ordinary` runs another program the way an ordinary program runs when
 //! the user is an administrator but has not chosen "Run as administrator":
@@ -126,6 +141,7 @@ mod probe {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
+    use tsubame_frontend::version::is_later;
     use tsubame_frontend::{InputMode, kana_input};
     use tsubame_ipc::client::{Client, ClientError, ClientOptions};
     use tsubame_ipc::inline::{InlineClient, InlineOptions};
@@ -9968,6 +9984,266 @@ mod probe {
         );
     }
 
+    /// The reading `older` types: a word with candidates and suggestions.
+    const OLDER_TEXT: &str = "nihongo";
+
+    /// Opens the first list for what `older` typed: the suggestions if they
+    /// come, else the candidates (Space until the list is up). Which, or
+    /// `None` if no list came.
+    fn open_first_list() -> Option<&'static str> {
+        if wait_for(Duration::from_secs(3), list_visible) {
+            return Some("suggestions");
+        }
+        for _ in 0..3 {
+            press(VK_SPACE);
+            if wait_for(Duration::from_secs(2), list_visible) {
+                return Some("candidates");
+            }
+        }
+        None
+    }
+
+    /// The help text of the candidate window as UI Automation reads it.
+    fn list_help_text() -> Result<String, String> {
+        let window = candidate_window() as usize;
+        uia::pumping(&|| pump(Duration::from_millis(5)), move |automation| {
+            uia::help_text(automation, window as HWND)
+        })
+    }
+
+    /// See the module's documentation.
+    fn older(host: Option<PathBuf>, screenshot: PathBuf, high_contrast: bool) -> i32 {
+        let mut probe = new_probe(host, Some(screenshot));
+        let frame = probe.frame;
+        let rich = probe.control("RICHEDIT50W", ES_MULTILINE, 0);
+        // SAFETY: a message to our own control.
+        unsafe {
+            SendMessageW(rich, EM_SETEDITSTYLE, SES_USECTF as WPARAM, SES_USECTF);
+        }
+        let plain = probe.control("EDIT", 0, 1);
+        pump(Duration::from_millis(200));
+        // Before the text service is loaded, so that the first list is
+        // drawn in it.
+        let contrast = high_contrast && set_high_contrast(true);
+        if high_contrast {
+            probe.check(
+                "older/high-contrast-on",
+                contrast,
+                format!("high contrast switched on: {contrast}"),
+            );
+        }
+        let foreground = take_foreground(frame);
+        probe.focus(rich);
+        let selected = select_tsubame();
+        probe.focus(plain);
+        probe.focus(rich);
+        let loaded = wait_for(Duration::from_secs(10), || counter("activations") > 0);
+        let ready = loaded && probe.wait_for_engine(Duration::from_secs(90));
+        let framework = Framework::open();
+        if !foreground || selected.is_err() || !ready || framework.is_err() {
+            probe.check(
+                "older/setup",
+                false,
+                format!(
+                    "foreground: {foreground}; tsubame selected: {selected:?}; loaded: \
+                     {loaded}; engine ready: {ready}; framework: {:?}",
+                    framework.as_ref().err()
+                ),
+            );
+            return older_finish(probe, contrast);
+        }
+        probe.framework = framework.ok();
+        if let Some(status) = user_data().filter(|status| status.available) {
+            let off = set_learning(false);
+            probe.learning_was = Some(status.learning);
+            probe.check(
+                "older/learning-off",
+                off,
+                format!("learning switched off while the probe types: {off}"),
+            );
+        }
+
+        // This text service says it is older than the host.
+        let own = diagnostic("version").unwrap_or_default();
+        let host_version = Client::connect(&Endpoint::new(), ClientOptions::default())
+            .and_then(|client| client.status())
+            .map(|status| status.host_version)
+            .unwrap_or_default();
+        let state = diagnostic("note").unwrap_or_default();
+        let older = is_later(&host_version, &own);
+        probe.check(
+            "older/versions",
+            older && state == "unseen",
+            format!(
+                "the text service in this process is {own}, the host {host_version}: the \
+                 host is later: {older}; the note: {state}"
+            ),
+        );
+        if !older {
+            return older_finish(probe, contrast);
+        }
+
+        let step = || pump(Duration::from_millis(5));
+        let mut notices = match uia::Watcher::notices(&step) {
+            Ok(notices) => Some(notices),
+            Err(why) => {
+                probe.check(
+                    "older/narrator",
+                    false,
+                    format!("UI Automation's notifications could not be watched: {why}"),
+                );
+                None
+            }
+        };
+        let note = tsubame_tsf::notice::text();
+        let shown = counter("notes_shown");
+        let announced = counter("notes_announced");
+        probe.focus(plain);
+        probe.focus(rich);
+        probe.japanese();
+        probe.clear(rich);
+        type_text(OLDER_TEXT);
+        let first = open_first_list();
+        let noted = wait_for(Duration::from_secs(3), || counter("notes_shown") > shown);
+        pump(Duration::from_millis(300));
+        let state = diagnostic("note").unwrap_or_default();
+        probe.check(
+            "older/note",
+            first.is_some() && noted && counter("notes_shown") == shown + 1 && state == "shown",
+            format!(
+                "the first list ({}) has the note: {noted} (shown {} time(s)); the note: {state}",
+                first.unwrap_or("none came"),
+                counter("notes_shown") - shown
+            ),
+        );
+        let help = list_help_text();
+        let heard = notices.as_ref().is_some_and(|notices| {
+            wait_for(Duration::from_secs(5), || {
+                notices.seen().iter().any(|notice| notice.text == note)
+            })
+        });
+        let seen = notices.as_ref().map(uia::Watcher::seen).unwrap_or_default();
+        let told = counter("notes_announced") - announced;
+        probe.check(
+            "older/narrator",
+            help.as_deref() == Ok(note.as_str()) && heard && told == 1,
+            format!(
+                "the list's help text: {}; a screen reader was told it: {heard} ({told} \
+                 time(s) by the text service; notifications heard: {})",
+                match &help {
+                    Ok(text) if *text == note => "the note".to_string(),
+                    Ok(text) => code_points(text),
+                    Err(why) => why.clone(),
+                },
+                seen.iter()
+                    .map(|notice| format!("{} [{}]", code_points(&notice.text), notice.activity))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        );
+        let theme = diagnostic("theme").unwrap_or_default();
+        if high_contrast {
+            let look = window_look().is_some_and(|look| look.matches("high-contrast"));
+            probe.check(
+                "older/high-contrast",
+                look,
+                format!("the window shows {}", describe_look()),
+            );
+        }
+        marks_picture(&probe, frame, &theme);
+
+        // The other of light and dark, while the list is open: the note
+        // stays.
+        if !high_contrast && first.is_some() {
+            let was = apps_theme();
+            let (value, switched_to) = if theme == "dark" {
+                (Some(1), "light")
+            } else {
+                (Some(0), "dark")
+            };
+            let set = set_apps_theme(value);
+            let looks = set
+                && wait_for(Duration::from_secs(5), || {
+                    window_look().is_some_and(|look| look.matches(switched_to))
+                });
+            pump(Duration::from_millis(300));
+            let state = diagnostic("note").unwrap_or_default();
+            probe.check(
+                &format!("older/note-{switched_to}"),
+                looks && list_visible() && state == "shown",
+                format!(
+                    "switched: {set}; the window shows {}; the list is up: {}; the note: {state}",
+                    describe_look(),
+                    list_visible()
+                ),
+            );
+            marks_picture(&probe, frame, switched_to);
+            let back = set_apps_theme(was);
+            wait_for(Duration::from_secs(5), || {
+                window_look().is_some_and(|look| look.matches(&theme))
+            });
+            probe.check(
+                "cleanup/older-theme",
+                back,
+                format!("AppsUseLightTheme back to {was:?}: {back}"),
+            );
+        }
+
+        // Closed, the note is gone for this process: the next list has none.
+        probe.clear(rich);
+        let closed = wait_for(Duration::from_secs(3), || !list_visible());
+        let state = diagnostic("note").unwrap_or_default();
+        probe.check(
+            "older/closed",
+            closed && state == "done",
+            format!("the list closed: {closed}; the note: {state}"),
+        );
+        let announced = counter("notes_announced");
+        probe.focus(plain);
+        probe.focus(rich);
+        type_text(OLDER_TEXT);
+        let next = open_first_list();
+        pump(Duration::from_millis(300));
+        let help = list_help_text();
+        probe.check(
+            "older/once",
+            next.is_some()
+                && counter("notes_shown") == shown + 1
+                && counter("notes_announced") == announced
+                && help.as_deref() == Ok(""),
+            format!(
+                "the next list ({}) has no note: shown {} time(s) in all, told {} more \
+                 time(s); its help text: {help:?}",
+                next.unwrap_or("none came"),
+                counter("notes_shown") - shown,
+                counter("notes_announced") - announced
+            ),
+        );
+        if !high_contrast {
+            marks_picture(&probe, frame, "after");
+        }
+        probe.clear(rich);
+        if let Some(mut notices) = notices.take()
+            && let Err(why) = notices.finish(&step)
+        {
+            probe.note("older/narrator-end", why);
+        }
+        older_finish(probe, contrast)
+    }
+
+    /// High contrast off again if `older` switched it on, then `finish`.
+    fn older_finish(mut probe: Probe, contrast: bool) -> i32 {
+        if contrast {
+            let off = set_high_contrast(false);
+            probe.check(
+                "cleanup/older-high-contrast",
+                off,
+                format!("high contrast off: {off}"),
+            );
+        }
+        finish(probe)
+    }
+
     /// See the module's documentation.
     fn marks(host: Option<PathBuf>, screenshot: PathBuf) -> i32 {
         let mut probe = new_probe(host, Some(screenshot));
@@ -11352,6 +11628,37 @@ mod probe {
                 }
                 marks(host, screenshot)
             }
+            Some("older") => {
+                let mut host = None;
+                let mut screenshot = None;
+                let mut high_contrast = false;
+                let mut medium = false;
+                let mut passed_on = Vec::new();
+                for pair in arguments[1..].chunks(2) {
+                    let [option, value] = pair else {
+                        return usage();
+                    };
+                    match option.as_str() {
+                        "--host" => host = Some(PathBuf::from(value)),
+                        "--screenshot" => screenshot = Some(PathBuf::from(value)),
+                        "--high-contrast" if value == "on" => high_contrast = true,
+                        "--integrity" if value == "medium" => {
+                            medium = true;
+                            continue;
+                        }
+                        "--integrity" if value == "is-medium" => continue,
+                        _ => return usage(),
+                    }
+                    passed_on.extend([option.clone(), value.clone()]);
+                }
+                let Some(screenshot) = screenshot else {
+                    return usage();
+                };
+                if medium {
+                    return run_at_medium_integrity("older", &passed_on);
+                }
+                older(host, screenshot, high_contrast)
+            }
             Some("sandboxed-child") if arguments.len() == 6 => sandboxed_child(&arguments[1..]),
             Some("ordinary") if arguments.len() >= 2 => {
                 run_as_ordinary_program(&arguments[1], &arguments[2..])
@@ -11370,6 +11677,8 @@ mod probe {
              [--rounds <n>] [--pause-ms <ms>] [--live <on|off>] [--integrity medium]\n       \
              tsubame-tsf-probe marks --screenshot <file.bmp> [--host <tsubame-host.exe>] \
              [--integrity medium]\n       \
+             tsubame-tsf-probe older --screenshot <file.bmp> [--high-contrast on] \
+             [--host <tsubame-host.exe>] [--integrity medium]\n       \
              tsubame-tsf-probe exports <tsubame_tsf.dll>\n       \
              tsubame-tsf-probe ordinary <program> [<argument>...]"
         );

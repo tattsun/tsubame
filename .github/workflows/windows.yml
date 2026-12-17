@@ -304,6 +304,20 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # A text service that says it is 0.1.0 (TSUBAME_TSF_TEST_VERSION, read
+      # by crates/tsubame-tsf/src/notice.rs), so that the host is newer than
+      # it: for the note an application that runs an older version shows
+      # (below). Built after the package is staged, since it takes the place
+      # of the text service in the target directory, which nothing after
+      # this uses; before the Visual C++ runtime is taken away.
+      - name: "Build (x64: a text service that says it is an older version)"
+        env:
+          TSUBAME_TSF_TEST_VERSION: 0.1.0
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p tsubame-tsf --lib
+          cp target/x86_64-pc-windows-msvc/release/tsubame_tsf.dll "$(cygpath -u "$RUNNER_TEMP")/older.dll"
+
       # A freshly installed Windows has no Visual C++ runtime DLLs; this
       # runner has them, like every machine with Visual Studio. A program
       # that imports one cannot be loaded on the fresh machine, and nothing
@@ -687,6 +701,51 @@ jobs:
           $summary = "### The settings program`n`n``````n" + ($lines -join "`n") + "`n``````n"
           [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $summary, (New-Object System.Text.UTF8Encoding($false)))
           if ($code -or -not $shortcuts) { exit 1 }
+      # An application that runs an older version of the text service than
+      # the host, as one opened before an update does (TSU-96): the
+      # installed 64-bit text service is swapped by renaming (as in "Time
+      # keys" below) for the one built above that says it is 0.1.0, and the
+      # probe checks the note under its first list (`older`, see
+      # crates/tsubame-tsf/src/bin/probe.rs): its text, what a screen reader
+      # is told, that it stays while light and dark are switched and that
+      # the next list has none. Then again in a process of its own, in high
+      # contrast. Each is photographed (evidence/older-*.bmp). The installed
+      # file is renamed back; the test one is deleted, or, if a program
+      # still has it loaded, left to the uninstallation, which sets such
+      # files aside. No name here starts with tsubame_tsf.dll.old-, the
+      # installer's, which the settings window looks for.
+      - name: An application that runs an older version says so under its first list
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+          $dir = "$env:ProgramFiles\tsubame"
+          $dll = "$dir\x64\tsubame_tsf.dll"
+          $test = "$dir\x64\tsubame_tsf.dll.older-test"
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          Rename-Item -LiteralPath $dll -NewName 'tsubame_tsf.dll.this'
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP\older.dll" -Destination $dll
+          $failed = $false
+          try {
+            foreach ($contrast in 'off', 'on') {
+              $extra = @()
+              $name = 'probe-older'
+              if ($contrast -eq 'on') { $extra = @('--high-contrast', 'on'); $name = 'probe-older-high-contrast' }
+              $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\$name.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
+              & "$dir\tools\tsubame-tsf-probe.exe" older --integrity medium --host "$dir\tsubame-host.exe" `
+                  --screenshot "$PWD\evidence\older.bmp" @extra |
+                ForEach-Object { $log.WriteLine($_); $_ }
+              if ($LASTEXITCODE) { $failed = $true }
+              $log.Close()
+            }
+          } finally {
+            Rename-Item -LiteralPath $dll -NewName 'tsubame_tsf.dll.older-test'
+            Rename-Item -LiteralPath "$dir\x64\tsubame_tsf.dll.this" -NewName 'tsubame_tsf.dll'
+            Remove-Item -LiteralPath $test -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $test) { Write-Host 'the test text service is still loaded in a program: the uninstallation sets it aside' }
+          }
+          if ($failed) { exit 1 }
       # The installed host's start, from launch until it converts, against a
       # fixed piece of work timed on the same runner (see `tsubame bench ipc
       # --help`): one pass of FNV-1a over 64 MiB on each of three threads at
@@ -1170,7 +1229,7 @@ jobs:
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
-          & .\scripts\ci-installer-checks.ps1 -Step upgrade -Msi "$PWD\dist\tsubame.msi"
+          & .\scripts\ci-installer-checks.ps1 -Step upgrade -Msi "$PWD\dist\tsubame.msi" -Package "$PWD\dist\tsubame-windows"
           exit $LASTEXITCODE
       - name: "Installer: repair"
         if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
