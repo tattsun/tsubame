@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The uninstaller package's Distribution (build-pkg.sh fills in @PKG_ID@ and
+  @VERSION@). The Mac's own disk only, Apple silicon and macOS 15 or later,
+  nothing to choose. The pages are in ja.lproj and en.lproj beside this
+  file; Installer shows the one in the user's language.
+-->
+<installer-gui-script minSpecVersion="2">
+    <title>SU_TITLE</title>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <allowed-os-versions>
+        <os-version min="15.0"/>
+    </allowed-os-versions>
+    <choices-outline>
+        <line choice="default">
+            <line choice="@PKG_ID@"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="@PKG_ID@" visible="false">
+        <pkg-ref id="@PKG_ID@"/>
+    </choice>
+    <pkg-ref id="@PKG_ID@" version="@VERSION@" onConclusion="none">tsubame-uninstall.pkg</pkg-ref>
+</installer-gui-script>

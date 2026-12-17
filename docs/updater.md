@@ -6,7 +6,8 @@ is its design, as built (TSU-65), with the decisions it depends on at the
 end, all decided on 2026-12-12. The first release, v0.1.0, was published
 on 2026-12-14 with a signed manifest, so installations with automatic
 updates on take what that manifest names. Before it, the updater said "no
-release offers updates yet".
+release offers updates yet". It is for Windows: the first macOS beta has
+no updater ([macOS](#macos)).
 
 Fixed by the owner and not reopened here: the installer bundles the model;
 the neural lane is on from installation; automatic updates are asked about,
@@ -604,6 +605,55 @@ updater but still runs the application's own download.) Store policy also
 requires the MSI to be signed with a certificate from Microsoft's Trusted
 Root Program and served from a versioned URL whose file never changes;
 the release workflow's files meet the second.
+
+## macOS
+
+**The first macOS beta has no updater** (the owner's decision,
+2026-12-17, TSU-85). A newer version is installed by opening its package,
+`tsubame-<version>-macos-arm64.pkg`, from the release page. It installs
+over the older one in `/Library`, keeps every user's words and what was
+learned (`~/Library/Application Support/tsubame`), and is used after the
+user logs out and in ([macos-installer.md](macos-installer.md)); CI
+installs the package over an earlier copy every night. People learn of a
+new version from the version under the official site's download button,
+from GitHub (Watch → Custom → Releases on the repository, which needs a
+GitHub account), and, once the settings app (TSU-84) is in, from its
+page that shows the version and how to install a new one. So no program of tsubame on macOS
+uses the network: the import check refuses networking in every program
+of the bundle ([macos-frontend.md](macos-frontend.md)).
+
+Why the design above was not ported for the beta. A port would need:
+
+* **A program of its own, on the network.** As on Windows, the only one,
+  outside the input method and the host. This one uses WinHTTP; on macOS
+  that is `URLSession`, so a Swift program in the bundle, with its own
+  entry in the import check, the only one allowed to name networking.
+* **A manifest of its own.** The updaters already installed on Windows
+  refuse a manifest that names any other installer than
+  `tsubame-<version>-x64.msi` or `-arm64.msi`
+  ([`manifest.rs`](../crates/tsubame-update/src/manifest.rs)), so an entry
+  for the Mac package in `tsubame-update.json` would stop every Windows
+  update. A second manifest, signed with the same keys, would also be
+  written in a different place: the signed package's size and SHA-256
+  exist only after the owner has signed and notarized it on their Mac,
+  so `scripts/sign-macos.sh` would write it, not the release workflow.
+* **Root, to install.** The package installs into `/Library`, as root. On
+  Windows the system account's scheduled task installs; on macOS that
+  would be a launch daemon running as root, which installs what it
+  downloaded. The review that asked for an updater (TSU-85, W4) asked for
+  no privileged helper of its own: Sparkle's CVE-2025-10015 and
+  CVE-2025-10016 were in such helpers. Asking for an administrator each
+  time fails for standard users (decision 6 below).
+* **The question.** Installer's pages show text only. A package could
+  offer updates only as a choice on its Customize page, which tsubame's
+  package does not show, so the question would move to the settings app.
+* **A security review of its own**, as this updater had before its first
+  release.
+
+What would change this: the follow-up after the beta (proposed in
+TSU-85), which ports the design with those parts. Until then a person on
+a Mac with an old version keeps it until they install a new one, and
+nothing on the Mac tells them that a new one is out.
 
 ## Decisions for the owner
 
