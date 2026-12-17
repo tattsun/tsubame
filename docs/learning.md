@@ -841,13 +841,15 @@ What this says, and does not:
   before gave 1267 (76 and 53). The simulated user corrects a wrong
   conversion from the candidates, so each correction is a choice: the
   spelling it replaced is refused from then on, and the one it wrote holds
-  once it is chosen again. The model free to overrule what the user taught now
-  fixes 41 sentences and breaks 27 against the guard: a spelling refused
-  after one correction is refused in later sentences too, where the model
-  would have been right; the simulated user never wants that spelling
-  back, so the refusal only costs here. With both held only after two
-  choices the total was 1292 (60 fixed, 12 broken; the model free, 25 and
-  5; [run 49883169244](https://github.com/tattsun/tsubame/actions/runs/49883169244)),
+  once it is chosen again. The guard is now worth 14 sentences: with it
+  against the model free to overrule what the user taught, 41 sentences
+  fixed and 27 broken (1286 against 1272, sign test p = 0.11). The
+  simulated user corrects to the reference, so a spelling refused after
+  one correction is one the model would have brought back wrongly. Before
+  the choices were counted the guard fixed 46 and broke 51. With both
+  sides held only after two choices the total was 1292 (60 fixed and 12
+  broken against verification; the guard 25 and 5; [run
+  49883169244](https://github.com/tattsun/tsubame/actions/runs/49883169244)),
   but a wrong display corrected once came back, which is what a user
   sees first ([How sure a lesson is](#how-sure-a-lesson-is)).
 
