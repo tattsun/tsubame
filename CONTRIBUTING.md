@@ -62,8 +62,8 @@ shows as skipped there.
 Changes to documentation, to the site (`site/`) or to CI alone need none
 of these. A pull request that changes only Markdown at the top or under
 `docs/`, and the site, does not even build: its automatic checks are the
-links, the site and the icon, in a few minutes
-([docs/ci.md](docs/ci.md#pull-requests-that-change-only-documentation)).
+links, the site and the icon, under half a minute of work once runners
+are free ([docs/ci.md](docs/ci.md#pull-requests-that-change-only-documentation)).
 
 Start the run on the head you ask to be merged, and again after a push that
 changes what it measures. Then find its address and put it into the pull

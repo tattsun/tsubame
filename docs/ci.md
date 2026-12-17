@@ -72,7 +72,9 @@ neural crates' jobs, the dictionary benchmarks and cargo-deny are
 skipped, and `fmt, clippy, tests (Linux)` runs only the workflow rules,
 the links between the documents and the site, and the icon. GitHub counts
 a skipped job as passed for the checks a merge requires, so the pull
-request is ready in minutes instead of half an hour.
+request is ready once its few short jobs have had a runner. In the test
+pull request (#140) they ran 20 seconds in all; on a full queue the run
+took 10 minutes, the rest waiting for runners.
 
 Anything else changed, a file deleted (the Windows package copies two
 pages of `docs/` into itself), or an answer the script cannot give, and
