@@ -2010,7 +2010,7 @@ TSU-100; `.cargo/config.toml`, for every `*-pc-windows-msvc` target):
 | | Flag | What it does |
 |---|---|---|
 | Control Flow Guard | `-C control-flow-guard` (the linker's `/guard:cf`) | an indirect call may only go to a function the program lists as a target |
-| Shadow stack compatibility | `-C link-arg=/CETCOMPAT`, x86 and x64 | marks the file as working with the processor's shadow stack, which checks every return address (CET); ARM64 has no such mark. Where the processor has shadow stacks, Windows gives a program so marked shadow stacks by itself (the CI runners' do: the probe has them without asking), in compatibility mode, where a violation ends the process if it happens in a module so marked |
+| Shadow stack compatibility | `-C link-arg=/CETCOMPAT`, x86 and x64 | marks the file as working with the processor's shadow stack, which checks every return address (CET); ARM64 has no such mark. Where the processor has shadow stacks, Windows gives a program so marked shadow stacks by itself (on the CI runners with AMD processors the probe has them without asking), in compatibility mode, where a violation ends the process if it happens in a module so marked |
 | Where imports are loaded from | `-C link-arg=/DEPENDENTLOADFLAG:0x800` | the DLLs a file imports are looked for in System32 only (`LOAD_LIBRARY_SEARCH_SYSTEM32`), never in the program's own directory or the current one, where somebody could have put a DLL of the same name; everything tsubame imports is part of Windows (the import check above) |
 | Address space layout randomization, data execution prevention | the linker's defaults (`/DYNAMICBASE`, `/HIGHENTROPYVA` for 64-bit files, `/NXCOMPAT`) | checked, not set |
 
@@ -2051,8 +2051,8 @@ program gets it when rustc links it.
   everything else; the check must refuse each, for that one reason.
 * *A program in strict mode types.* The probe starts itself, as an
   ordinary program, with strict Control Flow Guard and, where the machine
-  can give a process shadow stacks (`IsUserCetAvailableInEnvironment`;
-  the CI runners can), strict shadow stacks, under which any shadow stack
+  can give a process shadow stacks (`IsUserCetAvailableInEnvironment`),
+  strict shadow stacks, under which any shadow stack
   violation ends the process (`tsubame-tsf-probe strict`,
   `src/bin/probe/strict.rs`). There it checks that the policies are in
   force and that the control DLL without Control Flow Guard is refused,
@@ -2072,7 +2072,11 @@ program gets it when rustc links it.
   are refused and the text service's DLL, as Windows registered it, is
   loaded. Where the machine has no shadow stacks the probe says so (a note
   in the log and the job's summary) and checks Control Flow Guard alone,
-  in which case the DLL without `/CETCOMPAT` must load.
+  in which case the DLL without `/CETCOMPAT` must load. The runners differ:
+  those with AMD processors (families 25 and 26) had shadow stacks in every
+  run seen, one with an Intel processor (family 6, model 207) did not
+  show them to its virtual machine (CPUID), and GitHub does not let a job
+  choose. So a run checks shadow stacks or says it did not.
 
 **What it cannot prove.**
 
