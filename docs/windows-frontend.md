@@ -1994,6 +1994,85 @@ package, so on the files a tester gets):
   take: Smart App Control and the other policies, the installer's other
   failure messages, a failed registration being taken back.
 
+## Hardening
+
+The text service's DLL is loaded into every program the user types in, so
+it is part of each of those programs: a fault in it is a fault there, and a
+program may refuse it. Some programs start their processes with strict
+Control Flow Guard, which loads no DLL built without it, and Windows can
+give a process strict shadow stacks that refuse every DLL not marked
+compatible with them (TSU-100). Until 0.4.0 nothing asked for either: the
+Rust MSVC targets pass the linker `/NOLOGO` only.
+
+**What every program and DLL of the package is built with** (since
+TSU-100; `.cargo/config.toml`, for every `*-pc-windows-msvc` target):
+
+| | Flag | What it does |
+|---|---|---|
+| Control Flow Guard | `-C control-flow-guard` (the linker's `/guard:cf`) | an indirect call may only go to a function the program lists as a target |
+| Shadow stack compatibility | `-C link-arg=/CETCOMPAT`, x86 and x64 | marks the file as working with the processor's shadow stack, which checks every return address (CET); ARM64 has no such mark |
+| Where imports are loaded from | `-C link-arg=/DEPENDENTLOADFLAG:0x800` | the DLLs a file imports are looked for in System32 only (`LOAD_LIBRARY_SEARCH_SYSTEM32`), never in the program's own directory or the current one, where somebody could have put a DLL of the same name; everything tsubame imports is part of Windows (the import check above) |
+| Address space layout randomization, data execution prevention | the linker's defaults (`/DYNAMICBASE`, `/HIGHENTROPYVA` for 64-bit files, `/NXCOMPAT`) | checked, not set |
+
+`RUSTFLAGS` in the environment replaces that list, as it does for
+`crt-static` above. So the build scripts of the crates whose output is in
+the package (`tsubame-tsf`, `tsubame-host`, `tsubame-cli`,
+`tsubame-settings`, `tsubame-infer`, `tsubame-update`) refuse a Windows
+build without the three flags, with a message that says what to add
+(`packaging/windows/hardening.rs`, which they include as they include the
+icon's `resource.rs`). A test on every platform checks that the flags in
+`.cargo/config.toml` are what that check asks for.
+
+llama.cpp, the only native code, follows the Rust side as it does for the
+runtime: `crates/tsubame-infer/build.rs` passes `TSUBAME_LLAMA_GUARD=ON` to
+CMake when the Rust code has Control Flow Guard, and `native/CMakeLists.txt`
+then compiles every target of llama.cpp with `/guard:cf`. The linker would
+mark the program as guarded whatever its objects were compiled with, and
+the indirect calls of code compiled without it would simply go unchecked,
+so this needs a check of its own (below). `/CETCOMPAT` is a linker flag:
+for the static libraries CMake builds here it changes nothing, and the
+program gets it when rustc links it.
+
+**What CI proves** (the *Windows frontend* workflow, and the neural job of
+*CI* for the Windows programs it builds):
+
+* *The bits are there.* `scripts/check-pe-imports.py` fails any file of the
+  staged package, and the installer's custom-action DLL, that lacks
+  `DYNAMIC_BASE` (or has its relocations stripped), `HIGH_ENTROPY_VA`
+  (64-bit files), `NX_COMPAT`, `GUARD_CF` with instrumented code in the load
+  configuration, the shadow stack mark (a debug directory entry of type 20,
+  x86 and x64) or `DependentLoadFlags` with `0x800`. The package of 0.4.0
+  fails it on the last three for every file (29 problems in 10 files).
+* *llama.cpp's code is guarded.* `check-pe-imports.py --guarded-objects`
+  reads every object in llama.cpp's static libraries and fails one without
+  the compiler's mark for `/guard:cf` (bit `0x800` of `@feat.00`).
+* *The check can fail.* Two control DLLs are built in every run, one
+  without Control Flow Guard and one without `/CETCOMPAT`, each with
+  everything else; the check must refuse each, for that one reason.
+* *A program in strict mode types.* The probe starts itself, as an
+  ordinary program, with strict Control Flow Guard and, where the machine
+  can give a process shadow stacks (`IsUserCetAvailableInEnvironment`),
+  strict shadow stacks that refuse DLLs not marked `/CETCOMPAT`
+  (`tsubame-tsf-probe strict`, `src/bin/probe/strict.rs`). There it checks
+  that the policies are in force and that the control DLLs are refused,
+  then selects tsubame and types in a rich edit and a plain edit control,
+  the candidate window open and paged. Where the machine has no shadow
+  stacks it says so (a note in the log and the job's summary) and checks
+  Control Flow Guard alone, in which case the DLL without `/CETCOMPAT`
+  must load.
+
+**What it cannot prove.**
+
+* Rust's standard library comes precompiled, without Control Flow Guard:
+  the indirect calls inside it are not checked. Building it with the
+  program needs an unstable compiler option (`-Zbuild-std`).
+* The strict pass runs the 64-bit probe. The 32-bit and ARM64 DLLs are
+  checked for the bits, not loaded into a process in strict mode.
+* It says nothing about the other mitigations a program may set: the one
+  that loads only DLLs signed by Microsoft (see [Sandboxed
+  applications](#sandboxed-applications), "Still open") refuses tsubame
+  however it is built.
+
 ## COM bindings: hand-written vtables
 
 TSF is a COM API. `windows-sys`, which tsubame already used, has functions,

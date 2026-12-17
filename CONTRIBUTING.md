@@ -31,8 +31,11 @@ the median from 2026-12-12 to 2026-12-17, plus any wait for a runner:
   start-up against a reference timed on the runner, with a limit;
   cargo-deny.
 * `Windows frontend`: the COM declarations against Microsoft's bindings;
-  the package built, installed, typed through in real programs and
-  uninstalled; the installed host's start-up, with a limit (it only warned
+  the package built, every file of it checked for its imports and its
+  hardening (Control Flow Guard, shadow stack compatibility, imports from
+  System32 only), installed, typed through in real programs (one of them
+  started in strict mode) and uninstalled; the installed host's start-up,
+  with a limit (it only warned
   on pull requests for a while, when Windows Update on the runner pushed it
   over on changes that did not touch the host: docs/ci.md, "The host's
   start-up"). It is the longest job (about half an hour, most of it typing

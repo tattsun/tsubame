@@ -14,7 +14,13 @@
 #[path = "../../packaging/windows/icon/resource.rs"]
 mod resource;
 
+// Refuses a Windows build without Control Flow Guard, /CETCOMPAT and
+// /DEPENDENTLOADFLAG (see .cargo/config.toml).
+#[path = "../../packaging/windows/hardening.rs"]
+mod hardening;
+
 fn main() {
+    hardening::require();
     resource::embed("rustc-link-arg-bin=tsubame-settings");
     let manifest = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("windows")
