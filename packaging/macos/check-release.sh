@@ -85,14 +85,8 @@ built_for_team() {
 first=$("$host" signing | head -n 1)
 [ "$first" = "team      $team" ] || problem "the host was not built for team $team (it says: $first)"
 built_for_team "$macos/tsubame" || problem "the input method was not built for team $team"
-
-# The settings app's requirement of the host names the team. The program
-# puts the requirement together when it runs, so the Team ID and the words
-# before it are apart in its file.
-if ! grep -a -F -q 'certificate leaf[subject.OU] = "' "$settings_program" ||
-  ! grep -a -F -q "$team" "$settings_program"; then
-  problem "the settings app was not built for team $team"
-fi
+# The settings app's requirement of the host, as the input method's.
+built_for_team "$settings_program" || problem "the settings app was not built for team $team"
 
 # The input method's pin of the host is the host in the bundle.
 pinned=$(/usr/libexec/PlistBuddy -c "Print :TsubameHostCodeHash" "$app/Contents/Info.plist" 2> /dev/null)

@@ -355,6 +355,7 @@ jobs:
           # build).
           grep -F "the host was not built for team 0000000000" target/check-release-dev.txt
           grep -F "the input method was not built for team 0000000000" target/check-release-dev.txt
+          grep -F "the settings app was not built for team 0000000000" target/check-release-dev.txt
           find target/bundle/tsubame.app -type f | sort
           # The contract's counterpart of the PE import check: what each
           # program links and imports, compared with otool and nm.
