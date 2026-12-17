@@ -90,7 +90,7 @@ sections were the top-level README until December 2026.)
   sources), uses only standard GitHub-hosted runners, pins actions by commit,
   and runs with a read-only token and no secrets, so it is safe for pull
   requests from forks.
-* Every pull request gets, in about ten minutes, the checks every change
+* Every pull request gets, in about half an hour, the checks every change
   needs: formatting, lint and tests on Linux and Windows, the neural crates'
   tests and a run through the engine host, the dictionary-only benchmarks,
   cargo-deny, and the Windows package installed and typed through. The

@@ -15,7 +15,9 @@ description. A reviewer may ask for a run that is missing.
 
 ### Automatic, on every pull request
 
-About ten minutes, bounded by the Windows end-to-end job.
+About half an hour, bounded by the Windows end-to-end job (28 minutes in
+the median from 2026-12-12 to 2026-12-17, plus any wait for a runner:
+[docs/ci.md](docs/ci.md#runners)).
 
 * `CI`: formatting, clippy, tests and docs on Linux, and the oldest supported
   Rust; the links between the Markdown files and their `#anchors`, and
@@ -33,11 +35,12 @@ About ten minutes, bounded by the Windows end-to-end job.
   uninstalled; the installed host's start-up, with a limit (it only warned
   on pull requests for a while, when Windows Update on the runner pushed it
   over on changes that did not touch the host: docs/ci.md, "The host's
-  start-up"). It is the longest job (about ten minutes) and still runs
+  start-up"). It is the longest job (about half an hour, most of it typing
+  through the installed text service in five kinds of program) and still runs
   on every change: it is the only test of what a user installs, through the
   real text services framework.
 * `Fuzz`, only when the change touches the protocol code, the host or the
-  dictionary import: one minute per target.
+  dictionary import: one minute per target, up to four targets a job.
 
 The neural lane's measurements, the live conversion study and longer fuzzing
 do not run on pull requests. The job `neural lane through the engine host`
