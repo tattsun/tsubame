@@ -716,7 +716,9 @@ fn a_learned_choice_comes_first_where_words_can_carry_it() {
             if reads_twice || unknown {
                 continue;
             }
-            let report = session.commit(&chosen.text);
+            // Chosen, as from the candidates (a reading of one kana is
+            // learned only from a choice).
+            let report = session.commit_chosen(&chosen.text, None);
             assert!(report.recognized);
             session.set_left_context("");
             session.set_reading(reading);
@@ -935,8 +937,8 @@ fn particles_in_kana_carry_no_lesson() {
         let user = UserData::with_params(Arc::clone(&dict), params);
         let mut session = Session::with_user_data(Arc::clone(&user));
         assert_eq!(best(&mut session, "きょうは"), "今日は");
-        // The user means the tooth, this once.
-        let report = session.commit("今日歯");
+        // The user means the tooth, this once, and chooses it.
+        let report = session.commit_chosen("今日歯", None);
         assert!(report.recognized && report.learned > 0);
         assert_eq!(best(&mut session, "きょうは"), "今日歯");
         lessons(&user)
@@ -1363,4 +1365,95 @@ fn correcting_what_another_lane_showed_is_a_lesson() {
     private.set_reading("はし");
     assert_eq!(private.commit_shown("橋", Some("箸")).learned, 0);
     assert_eq!(other.lesson_count(), 0);
+}
+
+#[test]
+fn a_reading_chosen_in_kana_holds_only_what_was_on_screen() {
+    let dict = mini_dict();
+    let user = UserData::with_params(Arc::clone(&dict), no_fading());
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    assert_eq!(best(&mut session, "にわとり"), "鶏");
+    session.commit_chosen("にわとり", None);
+    // No word of the dictionary is written にわ or とり in kana, so no lesson
+    // makes the hiragana cheaper: the steps go on from one first choice to
+    // the next and pass over each of them (a stretch of rows), and 鶏 is
+    // still first.
+    let mut rows: Vec<(String, String)> = lessons(&user)
+        .into_iter()
+        .map(|(reading, surface, _, _)| (reading, surface))
+        .collect();
+    rows.sort();
+    let row = |reading: &str, surface: &str| (reading.to_string(), surface.to_string());
+    assert_eq!(
+        rows,
+        [
+            row("とり", "取り"),
+            row("とり", "鳥"),
+            row("に", "二"),
+            row("にわ", "庭"),
+            row("にわとり", "鶏")
+        ]
+    );
+    assert_eq!(best(&mut session, "にわとり"), "鶏");
+    // Only 鶏 was on screen, so only it counts the choice and is refused
+    // to the neural lane. The others re-rank the dictionary's candidates
+    // and fade unless the user passes them over again.
+    assert!(user.taught("にわとり", "鶏") > 0);
+    for (reading, surface) in &rows[..4] {
+        assert_eq!(user.taught(reading, surface), 0, "{reading} {surface}");
+    }
+}
+
+#[test]
+fn a_reading_of_one_kana_is_learned_only_from_a_choice() {
+    let dict = mini_dict();
+    let user = UserData::with_params(Arc::clone(&dict), no_fading());
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    // A plain commit of another spelling of わ, over 輪 on screen (an
+    // older frontend, or Enter on what the user typed over): nothing.
+    session.set_reading("わ");
+    let report = session.commit_shown("羽", Some("輪"));
+    assert!(report.recognized);
+    assert_eq!(report.learned, 0);
+    assert_eq!(user.lesson_count(), 0);
+    // The same text chosen is learned.
+    session.set_reading("わ");
+    assert!(session.commit_chosen("羽", Some("輪")).learned > 0);
+    assert!(weight(&user, "わ", "羽") < 0 && weight(&user, "わ", "輪") > 0);
+    // A longer reading is learned from a plain commit too.
+    session.set_reading("はし");
+    assert!(session.commit_shown("箸", Some("橋")).learned > 0);
+    assert!(weight(&user, "はし", "箸") < 0);
+}
+
+#[test]
+fn a_lesson_in_use_does_not_fade_and_one_passed_over_does() {
+    let dict = mini_dict();
+    let params = LearningParams {
+        half_life: 100,
+        ..LearningParams::default()
+    };
+    let user = UserData::with_params(Arc::clone(&dict), params);
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    session.set_reading("はし");
+    session.commit("箸");
+    let learned = weight(&user, "はし", "箸");
+    assert!(learned < 0 && weight(&user, "はし", "橋") > 0);
+    // The user goes on writing 箸 as it is shown (and other things), for
+    // twenty half-lives. Until TSU-94 every renewal kept what had faded
+    // since the last one, and the lesson was gone. The lesson against 橋
+    // is not renewed (it was, with every commit of はし, until TSU-94),
+    // and fades away.
+    for _ in 0..1000 {
+        session.set_reading("はし");
+        session.commit_shown("箸", Some("箸"));
+        session.set_reading("わたしのなまえ");
+        session.commit("私の名前");
+    }
+    // Nearly all of it is kept (a commit or so of fading before the first
+    // renewal).
+    let kept = weight(&user, "はし", "箸");
+    assert!(kept.abs() * 10 >= learned.abs() * 9, "{kept} of {learned}");
+    assert_eq!(weight(&user, "はし", "橋"), 0);
+    assert_eq!(best(&mut session, "はし"), "箸");
 }

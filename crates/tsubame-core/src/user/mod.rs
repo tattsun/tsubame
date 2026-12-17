@@ -1271,31 +1271,36 @@ impl UserData {
         changes
     }
 
-    /// Counts a commit, and renews what is known about the readings of its
-    /// words: a lesson that keeps being used does not fade.
-    pub(crate) fn confirm<'a>(&self, readings: impl Iterator<Item = &'a str>) {
+    /// Counts a commit, and renews the lessons of the (reading, spelling)
+    /// pairs of its words: a lesson that keeps being used does not fade.
+    /// Only those: a lesson about another spelling of the same reading
+    /// fades unless it is taught again. A spelling the user passed over
+    /// once is not held against them for as long as they go on writing the
+    /// reading, and neither is a stretch of rows one commit left behind.
+    pub(crate) fn confirm<'a>(&self, pairs: impl Iterator<Item = (&'a str, &'a str)>) {
         let mut inner = self.write();
         let clock = inner.clock;
         let half_life = self.params.half_life;
         let mut changed = false;
-        for reading in readings {
+        for (reading, surface) in pairs {
             let Some(id) = inner.overlay.find(reading) else {
                 continue;
             };
             let node = &mut inner.overlay.nodes[id as usize];
-            let stale = node
+            let Some(lesson) = node
                 .lessons
-                .iter()
-                .any(|l| clock.saturating_sub(l.used) >= RENEW_AFTER);
-            if !stale {
+                .iter_mut()
+                .find(|l| l.surface == surface && clock.saturating_sub(l.used) >= RENEW_AFTER)
+            else {
                 continue;
-            }
-            for lesson in &mut node.lessons {
-                // Renewing stops the fading; it does not give back what has
-                // faded already.
-                lesson.weight = lesson.effective(clock, half_life);
-                lesson.used = clock;
-            }
+            };
+            // Renewing stops the fading; it does not give back what has
+            // faded already, beyond the commits a lesson in use waits for
+            // its renewal. Until TSU-94 that wait faded too, at every
+            // renewal, so a lesson in daily use faded as fast as one
+            // never used.
+            lesson.weight = lesson.effective(clock.saturating_sub(RENEW_AFTER), half_life);
+            lesson.used = clock;
             self.learning_revision.fetch_add(1, Ordering::AcqRel);
             changed |= self.refresh(&mut inner, id);
         }

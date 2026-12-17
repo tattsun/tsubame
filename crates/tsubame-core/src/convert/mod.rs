@@ -1215,14 +1215,25 @@ impl Session {
     ///
     /// `shown` is what the user was looking at when they committed, if that
     /// was not this session's own first choice (see
-    /// [`Session::commit_shown`]).
+    /// [`Session::commit_shown`]). `chosen`: the frontend said the user
+    /// chose `text` ([`Session::commit_chosen`]). Only such a commit
+    /// teaches about a reading of one character: a lone `じ` left in kana
+    /// says little about `時`, and a piece of one kana is in nearly every
+    /// reading.
     fn learn(
         &mut self,
         user: &Arc<UserData>,
         text: &str,
         shown: Option<&str>,
+        chosen: bool,
     ) -> (Option<Vec<Word>>, Vec<Change>, Vec<Feature>) {
         let mut changes = Vec::new();
+        let may_teach = |mut features: Vec<Feature>| {
+            if !chosen {
+                features.retain(|feature| feature.reading.chars().nth(1).is_some());
+            }
+            features
+        };
         let Some((_, words)) = self.path_of(text) else {
             return (None, changes, Vec::new());
         };
@@ -1286,7 +1297,7 @@ impl Session {
             (self.text_of(&screen) != text).then_some((words, screen))
         });
         let about = match &screen {
-            Some((words, screen)) => self.differing_words(user, words, screen, &special),
+            Some((words, screen)) => may_teach(self.differing_words(user, words, screen, &special)),
             None => Vec::new(),
         };
         if user.params().cancel_contrary && !about.is_empty() {
@@ -1296,13 +1307,13 @@ impl Session {
                 self.refresh();
             }
         }
-        let mut chosen = None;
+        let mut chosen_path = None;
         for _ in 0..=user.params().max_steps {
             let Some((cost, words)) = self.path_of(text) else {
                 break;
             };
             let Some((best_cost, best)) = self.best_words() else {
-                chosen = Some(words);
+                chosen_path = Some(words);
                 break;
             };
             let same = best.len() == words.len()
@@ -1316,9 +1327,9 @@ impl Session {
                 // Another way to the same text: nothing to learn.
                 Vec::new()
             } else {
-                self.differing_words(user, &words, &best, &special)
+                may_teach(self.differing_words(user, &words, &best, &special))
             };
-            chosen = Some(words);
+            chosen_path = Some(words);
             if features.is_empty() {
                 break;
             }
@@ -1335,10 +1346,10 @@ impl Session {
         // step, so that the pairs are on record (`UserData::taught`) for
         // whoever proposed `shown` and will propose it again, and so that
         // the committed text wins over `shown` too.
-        if let (Some(shown), Some(words)) = (shown.filter(|shown| *shown != text), &chosen) {
+        if let (Some(shown), Some(words)) = (shown.filter(|shown| *shown != text), &chosen_path) {
             let words = words.clone();
             if let Some((rejected_cost, rejected)) = self.path_of(shown) {
-                let features = self.differing_words(user, &words, &rejected, &special);
+                let features = may_teach(self.differing_words(user, &words, &rejected, &special));
                 if !features.is_empty() && changes.len() <= 4 * MAX_READING_CHARS {
                     let gap = self
                         .path_of(text)
@@ -1351,23 +1362,24 @@ impl Session {
                 }
             }
         }
-        if chosen.is_some() && !preferred.is_empty() {
+        if chosen_path.is_some() && !preferred.is_empty() {
             changes.extend(user.teach(&preferred, 0));
         }
-        if let Some(words) = &chosen {
+        if let Some(words) = &chosen_path {
             self.confirm_words(user, words);
         }
-        (chosen, changes, about)
+        (chosen_path, changes, about)
     }
 
-    /// Renews what was learned about the readings of `words`.
+    /// Renews what was learned about `words`: the lessons of their
+    /// spellings, not of the other spellings of their readings.
     fn confirm_words(&self, user: &UserData, words: &[Word]) {
-        let readings: Vec<String> = words
+        let pairs: Vec<(String, String)> = words
             .iter()
             .filter(|word| !is_fallback(word.id))
-            .map(|word| self.reading_of(word))
+            .map(|word| (self.reading_of(word), self.surface_of(word)))
             .collect();
-        user.confirm(readings.iter().map(String::as_str));
+        user.confirm(pairs.iter().map(|(r, s)| (r.as_str(), s.as_str())));
     }
 
     fn text_of(&self, words: &[Word]) -> String {
@@ -1456,7 +1468,7 @@ impl Session {
             .filter(|user| learn && user.learning_enabled() && !self.private && self.teaching);
         let (words, changes) = match &learner {
             Some(user) => {
-                let (words, mut changes, about) = self.learn(user, text, shown);
+                let (words, mut changes, about) = self.learn(user, text, shown, chosen);
                 let counted = user.count_choices(&changes, chosen.then_some(&about[..]));
                 changes.extend(counted);
                 (words, changes)
