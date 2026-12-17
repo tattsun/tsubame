@@ -14,7 +14,7 @@
 //!                                      remembered is not known to it
 //! tsubame-update read-manifest <file>  read a manifest (no signature, no
 //!                                      network): for the release workflow
-//! tsubame-update verify-release <directory> <version>
+//! tsubame-update verify-release <directory> <version> [--trial]
 //!                                      what the updaters would do with a
 //!                                      release's files in a directory, the
 //!                                      updater of <version> (the latest
@@ -23,7 +23,9 @@
 //!                                      statement, decision, the installers'
 //!                                      size, SHA-256 and Authenticode. For
 //!                                      the release workflow
-//!                                      ([`crate::release`])
+//!                                      ([`crate::release`]); --trial: a
+//!                                      trial's files, whose manifest
+//!                                      updaters refuse
 //! tsubame-update install-file <msi>    (the local system account only)
 //!                                      install a tsubame installer from a
 //!                                      file as an update does once it has
@@ -63,7 +65,7 @@ pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-const USAGE: &str = "usage: tsubame-update scheduled | check | read-manifest <file> | verify-release <directory> <version> | install-file <msi>  (docs/updater.md)";
+const USAGE: &str = "usage: tsubame-update scheduled | check | read-manifest <file> | verify-release <directory> <version> [--trial] | install-file <msi>  (docs/updater.md)";
 
 pub fn main(args: Vec<String>) -> i32 {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -71,7 +73,12 @@ pub fn main(args: Vec<String>) -> i32 {
         ["scheduled"] => run(true),
         ["check"] => run(false),
         ["read-manifest", path] => read_manifest(Path::new(path)),
-        ["verify-release", directory, version] => verify_release(Path::new(directory), version),
+        ["verify-release", directory, version] => {
+            verify_release(Path::new(directory), version, false)
+        }
+        ["verify-release", directory, version, "--trial"] => {
+            verify_release(Path::new(directory), version, true)
+        }
         ["install-file", path] => install_file(Path::new(path)),
         _ => {
             eprintln!("{USAGE}");
@@ -153,7 +160,7 @@ fn pair(file: &Signed) -> (&[u8], &[u8]) {
 }
 
 /// `verify-release`: what the updaters would do with a release's files.
-fn verify_release(directory: &Path, installed: &str) -> i32 {
+fn verify_release(directory: &Path, installed: &str, trial: bool) -> i32 {
     let Some(installed) = Version::parse(installed) else {
         eprintln!("{installed:?} is not a version");
         return 2;
@@ -176,6 +183,7 @@ fn verify_release(directory: &Path, installed: &str) -> i32 {
         manifest: pair(&manifest),
         statement: statement.as_ref().map(pair),
         bridge: bridge.as_ref().map(pair),
+        trial,
     };
     let rules = release::Rules {
         require_authenticode: crate::REQUIRE_AUTHENTICODE,
@@ -516,32 +524,30 @@ fn run(scheduled: bool) -> i32 {
         }
     };
     let trusted = Trusted::compiled();
-    // The statement naming the CI key, only for a manifest signed by a key
-    // that is not compiled in: a release the owner signed needs none.
-    let statement_files = if statement::needs_statement(&signature, &trusted) {
-        let fetched =
-            fetch_small(&session, crate::STATEMENT_URL, crate::STATEMENT_LIMIT).and_then(|bytes| {
-                let Some(bytes) = bytes else { return Ok(None) };
-                let signature = fetch_small(
-                    &session,
-                    crate::STATEMENT_SIGNATURE_URL,
-                    crate::SIGNATURE_LIMIT,
-                )?;
-                Ok(signature.map(|signature| (bytes, signature)))
-            });
-        match fetched {
-            Ok(files) => files,
-            Err(why) => {
-                return report.end(
-                    Outcome::CheckFailed,
-                    None,
-                    &format!("the check failed: {why}"),
-                    1,
-                );
-            }
+    // The statement naming the CI key, on every check: a manifest signed
+    // by the CI key needs it, and beside one the owner signed it is still
+    // remembered, so that a statement revoking the CI key takes effect at
+    // once (docs/updater.md, "Revocation"). At most STATEMENT_LIMIT bytes.
+    let fetched =
+        fetch_small(&session, crate::STATEMENT_URL, crate::STATEMENT_LIMIT).and_then(|bytes| {
+            let Some(bytes) = bytes else { return Ok(None) };
+            let signature = fetch_small(
+                &session,
+                crate::STATEMENT_SIGNATURE_URL,
+                crate::SIGNATURE_LIMIT,
+            )?;
+            Ok(signature.map(|signature| (bytes, signature)))
+        });
+    let statement_files = match fetched {
+        Ok(files) => files,
+        Err(why) => {
+            return report.end(
+                Outcome::CheckFailed,
+                None,
+                &format!("the check failed: {why}"),
+                1,
+            );
         }
-    } else {
-        None
     };
     let lowest = statement::lowest(report.state.key_serial);
     let (checked, serial) = statement::verify_manifest(
@@ -554,8 +560,9 @@ fn run(scheduled: bool) -> i32 {
         lowest,
         &Cng,
     );
-    // Kept even when the manifest is refused: a statement that revokes a
-    // key is remembered by the first run that sees it.
+    // Kept even when the manifest is refused, and whoever signed it: a
+    // statement that revokes a key is remembered by the first run that
+    // sees it.
     report.state.key_serial = report.state.key_serial.max(serial);
     let role = match checked {
         Ok(role) => role,

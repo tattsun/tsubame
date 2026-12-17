@@ -16,6 +16,10 @@
 //! The installers themselves (size, SHA-256, Authenticode) are checked by
 //! the caller, which has the files.
 //!
+//! A trial's files ([`Release::trial`]) are read the same way, but their
+//! manifest must be a trial's ([`manifest::TRIAL_PRODUCT`]), which every
+//! updater refuses to install from; a release's manifest is refused then.
+//!
 //! It decides with this updater's keys and rules. They are the latest
 //! published version's unless this release changes them (keys, the
 //! Authenticode settings), and such a release is signed by the owner, by
@@ -36,6 +40,8 @@ pub struct Release<'a> {
     pub manifest: (&'a [u8], &'a [u8]),
     pub statement: Option<(&'a [u8], &'a [u8])>,
     pub bridge: Option<(&'a [u8], &'a [u8])>,
+    /// A trial's or a rehearsal's files, whose manifest is a trial's.
+    pub trial: bool,
 }
 
 /// What this updater was built with, besides its keys.
@@ -108,7 +114,25 @@ pub fn verify(
         crypto,
     );
     let signed_by = checked.map_err(|why| format!("{name}: refused: {why}"))?;
-    let offered = manifest::parse(bytes).map_err(|why| format!("{name}: refused: {why}"))?;
+    let parse = if release.trial {
+        manifest::parse_trial
+    } else {
+        manifest::parse
+    };
+    let offered = parse(bytes).map_err(|why| {
+        let kind = if release.trial {
+            "a trial's"
+        } else {
+            "a release's"
+        };
+        format!("{name}: refused as {kind} manifest: {why}")
+    })?;
+    if release.trial {
+        lines.push(format!(
+            "{name}: a trial's manifest (product {}), which every updater refuses to install from",
+            manifest::TRIAL_PRODUCT
+        ));
+    }
     let by = match serial {
         Some(serial) if signed_by == Role::Ci => {
             format!("the CI key, which statement {serial} names")
@@ -168,16 +192,20 @@ pub fn verify(
         let name = crate::BRIDGE_NAME;
         let signed_by = sshsig::verify(signature, bytes, trusted, crypto)
             .map_err(|why| format!("{name}: refused by the updaters before the bridge: {why}"))?;
-        let bridge = manifest::parse(bytes).map_err(|why| format!("{name}: refused: {why}"))?;
-        let same = if bytes == release.manifest.0 {
-            format!(", the same bytes as {}", crate::MANIFEST_NAME)
+        // The same bytes as the manifest (before the bridge release), or the
+        // bridge release's own, a release's even in a trial.
+        let (version, same) = if bytes == release.manifest.0 {
+            (
+                offered.version,
+                format!(", the same bytes as {}", crate::MANIFEST_NAME),
+            )
         } else {
-            String::new()
+            let bridge = manifest::parse(bytes).map_err(|why| format!("{name}: refused: {why}"))?;
+            (bridge.version, String::new())
         };
         lines.push(format!(
-            "{name}: signed by {}; offers {} to the updaters before the bridge{same}",
+            "{name}: signed by {}; offers {version} to the updaters before the bridge{same}",
             role(signed_by),
-            bridge.version
         ));
     }
     Ok(Verified {
@@ -219,6 +247,7 @@ mod tests {
             manifest: (manifest, &by_ci),
             statement: Some((text.as_bytes(), &by_main)),
             bridge: Some((manifest, &bridge)),
+            trial: false,
         };
         let verified = verify(&release, &version("0.1.0"), &trusted, NO_RULES, 0, &Fake).unwrap();
         assert_eq!(verified.signed_by, Role::Ci);
@@ -276,12 +305,55 @@ mod tests {
             manifest: (manifest, &bridge),
             statement: Some((text.as_bytes(), &by_ci_itself)),
             bridge: None,
+            trial: false,
         };
         let refused = verify(&owners, &version("0.1.0"), &trusted, NO_RULES, 0, &Fake);
         assert!(
             refused
                 .unwrap_err()
                 .starts_with("tsubame-update-key.json: ")
+        );
+    }
+
+    #[test]
+    fn a_trial_is_checked_as_a_trial_only() {
+        let trusted = Trusted::compiled();
+        let real = manifest::render(&example());
+        let trial = real.replacen(
+            "\"product\": \"tsubame\"",
+            "\"product\": \"tsubame-trial\"",
+            1,
+        );
+        let ci = ci_key(0x55);
+        let text = render(&statement(1, &fingerprint(&ci)));
+        let by_main = sign(text.as_bytes(), &trusted.signing, NAMESPACE);
+        let trial_signed = sign(trial.as_bytes(), &ci, sshsig::NAMESPACE);
+        let real_signed = sign(real.as_bytes(), &ci, sshsig::NAMESPACE);
+        let old = version("0.1.0");
+        let check = |manifest: &str, signature: &[u8], trial| {
+            let files = Release {
+                manifest: (manifest.as_bytes(), signature),
+                statement: Some((text.as_bytes(), &by_main)),
+                bridge: None,
+                trial,
+            };
+            verify(&files, &old, &trusted, NO_RULES, 0, &Fake)
+        };
+        // A trial's manifest, signed by the CI key: as a trial's, the whole
+        // chain verifies; as a release's, it is refused.
+        let verified = check(&trial, &trial_signed, true).unwrap();
+        assert_eq!(verified.signed_by, Role::Ci);
+        assert!(verified.lines.join("\n").contains("a trial's manifest"));
+        let refused = check(&trial, &trial_signed, false).unwrap_err();
+        assert!(
+            refused.contains("refused as a release's manifest"),
+            "{refused}"
+        );
+        // A release's manifest is no trial's.
+        let refused = check(&real, &real_signed, true).unwrap_err();
+        assert!(
+            refused.contains("refused as a trial's manifest"),
+            "{refused}"
         );
     }
 
@@ -294,6 +366,7 @@ mod tests {
             manifest: (manifest.as_bytes(), &signature),
             statement: None,
             bridge: None,
+            trial: false,
         };
         let rules = Rules {
             require_authenticode: true,
