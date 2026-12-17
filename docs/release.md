@@ -83,10 +83,14 @@ commit of it), so that only what a review merged is released:
      ([updater.md](updater.md#the-manifest)), unsigned: the version, and
      the installer's address, size and SHA-256
      ([`scripts/release-manifest.py`](../scripts/release-manifest.py)),
-     read back by the release's own updater; and a check that the
+     read back by the release's own updater; also as
+     `tsubame-update-2.json`, the same bytes, the name updaters read from
+     the bridge release on ([updater.md](updater.md#the-ci-key)); and a
+     check that the
      updater requires Authenticode signatures exactly when the workflow
      signs ([Signing](#signing));
-   - `SHA256SUMS` of the installer, the SBOM and the manifest;
+   - `SHA256SUMS` of the installer, the SBOM and the manifest (both
+     names);
    - on a tag, or by hand with `attest=true`: GitHub attestations, the
      build provenance of the installer and the SBOM bound to it;
    - the files as a workflow artifact, kept 14 days.
@@ -278,13 +282,17 @@ before publishing. On the owner's own machine, never in CI.
    tsubame-update`). **The
    password manager asks for approval: approve only a signature you
    started just now.** Then the script verifies the signature and uploads
-   `tsubame-update.json.sig` to the draft. At the first problem it stops,
-   says why, and uploads nothing.
+   `tsubame-update.json.sig` to the draft, and the same file as
+   `tsubame-update-2.json.sig` when the draft has `tsubame-update-2.json`
+   (it checks that the two manifests are the same bytes). At the first
+   problem it stops, says why, and uploads nothing.
 3. On a Mac: sign, notarize and staple the macOS packages, and try them
    ([macOS](#signing-and-notarizing-on-the-owners-mac)).
 4. Open the draft on GitHub. It has `tsubame-<version>-x64.msi`,
    `tsubame-<version>-x64.cdx.json`, `tsubame-update.json`,
-   `tsubame-update.json.sig`, the macOS files
+   `tsubame-update.json.sig`, `tsubame-update-2.json`,
+   `tsubame-update-2.json.sig` (from the version whose updater reads it
+   on), the macOS files
    ([the table above](#macos)) and `SHA256SUMS`. Write the release notes.
 5. Publish it as an ordinary release, marked *latest*. **Not as a
    pre-release**: the updater asks GitHub for the latest release, and
@@ -304,8 +312,9 @@ before publishing. On the owner's own machine, never in CI.
 
 Good to know:
 
-- The script never signs anything but the draft's `tsubame-update.json`,
-  and the private key never leaves the password manager: `ssh-keygen` gets
+- The script never signs anything but the draft's `tsubame-update.json`
+  (whose copy `tsubame-update-2.json` has the same bytes), and the private
+  key never leaves the password manager: `ssh-keygen` gets
   the public key and the agent signs.
 - A release with a mistake is not taken back by deleting it: updaters that
   installed it keep it, and they never install an older version. Publish
@@ -320,7 +329,7 @@ Good to know:
   version a release updates; older installations are told to install by
   hand. Raise it in a reviewed change when a release cannot update from
   older ones.
-- Without `tsubame-update.json.sig` the updater offers nothing ("not
+- Without the manifest's `.sig` the updater offers nothing ("not
   signed (yet)"); a release published unsigned can be signed afterwards
   only by making a new one, because the script signs drafts only.
 

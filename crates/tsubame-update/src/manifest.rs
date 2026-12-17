@@ -1,8 +1,10 @@
-//! The manifest, `tsubame-update.json`: what the latest release offers.
+//! The manifest, `tsubame-update-2.json` (and for the updaters before the
+//! bridge release `tsubame-update.json`, in the same form): what the
+//! latest release offers.
 //!
 //! Made by the release workflow (scripts/release-manifest.py), signed by
-//! the owner by hand (docs/release.md), read here only after that
-//! signature has been checked. Its form (format 1):
+//! the owner by hand or by the CI key (docs/release.md), read here only
+//! after that signature has been checked. Its form (format 1):
 //!
 //! ```json
 //! {

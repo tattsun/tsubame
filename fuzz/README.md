@@ -14,6 +14,7 @@ host as the least trusted of its clients meets it:
 | `update_address` | The updater's reading of the addresses GitHub redirects it to (`tsubame_update::url`): only `https` to GitHub's two hosts |
 | `update_manifest` | The update manifest and the strict JSON reader under it (`tsubame_update::manifest`, `tsubame_update::json`) |
 | `update_signature` | The manifest's signature, OpenSSH's armoured format (`tsubame_update::sshsig`), and the rules checked before the RSA arithmetic |
+| `update_statement` | The statement naming the CI key (`tsubame_update::statement`), and the rules that follow it when a manifest is signed by a key not compiled in |
 | `wire_frames` | The frame splitter of the pipe between the host and its inference process, with both of its decoders behind it |
 | `wire_reply` | The host's decoder for what the inference process sends: the process that runs the model is the least trusted one |
 | `wire_request` | The inference process's decoder for what the host sends it |
@@ -25,7 +26,8 @@ its inference process (`tsubame_neural::wire`). `import_file` is the user
 dictionary import of the command-line tool and the dictionary tool. The
 `update_` targets are what the updater (`docs/updater.md`) reads from the
 network: the addresses before anything is verified, the signature as it is
-checked, and the manifest after (the reader should not depend on that).
+checked, and the manifest and the statement after (the readers should not
+depend on that).
 
 Each decoder target checks that nothing panics, and that what decodes
 re-encodes to the same bytes (or, for `frames`, that the result does not

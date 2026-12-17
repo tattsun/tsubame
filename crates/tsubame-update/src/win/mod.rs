@@ -14,6 +14,16 @@
 //!                                      remembered is not known to it
 //! tsubame-update read-manifest <file>  read a manifest (no signature, no
 //!                                      network): for the release workflow
+//! tsubame-update verify-release <directory> <version>
+//!                                      what the updaters would do with a
+//!                                      release's files in a directory, the
+//!                                      updater of <version> (the latest
+//!                                      published) and those before the
+//!                                      bridge, offline: signatures,
+//!                                      statement, decision, the installers'
+//!                                      size, SHA-256 and Authenticode. For
+//!                                      the release workflow
+//!                                      ([`crate::release`])
 //! tsubame-update install-file <msi>    (the local system account only)
 //!                                      install a tsubame installer from a
 //!                                      file as an update does once it has
@@ -38,10 +48,10 @@ pub mod system;
 pub mod trust;
 
 use crate::decide::{self, Decision, Situation};
-use crate::keys::Trusted;
+use crate::keys::{Role, Trusted};
 use crate::state::{self, Outcome, State};
 use crate::version::Version;
-use crate::{manifest, sshsig};
+use crate::{manifest, release, statement};
 use cng::Cng;
 use files::Failed;
 use http::{Got, Session};
@@ -53,7 +63,7 @@ pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-const USAGE: &str = "usage: tsubame-update scheduled | check | read-manifest <file> | install-file <msi>  (docs/updater.md)";
+const USAGE: &str = "usage: tsubame-update scheduled | check | read-manifest <file> | verify-release <directory> <version> | install-file <msi>  (docs/updater.md)";
 
 pub fn main(args: Vec<String>) -> i32 {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -61,6 +71,7 @@ pub fn main(args: Vec<String>) -> i32 {
         ["scheduled"] => run(true),
         ["check"] => run(false),
         ["read-manifest", path] => read_manifest(Path::new(path)),
+        ["verify-release", directory, version] => verify_release(Path::new(directory), version),
         ["install-file", path] => install_file(Path::new(path)),
         _ => {
             eprintln!("{USAGE}");
@@ -103,6 +114,110 @@ fn read_manifest(path: &Path) -> i32 {
             1
         }
     }
+}
+
+/// A file's bytes and its signature's.
+type Signed = (Vec<u8>, Vec<u8>);
+
+/// A release's file with its signature, if it has both; `None` if it has
+/// neither.
+fn read_signed(directory: &Path, name: &str, limit: u64) -> Result<Option<Signed>, String> {
+    let read = |name: &str, limit: u64| -> Result<Option<Vec<u8>>, String> {
+        let path = directory.join(name);
+        match std::fs::metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("{name}: {error}")),
+            Ok(metadata) if metadata.len() > limit => Err(format!(
+                "{name} has more than {limit} bytes, the most the updater fetches"
+            )),
+            Ok(_) => std::fs::read(&path)
+                .map(Some)
+                .map_err(|error| format!("{name}: {error}")),
+        }
+    };
+    let signature = format!("{name}.sig");
+    match (
+        read(name, limit)?,
+        read(&signature, crate::SIGNATURE_LIMIT)?,
+    ) {
+        (Some(bytes), Some(signature)) => Ok(Some((bytes, signature))),
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(format!("{name} has no signature ({signature})")),
+        (None, Some(_)) => Err(format!("{signature} has no {name}")),
+    }
+}
+
+/// A file and its signature, borrowed.
+fn pair(file: &Signed) -> (&[u8], &[u8]) {
+    (&file.0, &file.1)
+}
+
+/// `verify-release`: what the updaters would do with a release's files.
+fn verify_release(directory: &Path, installed: &str) -> i32 {
+    let Some(installed) = Version::parse(installed) else {
+        eprintln!("{installed:?} is not a version");
+        return 2;
+    };
+    let files = (|| {
+        let manifest = read_signed(directory, crate::MANIFEST_NAME, crate::MANIFEST_LIMIT)?
+            .ok_or_else(|| format!("no {} in the directory", crate::MANIFEST_NAME))?;
+        let statement = read_signed(directory, crate::STATEMENT_NAME, crate::STATEMENT_LIMIT)?;
+        let bridge = read_signed(directory, crate::BRIDGE_NAME, crate::MANIFEST_LIMIT)?;
+        Ok::<_, String>((manifest, statement, bridge))
+    })();
+    let (manifest, statement, bridge) = match files {
+        Ok(files) => files,
+        Err(why) => {
+            eprintln!("{why}");
+            return 1;
+        }
+    };
+    let files = release::Release {
+        manifest: pair(&manifest),
+        statement: statement.as_ref().map(pair),
+        bridge: bridge.as_ref().map(pair),
+    };
+    let rules = release::Rules {
+        require_authenticode: crate::REQUIRE_AUTHENTICODE,
+        publisher: crate::PUBLISHER,
+    };
+    let trusted = Trusted::compiled();
+    let verified = match release::verify(&files, &installed, &trusted, rules, seconds(), &Cng) {
+        Ok(verified) => verified,
+        Err(why) => {
+            eprintln!("{why}");
+            return 1;
+        }
+    };
+    for line in &verified.lines {
+        println!("{line}");
+    }
+    for install in &verified.installs {
+        let installer = &install.installer;
+        let path = directory.join(&installer.name);
+        let held = match files::open_checked(&path, installer) {
+            Ok(held) => held,
+            Err(why) => {
+                eprintln!("{}: {why}", installer.name);
+                return 1;
+            }
+        };
+        println!(
+            "{}: its size and SHA-256 are the manifest's",
+            installer.name
+        );
+        if install.authenticode {
+            if let Err(why) = trust::check(&held.path, held.handle(), &install.publisher) {
+                eprintln!("{}: {why}", installer.name);
+                return 1;
+            }
+            println!(
+                "{}: signed by \"{}\", with a timestamp",
+                installer.name, install.publisher
+            );
+        }
+    }
+    0
 }
 
 /// `install-file`: the end of an update, from a file.
@@ -401,10 +516,57 @@ fn run(scheduled: bool) -> i32 {
         }
     };
     let trusted = Trusted::compiled();
-    let role = match sshsig::verify(&signature, &manifest_bytes, &trusted, &Cng) {
+    // The statement naming the CI key, only for a manifest signed by a key
+    // that is not compiled in: a release the owner signed needs none.
+    let statement_files = if statement::needs_statement(&signature, &trusted) {
+        let fetched =
+            fetch_small(&session, crate::STATEMENT_URL, crate::STATEMENT_LIMIT).and_then(|bytes| {
+                let Some(bytes) = bytes else { return Ok(None) };
+                let signature = fetch_small(
+                    &session,
+                    crate::STATEMENT_SIGNATURE_URL,
+                    crate::SIGNATURE_LIMIT,
+                )?;
+                Ok(signature.map(|signature| (bytes, signature)))
+            });
+        match fetched {
+            Ok(files) => files,
+            Err(why) => {
+                return report.end(
+                    Outcome::CheckFailed,
+                    None,
+                    &format!("the check failed: {why}"),
+                    1,
+                );
+            }
+        }
+    } else {
+        None
+    };
+    let lowest = statement::lowest(report.state.key_serial);
+    let (checked, serial) = statement::verify_manifest(
+        &signature,
+        &manifest_bytes,
+        statement_files
+            .as_ref()
+            .map(|(bytes, signature)| (bytes.as_slice(), signature.as_slice())),
+        &trusted,
+        lowest,
+        &Cng,
+    );
+    // Kept even when the manifest is refused: a statement that revokes a
+    // key is remembered by the first run that sees it.
+    report.state.key_serial = report.state.key_serial.max(serial);
+    let role = match checked {
         Ok(role) => role,
         Err(why) => return report.end(Outcome::Refused, None, &format!("refused: {why}"), 1),
     };
+    if role == Role::Ci {
+        report.say(&format!(
+            "the manifest is signed by the CI key that statement {} names",
+            serial.unwrap_or(0)
+        ));
+    }
     let offered = match manifest::parse(&manifest_bytes) {
         Ok(offered) => offered,
         Err(why) => return report.end(Outcome::Refused, None, &format!("refused: {why}"), 1),

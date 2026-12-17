@@ -501,6 +501,19 @@ jobs:
           dist/tsubame-windows/tsubame-update.exe read-manifest "$temp/signed.json" | tee "$temp/signed.txt"
           grep -qxF 'authenticode true' "$temp/signed.txt"
           grep -qxF 'publisher "Example \"Publisher\" \\ Ltd"' "$temp/signed.txt"
+          # verify-release on those files (docs/updater.md, "The CI key"):
+          # signed by a key made here, which this updater does not trust and
+          # no statement names, the manifest is refused before it is read.
+          mkdir -p "$temp/release"
+          cp "$temp/tsubame-update.json" "$temp/release/tsubame-update-2.json"
+          ssh-keygen -q -t rsa -b 4096 -N "" -C test -f "$temp/stand-in"
+          ssh-keygen -q -Y sign -n tsubame-update -f "$temp/stand-in" "$temp/release/tsubame-update-2.json"
+          if dist/tsubame-windows/tsubame-update.exe verify-release "$(cygpath -w "$temp/release")" 0.1.0 2> "$temp/refused.txt"; then
+            echo "::error::verify-release accepted a manifest signed by a key it does not trust"
+            exit 1
+          fi
+          cat "$temp/refused.txt"
+          grep -qF 'no statement naming a CI key' "$temp/refused.txt"
 
       # What the tests take from this job besides the package and the
       # installer, kept for a day: the control DLLs (with the hardening
