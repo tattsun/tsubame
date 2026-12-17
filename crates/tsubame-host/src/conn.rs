@@ -42,8 +42,8 @@ use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EntryList,
     ErrorCode, FixedPhrase, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_FRAME_LEN, MAX_LISTED,
     MAX_PHRASES, MAX_READING_BYTES, MAX_SUGGESTION_BYTES, MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION,
-    MODEL_CHANGED_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList, PieceState,
-    Reconversion, Reply, Request, Segment, Setting, SettingValue, Status, Suggestion,
+    MODEL_CHANGED_VERSION, PROTECTIONS_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList,
+    PieceState, Reconversion, Reply, Request, Segment, Setting, SettingValue, Status, Suggestion,
     SuggestionSource, SuggestionStatus, TextList, TextPage, UNSURE_VERSION, Update, UpdateSource,
     UserDataStatus, UserEntry, Want,
 };
@@ -1514,6 +1514,11 @@ impl State {
                             .neural
                             .as_ref()
                             .is_some_and(|lane| lane.is_available()));
+                // What the host took away from itself is the host's, not
+                // the user's; still, a sandboxed client is not told what
+                // stands in its way.
+                let protections = (version >= PROTECTIONS_VERSION && !conn.sandboxed)
+                    .then_some(shared.protections);
                 Outcome::reply(Reply::Status(Status {
                     state: shared.engine_state(),
                     protocol_version: version,
@@ -1521,6 +1526,7 @@ impl State {
                     dictionary_entries,
                     connections,
                     late_updates_available,
+                    protections,
                 }))
             }
             Request::NeuralStatus => Outcome::reply(Reply::NeuralStatus(

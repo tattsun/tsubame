@@ -372,7 +372,7 @@ Two designs were weighed:
 | | Under B (built) | Under C |
 |---|---|---|
 | No bug in tsubame | Conversions of readings of its choice, with the user's dictionary and lessons applied: it can test guesses ("does this user have a word for this reading?", "was this conversion corrected?") one reading at a time, slowed by the limits below, as it can with Microsoft's input method and Google Japanese Input. Only from the texts and their order: replies carry nothing else that tells a word of the user's or a learned choice from the system dictionary's ([below](#the-contract-of-a-sandboxed-connection)). No list of anything. The ability to make the host busy within its share. | The same |
-| A memory-safety bug on the sandboxed request path | Full control of the user's ordinary host: everything typed in every ordinary application, the user's data, and whatever a medium-integrity process of the user can do (the network, the user's files). **A sandbox escape.** | A low-integrity process holding a copy of the user dictionary and lessons, and what is typed in other sandboxed applications |
+| A memory-safety bug on the sandboxed request path | Full control of the user's ordinary host: everything typed in every ordinary application, the user's data, and whatever a medium-integrity process of the user can do (the network, the user's files). **A sandbox escape.** The host's own confinement ([below](#the-hosts-own-confinement)) makes the bug harder to turn into code of the attacker's choice (no code can be made at run time, no DLL but Microsoft's can be loaded) and leaves it no privileges; it does not change what code that does run in the host can reach | A low-integrity process holding a copy of the user dictionary and lessons, and what is typed in other sandboxed applications |
 
 The bet B makes is that the path stays memory-safe. **If C++, or new
 `unsafe` code that handles what a request carries (its bytes, or anything
@@ -385,6 +385,52 @@ whether it is called; nothing it carries reaches the call, which fills a
 structure of fixed size. That has to stay so. The listener, the gate and the "sandboxed" mark on the
 connection are what C needs as well; moving them into a second process is
 the smaller step that remains.
+
+#### When C becomes required
+
+The path a sandboxed request takes is: the pipe's reader and the frame
+splitter (`tsubame-ipc`, `transport` and `proto::frame`), the decoder
+(`proto::codec`), the connection's handling of the request
+(`tsubame-host`, `conn.rs` and `sandbox.rs`), the romaji composer and the
+converter with its special candidates (`tsubame-core`), and the encoder of
+the reply. Today all of it is safe Rust, the standard library aside, and
+its one dependency outside the workspace is `memmap2`, which maps the
+dictionary once, before the first request. C is required, before the
+change is merged, when any of these becomes true:
+
+1. **Code that is not memory-safe handles what a sandboxed request
+   carries**, or anything computed from it (its bytes, a reading, the
+   text of a `RECONVERT`, a key table it reads): C or C++ (a converter
+   library, the model's runtime called from the host's process), or new
+   `unsafe` Rust of tsubame's (a faster decoder, a parser that indexes
+   without bounds checks, a call into the operating system that is given
+   such data).
+2. **A dependency is added to that path** (a crate the decoder, the
+   connection or the converter uses for what a request carries) that has
+   `unsafe` code of its own on the data it is handed. A crate that only
+   ever sees what the host itself made is not this.
+3. **The neural lane serves sandboxed connections** in a way that hands
+   back to the host more than a choice among the host's own candidates.
+   Today nothing of a sandboxed connection reaches the lane.
+4. **The ordinary host cannot keep its own confinement**
+   ([below](#the-hosts-own-confinement)): it has to allow code made at run
+   time (a JIT), load a DLL Microsoft did not sign, or keep a privilege.
+   Each of those is a reason the host gave for B's bet being a small one;
+   without it, the bet is larger than the one written down here.
+5. **A memory-safety bug is found on that path** (by fuzzing, review, or
+   in a dependency) that safe Rust did not prevent. Fixing the bug fixes
+   that bug; it also shows that the path is not what this section says
+   it is.
+
+What does not make C required: new `unsafe` code that never sees a
+sandboxed request's data (the operating-system calls of the transport,
+the store, the worker and the host's confinement, all run on what the
+host chose); a new request that the sandboxed endpoint refuses; data
+computed by the host from the user's own data (the dictionary, the
+lessons), as long as 1 and 2 hold for the code that reads it. A
+reviewer of a change to that path checks it against this list, and a
+change that meets one of these comes with C, described in this
+document.
 
 ### The way in
 
@@ -1519,6 +1565,88 @@ the lane running.
 What this does not cover: crash dumps taken by the operating system contain
 process memory, and the composition is in it.
 
+## The host's own confinement
+
+*Windows. Added with TSU-99. Written and checked by an AI model; no person
+has reviewed it.*
+
+The host holds everything the user types and the user's data, and the
+ordinary host also serves sandboxed applications ([B, not
+C](#b-not-c)). Until TSU-99 it ran with the full token of whoever started
+it: every privilege of the user's (an elevated host: an administrator's),
+and no mitigation policy. As it starts, before it opens anything,
+`tsubame-host serve` now gives up what it does not need
+(`crates/tsubame-ipc/src/confine`):
+
+| What | How | What it takes away |
+|---|---|---|
+| Privileges | `AdjustTokenPrivileges` with `SE_PRIVILEGE_REMOVED`, for every privilege of the token except `SeChangeNotifyPrivilege` | An ordinary token has five privileges (shutting down, changing the time zone and the like). An elevated one has about two dozen: debugging any process, reading and writing any file past its access list (backup and restore), taking ownership, loading drivers, impersonating any token handed to it, creating symbolic links. Removed, not disabled: they are gone from the token, and nothing in the process can enable them again |
+| No dynamic code | `ProcessDynamicCodePolicy`: `ProhibitDynamicCode` | No memory can be made executable and no code page writable (Arbitrary Code Guard): code that was not in an image file on disk cannot run |
+| No extension points | `ProcessExtensionPointDisablePolicy` | AppInit DLLs, Winsock layered service providers, global window hooks and legacy input methods are not loaded into it |
+| No remote or low-labelled images | `ProcessImageLoadPolicy`: `NoRemoteImages`, `NoLowMandatoryLabelImages` | No DLL from a share on another machine, nor one written by a sandboxed process (labelled low) |
+| System32 first | `ProcessImageLoadPolicy`: `PreferSystem32Images` | A DLL is looked for in the system directory before the program's own |
+| Strict handle checks | `ProcessStrictHandleCheckPolicy`: raise an exception on an invalid handle, permanently | A handle that is not valid ends the process instead of failing quietly, so a mistake with a handle cannot be steered into using somebody else's object |
+| Microsoft-signed images only | `ProcessSignaturePolicy`: `MicrosoftSignedOnly` | No DLL loads that Microsoft did not sign. The host imports only Windows' own DLLs (CI checks every program of the package against the short list in `scripts/check-pe-imports.py`), its program was mapped before, and the Windows test lists the modules of the running host: all must be from the Windows directory |
+
+Not taken, and why:
+
+* **Child processes stay allowed.** The host starts the inference
+  process, which gets far less again ([The AppContainer on
+  Windows](#the-appcontainer-on-windows)). The tests start it from a
+  confined process, ordinary and elevated: an image Microsoft did not
+  sign, started by a process that loads only images Microsoft signed.
+* **The `win32k` lockdown** cannot be taken by a process that has loaded
+  `user32`, which Windows' own DLLs load into the host.
+* **The heap policy**: Windows ends a 64-bit process on heap corruption
+  already.
+
+Before the strict handle checks, the host sets standard handles that are
+not open in it to null: a program started without them can find values
+there that lead nowhere, which the standard library used to write to
+quietly and which would now end the process.
+
+**What the privileges were not needed for.** The host impersonates a
+client only at the identification level the client opens the pipe with,
+which needs no privilege; it sets owners and labels only to the user and
+to its own integrity level or below; it registers and deletes the
+worker's AppContainer profile, creates the worker in its job and sets the
+worker's access lists, none of which needs a privilege (an ordinary host
+had none of the elevated ones to begin with). The installer and the
+updater end a running host from outside, which its privileges never
+affected.
+
+**Checked from inside, reported in `STATUS`.** After the last step the
+host reads each of them back (`GetTokenInformation`,
+`GetProcessMitigationPolicy`), as the worker checks its own lockdown, and
+reports what is in force, not what it asked for: in its log (`confined:
+...`), in `STATUS` on a connection of protocol version 13
+([ipc-protocol.md](ipc-protocol.md#replies)), and in `tsubame-host
+status`. Unlike the worker, a host where a step did not take still runs:
+a host that cannot convert protects nothing, and the Windows tests fail
+on it instead. A sandboxed connection is not told.
+
+**What it does not change.** The host's token keeps its groups: an
+elevated host is still in the Administrators group and may open what that
+group may (files under `Program Files`, `HKLM`); a process cannot drop a
+group of its own token that Windows marks as mandatory. Code that does
+run in the host has the user's rights, as before: their files, the
+network, every process of the user at the host's level. The policies make
+a flaw harder to turn into such code; they are no boundary against code
+that is already running.
+
+**Tested** in three places: the host program's own test asks a host it
+started for `STATUS` and looks at the same process from outside (its
+token's privileges by name, each policy) and has it convert; the worker
+test confines a copy of itself as the host does, elevated and as an
+ordinary program, and has it start a worker that must have everything
+the worker test checks; and the Windows workflow's probe asks the
+installed host of each pass (the ordinary one, the elevated ones; on the
+runner each started by the text service from inside a job that keeps
+what it starts, as in an accessibility helper's, TSU-78), looks at it from
+outside and lists its modules (`setup/host-confined`,
+`setup/host-confined-outside`, `setup/host-modules`). macOS and Linux:
+nothing is taken away yet, and `STATUS` says so with zeros.
+
 ## Starting the host
 
 A frontend may start the host when none is running (`Supervisor`). Since
@@ -1572,8 +1700,10 @@ outlives it:
   signature via its audit token.
 * **Sandboxed processes reach the user's ordinary host** (Windows). The
   bet is that everything a sandboxed request touches there is memory-safe;
-  see [B, not C](#b-not-c) for what a bug would give away and when a
-  separate host becomes necessary.
+  see [B, not C](#b-not-c) for what a bug would give away and
+  [When C becomes required](#when-c-becomes-required) for when a separate
+  host becomes necessary. The host's own confinement narrows what such a
+  bug gives away, not the bet.
 * **A low-integrity process can add instances to the sandboxed pipe** and
   so keep sandboxed applications from converting (detected and refused by
   the frontend, not prevented). See [The way in](#the-way-in).
@@ -1587,6 +1717,13 @@ outlives it:
   other ([On macOS](#on-macos)).
 * **The elevated host trusts its install location.** Nothing checks that
   the host program and dictionary are not writable by unelevated code.
+* **The elevated host is still an administrator.** It has given up every
+  privilege but one, and takes the mitigation policies, but its token
+  keeps the Administrators group, which Windows does not let a process
+  drop ([The host's own confinement](#the-hosts-own-confinement)).
+* **The host's confinement is checked, not enforced.** A host where a
+  step did not take still serves, and says so in its log and in
+  `STATUS`; the Windows tests fail on it, a user's machine does not.
 * **A dictionary file changed while mapped.** `verify` runs once. A process
   that can write the file can truncate it afterwards and crash the host.
   It has to be the same user (or, for an elevated host, an administrator)
@@ -1663,6 +1800,9 @@ tests run it again with a copy of the process token at a lowered level.
 
 | A worker process: what it was given works; the user's files, a file every user may read, writing, connecting a socket (loopback), and new processes are refused from inside it; the same probes succeed without the restrictions (Unix) | run | run | run, from the elevated test and again from a copy of it that is an ordinary program and serves the endpoint for sandboxed applications, as an ordinary host does; also refused there: making any socket (the sockets library does not start), reading its own program by name, the registry keys tried, the pipe every ordinary AppContainer may open, writing to a folder of its own; and readable, as stated: Windows' own files |
 | A worker that is killed is noticed; dropping the handle ends it; stopping the host ends the inference process | run | run | run |
+| The host program's own confinement: what it says in `STATUS` (protocol 13) and `tsubame-host status`, the same seen from outside (privileges by name, each mitigation policy), and it still converts | run (nothing taken away; zeros) | run (as Linux) | run, from the elevated test; the ordinary case through the worker test's copy and the probe |
+| A worker started by a confined process (no privileges, every policy of the host's) has everything the worker test checks | n/a | n/a | run, elevated and as an ordinary program |
+| The installed host of each probe pass (ordinary, elevated from a 64-bit and a 32-bit program) is confined, from inside and from outside, and loads only modules from the Windows directory | n/a | n/a | run (Windows workflow; the module list from the 64-bit passes only) |
 | The lane through a real host, with a stand-in for the inference program: updates pushed and leading the candidates; a frontend that does not ask is served as before; a moved-on reading abandoned; process killed, crashing, hanging, never starting; no model, wrong file, no program, old processor, a slow start that rests, out of time; secure input sends nothing; learning with the lane | run | run | run |
 | The real inference program: refuses a file that is not the model, bad arguments, and being started by hand | run | run | run |
 | The real inference program with the real model, through the host (benchmark smoke run) | run | run | run (also from the installed package, by the elevated programs' host and by a host started from an ordinary program) |

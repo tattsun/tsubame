@@ -40,7 +40,8 @@ use tsubame_host::late::StubLateSource;
 use tsubame_host::neural::NeuralOptions;
 use tsubame_host::{Host, HostError, HostOptions};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
-use tsubame_ipc::proto::{EngineState, NeuralState, NeuralStatus};
+use tsubame_ipc::confine::protection;
+use tsubame_ipc::proto::{EngineState, NeuralState, NeuralStatus, Protections};
 use tsubame_ipc::store::PrivateDir;
 use tsubame_ipc::transport::{Endpoint, TransportError};
 use tsubame_ipc::worker::restriction;
@@ -315,6 +316,11 @@ fn signing() -> ExitCode {
 }
 
 fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
+    // Before anything is opened or served: what the host does not need, it
+    // gives up (Windows: every privilege but one, and mitigation policies;
+    // see `tsubame_ipc::confine`). What took is told in the log and in
+    // STATUS; a step that did not take does not stop the host.
+    let protections = tsubame_ipc::confine::confine();
     // The converter is told the time by the program that runs it; this is
     // the one that serves a person (`きょう` to today's date). A run that
     // must give the same answers on any day names its own moment.
@@ -341,6 +347,7 @@ fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
         })
         .unwrap_or_else(|| "data/tsubame.dic".to_string());
     let mut options = HostOptions::new(endpoint, dictionary);
+    options.protections = protections;
     if let Some(max) = args.max_connections {
         options.max_connections = max;
     }
@@ -485,6 +492,23 @@ fn restrictions(bits: u16) -> String {
     }
 }
 
+/// What the host took away from itself (protocol 13). Nothing where it
+/// takes nothing away (macOS and Linux, for now).
+fn print_protections(protections: &Protections) {
+    if protections.wanted == 0 && protections.held == 0 {
+        return;
+    }
+    println!(
+        "  protections         {}",
+        protection::describe(protections.held)
+    );
+    let missing = protections.wanted & !protections.held;
+    if missing != 0 {
+        println!("    did not take      {}", protection::describe(missing));
+    }
+    println!("    privileges left   {}", protections.privileges);
+}
+
 fn print_neural(neural: &NeuralStatus) {
     println!("  neural lane         {}", neural.state.describe());
     if neural.state == NeuralState::Off {
@@ -558,6 +582,9 @@ fn status(endpoint: &Endpoint) -> ExitCode {
                     "none"
                 }
             );
+            if let Some(protections) = status.protections {
+                print_protections(&protections);
+            }
             match user_data {
                 Some(user) if user.available => println!(
                     "  user data           {} dictionary entries, {} learned, learning {}",

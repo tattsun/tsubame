@@ -1,4 +1,4 @@
-//! The tsubame IPC protocol, versions 1 to 11: message types and limits.
+//! The tsubame IPC protocol, versions 1 to 13: message types and limits.
 //!
 //! The normative description is `docs/ipc-protocol.md`; this module and
 //! [`codec`] are its implementation. Everything here is plain data and safe
@@ -17,7 +17,7 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 12;
+pub const PROTOCOL_VERSION: u16 = 13;
 /// The first protocol version whose [`DisplayPiece`] may be
 /// [`DisplayPiece::unsure`]: the host sets the flag only on a connection
 /// that agreed on this version or a later one.
@@ -27,6 +27,10 @@ pub const UNSURE_VERSION: u16 = 10;
 pub const MODEL_CHANGED_VERSION: u16 = 11;
 /// The first protocol version with [`Request::CommitChosen`].
 pub const CHOSEN_VERSION: u16 = 12;
+/// The first protocol version whose [`Status`] may carry the host's
+/// [`Protections`]: the host sends them only on a connection that agreed on
+/// this version or a later one.
+pub const PROTECTIONS_VERSION: u16 = 13;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -1624,6 +1628,29 @@ pub struct Status {
     pub connections: u16,
     /// Whether the host has a source of late updates.
     pub late_updates_available: bool,
+    /// Protocol 13. What the host took away from itself as it started, and
+    /// what it found in force when it looked. Sent only on a connection that
+    /// agreed on [`PROTECTIONS_VERSION`] or later, and never on a sandboxed
+    /// one; `None` otherwise.
+    pub protections: Option<Protections>,
+}
+
+/// What the engine host took away from itself as it started (protocol 13),
+/// as bits of [`crate::confine::protection`]. On Windows the host gives up
+/// its privileges and takes mitigation policies; elsewhere it takes nothing
+/// away yet, and both sets are empty.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Protections {
+    /// What the host asked for.
+    pub wanted: u16,
+    /// What it found in force when it checked from inside, afterwards. A
+    /// bit can be here that is not in `wanted` (something else put the
+    /// policy in force); one of `wanted` that is missing did not take.
+    pub held: u16,
+    /// How many privileges the host's token has left; 255 if more, or if
+    /// they could not be read. On Windows the one it keeps is the right to
+    /// pass through directories (`SeChangeNotifyPrivilege`).
+    pub privileges: u8,
 }
 
 /// Why the host refused a request.
