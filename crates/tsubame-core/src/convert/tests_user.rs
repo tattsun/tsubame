@@ -1368,6 +1368,43 @@ fn correcting_what_another_lane_showed_is_a_lesson() {
 }
 
 #[test]
+fn a_reading_chosen_in_kana_holds_only_what_was_on_screen() {
+    let dict = mini_dict();
+    let user = UserData::with_params(Arc::clone(&dict), no_fading());
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    assert_eq!(best(&mut session, "にわとり"), "鶏");
+    session.commit_chosen("にわとり", None);
+    // No word of the dictionary is written にわ or とり in kana, so no lesson
+    // makes the hiragana cheaper: the steps go on from one first choice to
+    // the next and pass over each of them (a stretch of rows), and 鶏 is
+    // still first.
+    let mut rows: Vec<(String, String)> = lessons(&user)
+        .into_iter()
+        .map(|(reading, surface, _, _)| (reading, surface))
+        .collect();
+    rows.sort();
+    let row = |reading: &str, surface: &str| (reading.to_string(), surface.to_string());
+    assert_eq!(
+        rows,
+        [
+            row("とり", "取り"),
+            row("とり", "鳥"),
+            row("に", "二"),
+            row("にわ", "庭"),
+            row("にわとり", "鶏")
+        ]
+    );
+    assert_eq!(best(&mut session, "にわとり"), "鶏");
+    // Only 鶏 was on screen, so only it counts the choice and is refused
+    // to the neural lane. The others re-rank the dictionary's candidates
+    // and fade unless the user passes them over again.
+    assert!(user.taught("にわとり", "鶏") > 0);
+    for (reading, surface) in &rows[..4] {
+        assert_eq!(user.taught(reading, surface), 0, "{reading} {surface}");
+    }
+}
+
+#[test]
 fn a_reading_of_one_kana_is_learned_only_from_a_choice() {
     let dict = mini_dict();
     let user = UserData::with_params(Arc::clone(&dict), no_fading());

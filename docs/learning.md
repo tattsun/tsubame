@@ -763,7 +763,20 @@ letting a single choice hold a sentence against the model
 Lessons in a file written before TSU-94 count no choice: they still put
 their spellings first, as a plain commit's do, and are held against the
 model once the user chooses them (once for a spelling replaced, twice for
-the one written in its place).
+the one written in its place). So the model now corrects what such a
+lesson gets wrong. A lesson for one kana is an example: a commit that went
+through the kana one by one could leave `っ` spelled `ッ` preferred, and
+the model was then kept from correcting `いらッしゃいますか` wherever the
+dictionary lane wrote it. In a check by an AI agent (the real dictionary
+and model, through the host with live conversion, six short sentences
+with `いらっしゃいますか`), a version 1 file with that lesson at a weight
+of 4,000 put `ッ` in four of the six sentences on v0.3.0, and at 6,000 or
+more in all six; since TSU-94, in none. The dictionary lane keeps such a
+lesson until a correction of its own display cancels it, or until it
+fades: a commit of what the model wrote over it is a commit of what was
+shown, and teaches nothing. A test plays the case through the host
+(`an_old_lesson_for_one_kana_does_not_hold_the_lane_back` in
+[`crates/tsubame-host/tests/neural.rs`](../crates/tsubame-host/tests/neural.rs)).
 
 **Live conversion** ([live-conversion.md](live-conversion.md)) works the
 same way. There the display policy decides what the user sees, and part of
@@ -984,6 +997,19 @@ What this says:
   and 49 of 51 on AJIMEE-Bench, and the hiragana in 26 of 38 and 31 of 51
   (28 of 38 and 38 of 50 before). One correction undoes the hiragana in 26
   of 26 and 29 of 31, another candidate in 37 of 37 and 47 of 49.
+
+* **A reading of one kana learned only from a choice, and the renewal of
+  only the pairs used** (TSU-94, [run
+  49988691603](https://github.com/tattsun/tsubame/actions/runs/49988691603),
+  on an EPYC 9V45), change none of these figures. The display follows the
+  hiragana within two choices in 26 of 38 IT sentences and 30 of 50 on
+  AJIMEE-Bench, with 8.7 and 18.0 pairs, and another candidate in 37 of
+  38 and 48 of 50. A wrong display corrected at once is right after one
+  correction in 9 of 10 and 18 of 29, committed as shown first in 8 of 10
+  and 18 of 29. KNB learning with verification gives 1286 (74 fixed, 32
+  broken). Every choice and correction here is marked as the user's, so
+  the first rule does not come into play, and the histories are far
+  shorter than a half-life.
 
 * **One step for the reading in kana was tried and not adopted** (TSU-94,
   branch `experiment-kana-one-step-not-adopted`). A commit of the reading

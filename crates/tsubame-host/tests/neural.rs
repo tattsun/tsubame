@@ -131,6 +131,10 @@ fn main() {
             verification_does_not_undo_what_the_user_taught,
         ),
         (
+            "an_old_lesson_for_one_kana_does_not_hold_the_lane_back",
+            an_old_lesson_for_one_kana_does_not_hold_the_lane_back,
+        ),
+        (
             "numbers_in_digits_are_verified_as_in_one_process",
             numbers_in_digits_are_verified_as_in_one_process,
         ),
@@ -335,6 +339,7 @@ fn oracle() -> OracleScorer {
         .with("さかなを", "魚を")
         .with("ねこがご", "猫が5")
         .with("にほんご", "日本5")
+        .with("どなたかいらっしゃいますか", "どなたかいらっしゃいますか")
 }
 
 fn model_path(fixture: &Fixture) -> std::path::PathBuf {
@@ -1372,6 +1377,89 @@ impl Typist {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+/// A learning file holding `lessons` (lines without their newline), in
+/// `version` 1 (as builds from before TSU-94 wrote it, without the count of
+/// choices) or 3.
+fn learning_file(version: u8, lessons: &[&str]) -> String {
+    let mut text = format!("#tsubame-learning\t{version}\n#clock\t1\n");
+    for lesson in lessons {
+        text.push_str(lesson);
+        text.push('\n');
+    }
+    // The end marker's checksum: FNV-1a over everything before it.
+    let mut checksum: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in text.as_bytes() {
+        checksum ^= u64::from(b);
+        checksum = checksum.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    text.push_str(&format!("#end\t{}\t{checksum:016x}\n", lessons.len()));
+    text
+}
+
+/// A lesson for one kana, from a learning file written before TSU-94: `っ`
+/// spelled `ッ` preferred, or `っ` itself passed over, as a commit that
+/// went through the kana one by one could leave. The dictionary lane then
+/// writes `いらッしゃいますか`. Before TSU-94 every lesson held against the
+/// model, so the lane left it so; such a file counts no choice, and the
+/// lane corrects it. The same lesson chosen by the user still holds. The
+/// dictionary lane is put right by a correction of its own display.
+fn an_old_lesson_for_one_kana_does_not_hold_the_lane_back() {
+    const READING: &str = "どなたかいらっしゃいますか";
+    const WRONG: &str = "どなたかいらッしゃいますか";
+    for (old, chosen) in [
+        ("っ\tッ\t-6000\t1\t-", "っ\tッ\t-6000\t1\t-\t-\t2"),
+        ("っ\tっ\t6000\t1\t-", "っ\tっ\t6000\t1\t-\t-\t1"),
+    ] {
+        for (file, lane_shows) in [
+            (learning_file(1, &[old]), READING),
+            (learning_file(3, &[chosen]), WRONG),
+        ] {
+            let fixture = Fixture::new();
+            // っ as a word of its own, in hiragana and in katakana.
+            common::build_dictionary_with(
+                &fixture.dictionary,
+                "っ\t1\t1\t400\tっ\nっ\t1\t1\t2400\tッ\n",
+            );
+            let dir = fixture.dir.join("user");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("learning.tsv"), &file).unwrap();
+            let host = learning_host(&fixture, lane(&fixture, "normal"));
+            let client = listening_client(&fixture);
+            wait_for_state(&client, NeuralState::Ready);
+            assert_eq!(client.user_data().unwrap().lessons, 1, "{file}");
+
+            let composition = typed(&client, "donatakairassyaimasuka");
+            assert_eq!(composition.candidates[0].text, WRONG, "{file}");
+            let update = update_for(&client, composition.revision);
+            assert_eq!(update.candidates[0].text, lane_shows, "{file}");
+
+            if lane_shows == READING {
+                // Committed as the lane wrote it, the sentence teaches
+                // nothing (the user accepted what was shown): the lesson
+                // stays in the dictionary lane, and the lane corrects it
+                // each time.
+                std::thread::sleep(Duration::from_millis(60));
+                client.commit(READING).unwrap();
+                let composition = typed(&client, "donatakairassyaimasuka");
+                assert_eq!(composition.candidates[0].text, WRONG, "{file}");
+                client.cancel().unwrap();
+                // Corrected once over the dictionary's display (here by a
+                // frontend that takes no updates from the lane), the lesson
+                // is cancelled.
+                let plain = fixture.client();
+                let composition = typed(&plain, "donatakairassyaimasuka");
+                assert_eq!(composition.candidates[0].text, WRONG, "{file}");
+                plain.commit_chosen(READING, Chosen::List).unwrap();
+                let composition = typed(&client, "donatakairassyaimasuka");
+                assert_eq!(composition.candidates[0].text, READING, "{file}");
+            }
+            client.cancel().unwrap();
+            drop(client);
+            host.shutdown();
         }
     }
 }
