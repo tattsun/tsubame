@@ -101,6 +101,7 @@ jobs:
           python3 -I -B scripts/ci-docs-only.py --self-test
           python3 -I scripts/check-pe-imports.py --self-test
           python3 -I scripts/check-macho-imports.py --self-test
+          python3 -I scripts/ci-all-passed.py --self-test
       # Every relative link between the Markdown files, and every #anchor
       # in them, resolves (docs/README.md is the index); the site's links
       # stay inside site/ and it loads nothing from elsewhere

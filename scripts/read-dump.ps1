@@ -4,7 +4,8 @@
 #
 #   read-dump.ps1 -Evidence <dir> -Package <dir> [-Pdbs <dir>] -Symbols <dir> -Out <dir>
 #
-# -Evidence is an unpacked `windows-probe-evidence` artifact: each
+# -Evidence is an unpacked `windows-probe-evidence-<part>` artifact (one
+# `windows-probe-evidence` in runs from before the tests were split): each
 # `<name>.dmp` in it (crates/tsubame-settings/src/bin/check/hang.rs) has a
 # `<name>-stacks.txt` beside it, whose first thread is the window's thread.
 # -Package is the unpacked `tsubame-windows` artifact of the same run: the

@@ -82,7 +82,8 @@ done
 built_for_team() {
   grep -a -F -q 'certificate leaf[subject.OU] = "' "$1" && grep -a -F -q "$team" "$1"
 }
-first=$("$host" signing | head -n 1)
+# All of it is read: sed, not head, which closes the pipe on the host.
+first=$("$host" signing | sed -n 1p)
 [ "$first" = "team      $team" ] || problem "the host was not built for team $team (it says: $first)"
 built_for_team "$macos/tsubame" || problem "the input method was not built for team $team"
 # The settings app's requirement of the host, as the input method's.

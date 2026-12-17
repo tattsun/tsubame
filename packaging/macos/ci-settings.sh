@@ -94,7 +94,8 @@ if ! wait_for 300 "$installed/Contents/MacOS/tsubame-host" status --mach-service
   exit 1
 fi
 "$cli" userdict add つばめ 燕 --comment "CI" || problem "the word was not added"
-"$cli" userdict list | head -n 5
+# sed reads to the end: head would close the pipe on the program.
+"$cli" userdict list | sed -n 1,5p
 
 # open_page <page, from 1> <light|dark>: starts the settings app on that
 # page, as a person would open it, with Launch Services.

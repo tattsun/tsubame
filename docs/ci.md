@@ -67,7 +67,8 @@ or test. A first job in `ci.yml` and in `windows.yml`, `what the pull
 request changes`, finds that out
 ([`scripts/ci-docs-only.py`](../scripts/ci-docs-only.py)): it compares the
 merge GitHub makes of the pull request into its base with the base. For
-such a pull request the Windows job, the Windows build and tests, the
+such a pull request the Windows package's build, its tests and their last
+check ([below](#the-windows-jobs)), `build + tests (windows-latest)`, the
 neural crates' jobs, the dictionary benchmarks and cargo-deny are
 skipped, and `fmt, clippy, tests (Linux)` runs only the workflow rules,
 the links between the documents and the site, and the icon. GitHub counts
@@ -557,20 +558,69 @@ It has no limits and does not run on `main` or at night. Two figures from
 it are checked on every run of the job through the engine host
 ([above](#neural-lane-through-the-engine-host-neural-lane-through-the-engine-host)).
 
-### The Windows job's evidence and summary
+### The Windows jobs
 
-The `Windows frontend` job keeps what its steps print under `evidence/` (the
-artifact `windows-probe-evidence`) and copies parts of it into the job's
-summary:
+`Windows frontend` builds the package once and tests it in three parts at
+the same time, each on a runner of its own made to look like a fresh
+Windows (no Visual C++ runtime):
+
+| Job | What it does |
+|---|---|
+| `build the package (Windows)` | Clippy, the builds (x64, x86, ARM64, the inference program), the dictionary, the package and its import check, the installer. Uploads the package, its symbols, the installer, and what the tests take besides them (`windows-test-inputs`, kept for a day). |
+| `type through it: ordinary and sandboxed programs, settings (Windows)` | Installs the package. The probe as an ordinary program, in an AppContainer, at low integrity and in strict mode (Control Flow Guard and shadow stacks, TSU-100); the diagnostics script; the settings program; the host's start-up. |
+| `type through it: elevated programs, failed installations (Windows)` | The installations that must fail, then installs the package. The probe elevated, 64-bit and 32-bit; on request, keys timed against another version or with live conversion off and on. |
+| `the model, then the installer (Windows)` | Installs the package. The probe at low integrity, which starts the ordinary programs' engine host, and the elevated programs' host started as the text service starts it: the model steps use both, as they used the hosts the probe runs before them left when this was one job. The note of an application that runs an older version of the text service (TSU-96); the model; then uninstalling, then the installer's tests. As in the one job, install.ps1's installation is uninstalled while its files are in use, with the model installed and its inference process running, which the uninstallation must remove and stop. |
+| `build, install, type through it (Windows)` | Passes only if all of the above passed (`scripts/ci-all-passed.py`). This is the check pull requests wait for. Skipped with them for a pull request that changes only documentation ([above](#pull-requests-that-change-only-documentation)). |
+
+Each part runs the steps it is named in, in the order they had in the one
+job, on the package exactly as uploaded. A part that fails does not stop
+the others. "Re-run failed jobs" runs only the failed part and the last
+check again, on the package of the earlier attempt.
+
+The last check runs even when a part failed (`!cancelled()`): a check that
+is skipped counts as passed, and a pull request could then be merged with
+a failed part. `scripts/check-workflows.py` fails CI if it would be
+skipped, or if a job needs a job it stands for and it does not need that
+job too. It needs `changes` to see a documentation-only pull request, and
+`changes` is skipped on every other event, so the script may find that
+one job skipped (`--may-be-skipped changes`) and no other.
+
+This was one job until it was split, 30.1 minutes in run 49981591959
+(`main`, 2026-12-17): 6.2 for the build, 23.7 for the tests one after the
+other. Split (run 49995141459, a pull request on 2026-12-17), the build
+ran 5.2 minutes and the parts 6.3 (ordinary), 7.9 (elevated) and 12.3
+(the model and the installer), each with 13 to 16 seconds before its
+first test for the checkout and the downloads; the last check, a few
+seconds. So 17.6 minutes of running from the start of the build to the
+last check, against 30. The tests of TSU-96, added afterwards, take about
+a minute more in the installer part and 20 seconds in the build. The
+four jobs ran 31.8 runner minutes, against 30.1 for the one.
+
+When every runner is busy, the parts wait for runners again after the
+build ([Runners](#runners)). In that run the build waited 9.4 minutes
+and the parts 7.0 to 11.4 minutes more, so push to done took 38.5
+minutes, about what the one job would have taken after the same first
+wait. The split saves time when runners are free, and on every re-run:
+"Re-run failed jobs" on one part ran that part again for 6.2 minutes and
+the last check for 9 seconds, on the package the first attempt had
+uploaded, instead of the whole job's 30 minutes.
+
+A release runs the same jobs: `release.yml` calls the whole workflow.
+
+### The Windows evidence and summary
+
+Each part of the Windows tests keeps what its steps print under
+`evidence/` (the artifact `windows-probe-evidence-ordinary`, `-elevated` or
+`-installer`) and copies parts of it into its job's summary:
 - the time spent in the text service per key, from the probe's runs;
 - the settings program's checks;
 - the neural lane through the installed host.
 
-The artifact also has the probe's photographs of the mark under a phrase
-the model was unsure of and of the line under one it changed, in the
-probe's own controls, Edge and Notepad, and of the changed phrase's list
-with the model's star in light, dark and high contrast (`marks-*.png`,
-with what the probe found in `probe-marks.txt`; see
+The installer part's artifact also has the probe's photographs of the
+mark under a phrase the model was unsure of and of the line under one it
+changed, in the probe's own controls, Edge and Notepad, and of the changed
+phrase's list with the model's star in light, dark and high contrast
+(`marks-*.png`, with what the probe found in `probe-marks.txt`; see
 [live-conversion.md](live-conversion.md#unsure-phrases) and
 [#changed-phrases](live-conversion.md#changed-phrases)). They are not in
 the summary.
@@ -615,7 +665,7 @@ the run itself and with Windows' own functions only:
   debugger. It holds each thread's registers and stack, the modules
   loaded, the handles and the threads' times, and nothing else of the
   program's memory: not its heap, and not its environment block. It stays
-  in the run's evidence (`windows-probe-evidence`), kept for 30 days like
+  in the run's evidence (`windows-probe-evidence-ordinary`), kept for 30 days like
   the rest, which anyone can download.
 
 The first of these with a dump (run 49710932753, attempt 1, read with
@@ -674,8 +724,10 @@ attempt without a question are in `evidence/repeat-tsubame/` or
 `evidence/repeat-us/`, with a dump for the first two of each.
 
 `-f read-dump=<artifact number>` (`windows.yml`, by hand only) runs nothing
-else. It reads the dumps in that `windows-probe-evidence` artifact of an
-earlier run of the same workflow, from a branch of this repository, with
+else. It reads the dumps in that evidence artifact
+(`windows-probe-evidence-<part>`, or `windows-probe-evidence` from before
+the tests were split) of an earlier run of the same workflow, from a
+branch of this repository, with
 Microsoft's debugger (`cdb` of the Windows SDK on the runner) and symbol
 server (`scripts/read-dump.ps1`). tsubame's own frames are named with the
 symbols of the same build: every Windows run uploads the PDBs of its x64
