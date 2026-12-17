@@ -182,7 +182,8 @@ jobs:
       - name: The neural lane's heuristics while typing
         run: |
           for set in AJIMEE KNB; do
-            for change in '' '--no-rollback' '--settled-kana never' '--settled-kana 0' '--no-carry'; do
+            for change in '' '--no-rollback' '--settled-kana never' '--settled-kana 0' '--no-carry' \
+                          '--carry-stop never'; do
               echo "## $set, ${change:-as shipped}"
               target/release/tsubame bench typing ${!set} --neural --no-timings $change \
                 --policy steady --policy eager --policy raw --model-speed 1,4
