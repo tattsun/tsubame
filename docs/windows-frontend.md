@@ -2058,6 +2058,14 @@ program gets it when rustc links it.
   force and that the control DLL without Control Flow Guard is refused,
   then selects tsubame and types in a rich edit and a plain edit control,
   the candidate window open and paged.
+* *The engine host runs with them, confined.* In that process the probe
+  also asks the engine host its text service reached what it took away
+  from itself (`tsubame_ipc::confine`: Microsoft-signed images only, no
+  dynamic code and the rest; TSU-99) and looks at its process from
+  outside: it must hold all of that and have Control Flow Guard and, where
+  the machine has shadow stacks, them too. A process cannot take either
+  at run time; Windows gives both to a program built as above. The
+  inference process is built the same way and checked for the bits.
 * *The DLL loads where unmarked DLLs are refused.* Before that the probe
   starts itself without a window, with the same policies and the one that
   refuses DLLs not marked `/CETCOMPAT`, and checks that both control DLLs

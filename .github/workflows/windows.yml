@@ -865,7 +865,7 @@ jobs:
           $code = $LASTEXITCODE
           $log.Close()
           $lines = @(Get-Content -LiteralPath "$PWD\evidence\probe-strict.txt" -Encoding UTF8 |
-            Where-Object { $_ -match 'strict/(shadow-stacks|control-flow-guard|refuses-|loaded|load-|child)' })
+            Where-Object { $_ -match 'strict/(shadow-stacks|control-flow-guard|refuses-|loaded|load-|child|host-)' })
           $summary = "### Typing in a program in strict mode`n" + '```' + "`n" + ($lines -join "`n") + "`n" + '```' + "`n"
           [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $summary, (New-Object Text.UTF8Encoding $false))
           if ($code) { exit 1 }

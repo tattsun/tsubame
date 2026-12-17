@@ -19,7 +19,10 @@
 //!   that the DLL without Control Flow Guard is refused, then selects
 //!   tsubame and types through it in a rich edit control and a plain edit
 //!   control, the candidate window open. Learning and live conversion are
-//!   switched off while it types and put back after, as `run` does.
+//!   switched off while it types and put back after, as `run` does. Before
+//!   it types it also looks at the engine host its text service reached:
+//!   confined as the host confines itself, with Control Flow Guard and,
+//!   where there are shadow stacks, them.
 //!
 //! No program the user types in can refuse DLLs without /CETCOMPAT, on the
 //! Windows the runners have (Server 2025, build 26100): when a process
@@ -33,7 +36,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use tsubame_ipc::confine::protection;
+use tsubame_ipc::inline::{InlineClient, InlineOptions};
 use tsubame_ipc::settings::LIVE;
+use tsubame_ipc::transport::Endpoint;
 use tsubame_tsf::com::{HWND, WPARAM, wide};
 use tsubame_tsf::guids::{CLSID_TSUBAME_TEXT, DLL_NAME};
 use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, WAIT_OBJECT_0};
@@ -44,9 +50,10 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, GetProcessMitigationPolicy, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROCESS_INFORMATION,
-    PROCESS_MITIGATION_POLICY, ProcessControlFlowGuardPolicy, ProcessUserShadowStackPolicy,
-    STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+    PROCESS_INFORMATION, PROCESS_MITIGATION_POLICY, PROCESS_QUERY_INFORMATION,
+    ProcessControlFlowGuardPolicy, ProcessUserShadowStackPolicy, STARTUPINFOEXW, STARTUPINFOW,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
@@ -598,6 +605,7 @@ pub fn strict_child(cet: bool, controls: Option<&Path>) -> i32 {
     if !engine(&mut probe, rich) {
         return finish(probe);
     }
+    host_hardening(&mut probe, cet);
     match Framework::open() {
         Ok(framework) => probe.framework = Some(framework),
         Err(reason) => probe.check("strict/framework", false, reason),
@@ -642,6 +650,100 @@ pub fn strict_child(cet: bool, controls: Option<&Path>) -> i32 {
     );
     probe.restore_live(live_was);
     finish(probe)
+}
+
+/// The engine host this process's text service reached, as it runs
+/// confined (`tsubame_ipc::confine`: Microsoft-signed images only, no
+/// dynamic code and the rest): seen from outside, it has Control Flow Guard
+/// and, where the machine has shadow stacks, them too. A process cannot
+/// take either at run time; Windows gives both to a program built as
+/// `.cargo/config.toml` builds it, so this is that build at work in the
+/// host, alongside what the host takes away from itself.
+fn host_hardening(probe: &mut super::Probe, cet: bool) {
+    let options = InlineOptions {
+        call_timeout: Duration::from_secs(2),
+        connect_timeout: Duration::from_secs(2),
+    };
+    let asked = InlineClient::connect(&Endpoint::new(), options).and_then(|mut client| {
+        let pid = client.host_pid();
+        client.status().map(|status| (pid, status.protections))
+    });
+    let (pid, protections) = match asked {
+        Ok((Some(pid), protections)) => (pid, protections),
+        Ok((None, _)) => {
+            probe.check(
+                "strict/host-hardened",
+                false,
+                "the host's process is not known".into(),
+            );
+            return;
+        }
+        Err(error) => {
+            probe.check(
+                "strict/host-hardened",
+                false,
+                format!("the host could not be asked: {error}"),
+            );
+            return;
+        }
+    };
+    let confined = protections.is_some_and(|protections| {
+        protections.wanted == protection::ALL
+            && protections.held & protections.wanted == protections.wanted
+    });
+    let (guard, stacks) = match policies_of(pid) {
+        Ok(flags) => flags,
+        Err(error) => {
+            probe.check(
+                "strict/host-hardened",
+                false,
+                format!("host {pid} could not be looked at from outside: {error}"),
+            );
+            return;
+        }
+    };
+    let flags = |flags: Option<u32>| flags.map_or("unknown".into(), |flags| format!("{flags:#x}"));
+    probe.check(
+        "strict/host-hardened",
+        confined
+            && guard.is_some_and(|flags| flags & CFG_ENABLED != 0)
+            && (!cet || stacks.is_some_and(|flags| flags & SHADOW_STACK_ENABLED != 0)),
+        format!(
+            "host {pid}: Control Flow Guard's flags {}, the shadow stack policy's {} (shadow \
+             stacks expected: {cet}); it says it holds all it takes away from itself: {confined} \
+             ({})",
+            flags(guard),
+            flags(stacks),
+            protections.map_or("nothing said".into(), |protections| protection::describe(
+                protections.held
+            ))
+        ),
+    );
+}
+
+/// The flags of the Control Flow Guard and shadow stack policies of process
+/// `pid`, as Windows reports them to another process.
+fn policies_of(pid: u32) -> Result<(Option<u32>, Option<u32>), String> {
+    // SAFETY: the handle is checked, used for queries into a local word of
+    // the policies' size (one 32-bit word each), and closed once.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
+        if process.is_null() {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let read = |policy: PROCESS_MITIGATION_POLICY| {
+            let mut flags = 0u32;
+            (GetProcessMitigationPolicy(process, policy, (&raw mut flags).cast(), size_of::<u32>())
+                != 0)
+                .then_some(flags)
+        };
+        let flags = (
+            read(ProcessControlFlowGuardPolicy),
+            read(ProcessUserShadowStackPolicy),
+        );
+        CloseHandle(process);
+        Ok(flags)
+    }
 }
 
 /// Waits for the text service to reach its engine host, starting it with a
