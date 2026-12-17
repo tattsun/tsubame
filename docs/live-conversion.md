@@ -1086,6 +1086,39 @@ the memory safe, and the memory itself is unproven. It could be removed
 without a measurable change; it is kept because it is inert as configured and
 the lane is being wired into the host at the same time as this work.
 
+**The carry stops before an objection left standing (since TSU-94).** A
+request no longer starts from the words the last one confirmed past the
+first word whose objection the loop did not follow (a margin of 1 or more,
+`VerifyOptions::carry_stop`; `--carry-stop never` carries as before). That
+word is most often one the user taught and the guard kept from the model:
+carried, it stayed however the reading grew, and a sentence the user once
+committed in kana kept its kana through every correction
+([learning.md](learning.md#what-it-found)). With nothing learned, as here,
+it changes almost nothing ([run
+49858762962](https://github.com/tattsun/tsubame/actions/runs/49858762962),
+on a Xeon Platinum 8573C, model cost ×1):
+
+| Text | Lane | Policy | Rewrites | Right, settled | Whole | Same | Passes |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| AJIMEE | with the stop | `steady` | 5.8 | 50 | 48 | 53 | 1.36 |
+|  |  | `eager` | 43.8 | 50 | 48 | 53 | 1.36 |
+|  |  | `raw` | 97.5 | 49 | 48 | 53 | 1.36 |
+|  | `--carry-stop never` | `steady` | 5.8 | 50 | 48 | 53 | 1.38 |
+|  |  | `eager` | 43.8 | 50 | 48 | 53 | 1.38 |
+|  |  | `raw` | 98.3 | 49 | 48 | 52 | 1.38 |
+| KNB | with the stop | `steady` | 3.2 | 35 | 34 | 48 | 1.24 |
+|  |  | `eager` | 31.4 | 35 | 34 | 48 | 1.24 |
+|  |  | `raw` | 94.0 | 35 | 34 | 50 | 1.25 |
+|  | `--carry-stop never` | `steady` | 3.2 | 35 | 34 | 48 | 1.24 |
+|  |  | `eager` | 31.4 | 35 | 34 | 48 | 1.24 |
+|  |  | `raw` | 94.0 | 36 | 34 | 49 | 1.25 |
+
+The same sentences are right under `steady` and `eager` on both sets, one
+fewer under `raw` on KNB, and the lane does a little less work on
+AJIMEE-Bench (1.36 forward passes per kana instead of 1.38). The rows of
+the table above are from earlier runs on other processors, so compare
+within this one.
+
 ## The final text
 
 The task of a display policy is to change when text appears, not what the

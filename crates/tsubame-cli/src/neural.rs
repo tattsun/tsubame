@@ -9,7 +9,7 @@ use tsubame_neural::{
 };
 
 /// Options shared by every command that can run the neural lane.
-pub const OPTIONS: [Opt; 14] = [
+pub const OPTIONS: [Opt; 15] = [
     flag("neural"),
     value("model", Some('m')),
     value("model-name", None),
@@ -20,6 +20,7 @@ pub const OPTIONS: [Opt; 14] = [
     value("inference-limit", None),
     value("min-margin", None),
     flag("no-carry"),
+    value("carry-stop", None),
     flag("no-admit"),
     flag("no-rollback"),
     value("settled-kana", None),
@@ -40,6 +41,8 @@ NEURAL LANE OPTIONS (convert, bench accuracy, bench typing):
         --inference-limit <N> Forward passes over a draft per request [default: 8]
         --min-margin <X>      Ignore disagreements weaker than X nats [default: 1]
         --no-carry            Do not start from the previous keystroke's result
+        --carry-stop <X>      Carry it only up to the first word the model objected
+                              to by X nats and that stayed; `never` [default: 1]
         --no-admit            Never accept a word the dictionary does not have
         --no-rollback         At a dead end, keep the constraints that led to it
         --settled-kana <N>    Remember a dead end for later keys only if it lies N
@@ -118,6 +121,19 @@ impl Config {
                 .ok_or_else(|| format!("`--min-margin` expects a number >= 0, got `{text}`"))?;
         }
         verify.carry = !args.flag("no-carry");
+        match args.get("carry-stop") {
+            None => {}
+            Some("never") => verify.carry_stop = f32::INFINITY,
+            Some(text) => {
+                verify.carry_stop = text
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|x| x.is_finite() && *x >= 0.0)
+                    .ok_or_else(|| {
+                        format!("`--carry-stop` expects a number >= 0 or `never`, got `{text}`")
+                    })?;
+            }
+        }
         verify.rollback = !args.flag("no-rollback");
         match args.get("settled-kana") {
             None => {}

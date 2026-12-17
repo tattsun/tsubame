@@ -186,15 +186,15 @@ half was not used for any of this):
 | | Top-1 | Fixed | Broken | Net |
 | --- | --- | --- | --- | --- |
 | No learning | 46.5% (1007) | | | |
-| Learning | 49.8% (1080) | 107 | 34 | **+3.4 points** |
-| Learning, and the class of the last committed word as context (what the host does) | 49.6% (1075) | 107 | 39 | +3.1 points |
+| Learning | 49.8% (1080) | 105 | 32 | **+3.4 points** |
+| Learning, and the class of the last committed word as context (what the host does) | 49.6% (1075) | 105 | 37 | +3.1 points |
 
 | Sentences the author had committed before | Sentences | Authors | No learning | With learning | Net |
 | --- | --- | --- | --- | --- | --- |
 | 0–9 | 388 | 39 | 44.8% | 46.4% | +1.5 points |
-| 10–49 | 1,021 | 38 | 43.7% | 46.7% | +3.0 points |
+| 10–49 | 1,021 | 38 | 43.7% | 46.8% | +3.1 points |
 | 50–199 | 398 | 7 | 49.0% | 53.8% | +4.8 points |
-| 200 and more | 360 | 1 | 53.3% | 56.7% | +3.3 points |
+| 200 and more | 360 | 1 | 53.3% | 56.4% | +3.1 points |
 
 How to read it:
 
@@ -898,3 +898,20 @@ correction of it. That is fixed, and
 [`docs/learning.md`](learning.md#with-the-neural-lane) has the
 details. The host's answers without the lane were compared with the
 in-process simulation of the same commits: 0 of 2,167 differ.
+
+**Recovery from wrong commits** (`bench learning --recover
+--through-host`): a user of its own for every sentence and case types it
+with live conversion on, in real time, commits something wrong once
+(another spelling chosen over a right display, or a wrong display
+committed as shown) and then what they meant. In the first run (CI, EPYC
+7763), the reading committed once in hiragana over a right display was not
+right again after three corrections in 27 of the 31 IT sentences whose
+display followed it (30 of 41 on AJIMEE-Bench); another candidate was
+undone by one correction in 30 of 36 (43 of 47). A wrong display committed
+as shown was right after one correction in 16 of 29 KNB dev sentences,
+against 19 of 28 corrected at once; since a commit of what was shown
+teaches nothing (TSU-94), in 19 of 29. Since the carry of the neural lane
+stops before a word kept from the model (TSU-94), one correction undoes
+the hiragana in 28 of 28 IT sentences and 35 of 38 on AJIMEE-Bench, and
+another candidate in 37 of 37 and 46 of 48. The tables and what they say
+are in [`docs/learning.md`](learning.md#what-it-found).

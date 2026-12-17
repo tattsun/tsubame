@@ -747,6 +747,21 @@ jobs:
         run: |
           target/release/tsubame bench learning --data data/eval/knbc-dev.json \
             --through-host --jobs 3 --threads 1 | tee host-learning.txt
+      # Recovery from wrong commits (docs/learning.md, "Wrong commits"): a
+      # user of its own for every sentence and case types it with live
+      # conversion on, in real time, commits something wrong once and then
+      # what they meant. Choices over a right display on the IT sentences
+      # and AJIMEE-Bench, wrong displays committed as shown on AJIMEE-Bench
+      # and KNB dev. Three hosts at a time, one inference thread each.
+      - name: Recovery from wrong commits, through the host (IT sentences, AJIMEE-Bench, KNB corpus dev)
+        run: |
+          set -euo pipefail
+          recover() {
+            target/release/tsubame bench learning --recover --through-host --jobs 3 --threads 1 "$@"
+          }
+          recover --data crates/tsubame-cli/benchdata/it-loanwords.json | tee host-recovery-it.txt
+          recover --data data/ajimee/evaluation_items.json --items 60 | tee host-recovery-ajimee.txt
+          recover --data data/eval/knbc-dev.json --items 80 --cases accepted | tee host-recovery-dev.txt
       # As in the job above: every limit, said in words when one fails.
       - name: Thresholds
         if: ${{ !cancelled() }}
@@ -761,7 +776,10 @@ jobs:
                         accuracy-ajimee:'accuracy, AJIMEE-Bench' \
                         accuracy-dev:'accuracy, KNB corpus dev set' \
                         accuracy-special:'special conversions, the same lists as in one process' \
-                        learning:'learning with verification, KNB corpus dev set'; do
+                        learning:'learning with verification, KNB corpus dev set' \
+                        recovery-it:'recovery from wrong commits, IT sentences' \
+                        recovery-ajimee:'recovery from wrong commits, AJIMEE-Bench' \
+                        recovery-dev:'recovery from wrong commits, KNB corpus dev set'; do
               [ -f "host-${part%%:*}.txt" ] || continue
               echo "### Through the engine host: ${part#*:} (shared CI runner, CPU only)"
               echo '```'
