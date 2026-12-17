@@ -56,16 +56,6 @@ have put first for the same reading.
   smallest change that would have made the converter right. The step is
   repeated against the new first choice, at most four times, until the
   committed text comes first.
-* The reading written out in kana as it was typed (F6, F7, or the kana
-  candidate) takes one step against the converter's first choice, and
-  one against what was shown where that was another (since TSU-94). Where
-  the dictionaries have no word in kana for the stretch, no lesson can
-  make the kana cheaper, and the steps above went on from one first
-  choice to the next: one commit left every runner-up passed over,
-  spellings the user never saw, and the kana still lost. The user said
-  that what they saw first was wrong, nothing more. A stretch the
-  dictionaries spell only kana by kana is learned as a word (below), and
-  carries its own lesson.
 * A correction is a full one (since TSU-94). Before the step, the lessons
   that favoured what was on screen over the committed text, on the pairs
   where the two differ, are cancelled (`LearningParams::cancel_contrary`):
@@ -994,6 +984,31 @@ What this says:
   and 49 of 51 on AJIMEE-Bench, and the hiragana in 26 of 38 and 31 of 51
   (28 of 38 and 38 of 50 before). One correction undoes the hiragana in 26
   of 26 and 29 of 31, another candidate in 37 of 37 and 47 of 49.
+
+* **One step for the reading in kana was tried and not adopted** (TSU-94,
+  branch `experiment-kana-one-step-not-adopted`). A commit of the reading
+  in kana as it was typed (F6, F7, the kana candidate) took one step
+  against the converter's first choice, and one against what was shown,
+  instead of stepping until the kana came first. Where no word of the
+  dictionaries is written in kana for the stretch, no lesson can make the
+  kana cheaper, so the steps go on from one first choice to the next and
+  pass over runners-up the user never saw. With one step a choice in
+  hiragana left fewer pairs (7.0 on the IT set and 14.9 on AJIMEE-Bench,
+  from 8.7 and 18.0), but the display followed it after one choice in 2
+  of 38 and 4 of 51 sentences, from 10 and 12, and within two choices in
+  22 of 38 and 16 of 51, from 26 and 31 ([run
+  49975637730](https://github.com/tattsun/tsubame/actions/runs/49975637730)
+  on an EPYC 7763, against run 49975633701 above; without the rule of one
+  choice for a replaced spelling, 19 of 38 and 17 of 50 from 23 and 25,
+  [run 49892162031](https://github.com/tattsun/tsubame/actions/runs/49892162031)
+  against run 49883169244). KNB dev did not change. A user who writes a
+  reading in hiragana on purpose wants it to stay, and the pairs of the
+  runners-up are not held against the model (they were not on screen, so
+  no choice counts for them), so the steps stay. What would change the
+  answer: a lesson that makes the kana itself cheaper where the
+  dictionaries lack it, so that one step is enough; or evidence that the
+  pairs left behind cost later sentences more than a display that does
+  not follow the user's choice.
 
 CI has limits on both choices and on a wrong display, corrected at once
 or committed as shown ([ci.md](ci.md#limits)).

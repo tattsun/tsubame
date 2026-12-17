@@ -38,7 +38,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::dict::{Dictionary, Entry, class};
-use crate::kana::{char_to_hiragana, is_hiragana, to_katakana};
+use crate::kana::{char_to_hiragana, is_hiragana};
 use crate::rewrite::{self, Draft, Kind, Lesson, Offer, Piece, Rewriter, Scene};
 use crate::user::history::Recorded;
 use crate::user::learning::Change;
@@ -1208,14 +1208,6 @@ impl Session {
         features
     }
 
-    /// Whether `text` is the current reading as it was typed, in hiragana
-    /// or in katakana: what a conversion key writes (F6, F7), or the kana
-    /// candidate.
-    fn is_reading_in_kana(&self, text: &str) -> bool {
-        let reading: String = self.lattice.chars.iter().collect();
-        text == reading || text == to_katakana(&reading)
-    }
-
     /// Learns from `text` having been committed for the current reading.
     /// Returns the path of `text` after learning, what was changed, and the
     /// words in which the commit differs from what was on screen (what a
@@ -1315,20 +1307,8 @@ impl Session {
                 self.refresh();
             }
         }
-        // The reading committed in kana, as typed: one step against this
-        // session's first choice (and the one against `shown` below). More
-        // steps would go on to the next first choice and the next, as no
-        // lesson can make the kana itself cheaper where the dictionaries
-        // have no word in kana, and leave a stretch of spellings passed
-        // over that the user never saw: the user said that what they saw
-        // first was wrong, nothing more.
-        let rounds = if self.is_reading_in_kana(text) {
-            1
-        } else {
-            user.params().max_steps + 1
-        };
         let mut chosen_path = None;
-        for _ in 0..rounds {
+        for _ in 0..=user.params().max_steps {
             let Some((cost, words)) = self.path_of(text) else {
                 break;
             };

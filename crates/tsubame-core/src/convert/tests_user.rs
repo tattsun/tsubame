@@ -1368,53 +1368,6 @@ fn correcting_what_another_lane_showed_is_a_lesson() {
 }
 
 #[test]
-fn a_reading_chosen_in_kana_passes_over_the_first_choices_only() {
-    let dict = mini_dict();
-    let pairs = |kana: &str, shown: Option<&str>| {
-        let user = UserData::with_params(Arc::clone(&dict), no_fading());
-        let mut session = Session::with_user_data(Arc::clone(&user));
-        assert_eq!(best(&mut session, "にわとり"), "鶏");
-        session.commit_chosen(kana, shown);
-        let mut pairs: Vec<(String, String)> = lessons(&user)
-            .into_iter()
-            .map(|(reading, surface, _, _)| (reading, surface))
-            .collect();
-        pairs.sort();
-        pairs
-    };
-    let pair = |reading: &str, surface: &str| (reading.to_string(), surface.to_string());
-    // No word of the dictionary is written にわ or とり in kana, so no lesson
-    // can make the hiragana cheaper. Steps until it came first went on from
-    // one first choice to the next: one commit left 鶏, 庭, 鳥, 取り and 二
-    // passed over, and 鶏 was still first. One step now, against the
-    // converter's first choice, and one against what another lane showed.
-    assert_eq!(pairs("にわとり", None), [pair("にわとり", "鶏")]);
-    assert_eq!(
-        pairs("にわとり", Some("庭鳥")),
-        [
-            pair("とり", "鳥"),
-            pair("にわ", "庭"),
-            pair("にわとり", "鶏")
-        ]
-    );
-    // In katakana the stretch is learned as a word, which carries the
-    // lesson.
-    assert_eq!(
-        pairs("ニワトリ", None),
-        [pair("にわとり", "ニワトリ"), pair("にわとり", "鶏")]
-    );
-    // Any other spelling is stepped until it comes first, as before.
-    assert_eq!(
-        pairs("二羽取り", None),
-        [
-            pair("とり", "取り"),
-            pair("にわ", "二羽"),
-            pair("にわとり", "鶏")
-        ]
-    );
-}
-
-#[test]
 fn a_reading_of_one_kana_is_learned_only_from_a_choice() {
     let dict = mini_dict();
     let user = UserData::with_params(Arc::clone(&dict), no_fading());
