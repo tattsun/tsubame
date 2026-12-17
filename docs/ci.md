@@ -212,9 +212,9 @@ Latency of the dictionary lane has no limit.
 | Recovery from wrong commits, IT sentences: another candidate chosen, right again after one correction | at least 91% | 100% (37 of 37) | 9 points (3 sentences) |
 | The same, AJIMEE-Bench | at least 89% | 95.8% (46 of 48) | 6.8 points (3 sentences) |
 | Recovery from wrong commits, AJIMEE-Bench: a wrong display corrected at once, right within one correction | at least 87% | 100% (8 of 8) | 13 points (1 sentence) |
-| The same, KNB dev | at least 57% | 67.9% (19 of 28) | 10.9 points (3 sentences) |
+| The same, KNB dev | at least 50% | 60.7% (17 of 28) | 10.7 points (3 sentences) |
 | Recovery from wrong commits, AJIMEE-Bench: a wrong display committed as shown, right within one correction | at least 80% | 90% (9 of 10) | 10 points (1 sentence) |
-| The same, KNB dev | at least 55% | 65.5% (19 of 29) | 10.5 points (3 sentences) |
+| The same, KNB dev | at least 48% | 62.1% (18 of 29) | 14.1 points (4 sentences) |
 | The same, KNB dev: pairs learned from the commit as shown (mean) | exactly 0 | 0 | none |
 
 The limits on [recovery from wrong commits](learning.md#wrong-commits)
@@ -223,7 +223,15 @@ display corrected at once from the first run of the benchmark (EPYC 7763);
 one committed as shown from the change that it teaches nothing (Xeon
 6973P-C); both choices from the change that stops the carry before a word
 kept from the model (EPYC 9V74), which made one correction enough after a
-choice in hiragana. Each has room for about three sentences; the sets of
+choice in hiragana. The two on KNB dev were lowered when a lesson began to
+hold against the model only after the user chose it (TSU-94): they hold
+the figures of that change ([run
+49975633701](https://github.com/tattsun/tsubame/actions/runs/49975633701),
+17 of 28 and 18 of 29 on a Xeon 6975P-C) and those of the same rule under
+the next change ([run
+49975637730](https://github.com/tattsun/tsubame/actions/runs/49975637730),
+15 of 27 and 15 of 28 on an EPYC 7763; that change alone left these
+figures as they were). Each has room for about three sentences; the sets of
 eight to ten wrong displays on AJIMEE-Bench (their number moves with what
 is displayed wrong) have room for one. They say whether a correction is
 still learned after a choice the user changed their mind about.

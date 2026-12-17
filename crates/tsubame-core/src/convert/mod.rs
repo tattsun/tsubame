@@ -1209,7 +1209,9 @@ impl Session {
     }
 
     /// Learns from `text` having been committed for the current reading.
-    /// Returns the path of `text` after learning and what was changed.
+    /// Returns the path of `text` after learning, what was changed, and the
+    /// words in which the commit differs from what was on screen (what a
+    /// choice of the user's is about: [`UserData::count_choices`]).
     ///
     /// `shown` is what the user was looking at when they committed, if that
     /// was not this session's own first choice (see
@@ -1219,10 +1221,10 @@ impl Session {
         user: &Arc<UserData>,
         text: &str,
         shown: Option<&str>,
-    ) -> (Option<Vec<Word>>, Vec<Change>) {
+    ) -> (Option<Vec<Word>>, Vec<Change>, Vec<Feature>) {
         let mut changes = Vec::new();
         let Some((_, words)) = self.path_of(text) else {
-            return (None, changes);
+            return (None, changes, Vec::new());
         };
         // What was shown, committed as it was: the user accepted it, which
         // says nothing about the spellings it passed over (they may not
@@ -1232,7 +1234,7 @@ impl Session {
         // readings are renewed, as by any commit.
         if shown == Some(text) {
             self.confirm_words(user, &words);
-            return (Some(words), changes);
+            return (Some(words), changes, Vec::new());
         }
         let special: Vec<(usize, usize)> = words
             .iter()
@@ -1272,23 +1274,26 @@ impl Session {
             self.build(&reading, 0, kept);
         }
         // A correction: what was on screen (`shown`, or else this session's
-        // first choice) lost. The lessons that favoured it over the commit
-        // go first, then the steps below make the commit win by the margin
-        // (`LearningParams::cancel_contrary`).
-        if user.params().cancel_contrary
-            && let Some((_, words)) = self.path_of(text)
-        {
+        // first choice) lost, in the words where it differs from the commit
+        // (what the commit is about). The lessons that favoured it over the
+        // commit go first, then the steps below make the commit win by the
+        // margin (`LearningParams::cancel_contrary`).
+        let screen = self.path_of(text).and_then(|(_, words)| {
             let screen = match shown {
                 Some(shown) => self.path_of(shown).map(|(_, words)| words),
                 None => self.best_words().map(|(_, words)| words),
-            };
-            if let Some(screen) = screen.filter(|screen| self.text_of(screen) != text) {
-                let features = self.differing_words(user, &words, &screen, &special);
-                let cancelled = user.cancel(&features);
-                if !cancelled.is_empty() {
-                    changes.extend(cancelled);
-                    self.refresh();
-                }
+            }?;
+            (self.text_of(&screen) != text).then_some((words, screen))
+        });
+        let about = match &screen {
+            Some((words, screen)) => self.differing_words(user, words, screen, &special),
+            None => Vec::new(),
+        };
+        if user.params().cancel_contrary && !about.is_empty() {
+            let cancelled = user.cancel(&about);
+            if !cancelled.is_empty() {
+                changes.extend(cancelled);
+                self.refresh();
             }
         }
         let mut chosen = None;
@@ -1352,7 +1357,7 @@ impl Session {
         if let Some(words) = &chosen {
             self.confirm_words(user, words);
         }
-        (chosen, changes)
+        (chosen, changes, about)
     }
 
     /// Renews what was learned about the readings of `words`.
@@ -1407,7 +1412,18 @@ impl Session {
     /// that is not a conversion of the reading teaches nothing more than
     /// [`Session::commit`] does.
     pub fn commit_shown(&mut self, text: &str, shown: Option<&str>) -> CommitReport {
-        self.commit_with(text, shown, true)
+        self.commit_with(text, shown, true, false)
+    }
+
+    /// [`Session::commit_shown`], for a text the frontend says the user
+    /// chose (from the candidates, or with a conversion key): what it
+    /// teaches counts as one choice of the user's. A lesson chosen often
+    /// enough holds against the neural lane
+    /// ([`crate::LearningParams::protect_after`]); before that, and for a
+    /// commit that is not marked so, a lesson only re-ranks the
+    /// candidates. A text equal to `shown` still teaches nothing.
+    pub fn commit_chosen(&mut self, text: &str, shown: Option<&str>) -> CommitReport {
+        self.commit_with(text, shown, true, true)
     }
 
     /// Like [`Session::commit`], but nothing is learned: for a text the
@@ -1416,10 +1432,16 @@ impl Session {
     /// because the policy held it back, not because the user wants it in
     /// kana.
     pub fn commit_unlearned(&mut self, text: &str) -> CommitReport {
-        self.commit_with(text, None, false)
+        self.commit_with(text, None, false, false)
     }
 
-    fn commit_with(&mut self, text: &str, shown: Option<&str>, learn: bool) -> CommitReport {
+    fn commit_with(
+        &mut self,
+        text: &str,
+        shown: Option<&str>,
+        learn: bool,
+        chosen: bool,
+    ) -> CommitReport {
         let before = LastCommit {
             changes: Vec::new(),
             recorded: Vec::new(),
@@ -1433,7 +1455,12 @@ impl Session {
             .clone()
             .filter(|user| learn && user.learning_enabled() && !self.private && self.teaching);
         let (words, changes) = match &learner {
-            Some(user) => self.learn(user, text, shown),
+            Some(user) => {
+                let (words, mut changes, about) = self.learn(user, text, shown);
+                let counted = user.count_choices(&changes, chosen.then_some(&about[..]));
+                changes.extend(counted);
+                (words, changes)
+            }
             None => (self.path_of(text).map(|(_, words)| words), Vec::new()),
         };
         let report = CommitReport {

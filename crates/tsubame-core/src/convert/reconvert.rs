@@ -209,6 +209,17 @@ impl Session {
     /// an unchanged reconversion records nothing, and a changed one only
     /// the phrases (文節) the user changed.
     pub fn commit_reconversion(&mut self, text: &str, original: &str) -> CommitReport {
+        self.commit_reconversion_as(text, original, false)
+    }
+
+    /// [`Session::commit_reconversion`], for a text the frontend says the
+    /// user chose, as [`Session::commit_chosen`] is to
+    /// [`Session::commit`].
+    pub fn commit_reconversion_chosen(&mut self, text: &str, original: &str) -> CommitReport {
+        self.commit_reconversion_as(text, original, true)
+    }
+
+    fn commit_reconversion_as(&mut self, text: &str, original: &str, chosen: bool) -> CommitReport {
         self.refresh();
         let learner = self.user.clone().filter(|user| {
             user.learning_enabled() && !self.private && self.teaching && text != original
@@ -216,7 +227,15 @@ impl Session {
         let (changes, recorded) = match &learner {
             Some(user) => {
                 let pairs = self.changed_history_pairs(text, original);
-                let changes = self.learn_changes(user, text, original);
+                let about = match (chosen, self.path_of(text), self.path_of(original)) {
+                    (true, Some((_, words)), Some((_, before))) => {
+                        self.differing_words(user, &words, &before, &[])
+                    }
+                    _ => Vec::new(),
+                };
+                let mut changes = self.learn_changes(user, text, original);
+                let counted = user.count_choices(&changes, chosen.then_some(&about[..]));
+                changes.extend(counted);
                 // Converted again with what was learned, for the class of
                 // the last word.
                 self.refresh();
@@ -304,7 +323,7 @@ impl Session {
                     ..word.clone()
                 });
             }
-            let (_, step) = part.learn(user, &wanted, None);
+            let (_, step, _) = part.learn(user, &wanted, None);
             changes.extend(step);
         }
         changes

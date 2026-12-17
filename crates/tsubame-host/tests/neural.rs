@@ -30,8 +30,8 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::Client;
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
-    Composition, Display, Edit, EngineState, FixedPhrase, LessonKind, NeuralState, NeuralStatus,
-    PieceState, Setting, Update, UpdateSource, Want,
+    Chosen, Composition, Display, Edit, EngineState, FixedPhrase, LessonKind, NeuralState,
+    NeuralStatus, PieceState, Setting, Update, UpdateSource, Want,
 };
 use tsubame_ipc::worker::{self, restriction};
 use tsubame_neural::serve::{announce, refuse, serve};
@@ -1120,6 +1120,18 @@ fn learning_host(fixture: &Fixture, lane: NeuralOptions) -> Host {
     fixture.host_with(options)
 }
 
+/// Types ねこ, waits for the lane's ネコ and chooses `text` over it from the
+/// list.
+fn choose_over_the_lane(client: &Client, text: &str) {
+    let composition = typed(client, "neko");
+    assert_eq!(
+        update_for(client, composition.revision).candidates[0].text,
+        "ネコ"
+    );
+    std::thread::sleep(Duration::from_millis(60));
+    client.commit_chosen(text, Chosen::List).unwrap();
+}
+
 fn a_correction_of_the_verified_text_is_learned() {
     let fixture = Fixture::new();
     let _host = learning_host(&fixture, lane(&fixture, "normal"));
@@ -1127,18 +1139,11 @@ fn a_correction_of_the_verified_text_is_learned() {
     wait_for_state(&client, NeuralState::Ready);
 
     // The lane changes 猫 to ネコ, and the frontend has had that for a
-    // while when the user commits 猫 after all.
-    let composition = typed(&client, "neko");
-    assert_eq!(
-        update_for(&client, composition.revision).candidates[0].text,
-        "ネコ"
-    );
-    std::thread::sleep(Duration::from_millis(60));
-    client.commit("猫").unwrap();
+    // while when the user chooses 猫 after all. Once is learned, and the
+    // lane does not bring ネコ back: the model still wants it, but the
+    // user chose away from it.
+    choose_over_the_lane(&client, "猫");
     assert!(client.user_data().unwrap().lessons > 0);
-
-    // The lane does not bring ネコ back: the model still wants it, but the
-    // user corrected away from it.
     let composition = typed(&client, "neko");
     assert_eq!(composition.candidates[0].text, "猫");
     let update = update_for(&client, composition.revision);
@@ -1178,13 +1183,7 @@ fn a_lesson_forgotten_in_the_settings_no_longer_holds_the_lane_back() {
     let settings = fixture.client();
     wait_for_state(&client, NeuralState::Ready);
 
-    let composition = typed(&client, "neko");
-    assert_eq!(
-        update_for(&client, composition.revision).candidates[0].text,
-        "ネコ"
-    );
-    std::thread::sleep(Duration::from_millis(60));
-    client.commit("猫").unwrap();
+    choose_over_the_lane(&client, "猫");
     let composition = typed(&client, "neko");
     let update = update_for(&client, composition.revision);
     assert_eq!(texts(&update)[..2], ["猫", "ネコ"], "held back");
@@ -1225,6 +1224,8 @@ fn a_commit_as_soon_as_the_update_arrives_is_a_correction_too() {
     let client = listening_client(&fixture);
     wait_for_state(&client, NeuralState::Ready);
 
+    // One choice holds the lane back, and only if it was taken as a
+    // correction of ネコ.
     for round in 0..40 {
         client.clear_learning().unwrap();
         let composition = typed(&client, "neko");
@@ -1232,7 +1233,7 @@ fn a_commit_as_soon_as_the_update_arrives_is_a_correction_too() {
             update_for(&client, composition.revision).candidates[0].text,
             "ネコ"
         );
-        client.commit("猫").unwrap();
+        client.commit_chosen("猫", Chosen::List).unwrap();
 
         let composition = typed(&client, "neko");
         let update = update_for(&client, composition.revision);
@@ -1246,32 +1247,38 @@ fn a_commit_as_soon_as_the_update_arrives_is_a_correction_too() {
 }
 
 fn verification_does_not_undo_what_the_user_taught() {
-    // The user prefers 肴; the model, asked, wants 魚.
+    // The user prefers 肴 and has chosen it twice, the second time over
+    // the model's 魚. Returns what the lane shows after each choice.
     let teach = |client: &Client| {
         client.set_reading("さかな", Want::BEST).unwrap();
-        client.commit("肴").unwrap();
+        client.commit_chosen("肴", Chosen::List).unwrap();
         // In one request: the oracle agrees with every draft it has no
         // opinion about, and what it agreed with for `さ` and `さか` would
         // be carried into this reading. That is the loop's business
         // (tested in `tsubame-neural`), not what this test is about.
-        let composition = client.input("sakana", Want::BEST).unwrap();
-        assert_eq!(
-            composition.candidates[0].text, "肴",
-            "the dictionary lane learned"
-        );
-        update_for(client, composition.revision)
+        let typed = || {
+            let composition = client.input("sakana", Want::BEST).unwrap();
+            assert_eq!(
+                composition.candidates[0].text, "肴",
+                "the dictionary lane learned"
+            );
+            update_for(client, composition.revision)
+        };
+        let once = typed();
+        std::thread::sleep(Duration::from_millis(60));
+        client.commit_chosen("肴", Chosen::List).unwrap();
+        (once, typed())
     };
 
     let fixture = Fixture::new();
     let host = learning_host(&fixture, lane(&fixture, "normal"));
     let client = listening_client(&fixture);
     wait_for_state(&client, NeuralState::Ready);
-    let update = teach(&client);
-    assert_eq!(
-        texts(&update)[..2],
-        ["肴", "魚"],
-        "the lane leaves it alone"
-    );
+    // Chosen once, the model may not bring 魚 back (the user replaced it);
+    // twice, it does not change 肴 either.
+    let (once, twice) = teach(&client);
+    assert_eq!(texts(&once)[..2], ["肴", "魚"], "chosen once");
+    assert_eq!(texts(&twice)[..2], ["肴", "魚"], "the lane leaves it alone");
     drop(client);
     host.shutdown();
 
@@ -1284,8 +1291,9 @@ fn verification_does_not_undo_what_the_user_taught() {
     let _host = learning_host(&fixture, unguarded);
     let client = listening_client(&fixture);
     wait_for_state(&client, NeuralState::Ready);
-    let update = teach(&client);
-    assert_eq!(texts(&update)[..2], ["魚", "肴"]);
+    let (once, twice) = teach(&client);
+    assert_eq!(texts(&once)[..2], ["魚", "肴"]);
+    assert_eq!(texts(&twice)[..2], ["魚", "肴"]);
 }
 
 /// The state machine of the frontends ("Space to convert"), typing through
@@ -1437,16 +1445,20 @@ fn numbers_in_digits_are_verified_as_in_one_process() {
     let update = update_for(&client, composition.revision);
     assert_eq!(update.candidates[0].text, "猫が5");
 
-    // Shown the digit and committing the kanji is a correction like any
-    // other: the dictionary lane follows, and the lane does not bring the
-    // digit back.
-    std::thread::sleep(Duration::from_millis(60));
-    client.commit("猫が五").unwrap();
-    assert_eq!(commit_in_one_process("猫が五", "猫が5"), "猫が五");
-    let composition = typed(&client, "nekogago");
-    assert_eq!(composition.candidates[0].text, "猫が五");
-    let update = update_for(&client, composition.revision);
-    assert_eq!(update.candidates[0].text, "猫が五");
+    // Shown the digit and choosing the kanji is a correction like any
+    // other: the dictionary lane follows. Chosen once, the lane may write
+    // the digit again: the digit is the search's, not a word with a
+    // lesson to refuse it, so only the kanji's lesson can hold, and it
+    // does once it is chosen twice.
+    for (round, lane) in [(1, "猫が5"), (2, "猫が五")] {
+        std::thread::sleep(Duration::from_millis(60));
+        client.commit_chosen("猫が五", Chosen::List).unwrap();
+        assert_eq!(commit_in_one_process("猫が五", "猫が5"), "猫が五");
+        let composition = typed(&client, "nekogago");
+        assert_eq!(composition.candidates[0].text, "猫が五");
+        let update = update_for(&client, composition.revision);
+        assert_eq!(update.candidates[0].text, lane, "after {round}");
+    }
     client.cancel().unwrap();
 
     // A number cut out of the middle of a word of the draft: refused, with
@@ -1696,6 +1708,16 @@ fn a_live_commit_of_what_was_displayed_teaches_nothing() {
     std::thread::sleep(Duration::from_millis(700));
     client.commit("ねこ").unwrap();
     assert!(lessons() > 0);
+
+    // So is the kana chosen at once, from the candidates or with F6: the
+    // frontend says the user chose it, which is never accepting what was
+    // shown.
+    for how in [Chosen::List, Chosen::Key] {
+        client.clear_learning().unwrap();
+        neko(&client);
+        client.commit_chosen("ねこ", how).unwrap();
+        assert!(lessons() > 0, "{how:?}");
+    }
 
     // And so is a correction of the model's reading.
     client.clear_learning().unwrap();
@@ -1949,7 +1971,8 @@ fn a_phrase_the_model_changed_is_marked_for_a_frontend_that_reads_the_flag() {
     assert!(!changed(&found.unwrap()));
     drop(old);
 
-    // The client the Windows text service uses speaks 11 and gets it.
+    // The client the Windows text service uses speaks the newest version
+    // and gets it.
     let mut inline = tsubame_ipc::inline::InlineClient::connect(
         &fixture.endpoint,
         InlineOptions {
@@ -1960,7 +1983,7 @@ fn a_phrase_the_model_changed_is_marked_for_a_frontend_that_reads_the_flag() {
     .unwrap();
     assert_eq!(
         inline.protocol_version(),
-        tsubame_ipc::proto::MODEL_CHANGED_VERSION
+        tsubame_ipc::proto::PROTOCOL_VERSION
     );
     for key in "neko".chars() {
         inline.edit(Edit::Insert(key.to_string())).unwrap();
