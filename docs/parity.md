@@ -715,8 +715,7 @@ no gaps (the owner's decision, 2026-12-17).
 | Gap on macOS | What the Windows beta has | Where it stands |
 |---|---|---|
 | No command-line tool in the package | `tools\tsubame.exe` | the package holds the input method, its settings app, the engine host and the inference program |
-| The settings app opens only from the Finder or with `open`: no menu item opens it | the settings program, from the Start menu and the indicator's menu | TSU-84 adds 設定を開く… to the input menu |
-| No import offer at first use, and no key or menu item that adds a word | the offer, Ctrl+F7 and the indicator's menu | the settings app adds, changes, deletes and imports words (macOS's own user dictionary included); the input menu has no items of its own, and F7 converts to katakana ([`keys.rs`](../crates/tsubame-imk/src/keys.rs)) |
+| No import offer at first use, and no key or menu item that adds a word | the offer, Ctrl+F7 and the indicator's menu | the settings app adds, changes, deletes and imports words (macOS's own user dictionary included); the input menu's only item of its own is 設定を開く…, and F7 converts to katakana ([`keys.rs`](../crates/tsubame-imk/src/keys.rs)) |
 | What was learned cannot be cleared all at once | clearing | TSU-89, after the beta; the settings app switches learning off and on, and 覚えたこと's lists forget single entries |
 | Unsure phrases have no dashed underline (TSU-77), and phrases the model changed have no mark (TSU-86) | both | the host sends the unsure style; the input method draws it as ordinary converted text ([`Session.swift`](../crates/tsubame-imk/swift/Session.swift)); it does not draw the model's mark either ([section 2](#2-conversion-and-editing)) |
 | No macOS test types with live conversion on | on by default, checked by automation | the settings app's 入力 page changes its settings, and the host applies them as on Windows; the input method's tests switch it off |
