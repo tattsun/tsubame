@@ -2007,6 +2007,149 @@ package, so on the files a tester gets):
   take: Smart App Control and the other policies, the installer's other
   failure messages, a failed registration being taken back.
 
+## Hardening
+
+The text service's DLL is loaded into every program the user types in, so
+it is part of each of those programs: a fault in it is a fault there, and a
+program may refuse it. Some programs start their processes with strict
+Control Flow Guard, which loads no DLL built without it, and Windows can
+give a process shadow stacks in strict mode, and refuse every DLL not
+marked compatible with them (TSU-100). Until 0.4.0 nothing asked for
+either: the Rust MSVC targets pass the linker `/NOLOGO` only.
+
+**What every program and DLL of the package is built with** (since
+TSU-100; `.cargo/config.toml`, for every `*-pc-windows-msvc` target):
+
+| | Flag | What it does |
+|---|---|---|
+| Control Flow Guard | `-C control-flow-guard` (the linker's `/guard:cf`) | an indirect call may only go to a function the program lists as a target |
+| Shadow stack compatibility | `-C link-arg=/CETCOMPAT`, x86 and x64 | marks the file as working with the processor's shadow stack, which checks every return address (CET); ARM64 has no such mark. Where the processor has shadow stacks, Windows gives a program so marked shadow stacks by itself (on the CI runners with AMD processors the probe has them without asking), in compatibility mode, where a violation ends the process if it happens in a module so marked |
+| Where imports are loaded from | `-C link-arg=/DEPENDENTLOADFLAG:0x800` | the DLLs a file imports are looked for in System32 only (`LOAD_LIBRARY_SEARCH_SYSTEM32`), never in the program's own directory or the current one, where somebody could have put a DLL of the same name; everything tsubame imports is part of Windows (the import check above) |
+| Address space layout randomization, data execution prevention | the linker's defaults (`/DYNAMICBASE`, `/HIGHENTROPYVA` for 64-bit files, `/NXCOMPAT`) | checked, not set |
+
+`RUSTFLAGS` in the environment replaces that list, as it does for
+`crt-static` above. So the build scripts of the crates whose output is in
+the package (`tsubame-tsf`, `tsubame-host`, `tsubame-cli`,
+`tsubame-settings`, `tsubame-infer`, `tsubame-update`) refuse a Windows
+build without the three flags, with a message that says what to add
+(`packaging/windows/hardening.rs`, which they include as they include the
+icon's `resource.rs`). A test on every platform checks that the flags in
+`.cargo/config.toml` are what that check asks for.
+
+llama.cpp, the only native code, follows the Rust side as it does for the
+runtime: `crates/tsubame-infer/build.rs` passes `TSUBAME_LLAMA_GUARD=ON` to
+CMake when the Rust code has Control Flow Guard, and `native/CMakeLists.txt`
+then compiles every target of llama.cpp with `/guard:cf`. The linker would
+mark the program as guarded whatever its objects were compiled with, and
+the indirect calls of code compiled without it would simply go unchecked,
+so this needs a check of its own (below). `/CETCOMPAT` is a linker flag:
+for the static libraries CMake builds here it changes nothing, and the
+program gets it when rustc links it.
+
+**What CI proves** (the *Windows frontend* workflow, and the neural job of
+*CI* for the Windows programs it builds):
+
+* *The bits are there.* `scripts/check-pe-imports.py` fails any file of the
+  staged package, and the installer's custom-action DLL, that lacks
+  `DYNAMIC_BASE` (or has its relocations stripped), `HIGH_ENTROPY_VA`
+  (64-bit files), `NX_COMPAT`, `GUARD_CF` with instrumented code in the load
+  configuration, the shadow stack mark (a debug directory entry of type 20,
+  x86 and x64) or `DependentLoadFlags` with `0x800`. The package of 0.4.0
+  fails it on the last three for every file (29 problems in 10 files).
+* *llama.cpp's code is guarded.* `check-pe-imports.py --guarded-objects`
+  reads every object in llama.cpp's static libraries and fails one without
+  the compiler's mark for `/guard:cf` (bit `0x800` of `@feat.00`).
+* *The check can fail.* Two control DLLs are built in every run, one
+  without Control Flow Guard and one without `/CETCOMPAT`, each with
+  everything else; the check must refuse each, for that one reason.
+* *A program in strict mode types.* The probe starts itself, as an
+  ordinary program, with strict Control Flow Guard and, where the machine
+  can give a process shadow stacks (`IsUserCetAvailableInEnvironment`),
+  strict shadow stacks, under which any shadow stack
+  violation ends the process (`tsubame-tsf-probe strict`,
+  `src/bin/probe/strict.rs`). There it checks that the policies are in
+  force and that the control DLL without Control Flow Guard is refused,
+  then selects tsubame and types in a rich edit and a plain edit control,
+  the candidate window open and paged.
+* *The engine host runs with them, confined.* In that process the probe
+  also asks the engine host its text service reached what it took away
+  from itself (`tsubame_ipc::confine`: Microsoft-signed images only, no
+  dynamic code and the rest; TSU-99) and looks at its process from
+  outside: it must hold all of that and have Control Flow Guard and, where
+  the machine has shadow stacks, them too. A process cannot take either
+  at run time; Windows gives both to a program built as above. The
+  inference process is built the same way and checked for the bits.
+* *The DLL loads where unmarked DLLs are refused.* Before that the probe
+  starts itself without a window, with the same policies and the one that
+  refuses DLLs not marked `/CETCOMPAT`, and checks that both control DLLs
+  are refused and the text service's DLL, as Windows registered it, is
+  loaded. Where the machine has no shadow stacks the probe says so (a note
+  in the log and the job's summary) and checks Control Flow Guard alone,
+  in which case the DLL without `/CETCOMPAT` must load. The runners differ:
+  those with AMD processors (families 25 and 26) had shadow stacks in every
+  run seen, one with an Intel processor (family 6, model 207) did not
+  show them to its virtual machine (CPUID), and GitHub does not let a job
+  choose. So a run checks shadow stacks or says it did not.
+
+**What it cannot prove.**
+
+* Rust's standard library comes precompiled, without Control Flow Guard:
+  the indirect calls inside it are not checked. Building it with the
+  program needs an unstable compiler option (`-Zbuild-std`).
+* The strict pass runs the 64-bit probe. The 32-bit and ARM64 DLLs are
+  checked for the bits, not loaded into a process in strict mode.
+* Typing where unmarked DLLs are refused. On the runners' Windows (Server
+  2025, build 26100) no process with that policy can show a window: when
+  a process first shows one, Windows' text input framework
+  (`textinputframework.dll`) loads `CoreUIComponents.dll`, which is not
+  marked `/CETCOMPAT`, and the process ends there (exit code `0x675`,
+  `ERROR_FAIL_FAST_EXCEPTION`). So no program the user types in runs with
+  it today, and the probe types without it.
+* It says nothing about the other mitigations a program may set: the one
+  that loads only DLLs signed by Microsoft (see [Sandboxed
+  applications](#sandboxed-applications), "Still open") refuses tsubame
+  however it is built.
+
+**What it costs**, on the CI runner (Windows Server 2025, an AMD processor
+of family 25 with 4 logical cores, which has shadow stacks): the commit
+before the change and the change, built on one runner and timed
+alternately, in two runs of six rounds (branch
+`hardening-cost-measurement`, runs 50066988619 and 50068306671); medians
+of the twelve. The engine host and the command-line tool ran with shadow
+stacks, which Windows gave them for `/CETCOMPAT`; the benchmarks use the
+test dictionary of 13 entries and, for the neural lane, the real model.
+
+| | Before | With the hardening | |
+|---|---|---|---|
+| Size of the programs and DLLs | | | +0.2 % to +2.3 % (the text service's DLL: x64 +1.0 %, x86 +2.2 %) |
+| A key through the engine host (`bench ipc`), p50 / p95 | 58.6 / 78.8 µs | 59.3 / 79.9 µs | +1.2 % / +1.4 % |
+| The same with live conversion on, p50 | 69.3 µs | 69.2 µs | none |
+| A request the host answers without converting, p50 | 47.2 µs | 47.8 µs | +1.3 % |
+| A phrase's list of candidates in one request, p50 | 6.61 ms | 7.26 ms | +9.9 % (the twelve timings: 6.55 to 7.08 ms before, 7.08 to 7.44 ms with) |
+| Neural lane in one process, a key to its verified result, p50 | 25.7 ms | 26.5 ms | +2.9 % |
+| Neural lane through the host, a key every 120 ms, p50 | 27.7 ms | 28.6 ms | +3.0 % |
+| The engine host's memory when ready | 9.0 MiB | 9.3 MiB | +0.3 MiB |
+
+The phrase's list is the shadow stacks, not Control Flow Guard. In a third
+run (run 50078846029, a runner with an AMD processor of family 26, about
+twice as fast), the change's programs also ran with shadow stacks off and
+with Control Flow Guard off (Image File Execution Options, for those
+programs only; `Get-ProcessMitigation` on the running processes showed
+each state), alternately with both versions as built, six rounds each:
+
+| p50 | Before | With the hardening | Shadow stacks off | Control Flow Guard off |
+|---|---|---|---|---|
+| A phrase's list of candidates in one request | 3.99 ms | 4.30 ms (+7.8 %) | 3.90 ms (−2.3 %) | 4.34 ms (+8.8 %) |
+| A key through the engine host (`bench ipc`) | 33.0 µs | 33.3 µs | 32.8 µs | 33.6 µs |
+
+A key handed to the text service's DLL itself took the same time with
+either DLL (the workflow's `compare`, run 50087720122: the change against
+the commit before it, six runs of each, alternately). Letters with the
+list on screen, p50: 1,711 µs before and 1,704 µs with in the rich edit
+control, 646 and 649 µs in the plain edit control, while the six runs of
+one DLL spread by about 200 µs in the rich edit control. The probe that
+typed was the change's in both, so it had shadow stacks in both.
+
 ## COM bindings: hand-written vtables
 
 TSF is a COM API. `windows-sys`, which tsubame already used, has functions,

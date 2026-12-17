@@ -1235,6 +1235,18 @@ contain any: they are states, counts and timings.
   the end; if you interrupt it, check as above and with `tsubame.exe live
   status`. From an elevated PowerShell add
   `--integrity medium`.
+* `C:\Program Files\tsubame-probe\tsubame-tsf-probe.exe strict`, from an
+  ordinary PowerShell, repeats CI's test of a program in strict mode: it
+  starts itself with strict Control Flow Guard and, if your machine can
+  give a process shadow stacks (newer Intel and AMD processors, Windows 10
+  2004 or later), strict shadow stacks; it says which. First without a
+  window, where it also refuses DLLs not marked compatible with shadow
+  stacks, to load tsubame's DLL; then it types into a small window (do
+  not touch the keyboard or the mouse meanwhile). Learning and live
+  conversion are off while it types and put back after. CI also gives it
+  two control DLLs that must be refused (`--controls`); the package has
+  none, so on your machine it says that this part is not checked. From an
+  elevated PowerShell add `--integrity medium`.
 
 When reporting a problem, the most useful things are: the application and its
 version, what you pressed, what you expected, what happened, and the output of

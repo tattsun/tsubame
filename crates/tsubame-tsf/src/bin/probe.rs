@@ -46,6 +46,7 @@
 //!                       [--integrity medium]
 //! tsubame-tsf-probe older --screenshot <file.bmp> [--high-contrast on]
 //!                       [--host <tsubame-host.exe>] [--integrity medium]
+//! tsubame-tsf-probe strict [--controls <directory>] [--integrity medium]
 //! tsubame-tsf-probe exports <tsubame_tsf.dll>
 //! tsubame-tsf-probe ordinary <program> [<argument>...]
 //! ```
@@ -93,6 +94,20 @@
 //! contrast on before the first list (and off at the end). Learning is off
 //! while it types; nothing is committed.
 //!
+//! `strict` types in a program that runs in strict mode: it starts itself
+//! again with strict Control Flow Guard and, where the machine has them,
+//! strict shadow stacks, as some browsers start their processes, and there
+//! checks that the policies are in force, that a control DLL from
+//! `--controls` built without Control Flow Guard (`no-guard.dll`) is
+//! refused (where given), and that the text service loads and types. Before
+//! that it starts itself without a window, where shadow stacks also refuse
+//! DLLs not marked /CETCOMPAT, and checks that `no-guard.dll` and
+//! `no-cet.dll` (built without /CETCOMPAT) are refused there and the text
+//! service's DLL is loaded: a process with that policy cannot show a
+//! window on today's Windows (see `probe/strict.rs`). Where there are no
+//! shadow stacks it says so and checks Control Flow Guard alone. Learning
+//! and live conversion are off while it types and put back after.
+//!
 //! `ordinary` runs another program the way an ordinary program runs when
 //! the user is an administrator but has not chosen "Run as administrator":
 //! medium integrity, the Administrators group for deny only, no
@@ -128,6 +143,7 @@ fn main() {
 
 #[cfg(windows)]
 mod probe {
+    mod strict;
     mod uia;
     mod uiless;
 
@@ -11934,6 +11950,46 @@ mod probe {
                 older(host, screenshot, high_contrast)
             }
             Some("sandboxed-child") if arguments.len() == 6 => sandboxed_child(&arguments[1..]),
+            Some("strict") => {
+                let mut controls = None;
+                let mut medium = false;
+                let mut expect_medium = false;
+                let mut passed_on = Vec::new();
+                for pair in arguments[1..].chunks(2) {
+                    let [option, value] = pair else {
+                        return usage();
+                    };
+                    match option.as_str() {
+                        "--controls" => controls = Some(PathBuf::from(value)),
+                        "--integrity" if value == "medium" => {
+                            medium = true;
+                            continue;
+                        }
+                        "--integrity" if value == "is-medium" => {
+                            expect_medium = true;
+                            continue;
+                        }
+                        _ => return usage(),
+                    }
+                    passed_on.extend([option.clone(), value.clone()]);
+                }
+                if medium {
+                    return run_at_medium_integrity("strict", &passed_on);
+                }
+                strict::strict(controls.as_deref(), expect_medium)
+            }
+            Some("strict-child")
+                if arguments.len() == 3 && ["on", "off"].contains(&arguments[1].as_str()) =>
+            {
+                let controls = (arguments[2] != "-").then(|| PathBuf::from(&arguments[2]));
+                strict::strict_child(arguments[1] == "on", controls.as_deref())
+            }
+            Some("strict-load")
+                if arguments.len() == 3 && ["on", "off"].contains(&arguments[1].as_str()) =>
+            {
+                let controls = (arguments[2] != "-").then(|| PathBuf::from(&arguments[2]));
+                strict::strict_load(arguments[1] == "on", controls.as_deref())
+            }
             Some("ordinary") if arguments.len() >= 2 => {
                 run_as_ordinary_program(&arguments[1], &arguments[2..])
             }
@@ -11953,6 +12009,7 @@ mod probe {
              [--integrity medium]\n       \
              tsubame-tsf-probe older --screenshot <file.bmp> [--high-contrast on] \
              [--host <tsubame-host.exe>] [--integrity medium]\n       \
+             tsubame-tsf-probe strict [--controls <directory>] [--integrity medium]\n       \
              tsubame-tsf-probe exports <tsubame_tsf.dll>\n       \
              tsubame-tsf-probe ordinary <program> [<argument>...]"
         );
