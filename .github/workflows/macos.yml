@@ -436,6 +436,15 @@ jobs:
           refused=$(grep -c 'tsubame-host' target/evidence/network-refusals.txt || true)
           echo "IP networking refused to the host while it was typed through: $refused times"
           [ "$refused" -eq 0 ]
+      # The installer package and the uninstaller package
+      # (docs/macos-installer.md), made from the bundle typed through above
+      # and installed by macOS's installer: over install.sh's copy and an
+      # earlier per-user one, then where only a per-user copy is; each time
+      # removed again by the uninstaller.
+      - name: The installer package
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        timeout-minutes: 10
+        run: packaging/macos/ci-pkg.sh target/bundle/tsubame.app target/evidence
       - name: Keep the bundle and what the typing showed
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
