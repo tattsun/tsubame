@@ -587,25 +587,28 @@ top-level `permissions:`, no `pull_request_target`, nothing interpolated
 into scripts, caches only with `without-caches`, every job needing
 `on-main`, the called-workflow permission rule):
 
-- `release.yml` is started only by `workflow_dispatch`.
+- `release.yml` is started only by `workflow_dispatch`, and its top-level
+  `permissions:` write nothing.
 - `on-main` checks the `commit` and `version` inputs and the ancestry, and
   is the only job that decides the mode.
-- `environment:` appears in `release.yml` only, in the jobs `windows-sign`
-  and `macos-sign` only, as the literal `release`. Each of them has an
-  `if:` with the term `needs.on-main.outputs.signs == 'true'` (a trial or
-  a release, never a rehearsal), joined with `&&` only. `windows.yml` and
-  `macos.yml` name no environment and no secret.
-- `secrets.` appears only in those two jobs, only in a step's `env:` (or
-  the SignPath action's `api-token`), never in a job's `env:`; nothing in
-  `release.yml` passes `secrets: inherit`.
+- In `release.yml`, `environment:` appears in the jobs `windows-sign` and
+  `macos-sign` only, as the literal `release`. Each of them has an `if:`
+  with the term `needs.on-main.outputs.signs == 'true'` (a trial or a
+  release, never a rehearsal), joined with `&&` only. `windows.yml` and
+  `macos.yml` name no environment and no secret. (`pages.yml`'s
+  `github-pages` environment is the site's own.)
+- A secret appears only in those two jobs, by name (`secrets.NAME`, never
+  all of them at once), only in a step's `env:` (or the SignPath action's
+  `api-token`), never in a job's `env:`; nothing in `release.yml` passes
+  `secrets: inherit`.
 - The two signing jobs build nothing: their `uses:` are only checkout,
   download-artifact, upload-artifact and the SignPath action; their
   `run:` scripts call no build tool (cargo, rustup, rustc,
   `ci-install-rust.sh`, swift, swiftc, xcodebuild, clang, cc, make, cmake,
   dotnet, wix, npm, pip, brew, the repository's build and fetch scripts)
-  and no program from the downloaded files (`.exe`, `Contents/MacOS/`).
-  Their `permissions:` are `contents: read` and `attestations: read`, no
-  more.
+  and no program from the downloaded files (`.exe`, `Contents/MacOS/`),
+  nor do the repository's shell scripts those run. Their `permissions:`
+  are `contents: read` and `attestations: read`, no more.
 - `id-token: write` appears only in the attest jobs, whose steps are
   download-artifact, `actions/attest` and checks without build tools, and
   in the call of `macos.yml`, as today.
@@ -725,7 +728,19 @@ In the order of [The order of releases](#the-order-of-releases):
    release made before the workflow changes is a bridge release. The
    signing scripts' provenance of a run started on `main` moves to the
    workflow step, where such runs begin.
-2. The release workflow: not started.
+2. **The release workflow, Windows** (the first workflow pull request):
+   the dispatch-only `release.yml` with the modes, the jobs of
+   [The jobs](#the-jobs) for Windows, the tag made by the tag key, the
+   notes file, owner-signed drafts with the macOS files added to them,
+   the stand-in keys of a rehearsal, the rules of
+   [What check-workflows.py enforces](#what-check-workflowspy-enforces)
+   with their self-tests, the Azure steps taken out, the owner's signing
+   scripts accepting provenance of a run on `main` and leaving the frozen
+   bridge manifest alone, and [release.md](release.md) rewritten. Its
+   proof is a rehearsal on its branch.
+3. Next: the macOS part signed in CI (`macos-sign`, the second tap), then
+   SignPath's steps, prepared and off, with version information in every
+   signed program.
 
 ## What changes elsewhere, when this is built
 

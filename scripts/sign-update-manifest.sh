@@ -1,7 +1,7 @@
 #!/bin/sh
 # Signs the update manifest of a draft release, by hand, on the owner's own
 # machine: the same as sign-update-manifest.ps1, for macOS and Linux
-# (docs/release.md, "Signing the update manifest").
+# (docs/release.md, "Owner-signed releases").
 #
 #     scripts/sign-update-manifest.sh [--spare] [--key-from <ref>] [--force] v0.1.0
 #     scripts/sign-update-manifest.sh --check-workflow <release.yml>
@@ -44,8 +44,8 @@ read_workflow() {
     [ -n "$signing_mode" ] && [ -n "$minimum" ] || fail "release.yml $2 has no SIGNING or MINIMUM_VERSION"
     case "$signing_mode" in
         off) authenticode=false ;;
-        azure) authenticode=true ;;
-        *) fail "release.yml $2 has SIGNING \"$signing_mode\", which this script does not know (off, azure)" ;;
+        signpath) authenticode=true ;;
+        *) fail "release.yml $2 has SIGNING \"$signing_mode\", which this script does not know (off, signpath)" ;;
     esac
 }
 
@@ -85,14 +85,21 @@ git -C "$root" show "$commit:crates/tsubame-update/src/keys.rs" > "$work/keys.rs
 git -C "$root" show "$commit:.github/workflows/release.yml" > "$work/release.yml"
 git -C "$root" show "$commit:crates/tsubame-update/src/lib.rs" > "$work/lib.rs"
 # The name the updater of this commit reads (lib.rs, MANIFEST_NAME), if
-# it is not tsubame-update.json: the draft has the manifest under both
-# names, the same bytes, and the one signature goes up under both.
+# it is not tsubame-update.json. Then, before the bridge release, the
+# draft has the manifest under both names, the same bytes, and the one
+# signature goes up under both; after it (packaging/update/bridge.txt at
+# this commit), its tsubame-update.json is the bridge release's, signed
+# and frozen, and only tsubame-update-2.json is signed here.
 second=$(sed -n 's/^pub const MANIFEST_NAME: &str = "\([^"]*\)";$/\1/p' "$work/lib.rs")
 case "$second" in
     tsubame-update.json) second= ;;
     '' | tsubame-update-2.json) ;;
     *) fail "lib.rs at $commit names the manifest $second, which this script does not know" ;;
 esac
+frozen=
+if [ -n "$second" ] && git -C "$root" show "$commit:packaging/update/bridge.txt" > "$work/bridge.txt" 2> /dev/null; then
+    frozen=1
+fi
 # A constant of keys.rs: $1, from the copy $2 (default: this commit's).
 constant() {
     sed -n "s/^pub const $1: &str = \"\\([^\"]*\\)\";\$/\\1/p" "${2:-$work/keys.rs}" | grep . ||
@@ -108,22 +115,38 @@ case "$draft" in
     "true "*) ;;
     *) fail "$tag is not a draft: a published release is not signed afterwards" ;;
 esac
+if [ -n "$frozen" ]; then signs=$second; else signs="tsubame-update.json $second"; fi
 for name in tsubame-update.json $second; do
     case " $draft " in *" $name "*) ;; *) fail "the draft $tag has no $name" ;; esac
+done
+for name in $signs; do
     case " $draft " in
         *" $name.sig "*) [ -n "$force" ] || fail "the draft $tag has a signature already ($name.sig; --force replaces it)" ;;
     esac
 done
 created=$(gh release view "$tag" -R "$repository" --json createdAt --jq .createdAt)
 echo "downloading the draft's files into $work"
-if [ -n "$second" ]; then
+if [ -n "$frozen" ]; then
+    gh release download "$tag" -R "$repository" -D "$work" -p tsubame-update.json -p tsubame-update.json.sig \
+        -p "$second" -p SHA256SUMS -p '*.msi'
+    bridge_tag=$(sed -n 's/^tag \(v[0-9.]*\)$/\1/p' "$work/bridge.txt")
+    for name in tsubame-update.json tsubame-update.json.sig; do
+        want=$(sed -n "s/^sha256 \\([0-9a-f]\\{64\\}\\) $name\$/\\1/p" "$work/bridge.txt")
+        [ -n "$want" ] || fail "bridge.txt at $commit has no SHA-256 for $name"
+        got=$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$work/$name")
+        [ "$got" = "$want" ] || fail "the draft's $name is not the bridge release's ($bridge_tag): SHA-256 $got, bridge.txt $want"
+    done
+    echo "ok: the draft's tsubame-update.json is the bridge release's ($bridge_tag), as bridge.txt pins it: it stays as it is"
+    manifest="$work/$second"
+elif [ -n "$second" ]; then
     gh release download "$tag" -R "$repository" -D "$work" -p tsubame-update.json -p "$second" -p SHA256SUMS -p '*.msi'
     cmp -s "$work/tsubame-update.json" "$work/$second" ||
         fail "the draft's $second is not the same bytes as its tsubame-update.json"
+    manifest="$work/tsubame-update.json"
 else
     gh release download "$tag" -R "$repository" -D "$work" -p tsubame-update.json -p SHA256SUMS -p '*.msi'
+    manifest="$work/tsubame-update.json"
 fi
-manifest="$work/tsubame-update.json"
 # The release published last (none only if GitHub says so: its keys sign
 # below) and its manifest, if it has one: tsubame-update-2.json when it
 # has that, since its tsubame-update.json may be the bridge release's,
@@ -221,19 +244,24 @@ for installer in installers:
 EOF
 )
 # GitHub's provenance: made by this repository's release workflow, as it
-# is at this commit, from this commit, for this tag, on GitHub's runners.
+# is at this commit, from this commit, on GitHub's runners, in a run on
+# this tag or on main (a release started on main makes the tag itself;
+# docs/release-ci.md).
 provenance() {
-    gh attestation verify "$1" --repo "$repository" \
-        --signer-workflow "$repository/.github/workflows/release.yml" --source-ref "refs/tags/$tag" \
-        --source-digest "$commit" --signer-digest "$commit" --deny-self-hosted-runners > /dev/null ||
-        fail "$(basename "$1") was not made by the release workflow of commit $commit for $tag"
+    for ref in "refs/tags/$tag" refs/heads/main; do
+        gh attestation verify "$1" --repo "$repository" \
+            --signer-workflow "$repository/.github/workflows/release.yml" --source-ref "$ref" \
+            --source-digest "$commit" --signer-digest "$commit" --deny-self-hosted-runners > /dev/null 2>&1 &&
+            return 0
+    done
+    fail "$(basename "$1") was not made by the release workflow of commit $commit, in a run on $tag or main"
 }
 for name in $installers; do
     provenance "$work/$name"
     echo "ok: $name matches the manifest and SHA256SUMS, built by the release workflow from $commit"
 done
 provenance "$manifest"
-echo "ok: tsubame-update.json was written by the release workflow from $commit"
+echo "ok: $(basename "$manifest") was written by the release workflow from $commit"
 
 # 3. The key to sign with: one the installed updaters trust, so from
 # keys.rs at the release published last (or at --key-from), not at this
@@ -274,8 +302,11 @@ ssh-keygen -Y sign -n "$namespace" -f "$work/key.pub" "$manifest"
 printf '%s %s\n' "$namespace" "$(constant "$key" "$work/trusted.rs")" > "$work/allowed_signers"
 ssh-keygen -Y verify -f "$work/allowed_signers" -I "$namespace" -n "$namespace" -s "$manifest.sig" < "$manifest"
 
-# 5. Upload: under both names, if the draft has both (the same bytes).
-if [ -n "$second" ]; then
+# 5. Upload: under both names, if the draft has both (the same bytes);
+# only tsubame-update-2.json's after the bridge release.
+if [ -n "$frozen" ]; then
+    set -- "$manifest.sig"
+elif [ -n "$second" ]; then
     cp "$manifest.sig" "$work/$second.sig"
     set -- "$manifest.sig" "$work/$second.sig"
 else
@@ -283,6 +314,8 @@ else
 fi
 [ -z "$force" ] || set -- "$@" --clobber
 gh release upload "$tag" "$@" -R "$repository"
-echo "uploaded tsubame-update.json.sig${second:+ and $second.sig} to the draft $tag."
+uploaded=
+for name in $signs; do uploaded="${uploaded:+$uploaded and }$name.sig"; done
+echo "uploaded $uploaded to the draft $tag."
 echo "Next: read the draft once more and publish it as the latest release (docs/release.md)."
 rm -rf "$work"

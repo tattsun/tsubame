@@ -1,5 +1,5 @@
 # Signs the update manifest of a draft release, by hand, on the owner's
-# own machine (docs/release.md, "Signing the update manifest"). The
+# own machine (docs/release.md, "Owner-signed releases"). The
 # updater installs nothing that this signature does not cover
 # (docs/updater.md).
 #
@@ -32,7 +32,10 @@
 #      manifest of the release published last, if it has one
 #      (tsubame-update-2.json if it has that). If the updater of this
 #      commit reads tsubame-update-2.json (MANIFEST_NAME in lib.rs), the
-#      draft has the manifest under both names, the same bytes;
+#      draft has the manifest under both names, the same bytes; or, once
+#      the commit has packaging/update/bridge.txt, its
+#      tsubame-update.json and .sig are the bridge release's, with the
+#      SHA-256 bridge.txt pins, and only tsubame-update-2.json is signed;
 #   2. the manifest is for this version, with the commit's keys, minimum
 #      version (MINIMUM_VERSION) and Authenticode (on whenever SIGNING is
 #      not off), a publisher exactly when signing is on, and a sequence
@@ -42,15 +45,18 @@
 #      and SHA-256, and in SHA256SUMS; GitHub's provenance of each
 #      installer and of the manifest verifies (gh attestation verify:
 #      made by this repository's release workflow as it is at the commit,
-#      from the commit, for the tag, on GitHub's own runners);
+#      from the commit, in a run on the tag or on main, on GitHub's own
+#      runners);
 #   3. the key to sign with comes from keys.rs at the release published
 #      last (or -KeyFrom), the keys installed updaters trust, not from this
 #      commit, whose keys may be new; a release that names another spare
 #      key needs -Spare; the key has the fingerprint written next to it;
 #   4. the manifest is shown, signed (ssh-keygen -Y sign -n tsubame-update)
 #      and the signature verified (ssh-keygen -Y verify);
-#   5. tsubame-update.json.sig is uploaded to the draft, and the same
-#      signature as tsubame-update-2.json.sig if the draft has both.
+#   5. the signature is uploaded to the draft under the name of each
+#      manifest signed here (tsubame-update.json.sig, and the same as
+#      tsubame-update-2.json.sig if the draft has both; after the bridge
+#      release, tsubame-update-2.json.sig alone).
 # Publishing the release is left to the owner.
 #
 # Keep this file ASCII-only (see packaging/windows/install.ps1).
@@ -113,8 +119,8 @@ function Read-Workflow([string]$Text, [string]$Where) {
     $minimumFound = @([regex]::Matches($Text, '(?m)^  MINIMUM_VERSION: "([0-9.]+)"\r?$'))
     if ($minimumFound.Count -ne 1) { Fail "release.yml $Where has no MINIMUM_VERSION (or more than one)" }
     if ($mode -ceq 'off') { $on = $false }
-    elseif ($mode -ceq 'azure') { $on = $true }
-    else { Fail "release.yml $Where has SIGNING `"$mode`", which this script does not know (off, azure)" }
+    elseif ($mode -ceq 'signpath') { $on = $true }
+    else { Fail "release.yml $Where has SIGNING `"$mode`", which this script does not know (off, signpath)" }
     return @{ Mode = $mode; Authenticode = $on; Minimum = $minimumFound[0].Groups[1].Value }
 }
 
@@ -150,8 +156,11 @@ if (-not $help.Contains('--source-digest')) { Fail 'this gh cannot check which c
 $keys = (Invoke-Tool $git.Source @('-C', $root, 'show', "${commit}:crates/tsubame-update/src/keys.rs")) -join "`n"
 $workflow = (Invoke-Tool $git.Source @('-C', $root, 'show', "${commit}:.github/workflows/release.yml")) -join "`n"
 # The name the updater of this commit reads (lib.rs, MANIFEST_NAME), if
-# it is not tsubame-update.json: the draft has the manifest under both
-# names, the same bytes, and the one signature goes up under both.
+# it is not tsubame-update.json. Then, before the bridge release, the
+# draft has the manifest under both names, the same bytes, and the one
+# signature goes up under both; after it (packaging/update/bridge.txt at
+# this commit), its tsubame-update.json is the bridge release's, signed
+# and frozen, and only tsubame-update-2.json is signed here.
 $library = (Invoke-Tool $git.Source @('-C', $root, 'show', "${commit}:crates/tsubame-update/src/lib.rs")) -join "`n"
 $second = ''
 if ($library -match '(?m)^pub const MANIFEST_NAME: &str = "([^"]*)";$') {
@@ -161,6 +170,14 @@ if ($library -match '(?m)^pub const MANIFEST_NAME: &str = "([^"]*)";$') {
 }
 $names = @('tsubame-update.json')
 if ($second) { $names += $second }
+$bridgeText = ''
+if ($second) {
+    $bridgeLines = Invoke-Quiet $git.Source @('-C', $root, 'show', "${commit}:packaging/update/bridge.txt")
+    if ($LASTEXITCODE -eq 0) { $bridgeText = $bridgeLines -join "`n" }
+}
+$frozen = [bool]$bridgeText
+$signs = $names
+if ($frozen) { $signs = @($second) }
 $read = Read-Workflow $workflow "at $commit"
 $signingMode = $read.Mode
 $authenticode = $read.Authenticode
@@ -174,6 +191,8 @@ if (-not $release.isDraft) { Fail "$Tag is not a draft: a published release is n
 $assets = @($release.assets | ForEach-Object { $_.name })
 foreach ($name in $names) {
     if ($assets -notcontains $name) { Fail "the draft $Tag has no $name" }
+}
+foreach ($name in $signs) {
     if ($assets -contains "$name.sig" -and -not $Force) {
         Fail "the draft $Tag has a signature already ($name.sig; -Force replaces it)"
     }
@@ -183,9 +202,21 @@ New-Item -ItemType Directory -Path $work | Out-Null
 Write-Host "downloading the draft's files into $work"
 $download = @('release', 'download', $Tag, '-R', $Repository, '-D', $work, '-p', 'SHA256SUMS', '-p', '*.msi')
 foreach ($name in $names) { $download += @('-p', $name) }
+if ($frozen) { $download += @('-p', 'tsubame-update.json.sig') }
 Invoke-Tool $gh.Source $download | Out-Null
 $manifestPath = Join-Path $work 'tsubame-update.json'
-if ($second) {
+if ($frozen) {
+    $bridgeTag = ''
+    if ($bridgeText -match '(?m)^tag (v[0-9.]+)$') { $bridgeTag = $Matches[1] }
+    foreach ($name in @('tsubame-update.json', 'tsubame-update.json.sig')) {
+        if ($bridgeText -notmatch ('(?m)^sha256 ([0-9a-f]{64}) ' + [regex]::Escape($name) + '$')) { Fail "bridge.txt at $commit has no SHA-256 for $name" }
+        $want = $Matches[1]
+        $got = Get-Sha256 (Join-Path $work $name)
+        if ($got -ne $want) { Fail "the draft's $name is not the bridge release's (${bridgeTag}): SHA-256 $got, bridge.txt $want" }
+    }
+    Write-Host "ok: the draft's tsubame-update.json is the bridge release's ($bridgeTag), as bridge.txt pins it: it stays as it is"
+    $manifestPath = Join-Path $work $second
+} elseif ($second) {
     if ((Get-Sha256 $manifestPath) -ne (Get-Sha256 (Join-Path $work $second))) {
         Fail "the draft's $second is not the same bytes as its tsubame-update.json"
     }
@@ -252,14 +283,19 @@ if ($published) {
 }
 if ($publisher) { Write-Host "the manifest names the publisher '$publisher': is that the name in the certificate?" }
 # GitHub's provenance: made by this repository's release workflow, as it
-# is at this commit, from this commit, for this tag, on GitHub's runners.
+# is at this commit, from this commit, on GitHub's runners, in a run on
+# this tag or on main (a release started on main makes the tag itself;
+# docs/release-ci.md).
 function Test-Provenance([string]$Path) {
-    $output = Invoke-Quiet $gh.Source @('attestation', 'verify', $Path, '--repo', $Repository,
-        '--signer-workflow', "$Repository/.github/workflows/release.yml", '--source-ref', "refs/tags/$Tag",
-        '--source-digest', $commit, '--signer-digest', $commit, '--deny-self-hosted-runners')
-    if ($LASTEXITCODE -ne 0) {
-        Fail "$(Split-Path -Leaf $Path) was not made by the release workflow of commit $commit for ${Tag}: $(($output + $script:ErrorOutput) -join ' ')"
+    $why = @()
+    foreach ($ref in @("refs/tags/$Tag", 'refs/heads/main')) {
+        $output = Invoke-Quiet $gh.Source @('attestation', 'verify', $Path, '--repo', $Repository,
+            '--signer-workflow', "$Repository/.github/workflows/release.yml", '--source-ref', $ref,
+            '--source-digest', $commit, '--signer-digest', $commit, '--deny-self-hosted-runners')
+        if ($LASTEXITCODE -eq 0) { return }
+        $why += "${ref}: $(($output + $script:ErrorOutput) -join ' ')"
     }
+    Fail "$(Split-Path -Leaf $Path) was not made by the release workflow of commit $commit, in a run on $Tag or main: $($why -join '; ')"
 }
 $sums = @{}
 foreach ($line in [IO.File]::ReadAllLines((Join-Path $work 'SHA256SUMS'))) {
@@ -284,7 +320,7 @@ foreach ($installer in $installers) {
     Write-Host "ok: $name, $size bytes, SHA-256 $sum, built by the release workflow from $commit"
 }
 Test-Provenance $manifestPath
-Write-Host "ok: tsubame-update.json was written by the release workflow from $commit"
+Write-Host "ok: $(Split-Path -Leaf $manifestPath) was written by the release workflow from $commit"
 
 # 3. The key to sign with: one the installed updaters trust, so from
 # keys.rs at the release published last (or at -KeyFrom), not at this
@@ -341,10 +377,11 @@ $check = Start-Process -FilePath $keygen -NoNewWindow -Wait -PassThru -RedirectS
 if ($check.ExitCode -ne 0) { Fail "the signature does not verify: $([IO.File]::ReadAllText((Join-Path $work 'verify-errors.txt')))" }
 Write-Host "ok: $([IO.File]::ReadAllText((Join-Path $work 'verify.txt')).Trim())"
 
-# 5. Upload: under both names, if the draft has both (the same bytes).
+# 5. Upload: under both names, if the draft has both (the same bytes);
+# only tsubame-update-2.json's after the bridge release.
 $upload = @('release', 'upload', $Tag, $signature)
-$uploaded = 'tsubame-update.json.sig'
-if ($second) {
+$uploaded = "$(Split-Path -Leaf $manifestPath).sig"
+if ($second -and -not $frozen) {
     $copy = Join-Path $work "$second.sig"
     Copy-Item -LiteralPath $signature -Destination $copy
     $upload += $copy
