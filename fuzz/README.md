@@ -63,7 +63,9 @@ The `Fuzz` workflow runs every target for ten minutes every night, on
 demand (with a chosen duration and targets: `gh workflow run fuzz.yml --ref
 <branch> -f seconds=600 -f targets="decode_request frames"`), and for a
 minute on pull requests that touch the code of either format, of the
-host, of the dictionary import or of the updater. A crash fails the job and
+host, of the dictionary import or of the updater (there, up to four
+targets one after the other in a job: [docs/ci.md](../docs/ci.md#runners)).
+A crash fails the job, the job's other targets still run, and
 the input is printed in the log, base64-encoded; decode it into a file and
 pass the file to `cargo fuzz run <target> <file>` to reproduce.
 
