@@ -54,7 +54,12 @@ review before it was a check:
   or failed `changes`, runs everything); every job that needs `changes`
   says `!cancelled()` or `always()` in its `if:` (otherwise GitHub skips
   it whenever `changes` is skipped: on every push, schedule and release);
-  and release.yml does not use it at all.
+  and release.yml does not use it at all;
+* every check the ruleset requires of a merge into main (REQUIRED_CHECKS
+  below, docs/ci.md) is the `name:` of a job as written, without an
+  expression: a job that its `if:` skips reports that name unexpanded
+  (`build + tests (${{ matrix.os }})`), and the check the ruleset waits
+  for would never be reported.
 
 Line-based on purpose (no YAML library on every runner): it reads the
 files as they are written here, two spaces a level, keys unquoted. What it
@@ -461,6 +466,30 @@ def job_end(lines, at):
 
 
 DOCS_ONLY_READ = "needs.changes.outputs.docs-only != 'true'"
+# The checks the ruleset `Default Branch` requires of a merge into main
+# (docs/ci.md, "Pull requests that change only documentation").
+REQUIRED_CHECKS = (
+    "fmt, clippy, tests (Linux)",
+    "build + tests (windows-latest)",
+    "build, install, type through it (Windows)",
+    "licenses + advisories (cargo-deny)",
+)
+
+
+def check_required(files, required=REQUIRED_CHECKS):
+    """Each required check is some job's `name:` as written."""
+    names = set()
+    for text in files.values():
+        lines = text.splitlines()
+        for job, (start, end) in jobs(lines).items():
+            at = key_of_job(lines, start, end, "name")
+            if at is not None:
+                names.add(value(lines[at], "name"))
+    return [
+        f"required check `{check}` is no job's `name:` as written: a skipped job reports its name unexpanded, and a renamed one reports another"
+        for check in required
+        if check not in names
+    ]
 
 
 def bare(condition):
@@ -559,6 +588,14 @@ jobs:
     assert check_docs_only("release.yml", "jobs:\n  a:\n    if: ${{ needs.changes.outputs.docs-only != 'true' }}\n"), (
         "self-test: a release reading docs-only was not caught"
     )
+    named = {"ci.yml": "jobs:\n  build:\n    name: build + tests (windows-latest)\n    runs-on: windows-latest\n"}
+    assert check_required(named, ("build + tests (windows-latest)",)) == []
+    for what, text in {
+        "a name with an expression": named["ci.yml"].replace("(windows-latest)", "(${{ matrix.os }})"),
+        "a renamed job": named["ci.yml"].replace("build + tests", "build and tests"),
+        "a job without a name": named["ci.yml"].replace("    name: build + tests (windows-latest)\n", ""),
+    }.items():
+        assert check_required({"ci.yml": text}, ("build + tests (windows-latest)",)), f"self-test: a required check ({what}) was not caught"
     print("self-test: every mistake of the documentation-only skip is caught")
 
 
@@ -795,6 +832,7 @@ def main(arguments):
     problems += check_calls(files, find)
     for name, text in files.items():
         problems += check_docs_only(name, text)
+    problems += check_required(files)
     for problem in problems:
         print(problem)
     print(f"{len(paths)} workflow(s), {len(problems)} problem(s)")

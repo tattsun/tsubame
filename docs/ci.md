@@ -84,6 +84,17 @@ job that waits for it still runs when it is skipped. Since the merge into
 `main` runs everything, a page that broke something the skipped jobs
 would have seen shows there.
 
+The ruleset `Default Branch` requires four checks of a merge into `main`:
+`fmt, clippy, tests (Linux)`, `build + tests (windows-latest)`, `build,
+install, type through it (Windows)` and `licenses + advisories
+(cargo-deny)`. Each is a job's `name:` written without an expression. A
+job that its `if:` skips reports its name as written: when it was `build
++ tests (${{ matrix.os }})`, the skipped job of a test pull request (#140)
+reported that, and the check the ruleset waits for would never have
+come. `scripts/check-workflows.py` fails CI if a required check is not a
+job's `name:` as written; renaming one means changing the ruleset and the
+list in that script together.
+
 ## Limits
 
 Every figure below is checked by the "Thresholds" step of its job
