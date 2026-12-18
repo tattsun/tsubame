@@ -31,7 +31,7 @@ use super::learning;
 use super::stats::sign_test;
 use super::{Item, machine};
 use tsubame_core::romaji::kana_to_romaji;
-use tsubame_core::{Dictionary, LearningParams, RomajiTable};
+use tsubame_core::{Dictionary, LearningParams, RomajiTable, Session};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
 use tsubame_ipc::proto::{
     Chosen, Composition, EngineState, ErrorCode, MAX_CANDIDATES, NeuralState, NeuralStatus,
@@ -1302,6 +1302,9 @@ struct ArmRun {
     /// The dictionary's first candidate for each item, before the lane
     /// verified it (the output itself where the lane is off).
     drafts: Vec<String>,
+    /// For each item, whether the output is right up to spelling
+    /// (docs/benchmarks.md, "Right up to spelling"); judged after the run.
+    spelling: Vec<bool>,
     /// Items whose update changed the first candidate.
     changed: usize,
     /// Items for which no update arrived.
@@ -1342,6 +1345,7 @@ fn simulate(
             commit_seconds: 0.0,
         },
         drafts: vec![String::new(); items.len()],
+        spelling: Vec::new(),
         changed: 0,
         unverified: 0,
     };
@@ -1464,6 +1468,19 @@ pub fn learning(
     let mut arms = Vec::new();
     for (arm, result) in ARMS.into_iter().zip(results) {
         arms.push((arm, result.expect("every arm was run")?));
+    }
+    // Right up to spelling, judged on the plain dictionary's lattice of
+    // each reading, as `bench accuracy` judges it.
+    let mut session = Session::new(Arc::clone(dict));
+    for (_, result) in &mut arms {
+        result.spelling = items
+            .iter()
+            .zip(&result.run.outcomes)
+            .map(|(item, outcome)| {
+                outcome.correct
+                    || super::spelling::right_up_to_spelling(&mut session, item, &outcome.output)
+            })
+            .collect();
     }
 
     // The two arms without the lane are what `bench learning` measures in
@@ -1615,6 +1632,44 @@ impl HostedLearning {
             "the guard (with it, against without it)",
             "the same without the guard",
             "verification + learning",
+        );
+
+        let _ = writeln!(
+            out,
+            "\nright up to spelling (docs/benchmarks.md, \"Right up to spelling\"):"
+        );
+        for (arm, result) in &self.arms {
+            let right = result.spelling.iter().filter(|&&right| right).count();
+            let _ = writeln!(
+                out,
+                "{:<30}{:>20}",
+                arm.name,
+                format!("{:.1}% ({right}/{n})", percent(right, n)),
+            );
+        }
+        let spelling = |name: &str| {
+            &self
+                .arms
+                .iter()
+                .find(|(arm, _)| arm.name == name)
+                .expect("a name from ARMS")
+                .1
+                .spelling
+        };
+        let (fixed, broken) = spelling("verification")
+            .iter()
+            .zip(spelling("verification + learning"))
+            .fold((0, 0), |(fixed, broken), (&before, &after)| {
+                (
+                    fixed + usize::from(!before && after),
+                    broken + usize::from(before && !after),
+                )
+            });
+        let _ = writeln!(
+            out,
+            "learning added to verification, right up to spelling: {fixed} fixed, {broken} \
+             broken, {:+.2} points",
+            100.0 * (fixed as f64 - broken as f64) / n.max(1) as f64
         );
 
         learning::render_buckets(
