@@ -67,31 +67,18 @@ jobs:
       matrix:
         include:
           - variant: forms
-            name: forms
-            recover: true
-            floor: ""
-            passive: ""
-          - variant: forms,floor
-            name: forms-floor1000
-            recover: false
-            floor: "1000"
-            passive: ""
-          - variant: passive
-            name: passive600
-            recover: true
-            floor: ""
-            passive: "600"
-          - variant: forms,passive
-            name: forms-passive600
+            name: forms-stem2
             recover: false
             floor: ""
-            passive: "600"
+            passive: ""
+            stem: "2"
     env:
       TSUBAME_LLAMA_CPU: x86-64-v3
       TSUBAME_REQUIRE_MODEL: "1"
       TSUBAME_EXPERIMENT: ${{ matrix.variant }}
       TSUBAME_FLOOR: ${{ matrix.floor }}
       TSUBAME_PASSIVE: ${{ matrix.passive }}
+      TSUBAME_FORMS_MIN_STEM: ${{ matrix.stem }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

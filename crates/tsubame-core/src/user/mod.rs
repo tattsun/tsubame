@@ -1021,7 +1021,11 @@ impl UserData {
                 ) else {
                     continue;
                 };
-                if stem_r.is_empty() || stem_s.is_empty() {
+                let min_stem: usize = std::env::var("TSUBAME_FORMS_MIN_STEM")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1);
+                if stem_r.chars().count() < min_stem.max(1) || stem_s.is_empty() {
                     continue;
                 }
                 for other in endings {
