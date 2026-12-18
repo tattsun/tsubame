@@ -258,7 +258,7 @@ were removed entirely and nothing else changed.
 ## How it is measured
 
 ```sh
-# On a branch, on GitHub's runners (about 90 minutes; by hand only):
+# On a branch, on GitHub's runners (about 105 minutes; by hand only):
 gh workflow run ci.yml --ref <branch> -f measure=analysis
 ```
 
