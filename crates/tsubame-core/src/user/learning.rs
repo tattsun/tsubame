@@ -164,7 +164,7 @@ impl Default for LearningParams {
             identity: true,
             function_words: false,
             cancel_contrary: true,
-            protect_after: 2,
+            protect_after: if crate::experiment("protect1") { 1 } else { 2 },
             refuse_after: 1,
             max_step: 6000,
             max_weight: 8000,

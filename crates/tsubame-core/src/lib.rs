@@ -56,3 +56,19 @@ pub use romaji::{Composer, RomajiTable};
 pub use user::UserData;
 pub use user::dictionary::{EntryError, ImportReport, PosKind, UserEntry};
 pub use user::learning::{LearningFileError, LearningParams};
+
+/// EXPERIMENT ONLY (not for main): whether `TSUBAME_EXPERIMENT`, a list
+/// separated by commas, names `name`.
+pub fn experiment(name: &str) -> bool {
+    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        std::env::var("TSUBAME_EXPERIMENT")
+            .unwrap_or_default()
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect()
+    })
+    .iter()
+    .any(|part| part == name)
+}
