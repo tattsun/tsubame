@@ -5,19 +5,31 @@
 #     scripts/release-keychain-macos.sh create <keychain> <Team ID> <identities file>
 #     scripts/release-keychain-macos.sh delete <keychain>
 #
-# create takes the .p12 from the environment: APPLE_DEVELOPER_ID_P12, the
-# file in base64 (the Developer ID Application and Developer ID Installer
-# identities, each with its private key, as Keychain Access exports them),
-# and APPLE_DEVELOPER_ID_PASSWORD. It makes the keychain with a password
-# made here and kept nowhere, imports the .p12 for codesign and productsign
-# alone, and puts the keychain first in the search list. Then it finds the
-# two identities by kind and Team ID, valid (their chain reaches Apple's
-# root; Apple's Developer ID intermediate is the runner's, or fetched from
-# Apple and checked against its SHA-256 below), one of each, and appends
-# their SHA-1 hashes to <identities file> as app-identity=<hash> and
-# installer-identity=<hash>, for release-sign-macos.sh --identities. The
-# log shows the hashes and the Team ID, not the certificates' names (which
-# every signed file shows anyway).
+# create takes the identities from the environment, in one of two
+# layouts, as Keychain Access exports them (each identity with its
+# private key):
+#
+#   - one .p12 with both: APPLE_DEVELOPER_ID_P12, the file in base64 (the
+#     Developer ID Application and Developer ID Installer identities), and
+#     APPLE_DEVELOPER_ID_PASSWORD;
+#   - two .p12 files, one identity each: APPLE_DEVELOPER_ID_P12 and
+#     APPLE_DEVELOPER_ID_PASSWORD with the Developer ID Application
+#     identity, and APPLE_DEVELOPER_ID_INSTALLER_P12 and
+#     APPLE_DEVELOPER_ID_INSTALLER_PASSWORD with the Developer ID
+#     Installer identity.
+#
+# The two installer variables go together: both set (not empty) or
+# neither. It makes the keychain with a password made here and kept
+# nowhere, imports each .p12 for codesign and productsign alone, and puts
+# the keychain first in the search list. Then it finds the two identities
+# by kind and Team ID among all it imported, valid (their chain reaches
+# Apple's root; Apple's Developer ID intermediate is the runner's, or
+# fetched from Apple and checked against its SHA-256 below), one of each,
+# and appends their SHA-1 hashes to <identities file> as
+# app-identity=<hash> and installer-identity=<hash>, for
+# release-sign-macos.sh --identities. The log shows the hashes and the
+# Team ID, not the certificates' names (which every signed file shows
+# anyway).
 #
 # delete removes the keychain, with the identities, from the search list
 # and the disk.
@@ -44,6 +56,13 @@ identities=$4
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || fail "$team is not a Team ID (ten upper-case letters and digits)"
 [ -n "${APPLE_DEVELOPER_ID_P12:-}" ] && [ -n "${APPLE_DEVELOPER_ID_PASSWORD:-}" ] ||
     fail "APPLE_DEVELOPER_ID_P12 and APPLE_DEVELOPER_ID_PASSWORD are needed"
+# A secret that is not set reaches the step as an empty value.
+installer_p12=false
+if [ -n "${APPLE_DEVELOPER_ID_INSTALLER_P12:-}" ] || [ -n "${APPLE_DEVELOPER_ID_INSTALLER_PASSWORD:-}" ]; then
+    [ -n "${APPLE_DEVELOPER_ID_INSTALLER_P12:-}" ] && [ -n "${APPLE_DEVELOPER_ID_INSTALLER_PASSWORD:-}" ] ||
+        fail "only one of APPLE_DEVELOPER_ID_INSTALLER_P12 and APPLE_DEVELOPER_ID_INSTALLER_PASSWORD is set: set both (the Developer ID Installer identity in a .p12 of its own) or neither (both identities in APPLE_DEVELOPER_ID_P12)"
+    installer_p12=true
+fi
 [ ! -e "$keychain" ] || fail "$keychain exists already"
 
 # Apple's Developer ID Certification Authority (G2), valid until
@@ -61,13 +80,23 @@ security create-keychain -p "$password" "$keychain"
 # Unlocked for six hours, also when the runner sleeps.
 security set-keychain-settings -t 21600 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
-(umask 077 && printf '%s' "$APPLE_DEVELOPER_ID_P12" | base64 --decode > "$work/developer-id.p12") ||
-    fail "APPLE_DEVELOPER_ID_P12 is not base64"
-security import "$work/developer-id.p12" -k "$keychain" -P "$APPLE_DEVELOPER_ID_PASSWORD" -f pkcs12 \
-    -T /usr/bin/codesign -T /usr/bin/productsign > /dev/null ||
-    fail "the .p12 does not import (APPLE_DEVELOPER_ID_P12, APPLE_DEVELOPER_ID_PASSWORD)"
-rm -f "$work/developer-id.p12"
-unset APPLE_DEVELOPER_ID_P12 APPLE_DEVELOPER_ID_PASSWORD
+# import_p12 <variable with the .p12 in base64> <variable with its password>:
+# decoded into a file only this user may read, imported for codesign and
+# productsign alone, and the file deleted.
+import_p12() {
+    (umask 077 && printf '%s' "${!1}" | base64 --decode > "$work/$1.p12") || fail "$1 is not base64"
+    security import "$work/$1.p12" -k "$keychain" -P "${!2}" -f pkcs12 \
+        -T /usr/bin/codesign -T /usr/bin/productsign > /dev/null ||
+        fail "the .p12 does not import ($1, $2)"
+    rm -f "$work/$1.p12"
+}
+import_p12 APPLE_DEVELOPER_ID_P12 APPLE_DEVELOPER_ID_PASSWORD
+from="the .p12"
+if [ "$installer_p12" = true ]; then
+    import_p12 APPLE_DEVELOPER_ID_INSTALLER_P12 APPLE_DEVELOPER_ID_INSTALLER_PASSWORD
+    from="the two .p12 files"
+fi
+unset APPLE_DEVELOPER_ID_P12 APPLE_DEVELOPER_ID_PASSWORD APPLE_DEVELOPER_ID_INSTALLER_P12 APPLE_DEVELOPER_ID_INSTALLER_PASSWORD
 # codesign and productsign may use the keys without asking.
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
 others=()
@@ -94,11 +123,11 @@ found() {
 application=$(found "Developer ID Application")
 installer=$(found "Developer ID Installer")
 [ "$(printf '%s' "$application" | grep -c .)" -eq 1 ] ||
-    fail "the .p12 has $(printf '%s' "$application" | grep -c .) valid Developer ID Application identities of team $team, not one"
+    fail "$from gave $(printf '%s' "$application" | grep -c .) valid Developer ID Application identities of team $team, not one"
 [ "$(printf '%s' "$installer" | grep -c .)" -eq 1 ] ||
-    fail "the .p12 has $(printf '%s' "$installer" | grep -c .) valid Developer ID Installer identities of team $team, not one"
+    fail "$from gave $(printf '%s' "$installer" | grep -c .) valid Developer ID Installer identities of team $team, not one"
 {
     echo "app-identity=$application"
     echo "installer-identity=$installer"
 } >> "$identities"
-echo "team $team: Developer ID Application $application, Developer ID Installer $installer, in $keychain"
+echo "team $team: Developer ID Application $application, Developer ID Installer $installer, from $from, in $keychain"

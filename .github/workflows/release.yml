@@ -833,7 +833,8 @@ jobs:
   # when the Windows part was approved before this was ready). Builds and
   # runs nothing that was built: checks what macos-package made (SHA-256,
   # provenance in this run), puts the Developer ID identities from the
-  # .p12 into a keychain of its own, and signs, notarizes and staples
+  # .p12 (one with both, or one for each) into a keychain of its own, and
+  # signs, notarizes and staples
   # (scripts/release-sign-macos.sh, which the owner's sign-macos.sh runs
   # too). The keychain is deleted whatever happened. Each secret reaches
   # only the step that uses it.
@@ -872,6 +873,10 @@ jobs:
           TEAM: ${{ vars.APPLE_TEAM_ID }}
           APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
           APPLE_DEVELOPER_ID_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
+          # Set only when the Installer identity is in a .p12 of its own;
+          # empty otherwise.
+          APPLE_DEVELOPER_ID_INSTALLER_P12: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12 }}
+          APPLE_DEVELOPER_ID_INSTALLER_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_PASSWORD }}
         run: scripts/release-keychain-macos.sh create "$RUNNER_TEMP/release.keychain-db" "$TEAM" "$RUNNER_TEMP/identities"
       - name: Signed, notarized and stapled
         id: sign
@@ -897,9 +902,10 @@ jobs:
 
   # A rehearsal's stand-in for macos-sign: the same scripts, with
   # self-signed stand-ins for the two Developer ID identities made here
-  # and thrown away (scripts/release-stand-in-apple.sh). No environment, no
-  # secret, no provenance (a rehearsal attests nothing), and no
-  # notarization, which takes Apple's certificates only.
+  # and thrown away (scripts/release-stand-in-apple.sh), one .p12 for each,
+  # as the owner's are (macos.yml tries the other layout, one .p12 with
+  # both). No environment, no secret, no provenance (a rehearsal attests
+  # nothing), and no notarization, which takes Apple's certificates only.
   macos-sign-standin:
     name: "macOS: signed with stand-in identities (rehearsal)"
     needs: [on-main, macos-package]
@@ -937,7 +943,10 @@ jobs:
           keychain="$RUNNER_TEMP/release.keychain-db"
           scripts/release-stand-in-apple.sh "$keys" "$TEAM"
           trap 'scripts/release-keychain-macos.sh delete "$keychain"' EXIT
-          APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/developer-id.p12")" APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/password")" \
+          APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/application.p12")" \
+            APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/application.password")" \
+            APPLE_DEVELOPER_ID_INSTALLER_P12="$(base64 < "$keys/installer.p12")" \
+            APPLE_DEVELOPER_ID_INSTALLER_PASSWORD="$(cat "$keys/installer.password")" \
             scripts/release-keychain-macos.sh create "$keychain" "$TEAM" "$RUNNER_TEMP/identities"
           scripts/release-sign-macos.sh --version "$VERSION" --team "$TEAM" --built built --out signed \
             --identities "$RUNNER_TEMP/identities" --stand-in

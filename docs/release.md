@@ -258,8 +258,9 @@ is set ([macOS](#macos)).
    - checks each file against `macos-package`'s SHA-256 and GitHub's
      provenance in this run
      ([`release-check-macos.sh`](../scripts/release-check-macos.sh));
-   - makes a keychain of its own from the `.p12` and finds one valid
-     identity of each kind for the team
+   - makes a keychain of its own from the `.p12` (one with both
+     identities, or one for each) and finds one valid identity of each
+     kind for the team
      ([`release-keychain-macos.sh`](../scripts/release-keychain-macos.sh));
      the log shows their SHA-1 hashes and the Team ID;
    - signs, notarizes and staples
@@ -269,8 +270,8 @@ is set ([macOS](#macos)).
    - deletes the keychain, whatever happened.
 
    In a rehearsal, `macos-sign-standin` runs the same scripts with
-   self-signed stand-ins for the identities, made in the job, and does not
-   notarize.
+   self-signed stand-ins for the identities, made in the job, one `.p12`
+   for each (as the owner's are), and does not notarize.
 6. **`macos-try`** (trials and releases), holding nothing, on macOS 15 and
    26 at once
    ([`ci-try-release.sh`](../packaging/macos/ci-try-release.sh)): the
@@ -679,15 +680,68 @@ public keys, a statement and its signature.
    them ([updater.md](updater.md#the-ci-key)). They are public.
 8. **Apple**, for the macOS part, which `macos-sign` signs and notarizes
    ([macOS](#macos)). Without these, `macos-sign` stops after its
-   approval and the Windows part goes on. On the Mac:
-   - in Keychain Access, select the *Developer ID Application* and the
-     *Developer ID Installer* identity (each with its private key) →
-     Export 2 items → a `.p12` with a new, long password; then
+   approval and the Windows part goes on.
+   - **The Developer ID identities**, exported from Keychain Access on the
+     Mac that has them, each with its private key, as `.p12` files with a
+     new, long password. Either layout works
+     ([`release-keychain-macos.sh`](../scripts/release-keychain-macos.sh)
+     takes both, and stops unless it finds one valid identity of each
+     kind for the team):
+     - **one `.p12` with both**: select the *Developer ID Application* and
+       the *Developer ID Installer* identity → Export 2 items. It goes
+       into `APPLE_DEVELOPER_ID_P12` and `APPLE_DEVELOPER_ID_PASSWORD`;
+       the two installer secrets stay unset;
+     - **two `.p12` files**, one identity each, each with its own
+       password: the Application one goes into `APPLE_DEVELOPER_ID_P12`
+       and `APPLE_DEVELOPER_ID_PASSWORD`, the Installer one into
+       `APPLE_DEVELOPER_ID_INSTALLER_P12` and
+       `APPLE_DEVELOPER_ID_INSTALLER_PASSWORD`. Set both installer
+       secrets or neither: with one of them alone, the job stops.
+
+     The commands below call the files `application.p12` and
+     `installer.p12` (rename them, or put their names in). They upload
+     from any computer with `gh` signed in as the owner. First, check
+     that each `.p12` holds its private key, on a Mac or in Git Bash (here
+     the Installer one; `application.p12` likewise):
      ```
-     base64 -i developer-id.p12 | gh secret set --env release APPLE_DEVELOPER_ID_P12
+     openssl pkcs12 -in installer.p12 -nocerts -nodes | grep -c 'BEGIN.*PRIVATE KEY'
+     ```
+     It asks for the password and must print `1`. The key goes through
+     the pipe to `grep`, which only counts it: nothing is written to disk.
+     A `.p12` from an older macOS is encrypted with algorithms that
+     OpenSSL 3 (Git Bash's, Homebrew's) reads only with `-legacy`: add it
+     after `pkcs12` when the error names one, such as `RC2-40-CBC`.
+     macOS's own `/usr/bin/openssl` (LibreSSL) has no such option and
+     reads them as they are. Then, for two files, on a Mac (each password
+     command asks for the password):
+     ```
+     base64 -i application.p12 | gh secret set --env release APPLE_DEVELOPER_ID_P12
      gh secret set --env release APPLE_DEVELOPER_ID_PASSWORD
+     base64 -i installer.p12 | gh secret set --env release APPLE_DEVELOPER_ID_INSTALLER_P12
+     gh secret set --env release APPLE_DEVELOPER_ID_INSTALLER_PASSWORD
      ```
-     (the second asks for the password), and delete the `.p12`;
+     in PowerShell on Windows (likewise):
+     ```
+     [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path application.p12).ProviderPath)) | gh secret set --env release APPLE_DEVELOPER_ID_P12
+     gh secret set --env release APPLE_DEVELOPER_ID_PASSWORD
+     [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path installer.p12).ProviderPath)) | gh secret set --env release APPLE_DEVELOPER_ID_INSTALLER_P12
+     gh secret set --env release APPLE_DEVELOPER_ID_INSTALLER_PASSWORD
+     ```
+     or in Git Bash on Windows, where `gh` may not be able to ask, so
+     `read -s` asks instead (the password is shown nowhere and kept in no
+     file or history; `printf` is a built-in of bash, so no process list
+     shows it either):
+     ```
+     base64 -w0 application.p12 | gh secret set --env release APPLE_DEVELOPER_ID_P12
+     read -rsp 'Application .p12 password: ' p && printf '%s' "$p" | gh secret set --env release APPLE_DEVELOPER_ID_PASSWORD; unset p
+     base64 -w0 installer.p12 | gh secret set --env release APPLE_DEVELOPER_ID_INSTALLER_P12
+     read -rsp 'Installer .p12 password: ' p && printf '%s' "$p" | gh secret set --env release APPLE_DEVELOPER_ID_INSTALLER_PASSWORD; unset p
+     ```
+     For one `.p12` with both, only the first two lines, with that file.
+     `gh secret list --env release` shows which are set (names and dates,
+     never values); a switch back to one file deletes the two installer
+     secrets (`gh secret delete --env release <name>`). Then delete the
+     `.p12` files;
    - App Store Connect → Users and Access → Integrations → App Store
      Connect API → **Team Keys** → generate a key with **Developer**
      access, the least that notarizes (if Apple refuses it for
@@ -780,7 +834,8 @@ tried by the release workflow. `macos-sign` signs them after its own
 approval, like `windows-sign`
 ([The jobs](#the-jobs), [release-ci.md](release-ci.md#macos)). The Apple
 credentials are in the `release` environment only: the Developer ID
-identities as a `.p12`, and an App Store Connect API key for the notary
+identities as a `.p12` with both or one `.p12` for each, and an App Store
+Connect API key for the notary
 service ([The owner's one-time steps](#the-owners-one-time-steps-in-order),
 step 8). When CI cannot finish the Mac part, the owner can still sign on
 their own Mac with [`scripts/sign-macos.sh`](../scripts/sign-macos.sh), from
@@ -818,7 +873,10 @@ work together. So:
   ([`release-sign-macos.sh`](../scripts/release-sign-macos.sh)) goes
   through with self-signed stand-ins for the team's identities, everything
   but notarizing, stapling and Gatekeeper, which take Apple's certificates
-  only. A rehearsal does the same in `macos-sign-standin`;
+  only. The keychain is made from the stand-ins in both layouts (one
+  `.p12` with both, and one for each, which must give the same two
+  identities), and the signing uses the second. A rehearsal does the same
+  in `macos-sign-standin`, with one `.p12` for each;
 - in a trial or a release, after the real signing: `macos-try` on macOS 15
   and 26, as a user gets it (the package with a download's quarantine
   mark accepted by Gatekeeper, installed with `installer`, the typing test
