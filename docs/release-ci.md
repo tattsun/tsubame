@@ -804,7 +804,12 @@ In the order of [The order of releases](#the-order-of-releases):
    since the last release; `check-workflows.py` keeps the privileged jobs
    to an allowlist and reads quoted job keys and expressions over several
    lines; and the updater remembers the statement on every check.
-3. Next: the macOS part signed in CI (`macos-sign`, the second tap), then
+   Both pull requests merged on 2026-12-18.
+3. **The owner's signing scripts tried in CI**: `sign-update-manifest.ps1`
+   (Windows PowerShell and PowerShell 7) and `.sh`, after the bridge
+   release, before it and on a trial's draft, against a stand-in for `gh`
+   ([release.md](release.md#owner-signed-releases), "Tried in CI").
+4. Next: the macOS part signed in CI (`macos-sign`, the second tap), then
    SignPath's steps, prepared and off, with version information in every
    signed program.
 

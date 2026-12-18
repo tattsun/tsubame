@@ -543,6 +543,22 @@ changes too, or when the signing key is lost or stolen. A release
 published unsigned can be signed afterwards only by making a new one,
 because the script signs drafts only.
 
+**Tried in CI.** `build + tests (windows-latest)` runs both scripts end
+to end ([`ci-owner-signing.sh`](../scripts/ci-owner-signing.sh)), with
+keys made there and thrown away. The `.ps1` runs in Windows PowerShell,
+as above, and in PowerShell 7, through Windows' own agent; the `.sh`
+runs through Git's. The drafts are made by `release-sign-windows.sh`, as
+`windows-sign` leaves them for the owner, and GitHub is replaced by a
+stand-in for `gh` ([`ci-gh-stand-in.py`](../scripts/ci-gh-stand-in.py)),
+which answers the calls the scripts make as `gh` does, from a directory.
+After the bridge release, each script refuses provenance of a run on
+another branch, a `tsubame-update.json` that is not the one `bridge.txt`
+pins, and a draft signed already. With provenance of a run on `main` it
+signs `tsubame-update-2.json` alone, with the signing key, and leaves
+the bridge's files as they were. Before the bridge it signs once, under
+both names. It refuses a trial's manifest. What this does not try:
+GitHub itself, and the password manager's agent.
+
 ## The owner's one-time steps, in order
 
 On the owner's own machine, signed in to GitHub with `gh` as the
