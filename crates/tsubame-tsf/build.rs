@@ -18,5 +18,12 @@ mod hardening;
 fn main() {
     hardening::require();
     println!("cargo:rerun-if-changed=build.rs");
-    resource::embed("rustc-link-arg-cdylib");
+    resource::embed(
+        "rustc-link-arg-cdylib",
+        &resource::Program {
+            file: "tsubame_tsf.dll",
+            description: "tsubame 日本語入力",
+            dll: true,
+        },
+    );
 }

@@ -42,7 +42,14 @@ mod hardening;
 fn main() {
     hardening::require();
     println!("cargo:rerun-if-changed=build.rs");
-    resource::embed("rustc-link-arg-bin=tsubame-infer");
+    resource::embed(
+        "rustc-link-arg-bin=tsubame-infer",
+        &resource::Program {
+            file: "tsubame-infer.exe",
+            description: "tsubame の AI による変換",
+            dll: false,
+        },
+    );
     if env::var_os("CARGO_FEATURE_LLAMA").is_none() {
         return;
     }

@@ -16,5 +16,12 @@ mod hardening;
 fn main() {
     hardening::require();
     println!("cargo:rerun-if-changed=build.rs");
-    resource::embed("rustc-link-arg-bin=tsubame");
+    resource::embed(
+        "rustc-link-arg-bin=tsubame",
+        &resource::Program {
+            file: "tsubame.exe",
+            description: "tsubame のコマンド ライン ツール",
+            dll: false,
+        },
+    );
 }

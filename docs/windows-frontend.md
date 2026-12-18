@@ -1879,10 +1879,12 @@ both.
 with the icon's images and one icon group, number 101, and the build scripts
 of the text service, the settings program, the engine host, the inference
 program, the updater and the command-line tool include it with `#[path]`
-and give the file to the linker for their one program or DLL. It is only
+and give the file to the linker for their one program or DLL. The same
+file holds the program's version information
+([below](#version-information)). It is only
 done for Windows targets with Microsoft's linker; the test probe and the
-settings checker get none, nor the installer's custom actions, which no one
-sees. A resource adds no import, so the DLL loads wherever it did and the
+settings checker get none, and the installer's custom actions, which no one
+sees, only the version information. A resource adds no import, so the DLL loads wherever it did and the
 import check sees no difference. A test
 (`crates/tsubame-settings/tests/icon.rs`, on every platform) reads the
 resource file back. The settings program loads the icon for each window
@@ -1896,6 +1898,49 @@ with the shell's function for taking an icon out of a file
 same size: the profile's as both registry views give it, each program's and
 DLL's, the three shortcuts' and the Apps entry's. A step after it takes
 pictures of the screen for a person to look at.
+
+## Version information
+
+Every program and DLL the installer puts on a machine, and the installer's
+custom actions DLL, has version information (Microsoft's `VERSIONINFO`
+resource), written by the same `packaging/windows/icon/resource.rs` into
+the same resource file as the icon, so still without a resource compiler.
+SignPath Foundation signs only files that have it
+([release-ci.md](release-ci.md#authenticode-through-signpath-prepared-off)),
+and Windows shows it: Explorer in a file's properties (the Details tab),
+Task Manager as the name of a process, the 更新 page of the settings window
+as the name of a program that still runs an earlier text service
+([updater.md](updater.md)).
+
+What each file says: the product `tsubame`, the version of the build (the
+workspace's, `0.4.0` as text and 0.4.0.0 as numbers, the same for the file
+and the product), the copyright line of `LICENSE-MIT`, the file's own name,
+and what it is, in Japanese, the language of tsubame's pages (the resource's
+language is Japanese, its strings UTF-16):
+
+| File | Its description |
+|---|---|
+| `tsubame_tsf.dll` | tsubame 日本語入力 |
+| `tsubame-host.exe` | tsubame の変換エンジン |
+| `tsubame-infer.exe` | tsubame の AI による変換 |
+| `tsubame-settings.exe` | tsubame の設定 |
+| `tsubame-update.exe` | tsubame の更新 |
+| `tsubame.exe` | tsubame のコマンド ライン ツール |
+| `tsubame_setup.dll` (the custom actions) | tsubame のインストーラーの処理 |
+
+Before this, Task Manager named the background programs by their file
+names (`tsubame-host.exe`).
+
+**What checks it.** The test that reads the resource file back
+(`crates/tsubame-settings/tests/icon.rs`) walks the version resource as
+Windows does and checks every string, the numbers and their place after the
+icon; a version that is not three numbers stops the build. On Windows, the
+step "Every program and DLL has its version information" of the job that
+builds the package (`windows.yml`)
+asks Windows for each file's version information, every `.exe` and `.dll`
+of the package (the test probe, which is not installed, left out) and the
+custom actions: product `tsubame`, the workspace's version as text and as
+numbers, the file's own name, a description.
 
 ## The C runtime, and what the package may depend on
 
