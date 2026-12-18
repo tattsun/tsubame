@@ -13,11 +13,13 @@ Windows job waits for a macOS job. The design, and what is still to come:
 [release-ci.md](release-ci.md). The first release, v0.1.0, was published
 on 2026-12-14, for Windows only.
 
-Until the bridge release is pinned
-([release-ci.md](release-ci.md#the-order-of-releases)), the owner still
-signs the update manifest by hand. The workflow sees this by itself and
-makes a draft instead of publishing
-([Owner-signed releases](#owner-signed-releases)).
+The owner signed the update manifest of every release up to v0.5.0, the
+bridge release, by hand. `packaging/update/bridge.txt` pins that release
+([release-ci.md](release-ci.md#the-order-of-releases)), so from the next
+release on the CI key signs the manifest and the run publishes. The
+owner still signs by hand in the cases listed under
+[Owner-signed releases](#owner-signed-releases); the workflow sees them by
+itself and makes a draft instead of publishing.
 
 ## Starting a release
 

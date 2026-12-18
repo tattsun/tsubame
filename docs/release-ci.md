@@ -367,8 +367,8 @@ publishing, as today.
 
 ## The CI key for the update manifest
 
-The updaters installed today (v0.1.0 to v0.4.0) trust two keys compiled in:
-the main key and the spare
+The updaters before the bridge release (v0.1.0 to v0.4.0) trust two keys
+compiled in: the main key and the spare
 ([updater.md](updater.md#replacing-keys-from-the-updaters-first-version)).
 They act only on `tsubame-update.json` in the latest release, signed by one
 of the two. So no CI key can sign for them, and the change takes two
@@ -387,8 +387,8 @@ CI key, and then the CI-signed ones.
 only its name is new, so that each updater reads the files it can verify.
 The bridge release has both manifests, with the same bytes and the same
 signature. The repository pins the bridge files' SHA-256
-(`packaging/update/bridge.txt`, added after the bridge release is
-published). It also holds the statement and its signature
+(`packaging/update/bridge.txt`, added after the bridge release, v0.5.0,
+was published). It also holds the statement and its signature
 (`packaging/update/ci-key.json`, `.sig`), which CI attaches to every
 release.
 
@@ -523,7 +523,7 @@ and the CI-signed releases it may find as the release published last.
 5. **A trial on `main`**: the Windows files with the manifest signed by
    the CI key, and the Mac files signed, notarized and stapled, nothing
    published. This is TSU-121's proof.
-6. **The bridge release** (v0.5.0, if nothing else comes first),
+6. **The bridge release** (v0.5.0, published on 2026-12-18),
    **owner-signed**. It carries the new updater. Its Mac part can already
    be signed in CI.
 7. **Pull request: `packaging/update/bridge.txt`**, pinning the bridge
@@ -915,8 +915,22 @@ In the order of [The order of releases](#the-order-of-releases):
    [The order of releases](#the-order-of-releases)): serial 1, signed by
    the owner's main key on 2026-12-18, in `packaging/update/ci-key.json`
    and `.sig`, with `CI_KEY_SERIAL_FLOOR` 1 in `keys.rs`.
-7. Next, once the owner's one-time steps are done: a trial on `main`, then
-   the bridge release (steps 5 and 6).
+7. **A trial on `main`** (step 5), of the Windows part only
+   (`part=windows`): run
+   [50250535951](https://github.com/tattsun/tsubame/actions/runs/50250535951)
+   on 2026-12-18, version 0.5.0. The CI key in the `release` environment
+   is the one the statement names: it signed the trial's manifest, and
+   `windows-verify` (the release's own updater, `verify-release --trial`)
+   accepted that signature and the statement, and refused the trial's
+   manifest as a release's. The Mac part with the real credentials
+   (notarizing, stapling, `macos-try`, `macos-attach`) has not run yet.
+8. **The bridge release** (step 6): v0.5.0, Windows only, from run
+   [50254763371](https://github.com/tattsun/tsubame/actions/runs/50254763371).
+   The owner signed its manifest with the main key, under both names, and
+   it was published on 2026-12-18.
+9. **`packaging/update/bridge.txt`** (step 7): the SHA-256 of v0.5.0's
+   `tsubame-update.json` and `.sig`, as published.
+10. Next: the first CI-signed release (step 8).
 
 ## What changes elsewhere, when this is built
 
