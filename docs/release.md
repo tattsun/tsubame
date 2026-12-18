@@ -273,8 +273,7 @@ is set ([macOS](#macos)).
 
    In a rehearsal, `macos-sign-standin` runs the same scripts with
    self-signed stand-ins for the identities, made in the job, one `.p12`
-   for each (as the owner's are), each also with Apple's intermediate
-   certificate, and does not notarize.
+   for each (as the owner's are), and does not notarize.
 6. **`macos-try`** (trials and releases), holding nothing, on macOS 15 and
    26 at once
    ([`ci-try-release.sh`](../packaging/macos/ci-try-release.sh)): the
@@ -705,9 +704,10 @@ public keys, a statement and its signature.
      Authority* (G2) certificate, which issued the identities, or only
      the identity's own certificate: an `openssl pkcs12` re-export keeps
      every certificate of its input, and with `-clcerts` only the
-     identity's. Both work: the job takes the intermediate from the
-     `.p12`, or else from the runner, and fetches it from Apple (checked
-     against a pinned SHA-256) only when neither has it.
+     identity's. Both work: the job looks for the intermediate in its
+     keychain (where a `.p12` puts it), in the runner's System keychain
+     and in the keychain search list, and fetches it from Apple (checked
+     against a pinned SHA-256) only when it is in none of them.
 
      The commands below call the files `application.p12` and
      `installer.p12` (rename them, or put their names in). They upload
@@ -887,10 +887,10 @@ work together. So:
   only. The keychain is made from the stand-ins in both layouts (one
   `.p12` with both, and one for each, with Apple's intermediate
   certificate in each `.p12` and without, which must all give the same
-  two identities; with it, the keychain script must take the
-  intermediate from the `.p12`), and the signing uses one for each
-  without it. A rehearsal does the same in `macos-sign-standin`, with one
-  `.p12` for each, each with the intermediate;
+  two identities; with it, the keychain script must find the
+  intermediate in the job keychain and not import it again), and the
+  signing uses one for each without it. A rehearsal does the same in
+  `macos-sign-standin`, with one `.p12` for each;
 - in a trial or a release, after the real signing: `macos-try` on macOS 15
   and 26, as a user gets it (the package with a download's quarantine
   mark accepted by Gatekeeper, installed with `installer`, the typing test
