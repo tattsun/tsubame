@@ -152,7 +152,7 @@ CHECKS = {
             "recorded": "0",
         },
         spelling("accuracy-knbc-dev.txt", "KNB corpus dev, dictionary lane, right up to spelling",
-                 71.5, "72.3%"),
+                 71.5, "72.4%"),
     ],
     "neural": [
         accuracy("neural-ajimee.txt", "AJIMEE-Bench, with verification", 78, "86.5%"),
@@ -160,9 +160,9 @@ CHECKS = {
         accuracy("neural-knbc-heldout.txt", "KNB corpus held-out, with verification (main only)",
                  57, "61.1% (docs/benchmarks.md)"),
         accuracy("neural-oracle-ajimee.txt", "AJIMEE-Bench, oracle for a model (what the lattice allows)",
-                 98, "99.0%"),
+                 98, "99.5%"),
         accuracy("neural-oracle-knbc-dev.txt", "KNB corpus dev, oracle for a model (what the lattice allows)",
-                 98.5, "99.1%"),
+                 98.5, "99.4%"),
         {
             "file": "neural-typing.txt",
             "what": "Typing in one process: key to verified result, p95 of all keys",

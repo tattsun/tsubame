@@ -144,7 +144,7 @@ Only the latency figures vary.
 | KNB corpus held-out, top-1 (`main` only) | at least 48% | 49.9% at the set's first run ([benchmarks.md](benchmarks.md#accuracy-on-the-larger-evaluation-set)) | 1.9 points (36 of 1,901) |
 | Learning from commits, KNB dev: gain of learning + class | at least +2.5 points | +3.14 | 0.64 points (14 sentences) |
 | Reverse lookup, KNB dev: readings exactly right | at least 82% | 85.3% | 3.3 points |
-| KNB corpus dev, right up to spelling ([benchmarks.md](benchmarks.md#right-up-to-spelling)) | at least 71.5% | 72.3% (1,567) | 0.8 points (17 of 2,167) |
+| KNB corpus dev, right up to spelling ([benchmarks.md](benchmarks.md#right-up-to-spelling)) | at least 71.5% | 72.4% (1,569; 1,567 before TSU-124) | 0.9 points (19 of 2,167) |
 | Host start-up: the fastest of five starts until the host converts, divided by a reference timed on the runner just before each start (three threads at once) | at most 1.3 | 1.00 to 1.02 | 0.28 (27% over the highest) |
 | User dictionary of made-up words: the expected output among the first ten | 100% | 100% (33 of 33) | none |
 | The same: a registered word meant, top-1 | at least 61% | 61.5% (8 of 13) | none: one sentence fails it |
@@ -197,8 +197,8 @@ half prints the score on `main` and has no floor on it.
 | AJIMEE-Bench with verification, top-1 | at least 78% | 86.5% | 8.5 points (17 sentences) |
 | KNB dev with verification, top-1 | at least 53% | 57.7% (1,250; 1,244 before TSU-117) | 4.7 points (101 sentences) |
 | KNB held-out with verification, top-1 (`main` only) | at least 57% | 61.1% at its first run ([benchmarks.md](benchmarks.md#accuracy-with-the-neural-lane)) | 4.1 points (78 sentences) |
-| AJIMEE-Bench, oracle for a model, top-1 | at least 98% | 99.0% | 1 point (2 sentences) |
-| KNB dev, oracle for a model, top-1 | at least 98.5% | 99.1% (2,148) | 0.6 points (13 sentences) |
+| AJIMEE-Bench, oracle for a model, top-1 | at least 98% | 99.5% (199; 198 before TSU-124) | 1.5 points (3 sentences) |
+| KNB dev, oracle for a model, top-1 | at least 98.5% | 99.4% (2,153; 2,148 before TSU-124) | 0.9 points (18 sentences) |
 | Typing, key to verified result, p95 of all 1,682 keys | at most 120 ms | 41.8 to 83.4 ms | 44% over the slowest run |
 | Typing at one key every 120 ms: results that arrived while current | at least 95% | 98.1 to 100% | 3 points |
 | KNB dev, unsure phrases as shipped: marks per 100 sentences | at most 12 | 8.4 ([live-conversion.md](live-conversion.md#unsure-phrases)) | 3.6 marks per 100 sentences (about 78 marks) |

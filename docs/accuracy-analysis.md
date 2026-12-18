@@ -180,6 +180,67 @@ AJIMEE-Bench together, against the loop without the rule, in CI run
   passes little: 1.52 per KNB sentence against 1.53, and 1.37 per typed
   key against 1.36 in the typing benchmark.
 
+## Gaps in the lattice
+
+With a stand-in model that always prefers an accepted output (`--oracle`),
+19 KNB dev sentences and 2 of AJIMEE-Bench have no accepted output the loop
+can reach. Since TSU-124 (December 2026), two small rules reach 6 of them,
+and nothing that was reached before is lost: KNB dev goes from 2,148 to
+2,153 (99.1% to 99.4%), AJIMEE-Bench from 198 to 199 (99.0% to 99.5%), the
+IT loanwords stay at 38 of 38 and the special readings at 12 of 25.
+
+* **`々` in the dictionary.** Mozc has 195 spellings with one kanji twice
+  and none with `々` for the same reading (`赤赤` for `あかあか`); reading its
+  data now adds the spelling with `々` beside them
+  ([architecture.md](architecture.md#how-it-works)).
+* **Two more ways to admit a word** the model wants and the dictionary lacks
+  ([architecture.md](architecture.md#the-neural-lane)). A voiced word may now
+  follow a word that the model wants and the draft did not have there; of
+  two readings with one spelling the longer is taken; and a kanji followed
+  by `々` is admitted where its reading is said twice. Before, voicing was
+  tried only where the voiced sound began a word of the draft, and took the
+  first reading it found.
+
+| Sentence (expected) | The stand-in before | What reaches it |
+| --- | --- | --- |
+| KNB: `松明が赤々と燃え始める` | `あかあか` | `赤々` in the dictionary (the admission would reach it too) |
+| KNB: `道は赤々とし` | `あかあか` | the same |
+| KNB: `＜＜進々堂＞＞` | `新振動` | `々` after `進`, which the dictionary has only as a name and a counter |
+| KNB: `立命館大学の南隣にある` | `南隣里` | `隣` read `どなり`; before, `どな` (Mozc also has `隣` for `とな`, a verb's stem) |
+| KNB: `「ドコモ茸だけが好き。」` | `ドコモダケ` | `茸` (`たけ`) voiced after `ドコモ`, which the draft had as part of `ドコモダケ` |
+| AJIMEE-Bench 1129: `「夜駆け」という` | `ヨガ家` | `駆け` (`かけ`) voiced after `夜`, where the draft had `ヨガ` |
+
+* **The dictionary lane**: the same first candidate for every sentence of
+  the four dev sets. Right up to spelling, KNB dev goes from 1,567 to 1,569
+  (the two `赤々`, which now differ from the lane's `あかあか` in spelling
+  only), and its top-10 from 1,654 to 1,656.
+* **The lists.** The 205 new entries change the first ten candidates of 4
+  KNB dev sentences and of no AJIMEE-Bench one. In two, `赤々` comes in at
+  the 7th and 8th place; in one, `又々` beside `又又`; in one an odd form
+  comes in at the 8th place: `23日々曜日`, where `日日` (`にちにち`) would
+  have spelled the same text as `日` `日曜日`. The admissions change no list
+  of the dictionary lane: an admitted word goes only into the lattice of the
+  reading it was admitted for (and of the session that shows the result),
+  as voiced words did before.
+* **Not reached** (14 KNB sentences, 1 AJIMEE-Bench): `酒造り` twice (Mozc
+  has `酒` for `さけ`, `しゅ`, `さき` and, after another word, `ざけ`, but not
+  for `さか`, its form at the start of a compound; that would need a rule
+  for every noun that changes its last vowel there: `かぜ` → `かざ`, `あめ` →
+  `あま`); names and
+  jargon (`漕暦` twice, `倖田来未`, `出艇`, `花折断層`, `御髪神社`, `霊光殿`,
+  `ＭＩ６`); and readings that do not match their text (`しじょうやなぎのばんば`
+  for `四条柳馬場`, `ほっする` for `欲っする`, `といういいものの` for
+  `といういものの`, `あるじ` for `主人`, `おいしい` for `美味い`).
+* **Not done: voiced words in the dictionary itself**, so that the
+  dictionary lane would offer `南隣` too. From compounds that Mozc has
+  (`両隣` read `りょうどなり`), 713 voiced spellings of common nouns can be
+  derived that Mozc does not list (`どなり` 隣, `ぞら` 空, `ごおり` 氷). But
+  they include two-kana ones that are also particles or endings (`だけ` 茸
+  after any noun, `じゃ` 社, `どう` 灯) and cuts that are not words (`ばこのなかみ`
+  箱の中身), and the admission reaches the sentences without changing any
+  list. What would change the answer: such a list checked by hand, or
+  evidence that the dictionary lane's users miss these words.
+
 ## Spelling
 
 The differences in the spelling-only failures, as stretches: the engine
@@ -243,7 +304,7 @@ were removed entirely and nothing else changed.
 | Proper nouns and jargon | 23–45 | 2 | Dictionary data, with its licence; the user's own dictionary |
 | Verification rewriting a right draft into a real mistake | about 12 (TSU-117 fixed 3 of them, and 3 sentences besides) | 1 | A rule in the loop; no latency |
 | The corpus's own slips | 44–58 | 0 | Corrected references (a new version of the set) |
-| No path in the lattice | 24, of which about 6 the dictionary could have (`赤々`, `進々堂`, `南隣`) | 2 | Small lattice rules |
+| No path in the lattice | 24; 5 reached since TSU-124 (`赤々` twice, `進々堂`, `南隣`, `ドコモ茸`; [gaps in the lattice](#gaps-in-the-lattice)) | 2; 1 reached (`夜駆け`) | Small lattice rules |
 | More forward passes, every objection, a rerank | 0 or less | 0 or less | — |
 | Left context that misleads the model | 39 | 1 | Unknown: a longer context only trades sentences (above) |
 | Typing instead of converting at once ([live-conversion.md](live-conversion.md#the-final-text), 60-sentence samples) | 0 once the text has settled (35 against 34) | 0 once settled (50 against 48); at Enter with a model four times as slow, 12 | Waiting at Enter for the last verification |

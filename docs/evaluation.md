@@ -226,8 +226,8 @@ looked at.
 ```text
 top-1 accuracy         46.5%  (1007/2167)  95% CI 44.4-48.6
                                            95% CI 41.6-49.9  (resampling the 39 authors/documents)
-right up to spelling   72.3%  (1567/2167)  95% CI 70.4-74.2
-                                           95% CI 69.7-74.9  (resampling the 39 authors/documents)
+right up to spelling   72.4%  (1569/2167)  95% CI 70.5-74.2
+                                           95% CI 69.9-74.9  (resampling the 39 authors/documents)
 ```
 
 * **The first interval** (Wilson score) treats items as independent draws. It

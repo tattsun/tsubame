@@ -75,7 +75,7 @@ told from noise. About a third of the failures are homophones that need the
 sentence to decide; more than half differ from what the author wrote only in
 spelling (`色々` for `いろいろ`), which no engine can fully match. The
 second score, [right up to spelling](#right-up-to-spelling), counts most of
-those as right: 72.3% on dev.
+those as right: 72.4% on dev.
 [`docs/evaluation.md`](evaluation.md) has the sources that were
 considered, the derivation rules, the error analysis and the limits of the
 measure. CI fails if dev accuracy drops below 46%.
@@ -144,7 +144,9 @@ How to read this:
   objected to by less than the margin. (Since the core's prefix search
   writes the numbers a reading spells, the stand-in reaches 99.1% on KNB
   dev, 19 sentences without a path, in the CI run of the pull request that
-  added [special conversions](special-conversions.md).)
+  added [special conversions](special-conversions.md). Since TSU-124 it is
+  99.4% on KNB dev and 99.5% on AJIMEE-Bench, 14 and 1 sentences without a
+  path: [gaps in the lattice](accuracy-analysis.md#gaps-in-the-lattice).)
 * **Near-ties are left alone** (see [The neural lane](architecture.md#the-neural-lane)). With
   every disagreement acted on, as in Zenzai, KNB dev was 56.0% with 328 fixed
   and 121 broken in an earlier CI run of the same pull request: the same

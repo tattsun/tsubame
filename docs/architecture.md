@@ -286,6 +286,16 @@ of postal codes). The format
 favours simplicity and lookup speed over size; a succinct trie and a
 compressed matrix could roughly halve it.
 
+Reading Mozc's data adds one kind of spelling that it lacks. A kanji
+repeated within a word is written with `々`, and Mozc has most such words
+both ways (`色々` and `色色`), but has 195 spellings only with the kanji
+twice: `赤赤` for `あかあか`, `黒黒`, `忌忌しい`. Each of their 205 entries gets a copy with
+`々`, in the same class and one point cheaper, so that it comes just before
+the doubled spelling wherever that one would be offered, and nowhere else
+([`dict/repeat.rs`](../crates/tsubame-core/src/dict/repeat.rs)). Only
+readings that say one stretch twice count (`くろぐろ` with the second voiced
+too), and never proper nouns: `明明` for `あきまさ` is a given name.
+
 **Search.** The lattice has one node per dictionary entry per matching stretch
 of the reading. The forward pass keeps, for each position, the cheapest path
 per distinct right context id; a word's best predecessor is then one scan of
@@ -417,12 +427,23 @@ sentence of the 2,167 in the KNB dev set comes out differently, and one of
 prefers an accepted output, the lattice could produce an accepted output for
 almost every benchmark sentence, so missing words are a small part of the
 errors ([the numbers](benchmarks.md#accuracy-with-the-neural-lane)). The lane therefore admits a word from the
-model only when its reading can be *derived* rather than trusted: a
-dictionary word whose first sound is voiced in a compound (`かけ` 駆け read
-`がけ` after 夜). An admitted word is added to the lattice of that one
+model only when its reading can be *derived* rather than trusted:
+
+* a dictionary word whose first sound is voiced in a compound (`かけ` 駆け
+  read `がけ` after 夜). The word before it may be one the model wants and
+  the draft did not have there (`夜` where the draft had `ヨガ` for `よが`);
+  of two readings with the same spelling the longer is taken (`隣` for
+  `どなり`, not `どな`, in `南隣`);
+* a kanji of the dictionary followed by `々` where its reading is said twice
+  (`赤々` for `あかあか`, `進々堂`).
+
+The model is asked to write out what it wants only where one of these could
+follow. An admitted word is added to the lattice of that one
 composition and competes like any other word. Everything else the model
 proposes without a path, such as `織田信長` for `おだのぶなり`, is refused. This
-can be switched off (`--no-admit`).
+can be switched off (`--no-admit`). [Gaps in the
+lattice](accuracy-analysis.md#gaps-in-the-lattice) has what the second
+derivation and the wider first one reach.
 
 Digits for a spelled-out number (`よんじゅうご` → `45`, never `54`) used to be
 admitted the same way. They no longer need to be: the core's search under a
@@ -482,7 +503,7 @@ the caller's process.
 compile time (no run-time dispatch: a distributed build needs AVX2 and
 checks for it); no GPU backend is built (the model's
 process may only compute, see `docs/ipc-security.md`); words are
-admitted only for voiced compounds; when the loop runs out of
+admitted only for voiced compounds and kanji said twice; when the loop runs out of
 passes the tail of the result has not been read by the model; the display
 policy ([`docs/live-conversion.md`](live-conversion.md)) is measured
 by simulated typing, by typing through the engine host, which runs it, and
