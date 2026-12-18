@@ -23,13 +23,14 @@
 # nowhere, imports each .p12 for codesign and productsign alone, and puts
 # the keychain first in the search list. Then it finds the two identities
 # by kind and Team ID among all it imported, valid (their chain reaches
-# Apple's root; Apple's Developer ID intermediate is the runner's, or
-# fetched from Apple and checked against its SHA-256 below), one of each,
-# and appends their SHA-1 hashes to <identities file> as
-# app-identity=<hash> and installer-identity=<hash>, for
-# release-sign-macos.sh --identities. The log shows the hashes and the
-# Team ID, not the certificates' names (which every signed file shows
-# anyway).
+# Apple's root; Apple's Developer ID intermediate is found in the job
+# keychain, where a .p12 may put it, in the runner's System keychain or in
+# the search list, or else is fetched from Apple and checked against its
+# SHA-256 below), one of each, and appends their SHA-1 hashes to
+# <identities file> as app-identity=<hash> and installer-identity=<hash>,
+# for release-sign-macos.sh --identities. The log shows the hashes and
+# the Team ID, not the certificates' names (which every signed file shows
+# anyway), and where the intermediate was found.
 #
 # delete removes the keychain, with the identities, from the search list
 # and the disk.
@@ -69,7 +70,8 @@ fi
 # 2031-09-17, which issues the team's Developer ID certificates:
 # https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer, as
 # fetched on 2026-12-18. GitHub's macOS images have it in
-# /Library/Keychains/System.keychain.
+# /Library/Keychains/System.keychain; a .p12 may bring it too
+# (release-stand-in-apple.sh reads these two lines).
 intermediate_url=https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
 intermediate_sha256=f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a
 
@@ -106,13 +108,52 @@ while IFS= read -r line; do
 done < <(security list-keychains -d user)
 security list-keychains -d user -s "$keychain" ${others[@]+"${others[@]}"}
 
-if ! security find-certificate -a -Z -c "Developer ID Certification Authority" /Library/Keychains/System.keychain 2> /dev/null |
-    tr 'A-F' 'a-f' | grep -qF "sha-256 hash: $intermediate_sha256"; then
-    echo "the runner lacks Apple's Developer ID intermediate certificate (G2): fetching it from Apple"
+# Apple's intermediate: in the job keychain already (a .p12 may bring it:
+# one re-exported with openssl keeps every certificate of its input), the
+# runner's (in its System keychain), or in another keychain of the search
+# list; fetched and imported only when it is in none of them. An import
+# that says it is there already is believed only when the pinned
+# certificate is then found; the identity check below decides the rest.
+# has_intermediate [<keychain>]: whether the keychain, or with none the
+# search list, holds the pinned certificate, by SHA-256 alone, whatever
+# its label: the hex of each "SHA-256 hash:" line, compared without case.
+# The listing is read whole before the comparison (no `grep -q` in the
+# pipe, whose early exit would fail it under pipefail), as bytes
+# (LC_ALL=C: a label is not always text); no certificate at all is an
+# error of find-certificate, read as "not there".
+has_intermediate() {
+    local hashes
+    hashes=$(security find-certificate -a -Z ${1+"$1"} 2> /dev/null | LC_ALL=C tr 'A-Z' 'a-z' |
+        LC_ALL=C sed -n 's/^[[:space:]]*sha-256 hash:[[:space:]]*\([0-9a-f]\{64\}\).*$/\1/p') || hashes=
+    grep -qxF "$intermediate_sha256" <<< "$hashes"
+}
+# where_intermediate: where the pinned certificate is; nothing if nowhere.
+where_intermediate() {
+    if has_intermediate "$keychain"; then
+        echo "in the job keychain"
+    elif has_intermediate /Library/Keychains/System.keychain; then
+        echo "in the runner's System keychain"
+    elif has_intermediate; then
+        echo "in the keychain search list"
+    fi
+}
+intermediate="Apple's Developer ID intermediate certificate (G2)"
+where=$(where_intermediate)
+if [ -n "$where" ]; then
+    echo "$intermediate is $where"
+else
+    echo "$intermediate is not in the job keychain, the System keychain or the search list: fetching it from Apple"
     curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$work/intermediate.cer" "$intermediate_url"
     echo "$intermediate_sha256  $work/intermediate.cer" | shasum -a 256 -c - > /dev/null ||
         fail "$intermediate_url is not the certificate this script pins"
-    security import "$work/intermediate.cer" -k "$keychain" > /dev/null
+    if ! security import "$work/intermediate.cer" -k "$keychain" > /dev/null 2> "$work/import.txt"; then
+        cat "$work/import.txt" >&2
+        grep -qF "already exists" "$work/import.txt" || fail "$intermediate does not import into $keychain"
+        where=$(where_intermediate)
+        [ -n "$where" ] ||
+            fail "security import says $intermediate is in $keychain already, but neither that keychain, the System keychain nor the search list holds the pinned certificate"
+        echo "security import says $intermediate is there already, and it is $where"
+    fi
 fi
 
 # The valid identities of the team: one of each kind.

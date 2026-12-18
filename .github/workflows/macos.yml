@@ -584,12 +584,18 @@ jobs:
       # runs it) on those files, with self-signed stand-ins for the team's
       # Developer ID identities in a keychain of the job's own, as the
       # .p12 comes to it, in both layouts release-keychain-macos.sh takes:
-      # one .p12 with both identities, the keychain alone; then one .p12
-      # for each (the owner's), which must give the same two identities,
-      # and the signing with them: the bundle signed inside out and
-      # checked, the installer package made again and compared, both
-      # packages signed. An installer .p12 without its password is refused
-      # first. Apple accepts no stand-in, so nothing is notarized here.
+      # one .p12 with both identities, the keychain alone; one .p12 for
+      # each that also brings Apple's intermediate certificate, as an
+      # openssl re-export does, the keychain alone (the script must find
+      # the intermediate in the job keychain and not import it again: an
+      # import of a certificate the keychain holds fails with "already
+      # exists", the error that stopped v0.5.0's first macOS try); then
+      # one .p12 for each (the owner's),
+      # all of which must give the same two identities, and the signing
+      # with them: the bundle signed inside out and checked, the installer
+      # package made again and compared, both packages signed. An
+      # installer .p12 without its password is refused first. Apple
+      # accepts no stand-in, so nothing is notarized here.
       - name: The release signing, with stand-in identities
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: |
@@ -614,13 +620,22 @@ jobs:
           APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/developer-id.p12")" APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/password")" \
             scripts/release-keychain-macos.sh create "$one" 0000000000 "$RUNNER_TEMP/identities-one"
           scripts/release-keychain-macos.sh delete "$one"
+          APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/application-with-intermediate.p12")" \
+            APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/application-with-intermediate.password")" \
+            APPLE_DEVELOPER_ID_INSTALLER_P12="$(base64 < "$keys/installer-with-intermediate.p12")" \
+            APPLE_DEVELOPER_ID_INSTALLER_PASSWORD="$(cat "$keys/installer-with-intermediate.password")" \
+            scripts/release-keychain-macos.sh create "$one" 0000000000 "$RUNNER_TEMP/identities-intermediate" |
+            tee "$RUNNER_TEMP/intermediate.txt"
+          grep -qF "Apple's Developer ID intermediate certificate (G2) is in the job keychain" "$RUNNER_TEMP/intermediate.txt"
+          scripts/release-keychain-macos.sh delete "$one"
           APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/application.p12")" \
             APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/application.password")" \
             APPLE_DEVELOPER_ID_INSTALLER_P12="$(base64 < "$keys/installer.p12")" \
             APPLE_DEVELOPER_ID_INSTALLER_PASSWORD="$(cat "$keys/installer.password")" \
             scripts/release-keychain-macos.sh create "$keychain" 0000000000 "$RUNNER_TEMP/identities"
           cmp "$RUNNER_TEMP/identities-one" "$RUNNER_TEMP/identities"
-          echo "one .p12 with both identities and one for each give the same two"
+          cmp "$RUNNER_TEMP/identities-intermediate" "$RUNNER_TEMP/identities"
+          echo "one .p12 with both identities, and one for each with Apple's intermediate or without, give the same two"
           scripts/release-sign-macos.sh --version "$version" --team 0000000000 --built target/release-try/out \
             --out target/release-try/signed --identities "$RUNNER_TEMP/identities" --stand-in
           pkgutil --payload-files "target/release-try/signed/tsubame-$version-macos-arm64.pkg" |

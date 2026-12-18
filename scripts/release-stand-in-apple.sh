@@ -16,6 +16,15 @@
 #     <dir>/application.p12, <dir>/application.password    the Application one
 #     <dir>/installer.p12, <dir>/installer.password        the Installer one
 #
+# and one for each again, as openssl re-exports them, with every
+# certificate of its input: each also brings Apple's Developer ID
+# intermediate certificate (G2), the one release-keychain-macos.sh would
+# otherwise fetch and import (fetched here from Apple and checked against
+# that script's pinned SHA-256):
+#
+#     <dir>/application-with-intermediate.p12, .password
+#     <dir>/installer-with-intermediate.p12, .password
+#
 # Their private keys exist nowhere else.
 # Apple accepts none of it: nothing signed with them is notarized, and
 # Gatekeeper refuses it. Only for a runner that is thrown away after the
@@ -64,6 +73,18 @@ certificate() {
 # Apple's extended key usages: code signing, and Developer ID Installer's.
 certificate application "Developer ID Application" codeSigning
 certificate installer "Developer ID Installer" 1.2.840.113635.100.4.13
+# Apple's intermediate, from where release-keychain-macos.sh takes it,
+# checked as that script checks it.
+pinned() { sed -n "s/^$1=//p" "$(dirname "$0")/release-keychain-macos.sh"; }
+intermediate_url=$(pinned intermediate_url)
+intermediate_sha256=$(pinned intermediate_sha256)
+[[ "$intermediate_url" =~ ^https:// ]] && [[ "$intermediate_sha256" =~ ^[0-9a-f]{64}$ ]] ||
+    { echo "::error::release-keychain-macos.sh pins no intermediate certificate" >&2; exit 1; }
+curl --fail --silent --show-error --location --retry 3 --proto '=https' --tlsv1.2 \
+    -o "$work/intermediate.cer" "$intermediate_url"
+echo "$intermediate_sha256  $work/intermediate.cer" | shasum -a 256 -c - > /dev/null ||
+    { echo "::error::$intermediate_url is not the certificate release-keychain-macos.sh pins" >&2; exit 1; }
+"$openssl" x509 -inform der -in "$work/intermediate.cer" -out "$work/intermediate.pem"
 # export_p12 <keychain> <.p12 name> <password file name>
 export_p12() {
     local secret
@@ -74,5 +95,18 @@ export_p12() {
 export_p12 both developer-id password
 export_p12 application application application.password
 export_p12 installer installer installer.password
+# with_intermediate <name>: the identity and Apple's intermediate, in one
+# .p12 made by openssl.
+with_intermediate() {
+    local secret
+    secret=$("$openssl" rand -hex 24)
+    (umask 077 && "$openssl" pkcs12 -export -inkey "$work/$1.key" -in "$work/$1.pem" \
+        -certfile "$work/intermediate.pem" -name "$1" -passout "pass:$secret" \
+        -out "$dir/$1-with-intermediate.p12" &&
+        printf '%s\n' "$secret" > "$dir/$1-with-intermediate.password")
+}
+with_intermediate application
+with_intermediate installer
 echo "stand-ins for team $team's Developer ID identities in $dir (trusted on this runner only):" \
-    "developer-id.p12 with both, application.p12 and installer.p12 with one each"
+    "developer-id.p12 with both, application.p12 and installer.p12 with one each," \
+    "and application-with-intermediate.p12 and installer-with-intermediate.p12 with Apple's intermediate too"
