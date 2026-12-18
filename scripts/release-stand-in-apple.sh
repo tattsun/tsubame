@@ -8,9 +8,15 @@
 # ID Application: Stand-in (<Team ID>)" and "Developer ID Installer:
 # Stand-in (<Team ID>)", trusted on this Mac (the administrators' trust
 # settings, with sudo: productsign and `security find-identity -v` take
-# no untrusted identity), and exported as one .p12 with both, as the
-# owner exports theirs from Keychain Access: <dir>/developer-id.p12, its
-# password in <dir>/password. Their private keys exist nowhere else.
+# no untrusted identity), and exported in both layouts the owner's may
+# come in from Keychain Access (scripts/release-keychain-macos.sh takes
+# either), each .p12 with a password of its own:
+#
+#     <dir>/developer-id.p12, <dir>/password                both identities
+#     <dir>/application.p12, <dir>/application.password    the Application one
+#     <dir>/installer.p12, <dir>/installer.password        the Installer one
+#
+# Their private keys exist nowhere else.
 # Apple accepts none of it: nothing signed with them is notarized, and
 # Gatekeeper refuses it. Only for a runner that is thrown away after the
 # job: the trust settings stay.
@@ -23,15 +29,20 @@ team=$2
 openssl=/usr/bin/openssl
 mkdir "$dir"
 work=$(mktemp -d)
-keychain="$work/stand-in.keychain-db"
+# One keychain with both identities, and one with each alone: `security
+# export` exports every identity of a keychain.
 cleanup() {
-    security delete-keychain "$keychain" 2> /dev/null || true
+    for keychain in both application installer; do
+        security delete-keychain "$work/$keychain.keychain-db" 2> /dev/null || true
+    done
     rm -rf "$work"
 }
 trap cleanup EXIT
 password=$("$openssl" rand -hex 24)
-security create-keychain -p "$password" "$keychain"
-security unlock-keychain -p "$password" "$keychain"
+for keychain in both application installer; do
+    security create-keychain -p "$password" "$work/$keychain.keychain-db"
+    security unlock-keychain -p "$password" "$work/$keychain.keychain-db"
+done
 # certificate <name> <kind> <extended key usage>
 certificate() {
     printf '%s\n' "[req]" "distinguished_name = dn" "prompt = no" "x509_extensions = ext" \
@@ -42,13 +53,26 @@ certificate() {
         -config "$work/$1.cnf" 2> /dev/null
     "$openssl" pkcs12 -export -inkey "$work/$1.key" -in "$work/$1.pem" -out "$work/$1.p12" \
         -passout "pass:$password" -name "$1"
-    # Imported so that `security export` may read the key (no prompt).
-    security import "$work/$1.p12" -k "$keychain" -P "$password" -f pkcs12 -T /usr/bin/security > /dev/null
-    sudo security add-trusted-cert -d -r trustRoot -k "$keychain" "$work/$1.pem"
+    # Imported so that `security export` may read the key (no prompt):
+    # beside the other identity, and alone.
+    for keychain in both "$1"; do
+        security import "$work/$1.p12" -k "$work/$keychain.keychain-db" -P "$password" -f pkcs12 \
+            -T /usr/bin/security > /dev/null
+    done
+    sudo security add-trusted-cert -d -r trustRoot -k "$work/both.keychain-db" "$work/$1.pem"
 }
 # Apple's extended key usages: code signing, and Developer ID Installer's.
 certificate application "Developer ID Application" codeSigning
 certificate installer "Developer ID Installer" 1.2.840.113635.100.4.13
-security export -k "$keychain" -t identities -f pkcs12 -P "$password" -o "$dir/developer-id.p12" > /dev/null
-(umask 077 && printf '%s\n' "$password" > "$dir/password")
-echo "stand-ins for team $team's Developer ID identities in $dir/developer-id.p12 (trusted on this runner only)"
+# export_p12 <keychain> <.p12 name> <password file name>
+export_p12() {
+    local secret
+    secret=$("$openssl" rand -hex 24)
+    security export -k "$work/$1.keychain-db" -t identities -f pkcs12 -P "$secret" -o "$dir/$2.p12" > /dev/null
+    (umask 077 && printf '%s\n' "$secret" > "$dir/$3")
+}
+export_p12 both developer-id password
+export_p12 application application application.password
+export_p12 installer installer installer.password
+echo "stand-ins for team $team's Developer ID identities in $dir (trusted on this runner only):" \
+    "developer-id.p12 with both, application.p12 and installer.p12 with one each"

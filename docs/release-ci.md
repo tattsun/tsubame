@@ -201,7 +201,7 @@ notarization. The attest and publish jobs are skipped, and so is
 | `macos-test` | (macos.yml, whole) | as today | none | the macOS tests, without caches |
 | `macos-package` | macOS 26 | `contents: read` | none | the bundle built for the team, `check-release.sh`'s part that needs no signature (`build-release.sh` asks the host which team it was built for, here and nowhere later), the tar file, both packages, the SBOM |
 | `macos-attest-built` | Ubuntu | `id-token: write`, `attestations: write` | none | `actions/attest` |
-| **`macos-sign`** | macOS 26 | `contents: read`, `attestations: read` | `APPLE_DEVELOPER_ID_P12`, `APPLE_DEVELOPER_ID_PASSWORD`, `APPLE_NOTARY_KEY`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER` | downloads, checks, a temporary keychain, `codesign`, `pkgbuild`/`productbuild` through `build-pkg.sh`, `compare-pkg.py`, `productsign`, `notarytool`, `stapler`, `spctl` |
+| **`macos-sign`** | macOS 26 | `contents: read`, `attestations: read` | `APPLE_DEVELOPER_ID_P12`, `APPLE_DEVELOPER_ID_PASSWORD` (and `APPLE_DEVELOPER_ID_INSTALLER_P12`, `APPLE_DEVELOPER_ID_INSTALLER_PASSWORD` when the Installer identity is a `.p12` of its own), `APPLE_NOTARY_KEY`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER` | downloads, checks, a temporary keychain, `codesign`, `pkgbuild`/`productbuild` through `build-pkg.sh`, `compare-pkg.py`, `productsign`, `notarytool`, `stapler`, `spctl` |
 | `macos-try` | macOS (15 and 26) | `contents: read` | none | installs the signed package as a user would, Gatekeeper's verdict with a download's quarantine mark, the typing test through the signed bundle (`ci-typing.sh`), the uninstaller |
 | `macos-attest-signed` | Ubuntu | `id-token: write`, `attestations: write` | none | `actions/attest` |
 | `macos-attach` | Ubuntu | `contents: write` | none | `gh release upload` |
@@ -225,7 +225,7 @@ again around the signed bundle (`build-pkg.sh`) is Apple's `pkgbuild` and
 `productbuild` on the repository's scripts and pages, as on the owner's
 Mac today, not a build. Each secret reaches only the steps that use it,
 through the step's `env:`. The two SSH keys never touch the disk: each
-goes to an `ssh-agent` started in its step. What must be a file (the
+goes to an `ssh-agent` started in its step. What must be a file (each
 `.p12`, the `.p8`, a temporary keychain) lives in the runner's temporary
 directory, made with `umask 077`, and is deleted in the same step.
 
@@ -292,13 +292,16 @@ yet.
    both the job and the owner's script run:
    - the checks above;
    - a temporary keychain with the Developer ID Application and
-     Developer ID Installer identities from the `.p12`, found by kind and
-     Team ID ([`release-keychain-macos.sh`](../scripts/release-keychain-macos.sh)).
+     Developer ID Installer identities from the `.p12` (one with both, or
+     one for each), found by kind and Team ID
+     ([`release-keychain-macos.sh`](../scripts/release-keychain-macos.sh)).
      The log shows their SHA-1 hashes and the Team ID, not the
      certificate's name (which every signed file shows anyway). Apple's
      Developer ID intermediate certificate (G2) is in the runner image's
      System keychain on macOS 15 and 26; if an image lacks it, it is
-     fetched from Apple and checked against a pinned SHA-256;
+     fetched from Apple and checked against a pinned SHA-256. A rehearsal
+     makes the keychain from stand-ins with one `.p12` for each, as the
+     owner's are; `macos.yml` tries both layouts every night;
    - `sign-programs.sh` (hardened runtime, each program's entitlements
      from the commit, a secure timestamp, the host's code hash into
      `Info.plist`), then `check-release.sh`'s signature checks;
@@ -801,15 +804,17 @@ public keys, a statement and its signature.
    `scripts/sign-ci-key.sh ci-key.pub`). Approve the signature in the
    password manager. Hand the two files it writes to Home, which commits
    them. They are public.
-7. **Apple, on the Mac**:
-   - in Keychain Access, select the *Developer ID Application* and the
-     *Developer ID Installer* identity (each with its private key) →
-     Export 2 items → a `.p12` with a new, long password; then
-     ```
-     base64 -i developer-id.p12 | gh secret set --env release APPLE_DEVELOPER_ID_P12
-     gh secret set --env release APPLE_DEVELOPER_ID_PASSWORD
-     ```
-     (the second asks for the password), and delete the `.p12`;
+7. **Apple**:
+   - the Developer ID identities, exported from Keychain Access each with
+     its private key, either as one `.p12` with both (Export 2 items:
+     `APPLE_DEVELOPER_ID_P12`, `APPLE_DEVELOPER_ID_PASSWORD`) or as one
+     `.p12` for each (the Application one as above, the Installer one in
+     `APPLE_DEVELOPER_ID_INSTALLER_P12` and
+     `APPLE_DEVELOPER_ID_INSTALLER_PASSWORD`; both or neither). The
+     commands for a Mac, PowerShell and Git Bash, and a check that a
+     `.p12` holds its private key, are in
+     [release.md](release.md#the-owners-one-time-steps-in-order), step 8.
+     Then delete the `.p12` files;
    - App Store Connect → Users and Access → Integrations → App Store
      Connect API → **Team Keys** → generate a key with **Developer**
      access, the least that notarizes (if Apple refuses it for

@@ -583,20 +583,44 @@ jobs:
       # The release's signing (scripts/release-sign-macos.sh, as macos-sign
       # runs it) on those files, with self-signed stand-ins for the team's
       # Developer ID identities in a keychain of the job's own, as the
-      # .p12 comes to it: the bundle signed inside out and checked, the
-      # installer package made again and compared, both packages signed.
-      # Apple accepts no stand-in, so nothing is notarized here.
+      # .p12 comes to it, in both layouts release-keychain-macos.sh takes:
+      # one .p12 with both identities, the keychain alone; then one .p12
+      # for each (the owner's), which must give the same two identities,
+      # and the signing with them: the bundle signed inside out and
+      # checked, the installer package made again and compared, both
+      # packages signed. An installer .p12 without its password is refused
+      # first. Apple accepts no stand-in, so nothing is notarized here.
       - name: The release signing, with stand-in identities
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           keys="$RUNNER_TEMP/stand-in-apple"
+          one="$RUNNER_TEMP/release-try-one.keychain-db"
           keychain="$RUNNER_TEMP/release-try.keychain-db"
           scripts/release-stand-in-apple.sh "$keys" 0000000000
-          trap 'scripts/release-keychain-macos.sh delete "$keychain"' EXIT
+          trap 'scripts/release-keychain-macos.sh delete "$one"; scripts/release-keychain-macos.sh delete "$keychain"' EXIT
+          # Its ::error:: line goes to a file: in the log, GitHub would show
+          # it as an error of the run.
+          if APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/application.p12")" \
+            APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/application.password")" \
+            APPLE_DEVELOPER_ID_INSTALLER_P12="$(base64 < "$keys/installer.p12")" \
+            scripts/release-keychain-macos.sh create "$one" 0000000000 "$RUNNER_TEMP/identities-half" 2> "$RUNNER_TEMP/half.txt"; then
+            echo "release-keychain-macos.sh took an installer .p12 without its password"
+            exit 1
+          fi
+          grep -qF "only one of APPLE_DEVELOPER_ID_INSTALLER_P12 and APPLE_DEVELOPER_ID_INSTALLER_PASSWORD is set" "$RUNNER_TEMP/half.txt"
+          echo "an installer .p12 without its password: refused"
           APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/developer-id.p12")" APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/password")" \
+            scripts/release-keychain-macos.sh create "$one" 0000000000 "$RUNNER_TEMP/identities-one"
+          scripts/release-keychain-macos.sh delete "$one"
+          APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/application.p12")" \
+            APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/application.password")" \
+            APPLE_DEVELOPER_ID_INSTALLER_P12="$(base64 < "$keys/installer.p12")" \
+            APPLE_DEVELOPER_ID_INSTALLER_PASSWORD="$(cat "$keys/installer.password")" \
             scripts/release-keychain-macos.sh create "$keychain" 0000000000 "$RUNNER_TEMP/identities"
+          cmp "$RUNNER_TEMP/identities-one" "$RUNNER_TEMP/identities"
+          echo "one .p12 with both identities and one for each give the same two"
           scripts/release-sign-macos.sh --version "$version" --team 0000000000 --built target/release-try/out \
             --out target/release-try/signed --identities "$RUNNER_TEMP/identities" --stand-in
           pkgutil --payload-files "target/release-try/signed/tsubame-$version-macos-arm64.pkg" |
