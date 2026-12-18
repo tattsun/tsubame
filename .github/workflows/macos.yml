@@ -580,6 +580,29 @@ jobs:
           pkgutil --payload-files target/release-try/out/tsubame-*-macos-arm64-unsigned.pkg |
             grep -F 'tsubame.app/Contents/Resources/licenses/THIRD_PARTY_NOTICES'
           cat "$app/Contents/Resources/BUILD-INFO.txt"
+      # The release's signing (scripts/release-sign-macos.sh, as macos-sign
+      # runs it) on those files, with self-signed stand-ins for the team's
+      # Developer ID identities in a keychain of the job's own, as the
+      # .p12 comes to it: the bundle signed inside out and checked, the
+      # installer package made again and compared, both packages signed.
+      # Apple accepts no stand-in, so nothing is notarized here.
+      - name: The release signing, with stand-in identities
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          keys="$RUNNER_TEMP/stand-in-apple"
+          keychain="$RUNNER_TEMP/release-try.keychain-db"
+          scripts/release-stand-in-apple.sh "$keys" 0000000000
+          trap 'scripts/release-keychain-macos.sh delete "$keychain"' EXIT
+          APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/developer-id.p12")" APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/password")" \
+            scripts/release-keychain-macos.sh create "$keychain" 0000000000 "$RUNNER_TEMP/identities"
+          app_identity=$(sed -n 's/^app-identity=//p' "$RUNNER_TEMP/identities")
+          installer_identity=$(sed -n 's/^installer-identity=//p' "$RUNNER_TEMP/identities")
+          scripts/release-sign-macos.sh --version "$version" --team 0000000000 --built target/release-try/out \
+            --out target/release-try/signed --app-identity "$app_identity" --installer-identity "$installer_identity" --stand-in
+          pkgutil --payload-files "target/release-try/signed/tsubame-$version-macos-arm64.pkg" |
+            grep -F 'tsubame.app/Contents/MacOS/tsubame-host'
 
   # The settings app (TSU-84; docs/macos-frontend.md, "The settings app"):
   # its core's tests against a host in the test's own process, then the

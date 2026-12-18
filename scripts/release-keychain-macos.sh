@@ -1,0 +1,104 @@
+#!/bin/bash
+# The Developer ID identities in a keychain of the signing job's own, made
+# from the owner's .p12, and deleted after (docs/release-ci.md, "macOS"):
+#
+#     scripts/release-keychain-macos.sh create <keychain> <Team ID> <identities file>
+#     scripts/release-keychain-macos.sh delete <keychain>
+#
+# create takes the .p12 from the environment: APPLE_DEVELOPER_ID_P12, the
+# file in base64 (the Developer ID Application and Developer ID Installer
+# identities, each with its private key, as Keychain Access exports them),
+# and APPLE_DEVELOPER_ID_PASSWORD. It makes the keychain with a password
+# made here and kept nowhere, imports the .p12 for codesign and productsign
+# alone, and puts the keychain first in the search list. Then it finds the
+# two identities by kind and Team ID, valid (their chain reaches Apple's
+# root; Apple's Developer ID intermediate is the runner's, or fetched from
+# Apple and checked against its SHA-256 below), one of each, and appends
+# their SHA-1 hashes to <identities file> as app-identity=<hash> and
+# installer-identity=<hash> (the job's GITHUB_OUTPUT). The log shows the
+# hashes and the Team ID, not the certificates' names (which every signed
+# file shows anyway).
+#
+# delete removes the keychain, with the identities, from the search list
+# and the disk.
+set -euo pipefail
+
+fail() { echo "::error::$*" >&2; exit 1; }
+usage() { echo "usage: $0 create <keychain> <Team ID> <identities file> | delete <keychain>" >&2; exit 2; }
+[ $# -ge 2 ] || usage
+command=$1
+keychain=$2
+case "$command" in
+    delete)
+        [ $# -eq 2 ] || usage
+        if [ -e "$keychain" ]; then
+            security delete-keychain "$keychain"
+            echo "the keychain $keychain is deleted"
+        fi
+        exit 0 ;;
+    create) [ $# -eq 4 ] || usage ;;
+    *) usage ;;
+esac
+team=$3
+identities=$4
+[[ "$team" =~ ^[A-Z0-9]{10}$ ]] || fail "$team is not a Team ID (ten upper-case letters and digits)"
+[ -n "${APPLE_DEVELOPER_ID_P12:-}" ] && [ -n "${APPLE_DEVELOPER_ID_PASSWORD:-}" ] ||
+    fail "APPLE_DEVELOPER_ID_P12 and APPLE_DEVELOPER_ID_PASSWORD are needed"
+[ ! -e "$keychain" ] || fail "$keychain exists already"
+
+# Apple's Developer ID Certification Authority (G2), valid until
+# 2031-09-17, which issues the team's Developer ID certificates:
+# https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer, as
+# fetched on 2026-12-18. GitHub's macOS images have it in
+# /Library/Keychains/System.keychain.
+intermediate_url=https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+intermediate_sha256=f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+password=$(/usr/bin/openssl rand -hex 32)
+security create-keychain -p "$password" "$keychain"
+# Unlocked for six hours, also when the runner sleeps.
+security set-keychain-settings -t 21600 "$keychain"
+security unlock-keychain -p "$password" "$keychain"
+(umask 077 && printf '%s' "$APPLE_DEVELOPER_ID_P12" | base64 --decode > "$work/developer-id.p12") ||
+    fail "APPLE_DEVELOPER_ID_P12 is not base64"
+security import "$work/developer-id.p12" -k "$keychain" -P "$APPLE_DEVELOPER_ID_PASSWORD" -f pkcs12 \
+    -T /usr/bin/codesign -T /usr/bin/productsign > /dev/null ||
+    fail "the .p12 does not import (APPLE_DEVELOPER_ID_P12, APPLE_DEVELOPER_ID_PASSWORD)"
+rm -f "$work/developer-id.p12"
+unset APPLE_DEVELOPER_ID_P12 APPLE_DEVELOPER_ID_PASSWORD
+# codesign and productsign may use the keys without asking.
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+others=()
+while IFS= read -r line; do
+    line=${line#*\"}
+    others+=("${line%\"}")
+done < <(security list-keychains -d user)
+security list-keychains -d user -s "$keychain" ${others[@]+"${others[@]}"}
+
+if ! security find-certificate -a -Z -c "Developer ID Certification Authority" /Library/Keychains/System.keychain 2> /dev/null |
+    tr 'A-F' 'a-f' | grep -qF "sha-256 hash: $intermediate_sha256"; then
+    echo "the runner lacks Apple's Developer ID intermediate certificate (G2): fetching it from Apple"
+    curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$work/intermediate.cer" "$intermediate_url"
+    echo "$intermediate_sha256  $work/intermediate.cer" | shasum -a 256 -c - > /dev/null ||
+        fail "$intermediate_url is not the certificate this script pins"
+    security import "$work/intermediate.cer" -k "$keychain" > /dev/null
+fi
+
+# The valid identities of the team: one of each kind.
+security find-identity -v "$keychain" > "$work/identities.txt"
+found() {
+    sed -n -E "s/^ *[0-9]+\) ([0-9A-F]{40}) \"$1: .* \($team\)\"\$/\1/p" "$work/identities.txt" | sort -u
+}
+application=$(found "Developer ID Application")
+installer=$(found "Developer ID Installer")
+[ "$(printf '%s' "$application" | grep -c .)" -eq 1 ] ||
+    fail "the .p12 has $(printf '%s' "$application" | grep -c .) valid Developer ID Application identities of team $team, not one"
+[ "$(printf '%s' "$installer" | grep -c .)" -eq 1 ] ||
+    fail "the .p12 has $(printf '%s' "$installer" | grep -c .) valid Developer ID Installer identities of team $team, not one"
+{
+    echo "app-identity=$application"
+    echo "installer-identity=$installer"
+} >> "$identities"
+echo "team $team: Developer ID Application $application, Developer ID Installer $installer, in $keychain"
