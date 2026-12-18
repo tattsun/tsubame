@@ -1110,8 +1110,9 @@ jobs:
           done
       # What each part of the loop is worth: without the left context (with
       # the model's view of every sentence again), with 20 and 80 characters
-      # of it instead of 40, with every objection followed, with four times
-      # the passes, and the model writing alone.
+      # of it instead of 40, with every objection followed, with the names
+      # of the dictionary treated like any other word, with four times the
+      # passes, and the model writing alone.
       - name: One setting changed at a time
         run: |
           variant() {
@@ -1129,7 +1130,8 @@ jobs:
             variant "$name" "$file" no-context --no-context
             variant "$name" "$file" context-20 --context-chars 20
             variant "$name" "$file" context-80 --context-chars 80
-            variant "$name" "$file" margin-0 --min-margin 0
+            variant "$name" "$file" margin-0 --min-margin 0 --proper-margin off
+            variant "$name" "$file" proper-off --proper-margin off
             variant "$name" "$file" passes-32 --inference-limit 32
             variant "$name" "$file" model-alone --model-alone
           done

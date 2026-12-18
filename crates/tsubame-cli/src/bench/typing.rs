@@ -333,7 +333,8 @@ pub fn timings<S: Scorer>(
         per(pass.reused, n)
     );
     println!(
-        "  loop ended: {} model agrees, {} lattice lacks a word, {} out of passes, {} other",
+        "  loop ended: {} model agrees, {} lattice lacks a word or a name kept, \
+         {} out of passes, {} other",
         pass.agreed, pass.unresolved, pass.limit_reached, pass.other
     );
 

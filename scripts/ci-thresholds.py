@@ -156,7 +156,7 @@ CHECKS = {
     ],
     "neural": [
         accuracy("neural-ajimee.txt", "AJIMEE-Bench, with verification", 78, "86.5%"),
-        accuracy("neural-knbc-dev.txt", "KNB corpus dev, with verification", 53, "57.4%"),
+        accuracy("neural-knbc-dev.txt", "KNB corpus dev, with verification", 53, "57.7%"),
         accuracy("neural-knbc-heldout.txt", "KNB corpus held-out, with verification (main only)",
                  57, "61.1% (docs/benchmarks.md)"),
         accuracy("neural-oracle-ajimee.txt", "AJIMEE-Bench, oracle for a model (what the lattice allows)",
@@ -200,7 +200,7 @@ CHECKS = {
             "recorded": "43.6%",
         },
         spelling("neural-knbc-dev.txt", "KNB corpus dev, with verification, right up to spelling",
-                 81, "85.1%"),
+                 81, "85.3%"),
     ],
     "neural-host": [
         {
@@ -249,7 +249,7 @@ CHECKS = {
             "recorded": "99.3 to 99.9% (main before TSU-32: 96.1 to 97.6%)",
         },
         accuracy("host-accuracy-ajimee.txt", "AJIMEE-Bench, through the host", 78, "86.5%"),
-        accuracy("host-accuracy-dev.txt", "KNB corpus dev, through the host", 53, "57.4%"),
+        accuracy("host-accuracy-dev.txt", "KNB corpus dev, through the host", 53, "57.7%"),
         {
             "file": "host-accuracy-ajimee.txt",
             "what": "AJIMEE-Bench: items whose first candidate differs, host against one process",
@@ -396,7 +396,7 @@ CHECKS = {
             "recorded": "0",
         },
         spelling("host-accuracy-dev.txt", "KNB corpus dev, through the host, right up to spelling",
-                 81, "85.1%"),
+                 81, "85.3%"),
     ],
 }
 
