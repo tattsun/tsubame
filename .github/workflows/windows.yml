@@ -471,13 +471,15 @@ jobs:
           if (-not $version) { Write-Host 'no version in Cargo.toml'; exit 1 }
           $package = (Resolve-Path dist\tsubame-windows).Path
           # The test probes are not installed (build-installer.ps1).
-          $files = @(Get-ChildItem -LiteralPath $package -Recurse -File -Include *.exe, *.dll |
-            Where-Object { $_.Name -ne 'tsubame-tsf-probe.exe' })
+          # Filtered by extension: Windows PowerShell 5.1 ignores -Include
+          # beside -LiteralPath.
+          $files = @(Get-ChildItem -LiteralPath $package -Recurse -File |
+            Where-Object { ($_.Extension -eq '.exe' -or $_.Extension -eq '.dll') -and $_.Name -ne 'tsubame-tsf-probe.exe' })
           $files += Get-Item -LiteralPath target\x86_64-pc-windows-msvc\release\tsubame_setup.dll
           $failed = 0
           foreach ($file in $files) {
             $info = $file.VersionInfo
-            $shown = "$($file.FullName.Replace($package, '.')): $($info.ProductName) $($info.ProductVersion), file $($info.FileVersion), $($info.OriginalFilename), '$($info.FileDescription)'"
+            $shown = "$($file.FullName.Replace($package, '.').Replace((Get-Location).Path, '.')): $($info.ProductName) $($info.ProductVersion), file $($info.FileVersion), $($info.OriginalFilename), '$($info.FileDescription)'"
             if ($info.ProductName -ne 'tsubame' -or $info.ProductVersion -ne $version -or $info.FileVersion -ne $version -or
                 $info.OriginalFilename -ne $file.Name -or -not $info.FileDescription -or
                 $info.FileMajorPart -ne [int]($version.Split('.')[0]) -or $info.FileMinorPart -ne [int]($version.Split('.')[1]) -or
@@ -488,7 +490,9 @@ jobs:
               Write-Host $shown
             }
           }
-          if ($files.Count -lt 7) { Write-Host "only $($files.Count) files"; exit 1 }
+          # The six programs and DLLs (the text service three times) and
+          # the custom actions.
+          if ($files.Count -lt 9) { Write-Host "only $($files.Count) files"; exit 1 }
           if ($failed) { Write-Host "$failed of $($files.Count) files without the version information expected ($version)"; exit 1 }
           Write-Host "$($files.Count) files: tsubame $version"
       # Three builds from the package above, none with the model: the one

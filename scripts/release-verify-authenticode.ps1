@@ -72,7 +72,10 @@ $code = Invoke-Msiexec @('/a', "`"$Msi`"", '/qn', "TARGETDIR=`"$extracted`"", '/
 if ($code -ne 0) {
     Problem "the administrative installation ended with $code (log: $work\extract.log)"
 } else {
-    $files = @(Get-ChildItem -LiteralPath $extracted -Recurse -File -Include *.exe, *.dll)
+    # By extension: Windows PowerShell 5.1 ignores -Include beside
+    # -LiteralPath.
+    $files = @(Get-ChildItem -LiteralPath $extracted -Recurse -File |
+        Where-Object { $_.Extension -eq '.exe' -or $_.Extension -eq '.dll' })
     if ($files.Count -eq 0) { Problem 'no program or DLL in the MSI' }
     foreach ($file in $files) {
         Test-Signature $file.FullName $file.FullName.Substring($extracted.Length + 1)
