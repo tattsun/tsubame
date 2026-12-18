@@ -346,3 +346,15 @@ pub fn replay(
     );
     out
 }
+
+/// Items right up to spelling among `outputs`.
+pub fn spelling(dict: &Arc<Dictionary>, items: &[Item], outputs: &HashMap<String, String>) -> String {
+    let mut session = Session::new(Arc::clone(dict));
+    let (mut right, mut n) = (0, 0);
+    for item in items {
+        let Some(output) = outputs.get(&item.index) else { continue };
+        n += 1;
+        right += usize::from(super::spelling::right_up_to_spelling(&mut session, item, output));
+    }
+    format!("right up to spelling {right} of {n}\n")
+}

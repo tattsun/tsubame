@@ -1418,6 +1418,10 @@ fn bench_habits(raw: &[String]) -> Result<(), String> {
         }
     }
     let (_, dict) = open_dict(&args)?;
+    if std::env::var("HABITS_SPELLING").is_ok() {
+        print!("{}", bench::habits::spelling(&dict, &items, &outputs));
+        return Ok(());
+    }
     print!("{}", bench::habits::analyse(&dict, &items, &outputs));
     Ok(())
 }
