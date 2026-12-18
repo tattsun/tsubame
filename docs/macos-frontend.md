@@ -726,10 +726,12 @@ starts serving the Mach service.
 For a published release, the release workflow does step 1 (with the Team
 ID from a repository variable) and
 [`scripts/release-sign-macos.sh`](../scripts/release-sign-macos.sh) does
-the rest, from the workflow's attested files: the owner's
-[`scripts/sign-macos.sh`](../scripts/sign-macos.sh) runs it on the owner's
-Mac ([release.md](release.md#macos)), and the release workflow is to run
-it in CI ([release-ci.md](release-ci.md#macos)). So a development build
+the rest, from the workflow's attested files: the release workflow runs
+it in `macos-sign`, after the owner's approval
+([release.md](release.md#macos)), and the owner's
+[`scripts/sign-macos.sh`](../scripts/sign-macos.sh) runs it on the
+owner's Mac when CI cannot finish the Mac part. `macos-try` then installs
+the signed package and types through it. So a development build
 cannot be signed with a Developer ID, and cannot be notarized. Every night
 CI builds the release files with a stand-in Team ID and signs them with
 self-signed stand-ins for the team's identities
