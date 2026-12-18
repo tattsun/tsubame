@@ -297,11 +297,15 @@ yet.
      ([`release-keychain-macos.sh`](../scripts/release-keychain-macos.sh)).
      The log shows their SHA-1 hashes and the Team ID, not the
      certificate's name (which every signed file shows anyway). Apple's
-     Developer ID intermediate certificate (G2) is in the runner image's
-     System keychain on macOS 15 and 26; if an image lacks it, it is
-     fetched from Apple and checked against a pinned SHA-256. A rehearsal
-     makes the keychain from stand-ins with one `.p12` for each, as the
-     owner's are; `macos.yml` tries both layouts every night;
+     Developer ID intermediate certificate (G2) may come with a `.p12`
+     (an `openssl pkcs12` re-export keeps every certificate of its
+     input), and is in the runner image's System keychain on macOS 15
+     and 26; only when neither has it is it fetched from Apple and
+     checked against a pinned SHA-256 (importing it again where a `.p12`
+     brought it stopped v0.5.0's first macOS try). A rehearsal makes the
+     keychain from stand-ins with one `.p12` for each, as the owner's
+     are, each with the intermediate; `macos.yml` tries both layouts
+     every night, one for each with the intermediate and without;
    - `sign-programs.sh` (hardened runtime, each program's entitlements
      from the commit, a secure timestamp, the host's code hash into
      `Info.plist`), then `check-release.sh`'s signature checks;

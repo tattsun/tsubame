@@ -903,8 +903,11 @@ jobs:
   # A rehearsal's stand-in for macos-sign: the same scripts, with
   # self-signed stand-ins for the two Developer ID identities made here
   # and thrown away (scripts/release-stand-in-apple.sh), one .p12 for each,
-  # as the owner's are (macos.yml tries the other layout, one .p12 with
-  # both). No environment, no secret, no provenance (a rehearsal attests
+  # as the owner's are, each also bringing Apple's intermediate
+  # certificate, as the owner's did for v0.5.0's first macOS try, which
+  # the keychain script must take from them (macos.yml tries the other
+  # layouts: one .p12 with both, one for each without the intermediate).
+  # No environment, no secret, no provenance (a rehearsal attests
   # nothing), and no notarization, which takes Apple's certificates only.
   macos-sign-standin:
     name: "macOS: signed with stand-in identities (rehearsal)"
@@ -943,11 +946,13 @@ jobs:
           keychain="$RUNNER_TEMP/release.keychain-db"
           scripts/release-stand-in-apple.sh "$keys" "$TEAM"
           trap 'scripts/release-keychain-macos.sh delete "$keychain"' EXIT
-          APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/application.p12")" \
-            APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/application.password")" \
-            APPLE_DEVELOPER_ID_INSTALLER_P12="$(base64 < "$keys/installer.p12")" \
-            APPLE_DEVELOPER_ID_INSTALLER_PASSWORD="$(cat "$keys/installer.password")" \
-            scripts/release-keychain-macos.sh create "$keychain" "$TEAM" "$RUNNER_TEMP/identities"
+          APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/application-with-intermediate.p12")" \
+            APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/application-with-intermediate.password")" \
+            APPLE_DEVELOPER_ID_INSTALLER_P12="$(base64 < "$keys/installer-with-intermediate.p12")" \
+            APPLE_DEVELOPER_ID_INSTALLER_PASSWORD="$(cat "$keys/installer-with-intermediate.password")" \
+            scripts/release-keychain-macos.sh create "$keychain" "$TEAM" "$RUNNER_TEMP/identities" |
+            tee "$RUNNER_TEMP/keychain.txt"
+          grep -qF "Apple's Developer ID intermediate certificate (G2) came with the two .p12 files" "$RUNNER_TEMP/keychain.txt"
           scripts/release-sign-macos.sh --version "$VERSION" --team "$TEAM" --built built --out signed \
             --identities "$RUNNER_TEMP/identities" --stand-in
       - name: Upload the signed files

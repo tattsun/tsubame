@@ -273,7 +273,8 @@ is set ([macOS](#macos)).
 
    In a rehearsal, `macos-sign-standin` runs the same scripts with
    self-signed stand-ins for the identities, made in the job, one `.p12`
-   for each (as the owner's are), and does not notarize.
+   for each (as the owner's are), each also with Apple's intermediate
+   certificate, and does not notarize.
 6. **`macos-try`** (trials and releases), holding nothing, on macOS 15 and
    26 at once
    ([`ci-try-release.sh`](../packaging/macos/ci-try-release.sh)): the
@@ -700,6 +701,14 @@ public keys, a statement and its signature.
        `APPLE_DEVELOPER_ID_INSTALLER_PASSWORD`. Set both installer
        secrets or neither: with one of them alone, the job stops.
 
+     A `.p12` may also hold Apple's *Developer ID Certification
+     Authority* (G2) certificate, which issued the identities, or only
+     the identity's own certificate: an `openssl pkcs12` re-export keeps
+     every certificate of its input, and with `-clcerts` only the
+     identity's. Both work: the job takes the intermediate from the
+     `.p12`, or else from the runner, and fetches it from Apple (checked
+     against a pinned SHA-256) only when neither has it.
+
      The commands below call the files `application.p12` and
      `installer.p12` (rename them, or put their names in). They upload
      from any computer with `gh` signed in as the owner. First, check
@@ -876,9 +885,12 @@ work together. So:
   through with self-signed stand-ins for the team's identities, everything
   but notarizing, stapling and Gatekeeper, which take Apple's certificates
   only. The keychain is made from the stand-ins in both layouts (one
-  `.p12` with both, and one for each, which must give the same two
-  identities), and the signing uses the second. A rehearsal does the same
-  in `macos-sign-standin`, with one `.p12` for each;
+  `.p12` with both, and one for each, with Apple's intermediate
+  certificate in each `.p12` and without, which must all give the same
+  two identities; with it, the keychain script must take the
+  intermediate from the `.p12`), and the signing uses one for each
+  without it. A rehearsal does the same in `macos-sign-standin`, with one
+  `.p12` for each, each with the intermediate;
 - in a trial or a release, after the real signing: `macos-try` on macOS 15
   and 26, as a user gets it (the package with a download's quarantine
   mark accepted by Gatekeeper, installed with `installer`, the typing test
