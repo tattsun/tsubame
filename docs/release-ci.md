@@ -1,9 +1,10 @@
 # Releases finished in CI (design, TSU-121)
 
-**A design, not built yet.** [release.md](release.md) describes the
-release workflow as it is. This document is the plan that replaces the
-owner's signing by hand. It was written for review (TSU-121) before any
-workflow changes. What it builds on:
+**A design, approved on 2026-12-17 and being built** ([Progress](#progress)).
+[release.md](release.md) describes the release workflow as it is. This
+document is the plan that replaces the owner's signing by hand. It was
+written for review (TSU-121) before any workflow changes. What it builds
+on:
 
 - the owner's decisions of 2026-12-17: the one approval tap stays; the
   Apple credentials may live in the `release` environment's secrets;
@@ -40,6 +41,14 @@ workflow changes. What it builds on:
   off. SignPath approves each release itself, in its own web app.
 
 ## Decisions to take first
+
+Decided on 2026-12-17, with the design's approval: 1 as recommended (A), a
+late macOS part asks for a second tap; 2 accepted, and the version
+resources are added to every signed program as part of the SignPath
+preparation, with the question about the custom actions DLL listed for
+SignPath in the owner's steps; 3 accepted, the owner is asked to sign in to
+GitHub with a security key or a passkey; 4 and 5 as proposed. The text
+below is as it was proposed.
 
 1. **A macOS part that comes after the tap needs a second tap.** GitHub
    approves the jobs that are waiting for the environment when the owner
@@ -703,6 +712,20 @@ notes on the draft, publishing it.
    gate later.
 4. Home: the site's pull request once Windows is published; a `part=macos`
    run if the Mac part did not make it.
+
+## Progress
+
+In the order of [The order of releases](#the-order-of-releases):
+
+1. **The updater** (this step): `tsubame-update-2.json`, the statement and
+   its rules, `key-serial` in `state.txt`, `verify-release`, the fuzz
+   target, the owner's `scripts/sign-ci-key.ps1` and `.sh` (run end to end
+   in CI with keys made there), and the current workflow and signing
+   scripts writing and signing the manifest under both names, so that a
+   release made before the workflow changes is a bridge release. The
+   signing scripts' provenance of a run started on `main` moves to the
+   workflow step, where such runs begin.
+2. The release workflow: not started.
 
 ## What changes elsewhere, when this is built
 

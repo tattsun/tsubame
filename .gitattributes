@@ -5,3 +5,6 @@
 # CRLF on purpose) and the code page 932 table.
 fuzz/seeds/** binary
 *.bin binary
+# Signed files: the signature covers their exact bytes (the statement
+# naming the CI key, docs/updater.md).
+packaging/update/** binary

@@ -1,11 +1,14 @@
 //! OpenSSH's file signatures (`ssh-keygen -Y sign`, the format of
 //! PROTOCOL.sshsig): reading one, and checking it over a message.
 //!
-//! Only what the owner's keys make is accepted: an RSA key the updater
-//! trusts, the namespace `tsubame-update`, the hash `sha512`, the signature
-//! algorithm `rsa-sha2-512`. The RSA arithmetic is Windows' (CNG, through
-//! [`Crypto`]); this module only reads bytes and puts together what was
-//! signed, and is fuzzed (fuzz/fuzz_targets/update_signature.rs).
+//! Only what the owner's keys and the CI key make is accepted: an RSA key
+//! the updater trusts (one of the two compiled in, or the CI key a
+//! statement names), the namespace `tsubame-update` for a manifest
+//! (`tsubame-update-key` for a statement, [`crate::statement`]), the hash
+//! `sha512`, the signature algorithm `rsa-sha2-512`. The RSA arithmetic is
+//! Windows' (CNG, through [`Crypto`]); this module only reads bytes and
+//! puts together what was signed, and is fuzzed
+//! (fuzz/fuzz_targets/update_signature.rs).
 
 #![forbid(unsafe_code)]
 
@@ -136,10 +139,10 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refused::Malformed(why) => write!(f, "the signature cannot be read ({why})"),
-            Refused::TooLong => f.write_str("the manifest or its signature is longer than allowed"),
+            Refused::TooLong => f.write_str("the file or its signature is longer than allowed"),
             Refused::UnknownKey => f.write_str("signed by a key this updater does not trust"),
             Refused::WrongNamespace => {
-                f.write_str("signed for something other than tsubame's updates")
+                f.write_str("signed for another use than this file's (its namespace)")
             }
             Refused::WrongHash => f.write_str("the signature's hash is not SHA-512"),
             Refused::WrongAlgorithm => f.write_str("the signature's algorithm is not rsa-sha2-512"),
@@ -149,24 +152,85 @@ impl fmt::Display for Refused {
     }
 }
 
-/// Checks `signature` (the armoured text) over `message` (its exact
-/// bytes): which of the trusted keys signed it, or why it is refused.
+/// Checks `signature` (the armoured text) over a manifest, `message` (its
+/// exact bytes): which of the two keys compiled in signed it, or why it is
+/// refused. A manifest signed by the CI key is checked by
+/// [`crate::statement::verify_manifest`].
 pub fn verify(
     signature: &[u8],
     message: &[u8],
     trusted: &Trusted,
     crypto: &dyn Crypto,
 ) -> Result<Role, Refused> {
-    if signature.len() as u64 > crate::SIGNATURE_LIMIT
-        || message.len() as u64 > crate::MANIFEST_LIMIT
-    {
-        return Err(Refused::TooLong);
-    }
-    let parsed = parse_armored(signature).map_err(Refused::Malformed)?;
+    verify_in(
+        NAMESPACE,
+        crate::MANIFEST_LIMIT,
+        signature,
+        message,
+        trusted,
+        crypto,
+    )
+}
+
+/// As [`verify`], for a message of at most `limit` bytes signed in
+/// `namespace` by one of the two keys compiled in.
+pub fn verify_in(
+    namespace: &str,
+    limit: u64,
+    signature: &[u8],
+    message: &[u8],
+    trusted: &Trusted,
+    crypto: &dyn Crypto,
+) -> Result<Role, Refused> {
+    let parsed = read(signature, message, limit)?;
     let (role, key) = trusted
         .role_of(&parsed.public_key)
         .ok_or(Refused::UnknownKey)?;
-    if parsed.namespace != NAMESPACE.as_bytes() {
+    check(&parsed, message, namespace, key, crypto)?;
+    Ok(role)
+}
+
+/// Checks `signature` over a manifest, `message`, by `key`, a key that is
+/// not compiled in: the CI key, once a statement has named it.
+pub fn verify_by_key(
+    signature: &[u8],
+    message: &[u8],
+    key: &PublicKey,
+    crypto: &dyn Crypto,
+) -> Result<(), Refused> {
+    let parsed = read(signature, message, crate::MANIFEST_LIMIT)?;
+    if parsed.public_key != key.blob {
+        return Err(Refused::UnknownKey);
+    }
+    check(&parsed, message, NAMESPACE, key, crypto)
+}
+
+/// The key that made a signature, as OpenSSH encodes it, if the signature
+/// can be read at all (nothing is checked).
+pub fn signer(signature: &[u8]) -> Option<Vec<u8>> {
+    if signature.len() as u64 > crate::SIGNATURE_LIMIT {
+        return None;
+    }
+    parse_armored(signature).ok().map(|s| s.public_key)
+}
+
+/// Both within their limits, and the signature read.
+fn read(signature: &[u8], message: &[u8], limit: u64) -> Result<Signature, Refused> {
+    if signature.len() as u64 > crate::SIGNATURE_LIMIT || message.len() as u64 > limit {
+        return Err(Refused::TooLong);
+    }
+    parse_armored(signature).map_err(Refused::Malformed)
+}
+
+/// Everything about a signature by `key` but who made it.
+fn check(
+    parsed: &Signature,
+    message: &[u8],
+    namespace: &str,
+    key: &PublicKey,
+    crypto: &dyn Crypto,
+) -> Result<(), Refused> {
+    if parsed.namespace != namespace.as_bytes() {
         return Err(Refused::WrongNamespace);
     }
     if parsed.hash_algorithm != b"sha512" {
@@ -187,7 +251,7 @@ pub fn verify(
     );
     let data_hash = crypto.sha512(&data);
     if crypto.verify_rsa_sha512(key, &data_hash, &parsed.signature) {
-        Ok(role)
+        Ok(())
     } else {
         Err(Refused::Invalid)
     }
@@ -230,7 +294,7 @@ pub fn encode_blob(signature: &Signature) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// "Signatures" that are the hash itself: enough to test everything

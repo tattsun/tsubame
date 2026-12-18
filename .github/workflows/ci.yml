@@ -193,6 +193,73 @@ jobs:
                 { echo "::error::SIGNING \"$value\": expected \"$wanted\" from both scripts"; exit 1; }
             fi
           done
+      # The owner's statement scripts (docs/updater.md, "The CI key"), end
+      # to end, with keys made here and thrown away: the .ps1 in Windows
+      # PowerShell through Windows' own agent, as the owner runs it, then
+      # the .sh through Git's. What each writes must be byte for byte the
+      # statement the updater reads (statement.rs, render), with the next
+      # serial, signed by the key keys.rs names.
+      - name: The statement scripts write what the updater reads
+        run: |
+          set -euo pipefail
+          temp="$(cygpath -u "$RUNNER_TEMP")/ci-key"
+          clone="$temp/clone"
+          mkdir -p "$clone/scripts" "$clone/crates/tsubame-update/src"
+          cp scripts/sign-ci-key.ps1 scripts/sign-ci-key.sh "$clone/scripts/"
+          cp .gitattributes "$clone/"
+          for key in main spare ci; do ssh-keygen -q -t rsa -b 4096 -N "" -C test -f "$temp/$key"; done
+          ssh-keygen -q -t ed25519 -N "" -C test -f "$temp/other"
+          fingerprint() { ssh-keygen -l -E sha256 -f "$temp/$1.pub" | awk '{ print $2 }'; }
+          line() { awk '{ print $1 " " $2 " tsubame-update" }' "$temp/$1.pub"; }
+          {
+            echo "pub const SIGNING: &str = \"$(line main)\";"
+            echo "pub const SIGNING_FINGERPRINT: &str = \"$(fingerprint main)\";"
+            echo "pub const SPARE: &str = \"$(line spare)\";"
+            echo "pub const SPARE_FINGERPRINT: &str = \"$(fingerprint spare)\";"
+          } > "$clone/crates/tsubame-update/src/keys.rs"
+          commit() { git -C "$clone" add -A && git -C "$clone" -c user.name=ci -c user.email=ci@example.invalid commit -qm "$1"; }
+          git -C "$clone" init -q
+          commit keys
+          # The serial, the key named (empty: none) and the key that signed.
+          check() {
+            file="$clone/packaging/update/ci-key.json"
+            made="$(sed -n 's/^  "made": \([0-9][0-9]*\)$/\1/p' "$file")"
+            printf '{\n  "format": 1,\n  "product": "tsubame",\n  "purpose": "update-ci-key",\n  "serial": %s,\n  "key": "%s",\n  "made": %s\n}\n' \
+              "$1" "$2" "$made" > "$temp/expected.json"
+            cmp "$temp/expected.json" "$file"
+            echo "owner namespaces=\"tsubame-update-key\" $(line "$3")" > "$temp/allowed_signers"
+            ssh-keygen -Y verify -f "$temp/allowed_signers" -I owner -n tsubame-update-key -s "$file.sig" < "$file"
+            commit "serial $1"
+          }
+          # Windows' agent, which Windows' ssh-keygen asks (the key files
+          # readable by this user alone, as Windows' ssh-add wants).
+          cat > "$temp/agent.ps1" <<'EOF'
+          param([string]$Dir)
+          $ErrorActionPreference = 'Continue'
+          Set-Service ssh-agent -StartupType Manual
+          Start-Service ssh-agent
+          foreach ($name in 'main', 'spare') {
+              $key = Join-Path $Dir $name
+              icacls $key /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
+              & "$env:SystemRoot\System32\OpenSSH\ssh-add.exe" $key
+              if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          EOF
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$temp/agent.ps1")" -Dir "$(cygpath -w "$temp")"
+          ps1() { powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$clone/scripts/sign-ci-key.ps1")" "$@"; }
+          ps1 -Key "$(cygpath -w "$temp/ci.pub")"
+          check 1 "$(fingerprint ci)" main
+          ps1 -Revoke -Spare
+          check 2 "" spare
+          for refused in main other; do
+            if ps1 -Key "$(cygpath -w "$temp/$refused.pub")"; then echo "::error::the .ps1 named $refused as the CI key"; exit 1; fi
+          done
+          git -C "$clone" diff --quiet
+          eval "$(ssh-agent -s)"
+          ssh-add -q "$temp/main"
+          sh "$clone/scripts/sign-ci-key.sh" "$temp/ci.pub"
+          check 3 "$(fingerprint ci)" main
+          ssh-agent -k
       - name: Install the pinned toolchain
         run: scripts/ci-install-rust.sh
       - name: Build

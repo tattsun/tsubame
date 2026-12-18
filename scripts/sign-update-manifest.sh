@@ -83,6 +83,16 @@ gh attestation verify --help 2>&1 | grep -q -- '--source-digest' ||
 work=$(mktemp -d)
 git -C "$root" show "$commit:crates/tsubame-update/src/keys.rs" > "$work/keys.rs"
 git -C "$root" show "$commit:.github/workflows/release.yml" > "$work/release.yml"
+git -C "$root" show "$commit:crates/tsubame-update/src/lib.rs" > "$work/lib.rs"
+# The name the updater of this commit reads (lib.rs, MANIFEST_NAME), if
+# it is not tsubame-update.json: the draft has the manifest under both
+# names, the same bytes, and the one signature goes up under both.
+second=$(sed -n 's/^pub const MANIFEST_NAME: &str = "\([^"]*\)";$/\1/p' "$work/lib.rs")
+case "$second" in
+    tsubame-update.json) second= ;;
+    '' | tsubame-update-2.json) ;;
+    *) fail "lib.rs at $commit names the manifest $second, which this script does not know" ;;
+esac
 # A constant of keys.rs: $1, from the copy $2 (default: this commit's).
 constant() {
     sed -n "s/^pub const $1: &str = \"\\([^\"]*\\)\";\$/\\1/p" "${2:-$work/keys.rs}" | grep . ||
@@ -98,16 +108,26 @@ case "$draft" in
     "true "*) ;;
     *) fail "$tag is not a draft: a published release is not signed afterwards" ;;
 esac
-case " $draft " in *" tsubame-update.json "*) ;; *) fail "the draft $tag has no tsubame-update.json" ;; esac
-case " $draft " in
-    *" tsubame-update.json.sig "*) [ -n "$force" ] || fail "the draft $tag has a signature already (--force replaces it)" ;;
-esac
+for name in tsubame-update.json $second; do
+    case " $draft " in *" $name "*) ;; *) fail "the draft $tag has no $name" ;; esac
+    case " $draft " in
+        *" $name.sig "*) [ -n "$force" ] || fail "the draft $tag has a signature already ($name.sig; --force replaces it)" ;;
+    esac
+done
 created=$(gh release view "$tag" -R "$repository" --json createdAt --jq .createdAt)
 echo "downloading the draft's files into $work"
-gh release download "$tag" -R "$repository" -D "$work" -p tsubame-update.json -p SHA256SUMS -p '*.msi'
+if [ -n "$second" ]; then
+    gh release download "$tag" -R "$repository" -D "$work" -p tsubame-update.json -p "$second" -p SHA256SUMS -p '*.msi'
+    cmp -s "$work/tsubame-update.json" "$work/$second" ||
+        fail "the draft's $second is not the same bytes as its tsubame-update.json"
+else
+    gh release download "$tag" -R "$repository" -D "$work" -p tsubame-update.json -p SHA256SUMS -p '*.msi'
+fi
 manifest="$work/tsubame-update.json"
 # The release published last (none only if GitHub says so: its keys sign
-# below) and its manifest, if it has one.
+# below) and its manifest, if it has one: tsubame-update-2.json when it
+# has that, since its tsubame-update.json may be the bridge release's,
+# frozen (docs/release-ci.md).
 published=none
 if ! latest=$(gh release view -R "$repository" --json tagName --jq .tagName 2> "$work/latest.err"); then
     grep -qi 'not found' "$work/latest.err" ||
@@ -117,12 +137,15 @@ fi
 if [ -n "$latest" ]; then
     mkdir "$work/published"
     assets=$(gh release view "$latest" -R "$repository" --json assets --jq '[.assets[].name] | join(" ")')
-    case " $assets " in
-        *" tsubame-update.json "*)
-            gh release download "$latest" -R "$repository" -D "$work/published" -p tsubame-update.json ||
-                fail "could not download the manifest of $latest, the release published last"
-            published="$work/published/tsubame-update.json" ;;
-    esac
+    for name in tsubame-update-2.json tsubame-update.json; do
+        case " $assets " in
+            *" $name "*)
+                gh release download "$latest" -R "$repository" -D "$work/published" -p "$name" ||
+                    fail "could not download the manifest of $latest, the release published last"
+                published="$work/published/$name"
+                break ;;
+        esac
+    done
 fi
 
 # 2. The manifest against the draft's files (names, sizes, SHA-256,
@@ -251,12 +274,15 @@ ssh-keygen -Y sign -n "$namespace" -f "$work/key.pub" "$manifest"
 printf '%s %s\n' "$namespace" "$(constant "$key" "$work/trusted.rs")" > "$work/allowed_signers"
 ssh-keygen -Y verify -f "$work/allowed_signers" -I "$namespace" -n "$namespace" -s "$manifest.sig" < "$manifest"
 
-# 5. Upload.
-if [ -n "$force" ]; then
-    gh release upload "$tag" "$manifest.sig" -R "$repository" --clobber
+# 5. Upload: under both names, if the draft has both (the same bytes).
+if [ -n "$second" ]; then
+    cp "$manifest.sig" "$work/$second.sig"
+    set -- "$manifest.sig" "$work/$second.sig"
 else
-    gh release upload "$tag" "$manifest.sig" -R "$repository"
+    set -- "$manifest.sig"
 fi
-echo "uploaded tsubame-update.json.sig to the draft $tag."
+[ -z "$force" ] || set -- "$@" --clobber
+gh release upload "$tag" "$@" -R "$repository"
+echo "uploaded tsubame-update.json.sig${second:+ and $second.sig} to the draft $tag."
 echo "Next: read the draft once more and publish it as the latest release (docs/release.md)."
 rm -rf "$work"

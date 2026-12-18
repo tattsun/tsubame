@@ -92,7 +92,7 @@ mod tests {
         assert_eq!(first.host, "github.com");
         assert_eq!(
             first.path,
-            "/tattsun/tsubame/releases/latest/download/tsubame-update.json"
+            "/tattsun/tsubame/releases/latest/download/tsubame-update-2.json"
         );
         let next = parse(
             "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=x%2F",

@@ -29,7 +29,10 @@
 #      release.yml are read from that commit;
 #   1. the release is a draft of this tag; its manifest, installers and
 #      SHA256SUMS are downloaded into a new temporary directory, with the
-#      manifest of the release published last, if it has one;
+#      manifest of the release published last, if it has one
+#      (tsubame-update-2.json if it has that). If the updater of this
+#      commit reads tsubame-update-2.json (MANIFEST_NAME in lib.rs), the
+#      draft has the manifest under both names, the same bytes;
 #   2. the manifest is for this version, with the commit's keys, minimum
 #      version (MINIMUM_VERSION) and Authenticode (on whenever SIGNING is
 #      not off), a publisher exactly when signing is on, and a sequence
@@ -46,7 +49,8 @@
 #      key needs -Spare; the key has the fingerprint written next to it;
 #   4. the manifest is shown, signed (ssh-keygen -Y sign -n tsubame-update)
 #      and the signature verified (ssh-keygen -Y verify);
-#   5. tsubame-update.json.sig is uploaded to the draft.
+#   5. tsubame-update.json.sig is uploaded to the draft, and the same
+#      signature as tsubame-update-2.json.sig if the draft has both.
 # Publishing the release is left to the owner.
 #
 # Keep this file ASCII-only (see packaging/windows/install.ps1).
@@ -145,6 +149,18 @@ $help = ($help + $script:ErrorOutput) -join "`n"
 if (-not $help.Contains('--source-digest')) { Fail 'this gh cannot check which commit built a file (no --source-digest): update gh' }
 $keys = (Invoke-Tool $git.Source @('-C', $root, 'show', "${commit}:crates/tsubame-update/src/keys.rs")) -join "`n"
 $workflow = (Invoke-Tool $git.Source @('-C', $root, 'show', "${commit}:.github/workflows/release.yml")) -join "`n"
+# The name the updater of this commit reads (lib.rs, MANIFEST_NAME), if
+# it is not tsubame-update.json: the draft has the manifest under both
+# names, the same bytes, and the one signature goes up under both.
+$library = (Invoke-Tool $git.Source @('-C', $root, 'show', "${commit}:crates/tsubame-update/src/lib.rs")) -join "`n"
+$second = ''
+if ($library -match '(?m)^pub const MANIFEST_NAME: &str = "([^"]*)";$') {
+    $second = $Matches[1]
+    if ($second -ceq 'tsubame-update.json') { $second = '' }
+    elseif ($second -cne 'tsubame-update-2.json') { Fail "lib.rs at $commit names the manifest $second, which this script does not know" }
+}
+$names = @('tsubame-update.json')
+if ($second) { $names += $second }
 $read = Read-Workflow $workflow "at $commit"
 $signingMode = $read.Mode
 $authenticode = $read.Authenticode
@@ -156,21 +172,31 @@ $draft = Invoke-Tool $gh.Source @('release', 'view', $Tag, '-R', $Repository, '-
 $release = ($draft -join "`n") | ConvertFrom-Json
 if (-not $release.isDraft) { Fail "$Tag is not a draft: a published release is not signed afterwards" }
 $assets = @($release.assets | ForEach-Object { $_.name })
-if ($assets -notcontains 'tsubame-update.json') { Fail "the draft $Tag has no tsubame-update.json" }
-if ($assets -contains 'tsubame-update.json.sig' -and -not $Force) {
-    Fail "the draft $Tag has a signature already (-Force replaces it)"
+foreach ($name in $names) {
+    if ($assets -notcontains $name) { Fail "the draft $Tag has no $name" }
+    if ($assets -contains "$name.sig" -and -not $Force) {
+        Fail "the draft $Tag has a signature already ($name.sig; -Force replaces it)"
+    }
 }
 $work = Join-Path ([IO.Path]::GetTempPath()) ("tsubame-sign-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 Write-Host "downloading the draft's files into $work"
-Invoke-Tool $gh.Source @('release', 'download', $Tag, '-R', $Repository, '-D', $work,
-    '-p', 'tsubame-update.json', '-p', 'SHA256SUMS', '-p', '*.msi') | Out-Null
+$download = @('release', 'download', $Tag, '-R', $Repository, '-D', $work, '-p', 'SHA256SUMS', '-p', '*.msi')
+foreach ($name in $names) { $download += @('-p', $name) }
+Invoke-Tool $gh.Source $download | Out-Null
 $manifestPath = Join-Path $work 'tsubame-update.json'
+if ($second) {
+    if ((Get-Sha256 $manifestPath) -ne (Get-Sha256 (Join-Path $work $second))) {
+        Fail "the draft's $second is not the same bytes as its tsubame-update.json"
+    }
+}
 $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
 $createdText = (Invoke-Tool $gh.Source @('release', 'view', $Tag, '-R', $Repository, '--json', 'createdAt', '--jq', '.createdAt')) -join ''
 $created = [DateTimeOffset]::Parse($createdText, [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds()
 # The release published last (none only if GitHub says so: its keys sign
-# below) and its manifest, if it has one.
+# below) and its manifest, if it has one: tsubame-update-2.json when it
+# has that, since its tsubame-update.json may be the bridge release's,
+# frozen (docs/release-ci.md).
 $published = $null
 $latest = (Invoke-Quiet $gh.Source @('release', 'view', '-R', $Repository, '--json', 'tagName', '--jq', '.tagName')) -join ''
 if ($LASTEXITCODE -ne 0) {
@@ -182,9 +208,13 @@ if ($latest) {
     $before = Join-Path $work 'published'
     New-Item -ItemType Directory -Path $before | Out-Null
     $latestAssets = (Invoke-Tool $gh.Source @('release', 'view', $latest, '-R', $Repository, '--json', 'assets')) -join "`n" | ConvertFrom-Json
-    if (@($latestAssets.assets | ForEach-Object { $_.name }) -contains 'tsubame-update.json') {
-        Invoke-Tool $gh.Source @('release', 'download', $latest, '-R', $Repository, '-D', $before, '-p', 'tsubame-update.json') | Out-Null
-        $published = [IO.File]::ReadAllText((Join-Path $before 'tsubame-update.json')) | ConvertFrom-Json
+    $latestNames = @($latestAssets.assets | ForEach-Object { $_.name })
+    foreach ($name in @('tsubame-update-2.json', 'tsubame-update.json')) {
+        if ($latestNames -contains $name) {
+            Invoke-Tool $gh.Source @('release', 'download', $latest, '-R', $Repository, '-D', $before, '-p', $name) | Out-Null
+            $published = [IO.File]::ReadAllText((Join-Path $before $name)) | ConvertFrom-Json
+            break
+        }
     }
 }
 
@@ -311,10 +341,18 @@ $check = Start-Process -FilePath $keygen -NoNewWindow -Wait -PassThru -RedirectS
 if ($check.ExitCode -ne 0) { Fail "the signature does not verify: $([IO.File]::ReadAllText((Join-Path $work 'verify-errors.txt')))" }
 Write-Host "ok: $([IO.File]::ReadAllText((Join-Path $work 'verify.txt')).Trim())"
 
-# 5. Upload.
-$upload = @('release', 'upload', $Tag, $signature, '-R', $Repository)
+# 5. Upload: under both names, if the draft has both (the same bytes).
+$upload = @('release', 'upload', $Tag, $signature)
+$uploaded = 'tsubame-update.json.sig'
+if ($second) {
+    $copy = Join-Path $work "$second.sig"
+    Copy-Item -LiteralPath $signature -Destination $copy
+    $upload += $copy
+    $uploaded += " and $second.sig"
+}
+$upload += @('-R', $Repository)
 if ($Force) { $upload += '--clobber' }
 Invoke-Tool $gh.Source $upload | Out-Null
-Write-Host "uploaded tsubame-update.json.sig to the draft $Tag."
+Write-Host "uploaded $uploaded to the draft $Tag."
 Write-Host 'Next: read the draft once more and publish it as the latest release (docs/release.md).'
 Remove-Item -LiteralPath $work -Recurse -Force
