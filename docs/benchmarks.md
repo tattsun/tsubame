@@ -97,10 +97,11 @@ the run on `main` after that pull request was merged.
 "Fixed / broken" counts sentences that were wrong and became right, and the
 reverse, against the dictionary lane on the same items (`--dump`, then
 `--baseline`); all three differences are far outside chance (exact sign
-test). Later changes are listed below; since the latest of them (TSU-117),
-KNB dev is 57.7% (1,250; 286 fixed, 43 broken against the dictionary lane)
-and 85.3% [right up to spelling](#right-up-to-spelling) (1,849), and
-AJIMEE-Bench is unchanged, in the CI runs of its pull request.
+test). Later changes are listed below; since the latest of them (TSU-124),
+KNB dev is 57.8% (1,252; 288 fixed, 43 broken against the dictionary lane)
+and 85.4% [right up to spelling](#right-up-to-spelling) (1,851), and
+AJIMEE-Bench 87.0% (174; 68 fixed, 2 broken) and 87.5% right up to spelling
+(175), in the CI runs of its pull request.
 
 ```sh
 target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --dump before.tsv
@@ -160,6 +161,13 @@ How to read this:
   right up to spelling (1,849 against 1,845; the same 6 fixed, 2 broken),
   AJIMEE-Bench and the IT loanwords unchanged
   ([the sweep](accuracy-analysis.md#names-the-dictionary-has)).
+* **Six sentences that no path could write** (TSU-124): the dictionary has
+  `々` where Mozc writes a kanji twice (`赤々`), and the lane admits a voiced
+  word after a word the model wants (`夜駆け`) and a kanji with `々`. With
+  the model, KNB dev 57.8% (1,252 against 1,250; the two `赤々`) and 85.4%
+  right up to spelling (1,851 against 1,849), AJIMEE-Bench 87.0% (174
+  against 173: `夜駆け`) and 87.5% (175), nothing broken
+  ([gaps in the lattice](accuracy-analysis.md#gaps-in-the-lattice)).
 * **The near-ties left alone are where the marks of live conversion come
   from** ([live-conversion.md](live-conversion.md#unsure-phrases)). The
   report ends with a section "unsure phrases": for each threshold of the

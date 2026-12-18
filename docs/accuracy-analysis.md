@@ -210,6 +210,19 @@ IT loanwords stay at 38 of 38 and the special readings at 12 of 25.
 | KNB: `「ドコモ茸だけが好き。」` | `ドコモダケ` | `茸` (`たけ`) voiced after `ドコモ`, which the draft had as part of `ドコモダケ` |
 | AJIMEE-Bench 1129: `「夜駆け」という` | `ヨガ家` | `駆け` (`かけ`) voiced after `夜`, where the draft had `ヨガ` |
 
+* **With the model** (the pull request's CI runs 50199326062, in one
+  process on an Intel Xeon 6975P-C and through the engine host on an AMD
+  EPYC 9V45, and 50199340759, `-f measure=analysis` on an AMD EPYC 7763,
+  against run 50160934038 on `main`'s code before; all three agree sentence
+  by sentence): KNB dev 1,250 → 1,252 top-1 and 1,849 → 1,851 right up to
+  spelling (the two `赤々`); AJIMEE-Bench 173 → 174 and 174 → 175
+  (`夜駆け`); nothing broken; the IT loanwords and special readings
+  unchanged. `南隣` is now right in a sentence that stays wrong for another
+  word (`当寺院` for `等持院`). The model does not want `進々堂` or
+  `ドコモ茸` (it prefers `ドコモダケ`), so those two are reached by the
+  stand-in only. The forward passes are the same (1.52 per KNB sentence,
+  1.83 per AJIMEE-Bench one); words are admitted in 5 KNB results as before
+  and in 2 AJIMEE-Bench ones instead of 1.
 * **The dictionary lane**: the same first candidate for every sentence of
   the four dev sets. Right up to spelling, KNB dev goes from 1,567 to 1,569
   (the two `赤々`, which now differ from the lane's `あかあか` in spelling
