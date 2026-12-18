@@ -213,7 +213,9 @@ bench learning: what learning from commits recovers. Each author's items are
         --data <FILE>     A file written by `bench derive` (it says who wrote
                           each item)
         --as-one-user     Treat all items as one user's, in file order
-        --dump <FILE>     Write one tab-separated line per item to FILE
+        --dump <FILE>     Write one tab-separated line per item to FILE (with
+                          --through-host: each arm's result, and the draft and
+                          verified text of verification + learning)
         --fail-under-gain <P>
                           Exit with an error if learning gains fewer than P
                           points of top-1 accuracy
@@ -1228,10 +1230,9 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
     let params = learning_params(&args)?;
     let (_, dict) = open_dict(&args)?;
     if args.flag("through-host") {
-        if params != tsubame_core::LearningParams::default() || args.get("dump").is_some() {
+        if params != tsubame_core::LearningParams::default() {
             return Err(
-                "`--through-host` measures the host as it is: no learning parameters, no --dump"
-                    .to_string(),
+                "`--through-host` measures the host as it is: no learning parameters".to_string(),
             );
         }
         let launch = hosted_launch(&args, Some(0))?;
@@ -1249,6 +1250,10 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
             args.number("jobs", 1)?,
         )?;
         print!("{}", report.render(&items));
+        if let Some(path) = args.get("dump") {
+            std::fs::write(path, report.render_dump(&items))
+                .map_err(|e| format!("writing {path}: {e}"))?;
+        }
         return match floor {
             Some(floor) if report.learning_gain_points() < floor => Err(format!(
                 "with verification on, learning gains {:+.2} points of top-1 accuracy, below \

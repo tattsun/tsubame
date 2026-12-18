@@ -1299,6 +1299,9 @@ const ARMS: [Arm; 5] = [
 
 struct ArmRun {
     run: learning::Run,
+    /// The dictionary's first candidate for each item, before the lane
+    /// verified it (the output itself where the lane is off).
+    drafts: Vec<String>,
     /// Items whose update changed the first candidate.
     changed: usize,
     /// Items for which no update arrived.
@@ -1338,6 +1341,7 @@ fn simulate(
             lessons: 0,
             commit_seconds: 0.0,
         },
+        drafts: vec![String::new(); items.len()],
         changed: 0,
         unverified: 0,
     };
@@ -1370,11 +1374,11 @@ fn simulate(
                     }
                     None => {
                         out.unverified += 1;
-                        draft
+                        draft.clone()
                     }
                 }
             } else {
-                draft
+                draft.clone()
             };
             let correct = item.expected.contains(&output);
             // As in the in-process benchmark: a right conversion is
@@ -1388,6 +1392,7 @@ fn simulate(
                 call("commit", client.commit_chosen(committed, Chosen::List))?;
             }
             out.run.outcomes[index] = learning::Outcome { correct, output };
+            out.drafts[index] = draft;
             out.run.commit_seconds += started.elapsed().as_secs_f64();
         }
         out.run.lessons += call("user data", control.user_data())?.lessons as usize;
@@ -1503,6 +1508,42 @@ impl HostedLearning {
             |_| true,
         );
         100.0 * (fixed as f64 - broken as f64) / n as f64
+    }
+
+    /// One tab-separated line per item: whether each arm got it right, in
+    /// the order of [`ARMS`], and what the arms with the lane showed, with
+    /// the dictionary's draft of the product arm before the lane verified it.
+    pub fn render_dump(&self, items: &[Item]) -> String {
+        let clean = |text: &str| text.replace(['\t', '\n'], " ");
+        let arm = |name: &str| {
+            &self
+                .arms
+                .iter()
+                .find(|(arm, _)| arm.name == name)
+                .expect("a name from ARMS")
+                .1
+        };
+        let mut out = String::from(
+            "#index\tbefore\tdictionary\tlearning\tverification\tproduct\tunguarded\t\
+             verification_output\tproduct_draft\tproduct_output\tunguarded_output\texpected\n",
+        );
+        for (index, item) in items.iter().enumerate() {
+            let _ = write!(out, "{}\t{}", clean(&item.index), self.prior[index]);
+            for (_, result) in &self.arms {
+                let _ = write!(out, "\t{}", u8::from(result.run.outcomes[index].correct));
+            }
+            let product = arm("verification + learning");
+            let _ = writeln!(
+                out,
+                "\t{}\t{}\t{}\t{}\t{}",
+                clean(&arm("verification").run.outcomes[index].output),
+                clean(&product.drafts[index]),
+                clean(&product.run.outcomes[index].output),
+                clean(&arm("the same without the guard").run.outcomes[index].output),
+                clean(&item.expected[item.expected.len() - 1]),
+            );
+        }
+        out
     }
 
     pub fn render(&self, items: &[Item]) -> String {
