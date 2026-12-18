@@ -260,6 +260,14 @@ jobs:
           sh "$clone/scripts/sign-ci-key.sh" "$temp/ci.pub"
           check 3 "$(fingerprint ci)" main
           ssh-agent -k
+      # The owner's manifest signing scripts (docs/release.md, "Owner-signed
+      # releases"), end to end against a stand-in for gh, with keys made
+      # here and thrown away: the .ps1 in Windows PowerShell, as the owner
+      # runs it, and in PowerShell 7, through Windows' own agent; the .sh
+      # through Git's. The drafts are release-sign-windows.sh's, after the
+      # bridge release, before it, and a trial's.
+      - name: The owner's manifest signing scripts, against a stand-in for gh
+        run: scripts/ci-owner-signing.sh "$(cygpath -u "$RUNNER_TEMP")/owner-signing" powershell pwsh sh
       - name: Install the pinned toolchain
         run: scripts/ci-install-rust.sh
       - name: Build
