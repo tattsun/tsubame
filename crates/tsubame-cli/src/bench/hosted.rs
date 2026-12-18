@@ -1736,4 +1736,68 @@ mod tests {
             assert_eq!(parse_ps_time(wrong), None, "{wrong}");
         }
     }
+
+    fn arm_run(outputs: &[(&str, bool)], drafts: &[&str]) -> ArmRun {
+        ArmRun {
+            run: learning::Run {
+                outcomes: outputs
+                    .iter()
+                    .map(|&(output, correct)| learning::Outcome {
+                        correct,
+                        output: output.to_string(),
+                    })
+                    .collect(),
+                recognized: 0,
+                taught: 0,
+                lessons: 0,
+                commit_seconds: 0.0,
+            },
+            drafts: drafts.iter().map(|d| d.to_string()).collect(),
+            spelling: vec![false; outputs.len()],
+            changed: 0,
+            unverified: 0,
+        }
+    }
+
+    #[test]
+    fn the_dump_has_a_line_per_sentence_with_every_arm() {
+        let items: Vec<Item> = ["時", "僕"]
+            .iter()
+            .enumerate()
+            .map(|(n, text)| Item {
+                index: format!("A-{n}"),
+                reading: String::new(),
+                context: String::new(),
+                expected: vec![format!("x\t{text}")],
+                category: String::new(),
+                cluster: "A".to_string(),
+            })
+            .collect();
+        let outputs: [&[(&str, bool)]; 5] = [
+            &[("とき", false), ("ぼく", false)],
+            &[("時", true), ("ぼく", false)],
+            &[("とき", false), ("僕", true)],
+            &[("時", true), ("僕", true)],
+            &[("とき", false), ("僕", true)],
+        ];
+        let arms = ARMS
+            .iter()
+            .zip(outputs)
+            .map(|(arm, outputs)| (*arm, arm_run(outputs, &["d0", "d1"])))
+            .collect();
+        let report = HostedLearning {
+            arms,
+            users: vec![vec![0, 1]],
+            prior: vec![0, 1],
+            differs_plain: 0,
+            differs_learning: 0,
+        };
+        let dump = report.render_dump(&items);
+        let lines: Vec<&str> = dump.lines().collect();
+        assert_eq!(lines.len(), 3, "{dump}");
+        assert_eq!(lines[0].split('\t').count(), 12);
+        // A tab in a text is written as a space.
+        assert_eq!(lines[1], "A-0\t0\t0\t1\t0\t1\t0\tとき\td0\t時\tとき\tx 時");
+        assert_eq!(lines[2], "A-1\t1\t0\t0\t1\t1\t1\t僕\td1\t僕\t僕\tx 僕");
+    }
 }
