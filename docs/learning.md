@@ -259,7 +259,11 @@ rejected.
 not applied to `行った`. Doing that (finding the other forms of the same
 word through the dictionary and moving them together) was implemented and
 measured: 116 sentences fixed and 46 broken on dev against 116 and 40
-without it, so it was removed.
+without it, so it was removed. It was tried again through the host with
+the model, for corrections between kana and kanji only and with the forms
+refused to the model as well (TSU-125), and gained one or two sentences
+for 60 to 100% more pairs ([What learning adds to the
+model](#what-learning-adds-to-the-model)).
 
 **Not tied to the word before.** A reading could keep a spelling for each
 context: a lesson that holds only after a word of a given class (`と` before
@@ -896,6 +900,141 @@ What this says, and does not:
   but a wrong display corrected once came back, which is what a user
   sees first ([How sure a lesson is](#how-sure-a-lesson-is)).
 
+### What learning adds to the model
+
+TSU-125 (December 2026) set out to make learning pick up a user's
+spellings faster with the model on: from +1.9 points of learning added to
+verification to +3.5. It did not get there. The ideas measured are below,
+and so is why the gain stops where it does, read sentence by sentence from
+the benchmark (dev half only; the held-out half was not run). `tsubame
+bench learning --through-host --dump FILE` writes one line per sentence:
+whether each arm got it right, and what verification, the dictionary's
+draft with learning, verification with learning and the arm without the
+guard wrote. CI's analysis job keeps that file
+([accuracy-analysis.md](accuracy-analysis.md#how-it-is-measured)), and the
+benchmark now prints each arm's score right up to spelling.
+
+The run of `main` it started from, before the lattice rules of TSU-124
+([run
+50196397629](https://github.com/tattsun/tsubame/actions/runs/50196397629),
+the arm `baseline`, on an EPYC 7763): verification 1,250, verification and
+learning 1,291, so 73 sentences fixed and 32 broken (+1.89 points). By the
+score that accepts other spellings of the same words ([right up to
+spelling](benchmarks.md#right-up-to-spelling)) learning adds less: 1,848
+right up to spelling with verification, 1,857 with learning too (+0.42
+points). Most of what learning fixes is a spelling the score accepts
+anyway.
+
+**What it breaks.** In 27 of the 32 sentences learning broke, the author
+had once replaced the spelling the sentence now uses, and writes it again
+(`できる` replaced by `出来る` once, `できる` later). After that one choice
+the model may not bring it back ([How sure a lesson is](#how-sure-a-lesson-is)),
+and here the model would have been right. Most of them are one author's,
+the one with 560 sentences, who writes many words both ways. The other
+five follow a correction to another word of the same reading: after
+`こと` was replaced by `古都` once, `こと` is a spelling the user replaced,
+in every sentence. So a refused spelling is not always one the model
+would have brought back wrongly: the simulated user corrects to the
+reference, and the reference changes its mind too.
+
+**What is left to fix.** Of the 876 sentences still wrong with learning, a
+program written for this by an AI agent counted, mechanically, those that
+differ from the
+reference only in stretches the same author had corrected before, or in
+another form of a word whose spelling the author had corrected (a
+correction of `美味しい` to `おいしい`, and `美味しかった` later): 55. In 29 of
+them the author had also written the other spelling before. That leaves 26
+that a learner could get right from the author's corrections alone:
+
+* 14 are another form of a corrected word (`行こ` after `行っ`, `うらやましく`
+  after `うらやましい`);
+* 12 had a lesson that was too weak in the new sentence, or one chosen
+  once that the model overruled, which the rules allow (a preference holds
+  against the model after two choices).
+
+All 26 right and nothing more broken would make +3.1 points, not 3.5. The
+other repeats that TSU-109 counted ([accuracy-analysis.md](accuracy-analysis.md#spelling))
+are not corrections: 33 sentences still wrong differ only by a spelling
+the author had written in an earlier sentence that came out right (`京都`,
+which `教徒` replaces in a later sentence). That earlier commit is a commit
+of what was shown, and it teaches nothing.
+
+**What was measured** (through the host, KNB dev; CI runs
+[50196397629](https://github.com/tattsun/tsubame/actions/runs/50196397629),
+[50200648996](https://github.com/tattsun/tsubame/actions/runs/50200648996)
+and [50203173268](https://github.com/tattsun/tsubame/actions/runs/50203173268)
+of an experiment branch, each arm on a runner of its own: EPYC 7763, 9V45
+and 9V74, Xeon 6975P-C; accuracy does not depend on the processor, and
+verification is 1,250 in every arm):
+
+| Variant | Verification and learning | Against verification: fixed / broken | Learning added | Right up to spelling | Pairs at the end |
+| --- | --- | --- | --- | --- | --- |
+| Shipped | 1,291 | 73 / 32 | +1.89 points | 1,857 | 3,244 |
+| A preference held after one choice, not two (a diagnostic; against the rules of TSU-94) | 1,279 | 75 / 46 | +1.34 points | 1,856 | 3,277 |
+| Other forms of a corrected word | 1,295 | 80 / 35 | +2.08 points | 1,858 | 6,471 |
+| The same, for stems of two kana or more | 1,292 | 75 / 33 | +1.94 points | 1,857 | 5,760 |
+| Other forms, and a choice between kana and kanji made at least 1,000 strong | 1,293 | 81 / 38 | +1.98 points | 1,858 | 6,488 |
+| Accepted text a little cheaper (a diagnostic; against the rules of TSU-94) | 1,295 | 77 / 32 | +2.08 points | 1,859 | 7,154 |
+| Both | 1,299 | 84 / 35 | +2.26 points | 1,860 | 10,344 |
+
+How each worked (the code is on the branch
+`experiment-learning-forms-not-adopted`; its commit message has the
+details):
+
+* **Other forms of a corrected word.** A correction between the reading in
+  kana and a spelling with kanji, of a verb or adjective, was applied to
+  the word's other forms as well: the dictionary's tables of endings
+  (`cforms.def`, as for the user dictionary's verbs) cut the word to its
+  stem and put every other ending on it, and the forms the system
+  dictionary has were taught the same step, and counted the same choices.
+  So `おいしかっ` became cheaper and `美味しかっ` was refused to the model
+  after `美味しい` was corrected to `おいしい` once. A correction between two
+  kanji (`行っ` and `言っ`) was not carried over.
+* **Stems of two kana or more.** The same, without words whose stem is one
+  kana (`行く`, `言う`, `見る`, `出る`): their kana forms are forms of several
+  words, and a correction of `行っ` to `いっ` may be one to `言っ` written in
+  kana (`六波羅蜜寺に行った` came out `言った`).
+* **At least 1,000 strong.** After a commit chosen by the user, a lesson
+  between a reading's kana and a kanji spelling was made at least 1,000
+  strong either way, so that it holds in sentences where the step sized
+  for the first one is too small.
+* **Accepted text a little cheaper.** A commit of what was shown made the
+  content words in it at least 600 cheaper, where their reading has
+  another spelling: what Mozc's history of the user's words does. It is a
+  lesson from a passive commit, which TSU-94 ruled out; it was measured to
+  know what that rule costs here.
+
+Why none is adopted:
+
+* The other forms gain four sentences against the shipped rules (11 fixed,
+  7 broken), and one for stems of two kana or more (3 fixed, 2 broken),
+  while the learning file holds 78 to 99% more pairs, each listed on the
+  page 覚えたこと. The sentences they break are those of an author who
+  writes one form one way and another the other (`美味しかった` after
+  `美味しい` was corrected to `おいしい`), or, with stems of one kana, a
+  correction that was about another word (`行った` came out `言った`).
+* A stronger lesson breaks more in the dictionary lane than it fixes
+  (in one process, learning and the class: 1,073 at 1,000, 1,068 at 2,000
+  and 1,050 at 4,000, against 1,075), and through the host it adds
+  nothing to the other forms.
+* Even learning from accepted text, which the rules of TSU-94 exclude,
+  adds four sentences (+2.08 points), and with the other forms eight
+  (+2.26). It also learns from a wrong display committed as shown: 5.0
+  pairs on average on AJIMEE-Bench and 8.2 on KNB dev, where CI requires
+  none ([ci.md](ci.md#limits)).
+* Recovery from wrong commits stays within CI's limits in both measured
+  arms. With the other forms, a wrong display was right within one
+  correction in 9 of 11 AJIMEE-Bench sentences, corrected at once or
+  committed as shown first, and in 18 of 29 KNB dev sentences in both
+  cases; with accepted text a little cheaper, in 9 of 11 and 10 of 11, and
+  in 17 of 28 and 18 of 29.
+
+What would change the answer: users whose histories are longer and more
+consistent than these blog authors' (a median of 36 sentences each; one
+author writes `できる` and `出来る`, `いく` and `行く`, `とき` and `時` in turn),
+or a reference that accepts both spellings, so that a correction made to
+match it is a choice a user would make.
+
 ## Wrong commits
 
 The simulations above play authors who always commit what they meant.
@@ -1094,7 +1233,10 @@ or committed as shown ([ci.md](ci.md#limits)).
   word itself did no better on this data, though it settles a conflict
   that repeats ("Not tied to the word before", above).
 * **The ceiling is low on this data.** Three points, where failures that
-  are a matter of spelling habit are estimated at over half. Most of a
+  are a matter of spelling habit are estimated at over half. With the
+  model, learning adds 1.9 points, and corrections alone could add about
+  1.2 more at best ([What learning adds to the
+  model](#what-learning-adds-to-the-model)). Most of a
   short history's mistakes are first occurrences; the model can only repeat
   a correction, not generalize from one. Generalizing to words of the same
   kind was tried and did worse ("Not carried over to words of the same

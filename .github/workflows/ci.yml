@@ -1092,7 +1092,10 @@ jobs:
             data/knbc
           key: data-${{ hashFiles('scripts/fetch-data.sh') }}
       - name: Build
-        run: cargo build --release --locked -p tsubame-cli --features neural
+        run: |
+          cargo build --release --locked -p tsubame-cli --features neural
+          cargo build --release --locked -p tsubame-infer --features llama
+          cargo build --release --locked -p tsubame-host
       - name: Fetch pinned data and build the dictionary
         run: |
           scripts/fetch-data.sh data
@@ -1143,6 +1146,18 @@ jobs:
             variant "$name" "$file" passes-32 --inference-limit 32
             variant "$name" "$file" model-alone --model-alone
           done
+      # Learning with verification through the engine host, as the
+      # through-host job measures it, with one line per sentence: each
+      # arm's result, and the draft and the verified text of verification
+      # and learning together (docs/learning.md, "What learning adds to the
+      # model"). Three hosts at a time, one inference thread each.
+      - name: Learning through the host, sentence by sentence (KNB corpus dev)
+        run: |
+          set -euo pipefail
+          target/release/tsubame bench learning --data data/eval/knbc-dev.json \
+            --through-host --jobs 3 --threads 1 --dump analysis/knbc-dev-learning.tsv \
+            > analysis/knbc-dev-learning.txt
+          grep -m1 '^learning added to verification ' analysis/knbc-dev-learning.txt
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
@@ -1162,7 +1177,12 @@ jobs:
             echo "### Where conversions go wrong (dev sets only)"
             echo '```'
             for f in analysis/*.txt; do
-              case $f in */NOTICE.txt | */KNBC-README.txt) continue ;; esac
+              case $f in
+                */NOTICE.txt | */KNBC-README.txt) continue ;;
+                */knbc-dev-learning.txt)
+                  echo "knbc-dev learning: $(grep -m1 '^learning added to verification ' "$f")"
+                  continue ;;
+              esac
               echo "$(basename "$f" .txt): $(grep -m1 '^top-1 accuracy' "$f")"
               grep -m1 -A1 '^compared with the baseline' "$f" | tail -n 1 || true
             done

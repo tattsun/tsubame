@@ -274,7 +274,14 @@ times. The most frequent pairs (engine → author): `美味しい` → `おい�
   learning from the user's own commits could fix in the order the corpus
   was written: about 6 points. Learning gains 1.9 points with verification
   today (through the engine host, CI run 50039644208 on `main`;
-  [learning.md](learning.md#with-the-neural-lane)).
+  [learning.md](learning.md#with-the-neural-lane)). Not all of that is
+  within its reach ([What learning adds to the
+  model](learning.md#what-learning-adds-to-the-model), TSU-125): learning
+  takes lessons from corrections only, and some of the repeats are of a
+  spelling the author wrote in a sentence that came out right (`京都`), or
+  of one the same author also wrote the other way. Of the sentences still
+  wrong with learning, 26 could be put right from the author's corrections
+  alone, which would make about 3.1 points, not 6.
 
 ## A larger model
 
@@ -312,7 +319,7 @@ were removed entirely and nothing else changed.
 | Cause | KNB dev | AJIMEE-Bench | What a fix costs |
 | --- | --- | --- | --- |
 | Spelling against one reference | 697 by the strict score (32 points); a score that accepts other spellings shows it at once ([right up to spelling](benchmarks.md#right-up-to-spelling) since TSU-116) | 1 | Nothing in the engine: a second score, and accepted spellings added to the set by hand |
-| The same author's spelling, learned from their commits | about 127 (5.9 points), of which learning gets about 42 today | — (no authors) | Learning work; no latency |
+| The same author's spelling, learned from their commits | about 127 (5.9 points), of which learning gets about 42 today; about 26 more at most from corrections alone ([TSU-125](learning.md#what-learning-adds-to-the-model)) | — (no authors) | Learning work; no latency. The rest repeat text the author accepted, which teaches nothing (TSU-94), or a spelling the author also wrote the other way |
 | Wrong words the model chooses | 90–99 | 24 | A better model: size and time (above) or training |
 | Proper nouns and jargon | 23–45 | 2 | Dictionary data, with its licence; the user's own dictionary |
 | Verification rewriting a right draft into a real mistake | about 12 (TSU-117 fixed 3 of them, and 3 sentences besides) | 1 | A rule in the loop; no latency |
@@ -325,7 +332,7 @@ were removed entirely and nothing else changed.
 ## How it is measured
 
 ```sh
-# On a branch, on GitHub's runners (about 75 minutes; by hand only):
+# On a branch, on GitHub's runners (about 105 minutes; by hand only):
 gh workflow run ci.yml --ref <branch> -f measure=analysis
 ```
 
@@ -337,7 +344,13 @@ objection followed (`--min-margin 0 --proper-margin off`), the names of the
 dictionary treated like any other word (`--proper-margin off`), four times
 the forward passes (`--inference-limit 32`), 20 and 80 characters of left
 context instead of 40 (`--context-chars`), and the model writing alone
-(`--model-alone`).
+(`--model-alone`). Then it plays the authors of KNB dev through the engine
+host, as the through-host job does (`bench learning --through-host
+--dump`; [learning.md](learning.md#what-learning-adds-to-the-model)), and
+keeps one line per sentence: whether each arm got it right (the dictionary
+alone, learning, verification, verification and learning, the same
+without the guard), and what verification, the dictionary's draft with
+learning, verification with learning and the arm without the guard wrote.
 The held-out half is never run. Its files are kept for 30 days as the
 artifact `accuracy-analysis`, with the corpora's licence notices.
 
