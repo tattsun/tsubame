@@ -54,8 +54,12 @@ review before it was a check:
     jobs run only what an allowlist names: a few commands (`set`, `cd`,
     `printf`, `echo`, `sha256sum`, `cmp`, `tr`) and the release scripts
     (RELEASE_SCRIPTS), with no command substitution, backticks or
-    here-documents; and no build tool or program of the files they
-    downloaded appears in those scripts or the shell scripts they run;
+    here-documents; no build tool appears in those scripts or the shell
+    scripts they run (of scripts/ or packaging/, named by their path, by
+    `$root/...` or by `$here/...`, also sourced), and none of those runs a
+    program but by its name: not through a variable, nor by a path (into
+    a bundle's Contents/MacOS/, an .exe, any other), unless it is a script
+    of the repository;
   - `id-token: write` is granted only to the attest jobs, which use no
     action but download-artifact and attest, and to the call of
     macos.yml;
@@ -355,13 +359,27 @@ SIGNING_USES = (
     "signpath/github-action-submit-signing-request@",
 )
 ATTEST_USES = ("actions/download-artifact@", "actions/attest@")
-# What builds, or runs what was built: never in a job that holds a release
-# credential or writes a release (the first security review's O2).
+# What builds: never in a job that holds a release credential or writes a
+# release (the first security review's O2). packaging/macos/build-pkg.sh
+# is not one: it puts a bundle into an installer package (pkgbuild,
+# productbuild), which signing needs, and compiles nothing. What runs a
+# program that was built is found by how it is run (`runs_by_path`).
 BUILDS = re.compile(
     r"(?<![\w./-])(cargo|rustup|rustc|ci-install-rust\.sh|swift|swiftc|xcodebuild|clang|cc|gcc|make|cmake|"
-    r"dotnet|wix|npm|npx|pip3?|brew|(?:scripts|packaging/[a-z]+)/(?:build|fetch)-[A-Za-z0-9_.-]+)(?![\w-])"
-    r"|\.exe\b|Contents/MacOS/"
+    r"dotnet|wix|npm|npx|pip3?|brew|(?:scripts|packaging/[a-z]+)/(?:build-(?!pkg\.sh)|fetch-)[A-Za-z0-9_.-]+)(?![\w-])"
 )
+# A repository script a shell script runs or sources by its path: of
+# scripts/ or packaging/<folder>/, plain or after one variable (`$root/`),
+# or next to itself (`$here/`).
+REPOSITORY_SCRIPT = re.compile(r"^(?:\$\{?\w+\}?/)?((?:scripts|packaging/[a-z]+)/[A-Za-z0-9_.-]+\.(?:sh|py))$")
+HERE_SCRIPT = re.compile(r"^\$\{?here\}?/([A-Za-z0-9_.-]+\.(?:sh|py))$")
+# Paths of the system's own programs, which a script may run by path.
+SYSTEM_PATHS = ("/usr/", "/bin/", "/sbin/", "/System/")
+# Words before a command's name, and commands whose words are no
+# command's.
+BEFORE_COMMAND = {"if", "then", "else", "elif", "do", "while", "until", "!", "exec", "command", "time", "{", "}",
+                  "fi", "done", "esac", "in"}
+NOT_A_COMMAND = {"for", "select", "function", "case", "[[", "]]"}
 SECRET = re.compile(r"(?<![\w.-])secrets\b")
 
 
@@ -415,25 +433,224 @@ def job_condition(lines, start, end):
     return text
 
 
+def closing(text, i, opening="(", closing_=")"):
+    """The index of the bracket that closes the one at `i`, outside quotes,
+    or len(text)."""
+    depth, quote = 0, None
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c == opening:
+            depth += 1
+        elif c == closing_:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return len(text)
+
+
+def shell_commands(script):
+    """The simple commands of a shell script, each a list of its words, also
+    those in command substitutions (`$(...)`, backticks), but not the
+    patterns of a `case` nor the bodies of here-documents. A lint's reading
+    of shell, not a shell's: it follows what the repository's scripts
+    write."""
+    found = []
+
+    def parse(text):
+        words, word, quote, i = [], "", None, 0
+        heredocs, patterns = [], False
+
+        def end_word():
+            nonlocal word
+            if word:
+                words.append(word)
+            word = ""
+
+        def end_command(pattern=False):
+            nonlocal patterns
+            end_word()
+            if words and not (pattern and patterns):
+                found.append(list(words))
+                if words[0] == "case":
+                    patterns = True
+                elif words[0] == "esac":
+                    patterns = False
+            elif pattern:
+                patterns = False
+            words.clear()
+
+        while i < len(text):
+            c = text[i]
+            if quote == "'":
+                word += c
+                quote = None if c == "'" else quote
+            elif text.startswith("$((", i):
+                word += "0"
+                i = closing(text, i + 1)
+            elif c == "(" and re.search(r"(?:^|[^\w])[A-Za-z_][A-Za-z0-9_]*\+?=$", word):
+                # An array's assignment: words, not commands.
+                end = closing(text, i)
+                word += text[i : end + 1]
+                i = end
+            elif text.startswith("$(", i):
+                end = closing(text, i + 1)
+                parse(text[i + 2 : end])
+                word += "$SUBSTITUTION"
+                i = end
+            elif c == "`":
+                end = text.find("`", i + 1)
+                end = len(text) if end < 0 else end
+                parse(text[i + 1 : end])
+                word += "$SUBSTITUTION"
+                i = end
+            elif quote == '"':
+                if c == "\\" and i + 1 < len(text):
+                    word += text[i : i + 2]
+                    i += 1
+                else:
+                    word += c
+                    quote = None if c == '"' else quote
+            elif c == "\\" and text.startswith("\\\n", i):
+                end_word()
+                i += 1
+            elif c == "\\" and i + 1 < len(text):
+                word += text[i : i + 2]
+                i += 1
+            elif c in "'\"":
+                word += c
+                quote = c
+            elif c == "#" and not word:
+                while i < len(text) and text[i] != "\n":
+                    i += 1
+                continue
+            elif text.startswith("<<", i) and not text.startswith("<<<", i):
+                match = re.match(r"<<-?\s*(['\"]?)([A-Za-z0-9_]+)\1", text[i:])
+                if match:
+                    heredocs.append(match[2])
+                    i += match.end()
+                    continue
+                word += c
+            elif text.startswith(";;", i):
+                end_command()
+                patterns = True
+                i += 1
+            elif c == ")":
+                end_command(pattern=True)
+            elif c in ";&|(\n":
+                end_command()
+                if c == "\n":
+                    while heredocs:
+                        delimiter = heredocs.pop(0)
+                        while i + 1 < len(text):
+                            line_end = text.find("\n", i + 1)
+                            line_end = len(text) if line_end < 0 else line_end
+                            line = text[i + 1 : line_end]
+                            i = line_end
+                            if line.strip() == delimiter:
+                                break
+            elif c in " \t":
+                end_word()
+            else:
+                word += c
+            i += 1
+        end_command()
+
+    parse(script)
+    return found
+
+
+def command_words(words):
+    """The command's name and its arguments, past assignments and the words
+    that come before a name (`if`, `then`, `!`, ...); none for a command
+    whose words name no command (`for`, `case`, ...)."""
+    while words and (words[0] in BEFORE_COMMAND or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0])):
+        words = words[1:]
+    if not words or words[0] in NOT_A_COMMAND:
+        return []
+    return words
+
+
+def scripts_run(path, words):
+    """The repository's scripts a command runs or sources (by its path, as
+    `sh <path>`, `. <path>`), as paths in the repository; None for a script
+    it runs that this check cannot find."""
+    words = command_words(words)
+    if not words:
+        return []
+    if words[0] in (".", "source", "sh", "bash", "python3", "python") and len(words) > 1:
+        args = [w for w in words[1:] if not w.startswith("-")]
+        target = args[0].strip("'\"") if args else ""
+    else:
+        target = words[0].strip("'\"")
+    match = REPOSITORY_SCRIPT.match(target)
+    if match:
+        return [match[1]]
+    match = HERE_SCRIPT.match(target)
+    if match and path:
+        return [f"{path.rsplit('/', 1)[0]}/{match[1]}"]
+    if target.startswith("$") and target.endswith((".sh", ".py")):
+        return None
+    return []
+
+
+def runs_by_path(words):
+    """Why a command runs a program by a variable or a path, which may be a
+    program that was built, or None."""
+    words = command_words(words)
+    if not words:
+        return None
+    name = words[0].strip("'\"")
+    if "Contents/MacOS/" in name or name.endswith(".exe"):
+        return f"runs `{words[0]}`, a program of the files it was given"
+    if name.startswith("$"):
+        # A script by a variable: followed, or one this check cannot find
+        # (scripts_run says so).
+        if name.endswith((".sh", ".py")):
+            return None
+        return f"runs `{words[0]}`: a program by a variable"
+    if "/" in name and not name.startswith(SYSTEM_PATHS) and not REPOSITORY_SCRIPT.match(name):
+        return f"runs `{words[0]}`: a program by its path"
+    return None
+
+
 def builds(lines, start, end, read):
-    """(line, tool, where) of every build tool or built program the job's
-    scripts name, and the repository's shell scripts those run, outside
-    comments."""
+    """(line, what, where) of every build tool the job's scripts name, and
+    the repository's shell scripts those run (outside comments), and of
+    every program those scripts run by a variable or a path."""
     found = []
     for n, _, script in run_blocks(lines):
         if not start < n < end:
             continue
-        todo, seen = [(script, "its script")], set()
+        todo, seen = [(as_run(lines, n, script), "its script", None)], set()
         while todo:
-            text, where = todo.pop()
+            text, where, path = todo.pop()
             for line in text.splitlines():
                 match = BUILDS.search(code(line))
                 if match:
-                    found.append((n, match[0], where))
-                for path in (SCRIPT if where == "its script" else CALLED).findall(code(line)):
-                    if path not in seen:
-                        seen.add(path)
-                        todo.append((read(path) or "", path))
+                    found.append((n, f"`{match[0]}`", where))
+            if path is not None and path.endswith(".py"):
+                continue
+            for words in shell_commands(text):
+                if path is not None:
+                    why = runs_by_path(words)
+                    if why:
+                        found.append((n, why, where))
+                called = scripts_run(path, words)
+                if called is None:
+                    found.append((n, f"runs `{command_words(words)[0]}`, a script this check cannot find", where))
+                    continue
+                for script_path in called:
+                    if script_path not in seen:
+                        seen.add(script_path)
+                        todo.append((read(script_path) or "", script_path, script_path))
     return found
 
 
@@ -527,6 +744,19 @@ def commands(script):
     return found
 
 
+def as_run(lines, n, script):
+    """The script of the `run:` at line n as the shell gets it: a plain
+    scalar as written (value() takes quotes off its ends), continued on the
+    lines after it; a folded one on one line."""
+    indicator = value(lines[n], "run") or value(lines[n], "script") or ""
+    if not BLOCK_SCALAR.match(indicator):
+        raw = re.sub(r"^\s*(?:-\s+)?['\"]?(?:run|script)['\"]?\s*:\s*", "", lines[n])
+        return " ".join([raw, *script.split("\n")[1:]])
+    if indicator.startswith(">"):
+        return " ".join(script.split("\n"))
+    return script
+
+
 def not_allowed(lines, start, end):
     """(line, why) of what the `run:` scripts of a job (lines start..end)
     run that is not allowed ([`ALLOWED_COMMANDS`], [`RELEASE_SCRIPTS`])."""
@@ -534,15 +764,7 @@ def not_allowed(lines, start, end):
     for n, _, script in run_blocks(lines):
         if not start < n < end:
             continue
-        indicator = value(lines[n], "run") or value(lines[n], "script") or ""
-        if not BLOCK_SCALAR.match(indicator):
-            # A plain scalar, as written (value() takes quotes off its ends),
-            # continued on the lines after it.
-            raw = re.sub(r"^\s*(?:-\s+)?['\"]?(?:run|script)['\"]?\s*:\s*", "", lines[n])
-            script = " ".join([raw, *script.split("\n")[1:]])
-        elif indicator.startswith(">"):
-            script = " ".join(script.split("\n"))
-        parsed = commands(script)
+        parsed = commands(as_run(lines, n, script))
         if parsed is None:
             found.append((n, "runs a script this check cannot follow (command substitution, backticks or a here-document)"))
             continue
@@ -635,8 +857,8 @@ def check_release_layout(name, lines, read):
         if job in SIGNING_JOBS or job in PUBLISHING_JOBS or "-attest-" in job:
             for n, why in not_allowed(lines, start, end):
                 problems.append(f"{name}:{n + 1}: `{job}` {why}")
-            for n, tool, what in builds(lines, start, end, read):
-                problems.append(f"{name}:{n + 1}: `{job}` runs `{tool}` ({what}); it builds nothing and runs nothing built")
+            for n, what, where in builds(lines, start, end, read):
+                problems.append(f"{name}:{n + 1}: `{job}`: {what} ({where}); it builds nothing and runs nothing built")
         if scopes.get("id-token") == 2 and not (
             "-attest-" in job or any(action == "./.github/workflows/macos.yml" for _, action in uses)
         ):
@@ -1428,8 +1650,55 @@ jobs:
         "a secret over two lines elsewhere": (layout.replace("      - run: scripts/release-publish-windows.sh signed\n", "      - env:\n          T: ${{\n            secrets.KEY }}\n        run: scripts/release-publish-windows.sh signed\n"), None),
         "a secret over two lines at the top level": (layout.replace("jobs:\n", "env:\n  KEY: ${{\n    secrets.KEY\n  }}\njobs:\n", 1), None),
         "a secret in a condition": (layout.replace("      - run: scripts/release-publish-windows.sh signed\n", "      - if: secrets.KEY != ''\n        run: scripts/release-publish-windows.sh signed\n"), None),
+        # The macOS part signs in CI (TSU-121): what its scripts run, also
+        # those of packaging/, must be no program of the bundle.
+        **{
+            f"a signing job's script that {what}": (layout, {**scripts, **files}.get)
+            for what, files in {
+                "runs the bundle's host by a variable, in a script of packaging/": {
+                    "scripts/release-sign-windows.sh": 'set -e\n"$root/packaging/macos/sign-x.sh" app\n',
+                    "packaging/macos/sign-x.sh": 'host="$1/Contents/MacOS/tsubame-host"\nbuilt=$("$host" signing | sed -n 1p)\n',
+                },
+                "runs a program of the bundle by its path": {
+                    "scripts/release-sign-windows.sh": '"$app/Contents/MacOS/tsubame-host" signing\n',
+                },
+                "runs a program by its path, in a script next to another": {
+                    "scripts/release-sign-windows.sh": 'packaging/macos/a.sh\n',
+                    "packaging/macos/a.sh": '"$here/b.sh" x\n',
+                    "packaging/macos/b.sh": 'built/tsubame-host signing\n',
+                },
+                "sources a script that builds": {
+                    "scripts/release-sign-windows.sh": 'packaging/macos/a.sh\n',
+                    "packaging/macos/a.sh": '. "$here/env.sh"\n',
+                    "packaging/macos/env.sh": 'cargo build --release\n',
+                },
+                "runs a script this check cannot find": {
+                    "scripts/release-sign-windows.sh": '"$macos/sign-bundle.sh" app\n',
+                },
+                "runs a program by a variable in a function": {
+                    "scripts/release-sign-windows.sh": 'check() {\n  if "$1" --version; then echo ok; fi\n}\n',
+                },
+            }.items()
+        },
     }.items():
         assert check("release.yml", text, read or scripts.get), f"self-test: {what} was not caught"
+    # What only looks like running a program: an array's words, a case's
+    # patterns, a message, a here-document's body, the system's programs,
+    # build-pkg.sh (which packages, and compiles nothing), a repository
+    # script by `$root/` or next to itself.
+    lookalikes = {
+        **scripts,
+        "scripts/release-sign-windows.sh": (
+            'files=("$msi" "$sbom")\nfiles+=("$statement")\ncase "$1" in\n  "$wanted") echo yes ;;\n  *) fail "no $host" ;;\nesac\n'
+            'echo "the host: $app/Contents/MacOS/tsubame-host"\ncat > x <<EOF\n"$host" signing\nEOF\n'
+            '/usr/libexec/PlistBuddy -c "Print :X" "$plist"\nn=$((n + 1))\n"$root/packaging/macos/build-pkg.sh" "$app" out.pkg\n'
+            'python3 -I -B "$root/scripts/release-manifest.py" --output m\n'
+        ),
+        "packaging/macos/build-pkg.sh": '. "$here/ids.sh"\n"$here/agent.sh" plist x\npkgbuild --root r out.pkg\n',
+        "packaging/macos/ids.sh": "TSUBAME_PKG_ID=x\n",
+        "packaging/macos/agent.sh": 'printf "%s" "$1"\n',
+    }
+    assert check("release.yml", layout, lookalikes.get) == [], check("release.yml", layout, lookalikes.get)
     over_two_lines = layout.replace("KEY: ${{ secrets.KEY }}", "KEY: ${{\n            secrets.KEY }}")
     assert over_two_lines != layout
     assert check("release.yml", over_two_lines, scripts.get) == [], check("release.yml", over_two_lines, scripts.get)

@@ -199,7 +199,7 @@ notarization. The attest and publish jobs are skipped, and so is
 | `windows-publish` | Ubuntu | `contents: write` | none | `gh release create` |
 | `macos-team` | Ubuntu | none | none | reads `APPLE_TEAM_ID`, as today |
 | `macos-test` | (macos.yml, whole) | as today | none | the macOS tests, without caches |
-| `macos-package` | macOS 26 | `contents: read` | none | the bundle built for the team, `check-release.sh`'s part that needs no signature (it runs the host, here and nowhere later), the tar file, both packages, the SBOM |
+| `macos-package` | macOS 26 | `contents: read` | none | the bundle built for the team, `check-release.sh`'s part that needs no signature (`build-release.sh` asks the host which team it was built for, here and nowhere later), the tar file, both packages, the SBOM |
 | `macos-attest-built` | Ubuntu | `id-token: write`, `attestations: write` | none | `actions/attest` |
 | **`macos-sign`** | macOS 26 | `contents: read`, `attestations: read` | `APPLE_DEVELOPER_ID_P12`, `APPLE_DEVELOPER_ID_PASSWORD`, `APPLE_NOTARY_KEY`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER` | downloads, checks, a temporary keychain, `codesign`, `pkgbuild`/`productbuild` through `build-pkg.sh`, `compare-pkg.py`, `productsign`, `notarytool`, `stapler`, `spctl` |
 | `macos-try` | macOS (15 and 26) | `contents: read` | none | installs the signed package as a user would, Gatekeeper's verdict with a download's quarantine mark, the typing test through the signed bundle (`ci-typing.sh`), the uninstaller |
@@ -214,11 +214,13 @@ attestation verify`: made by `release.yml` from this commit, on GitHub's
 runners, in this run (the certificate's run address). Then they sign. They
 run Apple's tools, OpenSSH's `ssh-keygen`, `gh`, `git`, and the
 repository's shell and Python scripts. They run no compiler, no package
-manager, and no program that was built: `sign-bundle.sh` and
-`check-release.sh` run the bundle's host today to read the Team ID it was
-built for. They get a way to take it from a file that `macos-package`
-writes after reading it there, and the hash check covers that file too.
-Making the package
+manager, and no program that was built. Which team the bundle was built
+for is read from its programs' files: each holds the words of a team
+build's requirement and the Team ID, which `sign-programs.sh` and
+`check-release.sh` look for. (Proposed first: a file that `macos-package`
+would write after asking the host. Reading the programs' files needs no
+file of its own to trust.) `sign-bundle.sh`, which asks the host, is left
+for builds of one's own. Making the package
 again around the signed bundle (`build-pkg.sh`) is Apple's `pkgbuild` and
 `productbuild` on the repository's scripts and pages, as on the owner's
 Mac today, not a build. Each secret reaches only the steps that use it,
@@ -285,23 +287,25 @@ yet.
 3. `macos-attest-built`: provenance of the three unsigned files, the SBOM
    bound to the unsigned installer package.
 4. `macos-sign`, after the tap. Steps 2 to 4 of
-   [`sign-macos.sh`](../scripts/sign-macos.sh) move into a script that
+   [`sign-macos.sh`](../scripts/sign-macos.sh) are
+   [`release-sign-macos.sh`](../scripts/release-sign-macos.sh), which
    both the job and the owner's script run:
    - the checks above;
    - a temporary keychain with the Developer ID Application and
      Developer ID Installer identities from the `.p12`, found by kind and
-     Team ID. The log shows their SHA-1 hashes and the Team ID, not the
+     Team ID ([`release-keychain-macos.sh`](../scripts/release-keychain-macos.sh)).
+     The log shows their SHA-1 hashes and the Team ID, not the
      certificate's name (which every signed file shows anyway). Apple's
-     Developer ID intermediate certificate comes from the runner's
-     Xcode; if the image lacks it, it is fetched from Apple and checked
-     against a pinned SHA-256;
-   - `sign-bundle.sh` (hardened runtime, each program's entitlements from
-     the commit, a secure timestamp, the host's code hash into
+     Developer ID intermediate certificate (G2) is in the runner image's
+     System keychain on macOS 15 and 26; if an image lacks it, it is
+     fetched from Apple and checked against a pinned SHA-256;
+   - `sign-programs.sh` (hardened runtime, each program's entitlements
+     from the commit, a secure timestamp, the host's code hash into
      `Info.plist`), then `check-release.sh`'s signature checks;
    - the installer package made again around the signed bundle and
      compared with the unsigned one (`compare-pkg.py`), as today;
-   - both packages signed with `productsign`; then the keychain is
-     deleted;
+   - both packages signed with `productsign`; the keychain is deleted
+     when the signing ends, whether it went through or not;
    - both packages notarized: `notarytool submit --wait` with the App
      Store Connect API key (`--key`, `--key-id`, `--issuer`), Apple's log
      fetched either way, anything but *Accepted* stops the job; then the
@@ -711,12 +715,17 @@ into scripts, caches only with `without-caches`, every job needing
   `cmp`, `tr`, and the release scripts by their paths. Nothing is run
   through a variable, `$(…)`, backticks, a here-document or a process
   substitution. The release scripts they run, and the repository's
-  scripts those run, call no build tool (cargo, rustup, rustc,
-  `ci-install-rust.sh`, swift, swiftc, xcodebuild, clang, cc, make, cmake,
-  dotnet, wix, npm, pip, brew, the repository's build and fetch scripts)
-  and no program from the downloaded files (`.exe`, `Contents/MacOS/`).
-  Their `permissions:` are `contents: read` and `attestations: read`, no
-  more.
+  scripts those run (of `scripts/` and `packaging/`, by their paths, by
+  `$root/…` or by `$here/…`, sourced too), call no build tool (cargo,
+  rustup, rustc, `ci-install-rust.sh`, swift, swiftc, xcodebuild, clang,
+  cc, make, cmake, dotnet, wix, npm, pip, brew, the repository's build
+  and fetch scripts but `build-pkg.sh`, which only packages). They run
+  programs by name only: a command that is a variable, or a path to
+  anything but the system's programs (`/usr/`, `/bin/`, `/sbin/`,
+  `/System/`) and the repository's scripts, is refused, and so is a
+  script that cannot be found. That keeps the programs of the downloaded
+  files (`.exe`, `Contents/MacOS/`) from being run. Their `permissions:`
+  are `contents: read` and `attestations: read`, no more.
 - `id-token: write` appears only in the attest jobs, whose steps are
   download-artifact, `actions/attest` and checks without build tools, and
   in the call of `macos.yml`, as today.
@@ -860,13 +869,23 @@ In the order of [The order of releases](#the-order-of-releases):
    since the last release; `check-workflows.py` keeps the privileged jobs
    to an allowlist and reads quoted job keys and expressions over several
    lines; and the updater remembers the statement on every check.
-3. Next: the macOS part signed in CI (`macos-sign`, the second tap).
-4. **SignPath's steps, prepared and off** (this step): version information
-   in every program and DLL and in the custom actions, checked on
-   Windows; `packaging/windows/signpath.xml`; the steps of
+   Both pull requests merged on 2026-12-18.
+3. **The owner's signing scripts tried in CI**: `sign-update-manifest.ps1`
+   (Windows PowerShell and PowerShell 7) and `.sh`, after the bridge
+   release, before it and on a trial's draft, against a stand-in for `gh`
+   ([release.md](release.md#owner-signed-releases), "Tried in CI").
+4. **The macOS part signed in CI** (two pull requests): the signing as
+   one script for CI and the owner, merged; the jobs (`macos-sign` behind
+   its own approval, the second tap), in review.
+5. **SignPath's steps, prepared and off**: version information in every
+   program and DLL and in the custom actions, checked on Windows;
+   `packaging/windows/signpath.xml`; the steps of
    [Authenticode through SignPath](#authenticode-through-signpath-prepared-off),
    skipped while `SIGNING` is `"off"`; the list of what switching on
    changes.
+6. Next: the owner's one-time steps, then the statement's pull request
+   and a trial on `main` (steps 3 to 5 of
+   [The order of releases](#the-order-of-releases)).
 
 ## What changes elsewhere, when this is built
 

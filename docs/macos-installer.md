@@ -16,7 +16,7 @@ build-pkg.sh --uninstaller <out.pkg>     the uninstaller
 
 | Where | What | Owner, mode |
 |---|---|---|
-| `/Library/Input Methods/tsubame.app` | the bundle, as it was given (signed before, by `sign-bundle.sh`): the input method, the engine host, the inference program, the dictionary, the model, and any program a later version adds to the bundle | root, writable by root only |
+| `/Library/Input Methods/tsubame.app` | the bundle, as it was given (signed before, by `sign-programs.sh`): the input method, the engine host, the inference program, the dictionary, the model, and any program a later version adds to the bundle | root, writable by root only |
 | `/Library/LaunchAgents/io.github.tattsun.tsubame.host.plist` | the engine host's launchd agent, exactly what `agent.sh plist` prints for the host in that bundle | root, `644` |
 | receipt `io.github.tattsun.tsubame.pkg` | what `pkgutil --pkg-info` and `pkgutil --files` show | |
 
