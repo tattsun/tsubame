@@ -386,6 +386,7 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
         (Some("bench"), Some("learning")) => bench_learning(&raw[2..]),
         (Some("bench"), Some("context")) => bench_context(&raw[2..]),
+        (Some("bench"), Some("habits")) => bench_habits(&raw[2..]),
         (Some("bench"), Some("reverse")) => bench_reverse(&raw[2..]),
         (Some("bench"), Some("suggest")) => bench_suggest(&raw[2..]),
         (Some("bench"), Some("latency")) => bench_latency(&raw[2..]),
@@ -1344,6 +1345,80 @@ fn bench_recover(args: &Args, data: &str) -> Result<(), String> {
     };
     let report = bench::recovery::recover(&launch, &items, &options)?;
     print!("{}", report.render(&items));
+    Ok(())
+}
+
+/// EXPERIMENT ONLY: `bench habits --data FILE --outputs TSV --column NAME`.
+fn bench_habits(raw: &[String]) -> Result<(), String> {
+    let args = Args::parse(
+        raw,
+        &[
+            DICT,
+            value("data", None),
+            value("outputs", None),
+            value("column", None),
+            value("trace", None),
+            value("search", None),
+            value("replay", None),
+        ],
+    )?;
+    let items = bench::load_items(args.get("data").ok_or("--data")?)?;
+    if let Some(author) = args.get("trace") {
+        let (_, dict) = open_dict(&args)?;
+        print!(
+            "{}",
+            bench::habits::trace(&dict, &items, author, args.get("search").unwrap_or(""))
+        );
+        return Ok(());
+    }
+    if let Some(dump) = args.get("replay") {
+        let text = std::fs::read_to_string(dump).map_err(|e| e.to_string())?;
+        let mut lines = text.lines();
+        let header: Vec<&str> = lines
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('#')
+            .split('\t')
+            .collect();
+        let col = |name: &str| {
+            header
+                .iter()
+                .position(|h| *h == name)
+                .ok_or(format!("no {name}"))
+        };
+        let (d, o) = (col("product_draft")?, col("product_output")?);
+        let mut rows = std::collections::HashMap::new();
+        for line in lines {
+            let f: Vec<&str> = line.split('\t').collect();
+            rows.insert(f[0].to_string(), (f[d].to_string(), f[o].to_string()));
+        }
+        let (_, dict) = open_dict(&args)?;
+        print!("{}", bench::habits::replay(&dict, &items, &rows));
+        return Ok(());
+    }
+    let path = args.get("outputs").ok_or("--outputs")?;
+    let column = args.get("column").ok_or("--column")?;
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut lines = text.lines();
+    let header: Vec<&str> = lines
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('#')
+        .split('\t')
+        .collect();
+    let at = header
+        .iter()
+        .position(|h| *h == column)
+        .ok_or("no such column")?;
+    let mut outputs = std::collections::HashMap::new();
+    for line in lines {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if let (Some(index), Some(output)) = (fields.first(), fields.get(at)) {
+            outputs.insert(index.to_string(), output.to_string());
+        }
+    }
+    let (_, dict) = open_dict(&args)?;
+    print!("{}", bench::habits::analyse(&dict, &items, &outputs));
     Ok(())
 }
 

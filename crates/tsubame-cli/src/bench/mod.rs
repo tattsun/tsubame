@@ -2,6 +2,7 @@
 //! evaluation set from the KNB corpus.
 
 pub mod accuracy;
+pub mod habits;
 pub mod hosted;
 pub mod hosted_live;
 pub mod ipc;
