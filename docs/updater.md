@@ -20,7 +20,9 @@ on 2026-12-12: the Store lists the same MSI, and this updater updates it.
 **What the first releases check, unsigned** (code signing is postponed,
 [release.md](release.md#signing)). The updater installs a release only if:
 the manifest's signature verifies with one of the two keys compiled into
-it ([Authenticity](#authenticity)); the manifest offers a higher version
+it, or (from the bridge release on) with the CI key that a statement
+signed by one of them names ([Authenticity](#authenticity),
+[The CI key](#the-ci-key)); the manifest offers a higher version
 than the installed one and a sequence number no older than the last one
 seen; and the downloaded installer has exactly the size and SHA-256 the
 manifest names. It does **not** check the installer's Authenticode
@@ -77,6 +79,17 @@ tsubame-update check                 check only, by anyone (an administrator,
                                      sequence number the task remembered
 tsubame-update read-manifest <file>  read a manifest (no signature, no
                                      network): for the release workflow
+tsubame-update verify-release <directory> <version> [--trial]
+                                     what the updaters would do with a
+                                     release's files in a directory, offline:
+                                     the updater of <version> (the latest
+                                     published) with this updater's keys and
+                                     rules, and those before the bridge
+                                     release with theirs. Signatures, the
+                                     statement, the decision, each
+                                     installer's size, SHA-256 and (when it
+                                     is checked) Authenticode. For the
+                                     release workflow
 tsubame-update install-file <msi>    the local system account only: install
                                      a tsubame installer from a file as an
                                      update does once its download has
@@ -118,10 +131,16 @@ checked).
 
 One project, GitHub Releases of this repository:
 
-1. `https://github.com/tattsun/tsubame/releases/latest/download/tsubame-update.json`
+1. `https://github.com/tattsun/tsubame/releases/latest/download/tsubame-update-2.json`
    and the same with `.sig` (the manifest and its signature, at most 16 and
-   8 KiB: the updater stops reading beyond that);
-2. only when there is a newer version: the installer the manifest names,
+   8 KiB: the updater stops reading beyond that). The updaters of v0.1.0
+   to v0.4.0 read `tsubame-update.json` instead
+   ([The CI key](#the-ci-key));
+2. `tsubame-update-key.json` and its `.sig` from the same release (the
+   statement naming the CI key, at most 4 and 8 KiB), on every check,
+   whoever signed the manifest ([The CI key](#the-ci-key)); a release
+   without a statement has neither, and that is no error;
+3. only when there is a newer version: the installer the manifest names,
    `https://github.com/tattsun/tsubame/releases/download/v<version>/tsubame-<version>-x64.msi`
    (at most the size the manifest names).
 
@@ -148,12 +167,14 @@ next run.
 Two independent checks, either of which alone stops a forged installer
 once releases are signed:
 
-1. **A signed manifest.** `tsubame-update.json` names the version, the
+1. **A signed manifest.** `tsubame-update-2.json` names the version, the
    oldest version it may be installed over, and for each installer its
-   URL, size and SHA-256. `tsubame-update.json.sig` is an OpenSSH file
+   URL, size and SHA-256. `tsubame-update-2.json.sig` is an OpenSSH file
    signature of the manifest's exact bytes, RSA with SHA-512 (below), made
-   by the owner by hand ([release.md](release.md#publishing-a-release)).
-   The public keys are compiled into the updater. The installer is
+   by the owner by hand ([release.md](release.md#owner-signed-releases)),
+   or, once it is set up, by the CI key in the release workflow
+   ([The CI key](#the-ci-key)). The owner's two public keys are compiled
+   into the updater; the CI key is named by a statement the owner signs. The installer is
    downloaded to a directory only the system account and administrators
    can open, and installed only if its size and SHA-256 are the
    manifest's.
@@ -183,18 +204,25 @@ review, item 3). The signature's reader
 ([`sshsig.rs`](../crates/tsubame-update/src/sshsig.rs)), the strict JSON
 reader under the manifest's ([`json.rs`](../crates/tsubame-update/src/json.rs),
 [`manifest.rs`](../crates/tsubame-update/src/manifest.rs)) and the reader of
-redirect addresses ([`url.rs`](../crates/tsubame-update/src/url.rs)) are
-fuzzed like the engine's parsers (`update_signature`, `update_manifest`,
-`update_address` in [fuzz/](../fuzz/README.md)). The signature is also
-tested against signatures `ssh-keygen` makes, with keys made in the test,
-verified by Windows' cryptography on Windows.
+redirect addresses ([`url.rs`](../crates/tsubame-update/src/url.rs)) and
+the statement naming the CI key
+([`statement.rs`](../crates/tsubame-update/src/statement.rs)) are fuzzed
+like the engine's parsers (`update_signature`, `update_manifest`,
+`update_address`, `update_statement` in [fuzz/](../fuzz/README.md)). The
+signatures are also tested against signatures `ssh-keygen` makes, with
+keys made in the test, verified by Windows' cryptography on Windows: a
+manifest by either key, and a statement by either key naming a CI key
+that signs the manifest. The statement is verified the same way before
+it is read.
 
 ### The manifest
 
 Written by the release workflow
 ([`scripts/release-manifest.py`](../scripts/release-manifest.py)), read back
 by that release's own updater before the draft is made, signed by the
-owner:
+owner. The release has it under both names, `tsubame-update.json` and
+`tsubame-update-2.json`, with the same bytes and one signature uploaded
+under both ([The CI key](#the-ci-key)):
 
 ```json
 {
@@ -221,6 +249,9 @@ owner:
 }
 ```
 
+- `product`: `tsubame`. A trial's or a rehearsal's manifest says
+  `tsubame-trial`, which every updater refuses ([The CI key](#the-ci-key),
+  "Trials").
 - `sequence`: the time the release workflow wrote it, in seconds since
   1970, so it grows with every release. The signing scripts refuse one
   that is not between a day before the release's date on GitHub (the
@@ -275,11 +306,14 @@ installation. `msiexec /i <file> /qn /norestart`, with its log in
 installer and partial downloads are deleted afterwards.
 
 What the updater keeps there, for the system account and administrators
-only: `state.txt` (the last manifest's sequence number, failed updates in
-a row, when the last check ended and what it found) and `update.log` (a
+only: `state.txt` (the last manifest's sequence number, the highest
+serial of a statement naming the CI key it has seen, as `key-serial`,
+failed updates in a row, when the last check ended and what it found;
+versions before the bridge release skip the `key-serial` line) and
+`update.log` (a
 line per step, started again past 256 KiB). A `state.txt` that is there
 but cannot be read whole ends the run as broken (said in the settings):
-starting afresh would forget the sequence number; an administrator
+starting afresh would forget the sequence number and the serial; an administrator
 deletes the file to start afresh. The one file users may read is
 `status.txt`, written with an access list of its own (system account and
 administrators all, users read): when the last check ended, what it found
@@ -310,7 +344,7 @@ repository variable `PUBLISHER_NAME` and fails if the updater it releases
 does not contain it. So a stolen main key and any valid code-signing
 certificate in another name do not pass. The manifest's `publisher`
 (which the release workflow writes from the same variable when it signs,
-and the owner's signature covers) counts only:
+and the manifest's signature covers) counts only:
 
 - for an updater built without a name: the unsigned versions, which
   check the first signed installers against it (for them, that check
@@ -370,8 +404,120 @@ it with
 `ssh-keygen -Y sign -n tsubame-update -f <public key file> tsubame-update.json`
 (given the public key, `ssh-keygen` has the agent sign), verifies the
 signature and uploads the `.sig`; then the owner publishes the release
-([release.md](release.md#publishing-a-release)). A release without the
-signature is not offered by the updater.
+([release.md](release.md#owner-signed-releases)). A release without the
+signature is not offered by the updater. When the updater of the tag's
+commit reads `tsubame-update-2.json`, the draft has the manifest under
+both names, the same bytes: the script checks that, and uploads the one
+signature as `tsubame-update.json.sig` and `tsubame-update-2.json.sig`.
+
+**Changed by the owner on 2026-12-17 (TSU-121):** routine releases are to
+be signed in CI, by a CI key of their own kept in the `release`
+environment's secrets, after the owner's approval of the run
+([release-ci.md](release-ci.md)). The main key stays where it is, never in
+CI: it signs the statement that names the CI key, and the manifests that
+the CI key may not sign (below).
+
+### The CI key
+
+Built into the updater from the bridge release on (the first release with
+this code, still signed by the owner); not in use until the owner has
+made the CI key and signed its statement, and the release workflow signs
+with it ([release-ci.md](release-ci.md#the-order-of-releases)).
+
+**The files.** The updater reads `tsubame-update-2.json`, which has the
+form of `tsubame-update.json` (format 1); only the name is new. The
+updaters of v0.1.0 to v0.4.0 read `tsubame-update.json` and trust no CI
+key. So from the first CI-signed release on, every release is to carry
+the bridge release's own `tsubame-update.json` and `.sig`, frozen: the
+older updaters install the bridge release from it, and its updater takes
+the latest release from `tsubame-update-2.json` the next day. Until then
+the two names have the same bytes and the owner's one signature.
+
+**The statement**, `tsubame-update-key.json` in the release
+([`statement.rs`](../crates/tsubame-update/src/statement.rs)):
+
+```json
+{
+  "format": 1,
+  "product": "tsubame",
+  "purpose": "update-ci-key",
+  "serial": 1,
+  "key": "SHA256:<the CI key's fingerprint>",
+  "made": 1797500000
+}
+```
+
+with `tsubame-update-key.json.sig`, an OpenSSH file signature of its exact
+bytes by the main key or the spare, in a namespace of its own,
+`tsubame-update-key`: a manifest signature (namespace `tsubame-update`)
+never passes for a statement, nor a statement's for a manifest. `"key":
+""` names no CI key. The owner makes it with
+[`scripts/sign-ci-key.ps1`](../scripts/sign-ci-key.ps1) (or `.sh`), which
+takes the next serial after the one in `packaging/update/ci-key.json`,
+checks that the CI key is RSA 4096 and not one of the owner's two, signs
+through the agent and verifies the result. The repository keeps the
+statement there, and the release workflow is to attach it to every
+release.
+
+**What the updater does.** On every check it fetches the statement with
+the manifest, if the release has one, and verifies its signature with the
+two keys (namespace `tsubame-update-key`) before reading it. It refuses
+the statement if its serial is below the highest it has seen
+(`key-serial` in `state.txt`) or below the serial it was built with
+(`CI_KEY_SERIAL_FLOOR` in [`keys.rs`](../crates/tsubame-update/src/keys.rs),
+the serial of the repository's statement, checked by the tests).
+
+- If the manifest's signature is by one of the two keys compiled in, the
+  manifest is checked as before and needs no statement. A statement
+  beside it that verifies and is not older is still remembered. One that
+  does not is ignored, since the manifest does not depend on it.
+- Otherwise the manifest's signer must have the fingerprint the statement
+  names, be an RSA 4096 key, and its signature must verify (namespace
+  `tsubame-update`). Only then is the manifest read. Without a statement,
+  or with one that is refused, the manifest is refused.
+
+The statement's serial is remembered whenever its signature checked and
+it was not older, whoever signed the manifest, and also when the manifest
+is then refused. So a statement that revokes a key takes effect with the
+first check that sees it, in a release the owner signed as much as in one
+the CI key signed, without waiting for a release that raises
+`CI_KEY_SERIAL_FLOOR`.
+
+**What the CI key cannot do.** A manifest it signs may not change keys:
+its `keys` must be the ones compiled in (refused otherwise: "the manifest
+changes keys but was signed by the CI key"). Like the main key, it cannot
+replace the publisher's name built in for the Authenticode check; only the
+spare can ([The Authenticode check](#the-authenticode-check)). What it
+can do is what the main key can do for a routine release: name an
+installer, which then runs as the system account. Alone it is useless,
+because updaters fetch only from this repository's releases.
+
+**Revoking it.** The owner removes or replaces the CI key in the
+`release` environment, and signs a statement with the next serial naming
+the new key or none, by hand with the main key. It is committed and
+uploaded to the latest release at once, whoever signed that release's
+manifest. Every updater from the bridge release on fetches it with its
+next check (once a day) and refuses anything the old key signed from then
+on, with any statement before it. A machine that installs a
+thief's update before it reads the new statement is the thief's, as with
+any key. After a change of the main key, the statement must be signed
+again by the new one, since the new updaters no longer trust the old.
+
+**Checking a release before it is published:** `tsubame-update
+verify-release` runs the release's own updater on the signed files,
+offline: the new manifest as the latest published version's updater would
+read it, the statement, and the frozen `tsubame-update.json` as the
+updaters before the bridge read it. The release workflow is to run it
+before publishing ([release-ci.md](release-ci.md), `windows-verify`).
+
+**Trials.** A trial or a rehearsal of the release workflow writes its
+manifest with `"product": "tsubame-trial"`. Every updater refuses that,
+from the first version on (each requires `"product": "tsubame"`), so a
+trial's manifest is useless in a release even though the CI key signed
+it, and its installer cannot be offered with it. `verify-release
+--trial` reads such a manifest, and only such a one: it checks the
+trial's statement, CI key and signature as the updaters would, without
+the manifest being one they would install from.
 
 ### The algorithm and the format
 
@@ -446,7 +592,7 @@ one that machines remembered, which its time of writing gives a day
 later. Moving to hardware keys is an
 ordinary key change, signed by a key the updaters trust now (the signing
 scripts take it from the release published last,
-[release.md](release.md#publishing-a-release)): the current signing key
+[release.md](release.md#owner-signed-releases)): the current signing key
 if the spare stays, the current spare if it moves too. If the hardware keys hold
 RSA keys usable through an SSH agent the format stays; otherwise the
 updater that brings them also brings their format.
@@ -651,7 +797,7 @@ Why the design above was not ported for the beta. A port would need:
   refuse a manifest that names any other installer than
   `tsubame-<version>-x64.msi` or `-arm64.msi`
   ([`manifest.rs`](../crates/tsubame-update/src/manifest.rs)), so an entry
-  for the Mac package in `tsubame-update.json` would stop every Windows
+  for the Mac package in the Windows manifest would stop every Windows
   update. A second manifest, signed with the same keys, would also be
   written in a different place: the signed package's size and SHA-256
   exist only after the owner has signed and notarized it on their Mac,
@@ -691,7 +837,10 @@ keys.
    signing by hand through its SSH agent with approval every time; hardware
    keys when the number of users grows; never in CI. Above: RSA 4096 with
    `rsa-sha2-512` in OpenSSH's signature format, a spare key kept apart,
-   key replacement from the first version.
+   key replacement from the first version. Changed by the owner on
+   2026-12-17 for routine releases: they are to be signed in CI by a CI
+   key of their own, which a statement by the main key names
+   ([The CI key](#the-ci-key)); the main key itself stays out of CI.
 4. **Whose answer counts.** Decided: the machine's, from whoever answers
    first (since TSU-61 usually whoever installs), changeable by any user,
    overridden by policy. (Per user does not

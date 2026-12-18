@@ -1,9 +1,10 @@
 # Releases finished in CI (design, TSU-121)
 
-**A design, not built yet.** [release.md](release.md) describes the
-release workflow as it is. This document is the plan that replaces the
-owner's signing by hand. It was written for review (TSU-121) before any
-workflow changes. What it builds on:
+**A design, approved on 2026-12-17 and being built** ([Progress](#progress)).
+[release.md](release.md) describes the release workflow as it is. This
+document is the plan that replaces the owner's signing by hand. It was
+written for review (TSU-121) before any workflow changes. What it builds
+on:
 
 - the owner's decisions of 2026-12-17: the one approval tap stays; the
   Apple credentials may live in the `release` environment's secrets;
@@ -40,6 +41,14 @@ workflow changes. What it builds on:
   off. SignPath approves each release itself, in its own web app.
 
 ## Decisions to take first
+
+Decided on 2026-12-17, with the design's approval: 1 as recommended (A), a
+late macOS part asks for a second tap; 2 accepted, and the version
+resources are added to every signed program as part of the SignPath
+preparation, with the question about the custom actions DLL listed for
+SignPath in the owner's steps; 3 accepted, the owner is asked to sign in to
+GitHub with a security key or a passkey; 4 and 5 as proposed. The text
+below is as it was proposed.
 
 1. **A macOS part that comes after the tap needs a second tap.** GitHub
    approves the jobs that are waiting for the environment when the owner
@@ -104,9 +113,11 @@ gh workflow run release.yml --ref main -f version=0.5.0 -f commit=<sha> -f publi
 | `part` | `both` | `windows`, `macos` or `both` |
 | `publish` | `false` | `false`: a trial, which publishes nothing |
 | `owner-signs` | `false` | Leave the manifest for the owner to sign by hand ([Owner-signed releases](#owner-signed-releases)) |
+| `release-files-changed` | `false` | Must be `true` exactly when a release file changed since the release published last ([What guards a release](#what-guards-a-release)) |
 
 The run is named after the version, part and mode (`run-name:`), so the
-approval on the phone says what it approves. One run per version at a time
+approval on the phone says what it approves. With
+`release-files-changed`, the name also says **RELEASE FILES CHANGED**. One run per version at a time
 (`concurrency: release-<version>`, nothing cancelled).
 
 **Modes.** The first job, `on-main`, decides the mode. Every mode requires
@@ -116,7 +127,7 @@ commit is on `main` (`git merge-base --is-ancestor`, as today).
 
 | Ref the run is started on | `publish` | Mode |
 |---|---|---|
-| `main` | `false` | **trial**: built, tested, attested, signed with the real credentials after the tap; nothing published, no tag |
+| `main` | `false` | **trial**: built, tested, attested, signed with the real credentials after the tap; nothing published, no tag; its manifest is a trial's, which no updater accepts |
 | `main` | `true` | **release** of a new version: there is no tag `v<version>` yet |
 | `v<version>` | `true` | **release** that finishes a version whose tag exists: `part=macos` (the Mac files later), or `part=windows` when its publishing failed after the tag was made |
 | `v<version>` | `false` | **trial** |
@@ -126,6 +137,18 @@ commit is on `main` (`git merge-base --is-ancestor`, as today).
 So the old rule changes in one place: a branch's run may now build. What
 the rule promised still holds: nothing is signed with a release credential
 or published from a commit that is not on `main`.
+
+**A trial's manifest.** A trial signs the manifest with the CI key, so
+that the trial proves the key, the statement and `verify-release`. A
+manifest signed so would otherwise be a release's: anyone could put a
+trial's files in the release of that version, and the updaters would take
+them, though the owner never approved a release. So in a trial or a
+rehearsal the manifest says `"product": "tsubame-trial"`. Every updater,
+from v0.1.0 on, accepts only `"product": "tsubame"`, and refuses it;
+`verify-release --trial` checks it as a trial's, with every other rule of a
+release. The owner's signing scripts refuse it too, so an owner-signed
+trial leaves nothing an updater takes either. Only a release's manifest
+gets an attestation.
 
 ## The jobs
 
@@ -467,8 +490,9 @@ The by-hand path stays, for what CI must not sign:
 `on-main` chooses it by itself when `packaging/update/bridge.txt` is
 missing or `keys.rs` differs from `keys.rs` at the latest published
 release's tag. Home can also ask for it (`owner-signs`). A trial still
-signs with the CI key whenever the statement allows it, as a proof, and
-its summary says that a release would be owner-signed. The run then does
+signs with the CI key whenever the statement allows it, as a proof (a
+trial's manifest, which no updater accepts), and its summary says that a
+release would be owner-signed. The run then does
 everything else (the tap, SignPath, the tag, the Mac files), and
 `windows-publish` makes a draft with the manifest unsigned. The owner runs
 [`sign-update-manifest.ps1`](../scripts/sign-update-manifest.ps1) as
@@ -527,6 +551,38 @@ The approval is still the owner's own judgement. The approval page shows
 the run and its commit, and the run's summary lists what each signing job
 will sign.
 
+**What remains: one account.** The owner, Home and the agents act through
+one GitHub account, the owner's; Home and the agents with a token. That
+token can change `main`, and `main` requires CI to pass, not a review: a
+required review cannot work with one identity, because GitHub never
+counts an author's own approval. So a change to the workflow or to a
+script the approved jobs run reaches the next release with no other
+person having read it, and `check-workflows.py` is a lint for honest
+mistakes, not a boundary (the same token can change it). Whoever holds
+that token can therefore have the approved jobs sign or publish what they
+choose, if the owner approves the run. What stands against that:
+
+- the token cannot approve, read a secret, or change the environment or
+  the rulesets (checked as above);
+- the CI key cannot change the keys or the publisher
+  ([What the CI key can do](#what-the-ci-key-can-do-and-what-it-cannot)),
+  and it is revoked by a statement;
+- the release files: `.github/workflows/`, `scripts/release-*`,
+  `scripts/check-workflows.py`, `scripts/sign-*`, `packaging/update/`,
+  `crates/tsubame-update/src/keys.rs` and `packaging/github-known-hosts`.
+  `on-main` lists those that changed since the release published last (by
+  `git diff` against its tag), and stops unless the run was started with
+  `release-files-changed` matching. So when any did, the run's name, which
+  the approval screen shows, says **RELEASE FILES CHANGED**, as does
+  `windows-sign`'s name, and the summary lists them with a link to their
+  changes. The owner then reads those changes, or asks for them to be
+  read, before approving.
+
+A second person, or a second account of the owner's for Home with its
+own token and a required review from the owner on `main`, would close
+this. It would also need the owner to review every change of the release
+files.
+
 ## Authenticode through SignPath (prepared, off)
 
 `SIGNING: "off"` until SignPath approves the project; `"signpath"` then.
@@ -578,20 +634,28 @@ top-level `permissions:`, no `pull_request_target`, nothing interpolated
 into scripts, caches only with `without-caches`, every job needing
 `on-main`, the called-workflow permission rule):
 
-- `release.yml` is started only by `workflow_dispatch`.
+- `release.yml` is started only by `workflow_dispatch`, and its top-level
+  `permissions:` write nothing.
 - `on-main` checks the `commit` and `version` inputs and the ancestry, and
   is the only job that decides the mode.
-- `environment:` appears in `release.yml` only, in the jobs `windows-sign`
-  and `macos-sign` only, as the literal `release`. Each of them has an
-  `if:` with the term `needs.on-main.outputs.signs == 'true'` (a trial or
-  a release, never a rehearsal), joined with `&&` only. `windows.yml` and
-  `macos.yml` name no environment and no secret.
-- `secrets.` appears only in those two jobs, only in a step's `env:` (or
-  the SignPath action's `api-token`), never in a job's `env:`; nothing in
-  `release.yml` passes `secrets: inherit`.
+- In `release.yml`, `environment:` appears in the jobs `windows-sign` and
+  `macos-sign` only, as the literal `release`. Each of them has an `if:`
+  with the term `needs.on-main.outputs.signs == 'true'` (a trial or a
+  release, never a rehearsal), joined with `&&` only. `windows.yml` and
+  `macos.yml` name no environment and no secret. (`pages.yml`'s
+  `github-pages` environment is the site's own.)
+- A secret appears only in those two jobs, by name (`secrets.NAME`, never
+  all of them at once), only in a step's `env:` (or the SignPath action's
+  `api-token`), never in a job's `env:`; nothing in `release.yml` passes
+  `secrets: inherit`.
 - The two signing jobs build nothing: their `uses:` are only checkout,
-  download-artifact, upload-artifact and the SignPath action; their
-  `run:` scripts call no build tool (cargo, rustup, rustc,
+  download-artifact, upload-artifact and the SignPath action. Their
+  `run:` scripts, and those of the attest and publishing jobs, run only
+  what an allowlist names: `set`, `cd`, `printf`, `echo`, `sha256sum`,
+  `cmp`, `tr`, and the release scripts by their paths. Nothing is run
+  through a variable, `$(…)`, backticks, a here-document or a process
+  substitution. The release scripts they run, and the repository's
+  scripts those run, call no build tool (cargo, rustup, rustc,
   `ci-install-rust.sh`, swift, swiftc, xcodebuild, clang, cc, make, cmake,
   dotnet, wix, npm, pip, brew, the repository's build and fetch scripts)
   and no program from the downloaded files (`.exe`, `Contents/MacOS/`).
@@ -606,8 +670,14 @@ into scripts, caches only with `without-caches`, every job needing
 - No Windows job needs a macOS job, directly or through others.
 - The stand-in jobs run only in a rehearsal, hold no secret and no
   environment, and call the same signing scripts as the real jobs.
+- The check reads what it checks: a job's key may be quoted (and is
+  refused if it cannot be read, as with an anchor); an expression is
+  read whole, also over several lines; `secrets['X']` counts as a secret;
+  and a condition such as the one on `head_repository` counts only in the
+  condition itself, not in a comment.
 
 Self-tests with a small example of each mistake, as for the rules now.
+It stays a lint: [What remains](#what-guards-a-release).
 
 ## The owner's one-time steps, in order
 
@@ -643,7 +713,10 @@ public keys, a statement and its signature.
    gh repo deploy-key add tag-key.pub --allow-write --title "release tags"
    gh secret set --env release RELEASE_TAG_KEY < tag-key
    ```
-   Then delete both files.
+   Then delete both files. Check that it is the only deploy key that may
+   write, since the creation bypass covers every deploy key, and that no
+   other ruleset lets deploy keys pass ([release.md](release.md#the-owners-one-time-steps-in-order)
+   has the commands). Again whenever a deploy key is added.
 5. **The CI key for the update manifest.**
    ```
    ssh-keygen -t rsa -b 4096 -N "" -C "tsubame-update-ci" -f ci-key
@@ -703,6 +776,37 @@ notes on the draft, publishing it.
    gate later.
 4. Home: the site's pull request once Windows is published; a `part=macos`
    run if the Mac part did not make it.
+
+## Progress
+
+In the order of [The order of releases](#the-order-of-releases):
+
+1. **The updater** (this step): `tsubame-update-2.json`, the statement and
+   its rules, `key-serial` in `state.txt`, `verify-release`, the fuzz
+   target, the owner's `scripts/sign-ci-key.ps1` and `.sh` (run end to end
+   in CI with keys made there), and the current workflow and signing
+   scripts writing and signing the manifest under both names, so that a
+   release made before the workflow changes is a bridge release. The
+   signing scripts' provenance of a run started on `main` moves to the
+   workflow step, where such runs begin.
+2. **The release workflow, Windows** (the first workflow pull request):
+   the dispatch-only `release.yml` with the modes, the jobs of
+   [The jobs](#the-jobs) for Windows, the tag made by the tag key, the
+   notes file, owner-signed drafts with the macOS files added to them,
+   the stand-in keys of a rehearsal, the rules of
+   [What check-workflows.py enforces](#what-check-workflowspy-enforces)
+   with their self-tests, the Azure steps taken out, the owner's signing
+   scripts accepting provenance of a run on `main` and leaving the frozen
+   bridge manifest alone, and [release.md](release.md) rewritten. Its
+   proof is a rehearsal on its branch. After a security review of both
+   pull requests: a trial's manifest says `tsubame-trial`, which every
+   updater refuses; `on-main` marks a run when release files changed
+   since the last release; `check-workflows.py` keeps the privileged jobs
+   to an allowlist and reads quoted job keys and expressions over several
+   lines; and the updater remembers the statement on every check.
+3. Next: the macOS part signed in CI (`macos-sign`, the second tap), then
+   SignPath's steps, prepared and off, with version information in every
+   signed program.
 
 ## What changes elsewhere, when this is built
 

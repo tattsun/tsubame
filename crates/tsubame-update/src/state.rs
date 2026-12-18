@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! sequence 1797033600
+//! key-serial 1
 //! failures 0
 //! checked 2026-12-12T10:00:00Z
 //! outcome up-to-date
@@ -24,6 +25,10 @@
 pub struct State {
     /// The highest sequence number of a manifest acted on.
     pub sequence: Option<u64>,
+    /// The highest serial of a statement naming the CI key seen
+    /// ([`crate::statement`]). Versions before the bridge release skip
+    /// the line and write the file without it.
+    pub key_serial: Option<u64>,
     /// Failed installations in a row; at three, only *Check now* tries.
     pub failures: u32,
     /// When the last check ended (UTC, `YYYY-MM-DDTHH:MM:SSZ`).
@@ -120,6 +125,13 @@ impl State {
                             .map_err(|_| format!("state.txt has a wrong sequence: {value:?}"))?,
                     );
                 }
+                "key-serial" => {
+                    state.key_serial = Some(
+                        value
+                            .parse()
+                            .map_err(|_| format!("state.txt has a wrong key-serial: {value:?}"))?,
+                    );
+                }
                 "failures" => {
                     state.failures = value
                         .parse()
@@ -140,6 +152,9 @@ impl State {
         let mut text = String::new();
         if let Some(sequence) = self.sequence {
             text.push_str(&format!("sequence {sequence}\n"));
+        }
+        if let Some(serial) = self.key_serial {
+            text.push_str(&format!("key-serial {serial}\n"));
         }
         text.push_str(&format!("failures {}\n", self.failures));
         text.push_str(&self.render_status());
@@ -200,6 +215,7 @@ mod tests {
     fn reads_what_it_writes() {
         let state = State {
             sequence: Some(7),
+            key_serial: Some(4),
             failures: 2,
             checked: Some(utc(0)),
             outcome: Some(Outcome::InstallFailed),
@@ -208,6 +224,7 @@ mod tests {
         };
         let back = State::parse(&state.render()).unwrap();
         assert_eq!(back.sequence, Some(7));
+        assert_eq!(back.key_serial, Some(4));
         assert_eq!(back.failures, 2);
         assert_eq!(back.checked.as_deref(), Some("1970-01-01T00:00:00Z"));
         assert_eq!(back.result.as_deref(), Some("failed: line"));
@@ -220,9 +237,14 @@ mod tests {
         assert!(State::parse("sequence x\n").is_err());
         assert!(State::parse("sequence 3\nfailures y\n").is_err());
         assert!(State::parse("sequence -1\n").is_err());
+        assert!(State::parse("key-serial x\n").is_err());
         // What users may read has no number the updater decides by.
         let status = state.render_status();
-        assert!(!status.contains("sequence") && !status.contains("failures"));
+        assert!(
+            !status.contains("sequence")
+                && !status.contains("serial")
+                && !status.contains("failures")
+        );
         assert!(status.starts_with("checked 1970-01-01T00:00:00Z\noutcome install-failed\n"));
     }
 

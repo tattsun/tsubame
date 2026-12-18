@@ -251,7 +251,7 @@ except for the links to `./`.
 Both download buttons link to `releases/latest`, so they never point at
 an old release, but the version, size, date and file name under the first
 one (`.get-note`) are text, and so is the file name in installation step 1.
-After publishing a release ([release.md](release.md#publishing-a-release)),
+After publishing a release ([release.md](release.md#each-release)),
 update them in `site/index.html` from the release itself:
 
 ```
