@@ -800,8 +800,9 @@ Why the design above was not ported for the beta. A port would need:
   for the Mac package in the Windows manifest would stop every Windows
   update. A second manifest, signed with the same keys, would also be
   written in a different place: the signed package's size and SHA-256
-  exist only after the owner has signed and notarized it on their Mac,
-  so `scripts/sign-macos.sh` would write it, not the release workflow.
+  exist only after `macos-sign` has signed and notarized it, so a job
+  after it would write the manifest, and the CI key sign it, in a job
+  that builds nothing.
 * **Root, to install.** The package installs into `/Library`, as root. On
   Windows the system account's scheduled task installs; on macOS that
   would be a launch daemon running as root, which installs what it

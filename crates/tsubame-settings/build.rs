@@ -21,7 +21,14 @@ mod hardening;
 
 fn main() {
     hardening::require();
-    resource::embed("rustc-link-arg-bin=tsubame-settings");
+    resource::embed(
+        "rustc-link-arg-bin=tsubame-settings",
+        &resource::Program {
+            file: "tsubame-settings.exe",
+            description: "tsubame の設定",
+            dll: false,
+        },
+    );
     let manifest = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("windows")
         .join("tsubame-settings.manifest");

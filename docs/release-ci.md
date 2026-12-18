@@ -199,7 +199,7 @@ notarization. The attest and publish jobs are skipped, and so is
 | `windows-publish` | Ubuntu | `contents: write` | none | `gh release create` |
 | `macos-team` | Ubuntu | none | none | reads `APPLE_TEAM_ID`, as today |
 | `macos-test` | (macos.yml, whole) | as today | none | the macOS tests, without caches |
-| `macos-package` | macOS 26 | `contents: read` | none | the bundle built for the team, `check-release.sh`'s part that needs no signature (it runs the host, here and nowhere later), the tar file, both packages, the SBOM |
+| `macos-package` | macOS 26 | `contents: read` | none | the bundle built for the team, `check-release.sh`'s part that needs no signature (`build-release.sh` asks the host which team it was built for, here and nowhere later), the tar file, both packages, the SBOM |
 | `macos-attest-built` | Ubuntu | `id-token: write`, `attestations: write` | none | `actions/attest` |
 | **`macos-sign`** | macOS 26 | `contents: read`, `attestations: read` | `APPLE_DEVELOPER_ID_P12`, `APPLE_DEVELOPER_ID_PASSWORD`, `APPLE_NOTARY_KEY`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER` | downloads, checks, a temporary keychain, `codesign`, `pkgbuild`/`productbuild` through `build-pkg.sh`, `compare-pkg.py`, `productsign`, `notarytool`, `stapler`, `spctl` |
 | `macos-try` | macOS (15 and 26) | `contents: read` | none | installs the signed package as a user would, Gatekeeper's verdict with a download's quarantine mark, the typing test through the signed bundle (`ci-typing.sh`), the uninstaller |
@@ -214,11 +214,13 @@ attestation verify`: made by `release.yml` from this commit, on GitHub's
 runners, in this run (the certificate's run address). Then they sign. They
 run Apple's tools, OpenSSH's `ssh-keygen`, `gh`, `git`, and the
 repository's shell and Python scripts. They run no compiler, no package
-manager, and no program that was built: `sign-bundle.sh` and
-`check-release.sh` run the bundle's host today to read the Team ID it was
-built for. They get a way to take it from a file that `macos-package`
-writes after reading it there, and the hash check covers that file too.
-Making the package
+manager, and no program that was built. Which team the bundle was built
+for is read from its programs' files: each holds the words of a team
+build's requirement and the Team ID, which `sign-programs.sh` and
+`check-release.sh` look for. (Proposed first: a file that `macos-package`
+would write after asking the host. Reading the programs' files needs no
+file of its own to trust.) `sign-bundle.sh`, which asks the host, is left
+for builds of one's own. Making the package
 again around the signed bundle (`build-pkg.sh`) is Apple's `pkgbuild` and
 `productbuild` on the repository's scripts and pages, as on the owner's
 Mac today, not a build. Each secret reaches only the steps that use it,
@@ -285,23 +287,25 @@ yet.
 3. `macos-attest-built`: provenance of the three unsigned files, the SBOM
    bound to the unsigned installer package.
 4. `macos-sign`, after the tap. Steps 2 to 4 of
-   [`sign-macos.sh`](../scripts/sign-macos.sh) move into a script that
+   [`sign-macos.sh`](../scripts/sign-macos.sh) are
+   [`release-sign-macos.sh`](../scripts/release-sign-macos.sh), which
    both the job and the owner's script run:
    - the checks above;
    - a temporary keychain with the Developer ID Application and
      Developer ID Installer identities from the `.p12`, found by kind and
-     Team ID. The log shows their SHA-1 hashes and the Team ID, not the
+     Team ID ([`release-keychain-macos.sh`](../scripts/release-keychain-macos.sh)).
+     The log shows their SHA-1 hashes and the Team ID, not the
      certificate's name (which every signed file shows anyway). Apple's
-     Developer ID intermediate certificate comes from the runner's
-     Xcode; if the image lacks it, it is fetched from Apple and checked
-     against a pinned SHA-256;
-   - `sign-bundle.sh` (hardened runtime, each program's entitlements from
-     the commit, a secure timestamp, the host's code hash into
+     Developer ID intermediate certificate (G2) is in the runner image's
+     System keychain on macOS 15 and 26; if an image lacks it, it is
+     fetched from Apple and checked against a pinned SHA-256;
+   - `sign-programs.sh` (hardened runtime, each program's entitlements
+     from the commit, a secure timestamp, the host's code hash into
      `Info.plist`), then `check-release.sh`'s signature checks;
    - the installer package made again around the signed bundle and
      compared with the unsigned one (`compare-pkg.py`), as today;
-   - both packages signed with `productsign`; then the keychain is
-     deleted;
+   - both packages signed with `productsign`; the keychain is deleted
+     when the signing ends, whether it went through or not;
    - both packages notarized: `notarytool submit --wait` with the App
      Store Connect API key (`--key`, `--key-id`, `--issuer`), Apple's log
      fetched either way, anything but *Accepted* stops the job; then the
@@ -310,8 +314,9 @@ yet.
      (`spctl --assess`, *Notarized Developer ID*) for both packages and
      the bundle;
    - the artifact `macos-signed`.
-5. `macos-try`, holding nothing, on two fresh runners at once (macOS 15
-   and 26):
+5. `macos-try`
+   ([`ci-try-release.sh`](../packaging/macos/ci-try-release.sh)), holding
+   nothing, on two fresh runners at once (macOS 15 and 26):
    the signed package with a download's quarantine mark, accepted by
    Gatekeeper, installed with `installer`, the typing test through the
    signed bundle, then the uninstaller. Until now a release build could
@@ -569,7 +574,10 @@ choose, if the owner approves the run. What stands against that:
   and it is revoked by a statement;
 - the release files: `.github/workflows/`, `scripts/release-*`,
   `scripts/check-workflows.py`, `scripts/sign-*`, `packaging/update/`,
-  `crates/tsubame-update/src/keys.rs` and `packaging/github-known-hosts`.
+  `crates/tsubame-update/src/keys.rs`, `packaging/github-known-hosts`, and
+  the `packaging/macos/` scripts and entitlements `macos-sign` uses (the
+  list is `critical` in `scripts/release-mode.sh`; `check-workflows.py`
+  checks that it covers every script an approved job reaches).
   `on-main` lists those that changed since the release published last (by
   `git diff` against its tag), and stops unless the run was started with
   `release-files-changed` matching. So when any did, the run's name, which
@@ -613,8 +621,9 @@ Everything for it is in the workflow and skipped while off.
   with their attribution; the project already released in the form to be
   signed, and some reputation; only the project's own binaries signed;
   **every signed binary with version information**, product name the
-  project's, product version the same in each build. The programs have
-  no version resources today, so adding them comes before the application.
+  project's, product version the same in each build. Every program and
+  DLL has it now, the custom actions DLL too, and CI checks it on Windows
+  ([windows-frontend.md](windows-frontend.md#version-information)).
 - **The publisher Windows shows is "SignPath Foundation"**: the
   certificate is issued to the foundation. `PUBLISHER_NAME` becomes that
   name, and every project the foundation signs shares it. So the updater's
@@ -623,9 +632,64 @@ Everything for it is in the workflow and skipped while off.
   the open point TSU-64 and TSU-92 already have, with the RFC 3161
   timestamp question. Both are settled in the pull request that switches
   signing on.
-- **Switching on** is one reviewed pull request: `SIGNING: "signpath"`,
-  `REQUIRE_AUTHENTICODE = true`, and the two points above. Its proof is a
-  trial run whose installer's signatures verify.
+
+**What is in the workflow, skipped while `SIGNING` is `"off"`:**
+
+1. `windows-package` uploads the MSI alone as the artifact `windows-msi`
+   (with `SIGNING: "signpath"` only), and gives its artifact's ID as an
+   output. That artifact is what the signing request names: SignPath
+   downloads it from this run, a zip file with the one MSI, which
+   `signpath.xml` describes.
+2. `windows-sign`, after the tap and the checks of the unsigned files: the
+   step "Authenticode, through SignPath", SignPath's action with
+   `SIGNPATH_API_TOKEN` (a secret of the `release` environment, in that
+   step's inputs only), the organisation, project and policy from
+   repository variables, the artifact's ID, waiting for the signed MSI at
+   most three hours, into `authenticode/`. Then
+   `release-sign-windows.sh`, given that folder (`AUTHENTICODE_DIR`),
+   takes the signed MSI in place of the unsigned one: the folder must hold
+   that one file and nothing else, and it must differ from the unsigned
+   MSI. The manifest names the signed MSI, `SHA256SUMS` lists it, and the
+   job gives its SHA-256 as an output (`msi-sha256`). With signing off,
+   `AUTHENTICODE_DIR` must be empty; in a rehearsal it is too (SignPath
+   signs only for the `release` environment), and the script says that
+   the MSI is not signed.
+3. `windows-verify`, in a trial or a release:
+   `scripts/release-verify-authenticode.ps1` checks the MSI's signature
+   and that of every program and DLL in it, taken out by an administrative
+   installation (`msiexec /a`, which runs no custom action): each valid
+   (Windows' own check, the chain to a root it trusts), by
+   `PUBLISHER_NAME` (the certificate's common name), with a timestamp.
+   Then it installs the signed MSI quietly and removes it. It says that
+   the custom actions DLL in the Binary table is not checked there (the
+   open point above). The release's own updater, run before it, checks
+   the MSI's signature as every user's will once `REQUIRE_AUTHENTICODE` is
+   on.
+4. `windows-attest-signed`, in a release: the signed MSI is another file
+   than the one `windows-attest-built` attested, so it checks the signed
+   MSI against `windows-sign`'s `msi-sha256`, and attests its provenance
+   and the SBOM bound to it. The provenance of the unsigned MSI stays
+   (what SignPath was given).
+
+**Switching on** is one reviewed pull request, and these are its changes:
+
+- `SIGNING: "signpath"` at the top of the workflow, and
+  `REQUIRE_AUTHENTICODE = true` in the updater;
+- `windows-sign`'s `permissions:` gain `actions: read`: SignPath's action
+  reads the job's details and the artifact with the job's token. While
+  signing is off the job does not get it (`check-workflows.py` allows
+  the signing jobs `contents: read` and `attestations: read` only, and
+  changes with it);
+- `windows-sign`'s `timeout-minutes` (15 now) becomes longer than the
+  wait for SignPath's approval: a job's timeout cannot read the
+  workflow's `env`, so it cannot follow `SIGNING`;
+- the two points above (the custom actions DLL; the publisher and the
+  timestamp in the updater).
+
+Its proof is a trial run: `windows-verify` runs
+`release-verify-authenticode.ps1` for the first time there (it has no
+signed MSI to check before), and the trial's installer is the first one
+signed.
 
 ## What check-workflows.py enforces
 
@@ -655,15 +719,24 @@ into scripts, caches only with `without-caches`, every job needing
   `cmp`, `tr`, and the release scripts by their paths. Nothing is run
   through a variable, `$(…)`, backticks, a here-document or a process
   substitution. The release scripts they run, and the repository's
-  scripts those run, call no build tool (cargo, rustup, rustc,
-  `ci-install-rust.sh`, swift, swiftc, xcodebuild, clang, cc, make, cmake,
-  dotnet, wix, npm, pip, brew, the repository's build and fetch scripts)
-  and no program from the downloaded files (`.exe`, `Contents/MacOS/`).
-  Their `permissions:` are `contents: read` and `attestations: read`, no
-  more.
+  scripts those run (of `scripts/` and `packaging/`, by their paths, by
+  `$root/…` or by `$here/…`, sourced too), call no build tool (cargo,
+  rustup, rustc, `ci-install-rust.sh`, swift, swiftc, xcodebuild, clang,
+  cc, make, cmake, dotnet, wix, npm, pip, brew, the repository's build
+  and fetch scripts but `build-pkg.sh`, which only packages). They run
+  programs by name only: a command that is a variable, or a path to
+  anything but the system's programs (`/usr/`, `/bin/`, `/sbin/`,
+  `/System/`) and the repository's scripts, is refused, and so is a
+  script that cannot be found. That keeps the programs of the downloaded
+  files (`.exe`, `Contents/MacOS/`) from being run. Their `permissions:`
+  are `contents: read` and `attestations: read`, no more.
 - `id-token: write` appears only in the attest jobs, whose steps are
   download-artifact, `actions/attest` and checks without build tools, and
   in the call of `macos.yml`, as today.
+- Every repository script an approved, attest or publishing job reaches
+  (by the reading above) is a release file: it matches a pattern of
+  `critical` in `scripts/release-mode.sh`, so that the approval's marker
+  covers it.
 - `contents: write` appears only in `windows-publish` and `macos-attach`.
   They need a signing job and run only in a release (`mode == 'release'`),
   and they build nothing either.
@@ -804,9 +877,38 @@ In the order of [The order of releases](#the-order-of-releases):
    since the last release; `check-workflows.py` keeps the privileged jobs
    to an allowlist and reads quoted job keys and expressions over several
    lines; and the updater remembers the statement on every check.
-3. Next: the macOS part signed in CI (`macos-sign`, the second tap), then
-   SignPath's steps, prepared and off, with version information in every
-   signed program.
+   Both pull requests merged on 2026-12-18.
+3. **The owner's signing scripts tried in CI**: `sign-update-manifest.ps1`
+   (Windows PowerShell and PowerShell 7) and `.sh`, after the bridge
+   release, before it and on a trial's draft, against a stand-in for `gh`
+   ([release.md](release.md#owner-signed-releases), "Tried in CI").
+4. **The macOS part signed in CI** (two pull requests).
+   - First, the signing as one script for CI and the owner
+     (`release-sign-macos.sh`). It runs no program that was built: which
+     team a bundle was built for is read from its programs' files. CI
+     signs the release files every night with self-signed stand-in
+     identities.
+   - Then the jobs: `macos-sign` behind its own approval, its rehearsal
+     stand-in, `macos-try`, `macos-attest-signed`, and `macos-attach`
+     adding the signed files to the release, published or a draft, with
+     `SHA256SUMS-macos`. While the Mac files are to follow, the notes say
+     so, and the summaries say that a second approval will come. The
+     release files now include the macOS scripts `macos-sign` reaches,
+     and `check-workflows.py` checks that. `sign-macos.sh` is the
+     fallback, from a run's artifact.
+
+   Their proof is a rehearsal on the branch. Notarizing, stapling,
+   Gatekeeper and `macos-try` need the owner's Apple credentials, so a
+   trial on `main` proves them. Both pull requests merged on 2026-12-18.
+5. **SignPath's steps, prepared and off**: version information in every
+   program and DLL and in the custom actions, checked on Windows;
+   `packaging/windows/signpath.xml`; the steps of
+   [Authenticode through SignPath](#authenticode-through-signpath-prepared-off),
+   skipped while `SIGNING` is `"off"`; the list of what switching on
+   changes.
+6. Next: the owner's one-time steps, then the statement's pull request
+   and a trial on `main` (steps 3 to 5 of
+   [The order of releases](#the-order-of-releases)).
 
 ## What changes elsewhere, when this is built
 

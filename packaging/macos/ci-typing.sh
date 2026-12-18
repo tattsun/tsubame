@@ -32,6 +32,10 @@
 #
 # TSUBAME_CLI: the command-line tool, for the host's counts of what it
 # learned (without it they are not compared).
+# TSUBAME_INSTALLED=1: the bundle is in /Library already, put there by the
+# signed installer package (release.yml's macos-try,
+# ci-try-release.sh), and is not installed again: <tsubame.app> is the
+# installed one.
 set -uo pipefail
 
 app=$1
@@ -69,9 +73,15 @@ show() {
 }
 
 step "install"
-# The bundle CI built was not downloaded, so it has no quarantine mark;
-# --verified is for one that has.
-"$here/install.sh" --verified "$app" || exit 1
+if [ "${TSUBAME_INSTALLED:-}" = 1 ]; then
+  [ "$app" = "$installed" ] || { echo "with TSUBAME_INSTALLED=1, the bundle is $installed, not $app"; exit 1; }
+  [ -d "$installed" ] || { echo "nothing is installed at $installed"; exit 1; }
+  echo "installed already, by the package"
+else
+  # The bundle CI built was not downloaded, so it has no quarantine mark;
+  # --verified is for one that has.
+  "$here/install.sh" --verified "$app" || exit 1
+fi
 stat -f '%Su:%Sg %Sp %N' "$installed" "$TSUBAME_LAUNCH_AGENTS/$TSUBAME_HOST_LABEL.plist"
 plutil -extract TsubameHostCodeHash raw -o - "$installed/Contents/Info.plist" |
   sed 's/^/the host'"'"'s code hash the input method requires: /'

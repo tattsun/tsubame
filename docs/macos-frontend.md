@@ -629,7 +629,10 @@ tsubame.app/Contents/
   [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) `<app> [identity]`
   signs every program with its own entitlements file and the hardened
   runtime, inside out, then the bundle: ad hoc by default, with a
-  Developer ID when one is named ([Signing](#signing)). The installer
+  Developer ID when one is named ([Signing](#signing)). It asks the host
+  what kind of build it is, then leaves the signing to
+  [`sign-programs.sh`](../packaging/macos/sign-programs.sh), which runs no
+  program of the bundle, as a release's signing must. The installer
   package ([macos-installer.md](macos-installer.md)) puts the signed
   bundle into `/Library/Input Methods`.
 * **Trying it by hand**: [`install.sh`](../packaging/macos/install.sh) and
@@ -649,9 +652,11 @@ tsubame.app/Contents/
 
 ## Signing
 
-[`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) signs every program
-with its own entitlements file and the hardened runtime, ad hoc signatures
-included, under its own identifier ([`ids.sh`](../packaging/macos/ids.sh)):
+[`sign-programs.sh`](../packaging/macos/sign-programs.sh) (through
+[`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) for a build of one's
+own) signs every program with its own entitlements file and the hardened
+runtime, ad hoc signatures included, under its own identifier
+([`ids.sh`](../packaging/macos/ids.sh)):
 
 | Program | Code signing identifier |
 |---|---|
@@ -669,7 +674,7 @@ are in `crates/tsubame-ipc/src/transport/signing.rs`):
 | The host, of the program that asks | signed by Apple's chain for the team, as the input method, the settings app or the host | signed as the input method, the settings app or the host (any signature, ad hoc included) |
 | The input method and the settings app, of the service | signed by Apple's chain for the team, as the host, with the hash of the host's code in their `Info.plist` | signed as the host, with the hash of the host's code in their `Info.plist` |
 
-The hash: once `sign-bundle.sh` has signed the host, it writes the host's
+The hash: once `sign-programs.sh` has signed the host, it writes the host's
 code directory hash into `Info.plist` (`TsubameHostCodeHash`), and into
 the settings app's, then signs the settings app and last the bundle,
 whose signature covers both. A program signed ad hoc under
@@ -686,14 +691,18 @@ package, a build of one's own. `tsubame-host signing` says which kind a
 build is and prints both requirements; the host's log says it too, when it
 starts serving the Mach service.
 
-**A release**, on the owner's Mac:
+**A release**:
 
 1. `TSUBAME_TEAM_ID=<team> packaging/macos/build-bundle.sh <folder> --dict
    <file> --model <file>`.
-2. `packaging/macos/sign-bundle.sh <folder>/tsubame.app "<Developer ID
-   Application identity>"`. It refuses a development build, a build of
-   another team, and a team build signed ad hoc, whose host would not
-   meet its own input method's requirement.
+2. `packaging/macos/sign-programs.sh <folder>/tsubame.app <Developer ID
+   Application identity> <team>`. It refuses a bundle whose host, input
+   method or settings app was not built for that team, read from their
+   files as in step 3, and it signs ad hoc only what is given as built for
+   no team (`- none`): a team build signed ad hoc has a host that would
+   not meet its own input method's requirement. `sign-bundle.sh
+   <folder>/tsubame.app "<identity>"` does the same for a build of one's
+   own, after asking the host which team it was built for.
 3. [`check-release.sh`](../packaging/macos/check-release.sh)
    `<folder>/tsubame.app <team>`: every program signed with the team's
    Developer ID, with the hardened runtime and a secure timestamp, under
@@ -703,10 +712,11 @@ starts serving the Mach service.
    a development build, with each reason; CI runs it on its own bundle and
    requires the refusal, among the reasons that the host and the input
    method were built for no team. Whether a program was built for the team
-   is read from its file: the host says so (`tsubame-host signing`), and
-   the input method's file holds the words of a team build's requirement
-   and the Team ID. The programs put the requirement together when they
-   run, so the two are apart in the file and are looked for one by one.
+   is read from its file, which holds the words of a team build's
+   requirement and the Team ID; no program of the bundle is run, so the
+   check can run beside the signing credentials. The programs put the
+   requirement together when they run, so the two are apart in the file
+   and are looked for one by one.
    `build-release.sh` runs it on the unsigned team build and requires that
    it finds no program built otherwise, so the check is tried on every
    release build and every night, without a certificate.
@@ -714,13 +724,20 @@ starts serving the Mach service.
    Developer ID Installer identity, notarized and stapled.
 
 For a published release, the release workflow does step 1 (with the Team
-ID from a repository variable) and the owner's
-[`scripts/sign-macos.sh`](../scripts/sign-macos.sh) does the rest on the
-owner's Mac, from the workflow's attested files
-([release.md](release.md#macos)). So a development build cannot be signed
-with a Developer ID, and cannot be notarized. Signing does not run on CI,
-which has no certificate; CI builds the release files with a stand-in
-Team ID, and [macos-testing.md](macos-testing.md#a-release-signed-with-the-developer-id)
+ID from a repository variable) and
+[`scripts/release-sign-macos.sh`](../scripts/release-sign-macos.sh) does
+the rest, from the workflow's attested files: the release workflow runs
+it in `macos-sign`, after the owner's approval
+([release.md](release.md#macos)), and the owner's
+[`scripts/sign-macos.sh`](../scripts/sign-macos.sh) runs it on the
+owner's Mac when CI cannot finish the Mac part. `macos-try` then installs
+the signed package and types through it. So a development build
+cannot be signed with a Developer ID, and cannot be notarized. Every night
+CI builds the release files with a stand-in Team ID and signs them with
+self-signed stand-ins for the team's identities
+([`release-stand-in-apple.sh`](../scripts/release-stand-in-apple.sh)),
+everything but notarizing;
+[macos-testing.md](macos-testing.md#a-release-signed-with-the-developer-id)
 lists what to check with a signed one.
 
 ## Decisions
@@ -777,7 +794,7 @@ and on demand (`-f only=frontend`):
 | The bundle: [`build-bundle.sh`](../packaging/macos/build-bundle.sh), [`sign-bundle.sh`](../packaging/macos/sign-bundle.sh) | the input method compiles with the runner's Xcode (warnings are errors), each program is signed under its identifier, the host's code hash is in `Info.plist` and is the host's after the bundle is signed, and the signature verifies; `tsubame-host signing` says it is a development build, and [`check-release.sh`](../packaging/macos/check-release.sh) refuses it as a release |
 | `crates/tsubame-imk/swift-tests` | what the input method makes of what an application says, in Swift alone: a selection or a length that overflows, is negative or lies past the end is refused, the offsets given to the core fit 32 bits, and a line rectangle that is not finite, is inverted, is taller than any screen or is far from every screen is replaced by the mouse's place, with the candidate window then inside the screen; and where the settings app is (`SettingsApp.swift`): found in `Contents/Helpers` as `Info.plist` says, and not for a path that leaves it, an app reached through a link, a missing app or one of another identifier; the core's reply decoded with and without the labels of the block of forms, and what VoiceOver is told of a labelled entry (`Reply.swift`) |
 | [`check-macho-imports.py`](../scripts/check-macho-imports.py) `--cross-check --minos 15.0` | the counterpart of the Windows import check: each program, the settings app included, known by its place in the bundle (a file of the same name elsewhere gets no allowance), links only the libraries on its list (exact names; the Swift runtime by pattern, since Xcode 16.4 and 26 link ten different overlays), imports no networking function or class (getaddrinfo, NSURLSession, Network.framework, CFSocket, ... ), names none in its bytes (Foundation's loaders of a URL, `Data(contentsOf:)` among them, Apple events and scripts, `osascript`, `nscurl`, `NSTask` included), and needs no macOS newer than 15.0; the input method and the settings app import nothing that starts a program or loads code at run time (`fork`, `exec…`, `posix_spawn`, `system`, `popen`, `dlopen`); no program names a way to have another program started or opened (NSWorkspace and its selectors that open, launch or look up an application, `LSOpen…`, Apple events), except the input method's one call that opens the settings app ([the input menu](#the-input-menu)); and only the settings app links SwiftUI; what the script reads agrees with `otool -L` and `nm -u`. Its examples run on Linux with the other self-tests |
-| [`check-entitlements.py`](../packaging/macos/check-entitlements.py), run by `sign-bundle.sh` after every signing (the bundle's and the package's) | each program carries exactly the entitlements of its file in `packaging/macos/`, nothing missing and nothing added: a signature verifies whatever it was given |
+| [`check-entitlements.py`](../packaging/macos/check-entitlements.py), run by `sign-programs.sh` after every signing (the bundle's, the package's and the release's) | each program carries exactly the entitlements of its file in `packaging/macos/`, nothing missing and nothing added: a signature verifies whatever it was given |
 | The input method's sandbox, after the typing test (`ci-typing.sh`, `check-inference.sh`) | the input method that was typed through has the container App Sandbox makes at its first start, and the kernel says it runs in a sandbox |
 | The host with IP networking refused | the bundle's host, run under a Seatbelt profile (`sandbox-exec`) that refuses IP networking, is typed through by the benchmark, and macOS logs no refusal of it; the same profile refuses a connection to a listener on the loopback interface, which is made without it. Without the lane: a sandboxed process cannot put the inference program's sandbox on it |
 | [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the bundle installed by `install.sh` into `/Library/Input Methods`, owned by root, with the agent in `/Library/LaunchAgents`, then registered, enabled and selected through the Text Input Sources API, for the runner's user (the input method then reaches the host through the service, both ends checking signatures). Asked to enable the copy in `/Library`, macOS opened System Settings and asked nothing, on both runners, so the test then registers the same signed bundle copied to `~/Library/Input Methods`, where macOS asks and the test allows, and the result says so (macOS then started the input method from `/Library` on both runners); `install.sh`'s pattern for the input method's process (in `/Library`) finds it, and not the command-line tool of the same name; `nihongo`, Space, Return typed as key events into TextEdit (read back through the Accessibility API) and into a test window of its own that also records the marked text; in that window, `neko`, Space, Space opens the candidate window under the phrase (its position compared with the phrase's) and Return commits ネコ from it; `neko`, Space and ↑ goes to the block of forms at the end of the list (`neko`, すべて小文字) and ↑ again to `Neko`, each photographed (`candidate-forms`), and Return commits `Neko`; 英数 switches to the system's Latin input source and `abc` goes in as it is, かな switches back; `nihongo`, Space, Return into Terminal's shell, which then runs 日本語 as a command (so it was committed), and into a text area of a page in Safari and in Google Chrome (where the runner has it), read back from the window's title, which the page keeps equal to the text area and marks while it is being composed; a second test window, which answers the question of where the text is after a second when it comes while the window handles a key (as Terminal did when it lost keys), gets `nihongo`, Space, Return within 3 s, typed 50 ms and then 150 ms from key to key, and is never asked that while it handles a key; with `-f terminal_rounds=N`, N more rounds of typing into Terminal, each after TextEdit came to the front, half of them at 50 ms and half at 150 ms from key to key; a third test window, which answers every question of where the text is with a rectangle that cannot be one and the questions of the selection during Ctrl+Shift+R (reconversion) with selections that cannot be one: the input method must stay the same process and convert what is typed next; a fourth, which turns two more with secure input on, one with it on before its window opens and one that turns it on in the middle of a composition (with `SIGUSR1`), each selecting tsubame again while it is on and saying whether macOS let it: while it is on, keys must reach the window as typed, nothing may be marked, and the host's counts of what it learned and of the input history must not change; then 設定を開く…, chosen in the input menu through the Accessibility API while a test window is in front with tsubame selected: it must start the settings app of the bundle the input method runs from, with launchd as its parent, and a window with a page's title, photographed, with the open menu before it (the item highlighted with the arrow keys); a screenshot of each window. Each application's part stops after 90 s (Chrome's after 150 s) |
@@ -787,6 +804,7 @@ and on demand (`-f only=frontend`):
 | `tsubame bench typing --through-host` with the bundle's programs | what the neural lane costs: start-up, memory, key to verified result, and the keystroke path with the lane idle and verifying ([above](#the-inference-process)) |
 | [`ci-pkg.sh`](../packaging/macos/ci-pkg.sh), at the end | the installer package and the uninstaller package, made from the bundle typed through and installed by macOS's `installer`: over `install.sh`'s copy and a per-user one, then where only a per-user copy is, each time removed again; the bundle lands in `/Library/Input Methods` and nowhere else, owned by root, the agent runs the installed host and the host answers, and the uninstaller leaves nothing ([macos-installer.md](macos-installer.md#what-ci-checks)) |
 | [`build-release.sh`](../packaging/macos/build-release.sh) with a stand-in Team ID, last, on macOS 26 | what the release workflow builds ([release.md](release.md#macos)): the bundle built for a team (`0000000000`), with the real dictionary, the model and the licences, through the import check, as a tar file and in both packages, unsigned; `check-release.sh` finds every program built for the team (it refuses the bundle only for what signing adds); `sign-bundle.sh` refuses to sign it ad hoc |
+| The release's signing ([`release-sign-macos.sh`](../scripts/release-sign-macos.sh) `--stand-in`), after it, on macOS 26 | the release workflow's signing on those files, with self-signed stand-ins for the team's two Developer ID identities ([`release-stand-in-apple.sh`](../scripts/release-stand-in-apple.sh)) in a keychain made as the release's is, from a `.p12` and its password ([`release-keychain-macos.sh`](../scripts/release-keychain-macos.sh)): the bundle signed inside out without running any of its programs, `check-release.sh --stand-in` finds it a release (a self-signed identity gives no program a team, so `TeamIdentifier=not set` is expected instead of the Team ID), the installer package made again around it is the unsigned one's but for the signatures, and both packages are signed with the installer identity. Apple notarizes no stand-in, so notarizing, stapling and Gatekeeper wait for the owner's identities ([release-ci.md](release-ci.md#macos)) |
 
 The `settings` job of `macos.yml`, on macOS 15 and macOS 26, every night
 and on demand (`-f only=settings`):

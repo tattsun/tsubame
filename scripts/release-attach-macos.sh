@@ -1,36 +1,77 @@
 #!/bin/bash
-# Adds the macOS files to a release's draft: release.yml's macos-attach
-# job, when the owner signs (docs/release.md). The owner then signs,
-# notarizes and staples them on their Mac (scripts/sign-macos.sh) before
-# publishing the draft.
+# Adds the macOS files to the release of their version: release.yml's
+# macos-attach job, once they are signed, notarized, stapled and tried
+# (docs/release-ci.md, "Windows first, macOS when it is ready"); and the
+# owner's scripts/sign-macos.sh, when CI could not finish the Mac part.
 #
-#     scripts/release-attach-macos.sh <built dir>
+#     scripts/release-attach-macos.sh <built dir> <signed dir>
 #
-# The environment: TAG, SUMS (macos-package's SHA256SUMS, lines joined
-# with ";"), GH_TOKEN (contents: write).
+# <built dir>: what macos-package made (the unsigned tar file and
+# packages, the SBOM, their SHA256SUMS); <signed dir>: the two signed
+# packages and their SHA256SUMS. The environment: TAG, COMMIT (the commit
+# the tag must be on), BUILT_SUMS and SIGNED_SUMS (the two SHA256SUMS as
+# the jobs gave them, lines joined with ";"), and gh's sign-in: GH_TOKEN
+# (contents: write) in CI, the owner's own gh otherwise; GH_REPO, if gh
+# is not run in a clone of the repository.
+#
+# The release must exist, as a draft or published, on that commit, with
+# no macOS file yet. It gets every file of both folders and
+# SHA256SUMS-macos with all their lines, beside Windows' SHA256SUMS, which
+# is left as it is. The line of its notes that said the Mac files would
+# follow (release-publish-windows.sh) is removed.
 
 set -euo pipefail
 fail() { echo "::error::$*"; exit 1; }
-[ $# -eq 1 ] || { echo "usage: $0 <built dir>" >&2; exit 2; }
+[ $# -eq 2 ] || { echo "usage: $0 <built dir> <signed dir>" >&2; exit 2; }
 built=$1
-: "${TAG:?}" "${SUMS:?}"
-printf '%s' "$SUMS" | tr ';' '\n' > want.sums
-(cd "$built" && sha256sum -c ../want.sums && cmp SHA256SUMS ../want.sums)
-draft=$(gh release view "$TAG" --json isDraft --jq .isDraft) || fail "$TAG has no release to add the macOS files to"
-[ "$draft" = true ] || fail "$TAG is published: the macOS files of a published release are added signed (scripts/sign-macos.sh)"
-assets=$(gh release view "$TAG" --json assets --jq '[.assets[].name] | join(" ")')
-files=()
-for file in "$built"/*; do
-    name=$(basename "$file")
-    [ "$name" = SHA256SUMS ] && continue
-    case " $assets " in *" $name "*) fail "the draft $TAG has $name already" ;; esac
-    files+=("$file")
+signed=$2
+: "${TAG:?}" "${COMMIT:?}" "${BUILT_SUMS:?}" "${SIGNED_SUMS:?}"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+marker='<!-- tsubame: the Mac files follow -->'
+
+# The files, as the jobs that made them said.
+for part in built signed; do
+    dir=${!part}
+    case "$part" in built) sums=$BUILT_SUMS ;; signed) sums=$SIGNED_SUMS ;; esac
+    printf '%s' "$sums" | tr ';' '\n' > "$work/$part.sums"
+    (cd "$dir" && shasum -a 256 -c "$work/$part.sums") || fail "$dir does not hold the files its job made"
+    cmp "$dir/SHA256SUMS" "$work/$part.sums" || fail "$dir/SHA256SUMS is not the one its job made"
 done
-mkdir -p draft
-gh release download "$TAG" -D draft -p SHA256SUMS
-cat draft/SHA256SUMS "$built/SHA256SUMS" > merged.sums
-gh release upload "$TAG" "${files[@]}"
-mkdir -p merged
-cp merged.sums merged/SHA256SUMS
-gh release upload "$TAG" --clobber merged/SHA256SUMS
-echo "added the macOS files to the draft $TAG, and their lines to its SHA256SUMS"
+files=()
+for dir in "$built" "$signed"; do
+    for file in "$dir"/*; do
+        name=$(basename "$file")
+        [ "$name" = SHA256SUMS ] && continue
+        grep -qE "^[0-9a-f]{64}  $name\$" "$work/built.sums" "$work/signed.sums" ||
+            fail "$name is in $dir but in neither SHA256SUMS"
+        files+=("$file")
+    done
+done
+
+# The release: on the commit, with no macOS file yet.
+tagged=$(gh api "repos/{owner}/{repo}/commits/$TAG" --jq .sha) || fail "GitHub has no tag $TAG"
+[ "$tagged" = "$COMMIT" ] || fail "the tag $TAG is on $tagged, not on $COMMIT"
+state=$(gh release view "$TAG" --json isDraft,assets --jq '(.isDraft|tostring) + " " + ([.assets[].name] | join(" "))') ||
+    fail "$TAG has no release to add the macOS files to"
+draft=${state%% *}
+assets=" ${state#* } "
+for file in "${files[@]}" SHA256SUMS-macos; do
+    name=$(basename "$file")
+    case "$assets" in *" $name "*) fail "the release $TAG has $name already" ;; esac
+done
+
+cat "$work/built.sums" "$work/signed.sums" > "$work/SHA256SUMS-macos"
+gh release upload "$TAG" "${files[@]}" "$work/SHA256SUMS-macos"
+gh release view "$TAG" --json body --jq .body > "$work/notes.md"
+if grep -qF "$marker" "$work/notes.md"; then
+    grep -vF "$marker" "$work/notes.md" > "$work/notes-now.md" || true
+    gh release edit "$TAG" --notes-file "$work/notes-now.md"
+    echo "removed the line of the notes that said the Mac files would follow"
+fi
+kind=published
+[ "$draft" = false ] || kind=draft
+echo "added the macOS files to the $kind release $TAG, with SHA256SUMS-macos:"
+cat "$work/SHA256SUMS-macos"
+printf '### The Mac files, added\n\nThe %s release %s has the signed and notarized packages, the unsigned files they were made from, the SBOM and SHA256SUMS-macos.\n' \
+    "$kind" "$TAG" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
