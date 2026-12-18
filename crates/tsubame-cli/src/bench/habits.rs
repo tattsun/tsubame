@@ -69,6 +69,8 @@ pub fn analyse(
         let mut seen: HashSet<(String, String)> = HashSet::new();
         let mut corrected: HashSet<(String, String)> = HashSet::new();
         let mut families: HashSet<(String, String, bool)> = HashSet::new();
+        // Kana and kanji preferred in this author's earlier corrections.
+        let (mut kana_votes, mut kanji_votes) = (0usize, 0usize);
         for &index in user {
             let mut newly: Vec<(String, String)> = Vec::new();
             let mut new_families: Vec<(String, String, bool)> = Vec::new();
@@ -108,8 +110,19 @@ pub fn analyse(
                                 });
                             let fam = family(&reading, &sx, &sy);
                             let f = !k && fam.as_ref().is_some_and(|f| families.contains(f));
-                            if let Some(fam) = fam {
-                                new_families.push(fam);
+                            if let Some(fam) = &fam {
+                                if !k && !f {
+                                    let lean = kana_votes as i64 - kanji_votes as i64;
+                                    let key = if lean.abs() < 2 {
+                                        "lean-none"
+                                    } else if (lean > 0) == fam.2 {
+                                        "lean-agrees"
+                                    } else {
+                                        "lean-disagrees"
+                                    };
+                                    *totals.entry(key).or_default() += 1;
+                                }
+                                new_families.push(fam.clone());
                             }
                             let k = k || f;
                             learnable += usize::from(k);
@@ -154,6 +167,13 @@ pub fn analyse(
                 seen.extend(spans(p));
             }
             corrected.extend(newly);
+            for fam in &new_families {
+                if fam.2 {
+                    kana_votes += 1;
+                } else {
+                    kanji_votes += 1;
+                }
+            }
             families.extend(new_families);
         }
     }
@@ -242,6 +262,27 @@ pub fn replay(
             }
             let expected = &item.expected[item.expected.len() - 1];
             let correct = item.expected.contains(output);
+            {
+                // Refused words (taught > 0) in the output.
+                plain.clear();
+                plain.convert(&Request::new(&item.reading).n_best(1));
+                if let Some(words) = path(&mut plain, output) {
+                    let refused: Vec<String> = words
+                        .iter()
+                        .filter(|w| data.taught(&w.reading, &w.surface) > 0)
+                        .map(|w| w.surface.clone())
+                        .collect();
+                    if !refused.is_empty() {
+                        let _ = writeln!(
+                            out,
+                            "{}	REFUSED-IN-OUTPUT	{}	{}",
+                            item.index,
+                            if correct { "right" } else { "wrong" },
+                            refused.join(",")
+                        );
+                    }
+                }
+            }
             if !correct {
                 plain.clear();
                 plain.convert(&Request::new(&item.reading).n_best(1));

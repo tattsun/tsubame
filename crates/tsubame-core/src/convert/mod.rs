@@ -1208,6 +1208,103 @@ impl Session {
         features
     }
 
+    /// EXPERIMENT (`forms`): the other forms of the conjugating words in
+    /// which `chosen` and `other` differ, where the two write one reading
+    /// once in kana and once with kanji: each with the sign of its word.
+    fn derived_forms(
+        &self,
+        user: &UserData,
+        chosen: &[Word],
+        other: &[Word],
+        features: &[Feature],
+    ) -> Vec<Feature> {
+        if !crate::experiment("forms") {
+            return Vec::new();
+        }
+        let kanji = |s: &str| {
+            s.chars()
+                .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c) || c == '々')
+        };
+        let mut out: Vec<Feature> = Vec::new();
+        for f in features {
+            let paired = features.iter().any(|g| {
+                g.reading == f.reading
+                    && g.sign.signum() == -f.sign.signum()
+                    && ((f.surface == f.reading && kanji(&g.surface))
+                        || (g.surface == g.reading && kanji(&f.surface)))
+            });
+            if !paired {
+                continue;
+            }
+            let words = if f.sign > 0 { chosen } else { other };
+            let Some(word) = words.iter().find(|w| {
+                !is_fallback(w.id)
+                    && self.reading_of(w) == f.reading
+                    && self.surface_of(w) == f.surface
+            }) else {
+                continue;
+            };
+            for (reading, surface) in user.other_forms(&f.reading, &f.surface, word.left_id) {
+                if features
+                    .iter()
+                    .any(|g| g.reading == reading && g.surface == surface)
+                    || out
+                        .iter()
+                        .any(|g| g.reading == reading && g.surface == surface)
+                {
+                    continue;
+                }
+                out.push(Feature {
+                    reading,
+                    surface,
+                    sign: f.sign.signum(),
+                });
+            }
+        }
+        out
+    }
+
+    /// DIAGNOSTIC (`passive`; against the owner's rule that nothing is
+    /// learned from passive commits): the content words of what was
+    /// accepted, where their reading has another spelling, at least a
+    /// little cheaper.
+    fn passive_boost(&mut self, user: &UserData, words: &[Word]) -> Vec<Change> {
+        if !crate::experiment("passive") {
+            return Vec::new();
+        }
+        let used: Vec<Feature> = words
+            .iter()
+            .filter(|w| {
+                !is_fallback(w.id)
+                    && !self.is_special(w)
+                    && self.dict.class_flags(w.left_id) & class::FUNCTION == 0
+            })
+            .map(|w| (self.reading_of(w), self.surface_of(w)))
+            .filter(|(r, s)| {
+                r.chars().nth(1).is_some()
+                    && user.can_learn(r, s)
+                    && self
+                        .dict
+                        .lookup(r)
+                        .any(|id| self.dict.surface(id) != s.as_str())
+            })
+            .map(|(reading, surface)| Feature {
+                reading,
+                surface,
+                sign: 1,
+            })
+            .collect();
+        let floor = std::env::var("TSUBAME_PASSIVE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(600);
+        let step = user.at_least(&used, floor);
+        if !step.is_empty() {
+            self.refresh();
+        }
+        step
+    }
+
     /// Learns from `text` having been committed for the current reading.
     /// Returns the path of `text` after learning, what was changed, and the
     /// words in which the commit differs from what was on screen (what a
@@ -1254,6 +1351,7 @@ impl Session {
                     self.refresh();
                 }
             }
+            changes.extend(self.passive_boost(user, &words));
             self.confirm_words(user, &words);
             return (Some(words), changes, Vec::new());
         }
@@ -1306,8 +1404,16 @@ impl Session {
             }?;
             (self.text_of(&screen) != text).then_some((words, screen))
         });
+        if shown.is_none() && screen.is_none() && !chosen {
+            changes.extend(self.passive_boost(user, &words));
+        }
         let about = match &screen {
-            Some((words, screen)) => may_teach(self.differing_words(user, words, screen, &special)),
+            Some((words, screen)) => {
+                let mut about = may_teach(self.differing_words(user, words, screen, &special));
+                let derived = self.derived_forms(user, words, screen, &about);
+                about.extend(derived);
+                about
+            }
             None => Vec::new(),
         };
         if user.params().cancel_contrary && !about.is_empty() {
@@ -1339,11 +1445,12 @@ impl Session {
             } else {
                 may_teach(self.differing_words(user, &words, &best, &special))
             };
+            let derived = self.derived_forms(user, &words, &best, &features);
             chosen_path = Some(words);
             if features.is_empty() {
                 break;
             }
-            let step = user.teach(&features, cost - best_cost);
+            let step = user.teach_with(&features, &derived, cost - best_cost);
             if step.is_empty() {
                 break;
             }
@@ -1360,16 +1467,44 @@ impl Session {
             let words = words.clone();
             if let Some((rejected_cost, rejected)) = self.path_of(shown) {
                 let features = may_teach(self.differing_words(user, &words, &rejected, &special));
+                let derived = self.derived_forms(user, &words, &rejected, &features);
                 if !features.is_empty() && changes.len() <= 4 * MAX_READING_CHARS {
                     let gap = self
                         .path_of(text)
                         .map_or(0, |(cost, _)| cost.saturating_sub(rejected_cost));
-                    let step = user.teach(&features, gap);
+                    let step = user.teach_with(&features, &derived, gap);
                     if !step.is_empty() {
                         changes.extend(step);
                         self.refresh();
                     }
                 }
+            }
+        }
+        if chosen && chosen_path.is_some() && crate::experiment("floor") {
+            let kanji = |s: &str| {
+                s.chars()
+                    .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c) || c == '々')
+            };
+            let variants: Vec<Feature> = about
+                .iter()
+                .filter(|f| {
+                    about.iter().any(|g| {
+                        g.reading == f.reading
+                            && g.sign.signum() == -f.sign.signum()
+                            && ((f.surface == f.reading && kanji(&g.surface))
+                                || (g.surface == g.reading && kanji(&f.surface)))
+                    })
+                })
+                .cloned()
+                .collect();
+            let floor = std::env::var("TSUBAME_FLOOR")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(2000);
+            let step = user.at_least(&variants, floor);
+            if !step.is_empty() {
+                changes.extend(step);
+                self.refresh();
             }
         }
         if chosen_path.is_some() && !preferred.is_empty() {

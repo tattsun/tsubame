@@ -58,7 +58,7 @@ env:
 
 jobs:
   neural-host:
-    name: experiment ${{ matrix.variant }}
+    name: experiment ${{ matrix.name }}
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -66,14 +66,32 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: baseline
+          - variant: forms
+            name: forms
+            recover: true
+            floor: ""
+            passive: ""
+          - variant: forms,floor
+            name: forms-floor1000
             recover: false
-          - variant: protect1
+            floor: "1000"
+            passive: ""
+          - variant: passive
+            name: passive600
+            recover: true
+            floor: ""
+            passive: "600"
+          - variant: forms,passive
+            name: forms-passive600
             recover: false
+            floor: ""
+            passive: "600"
     env:
       TSUBAME_LLAMA_CPU: x86-64-v3
       TSUBAME_REQUIRE_MODEL: "1"
       TSUBAME_EXPERIMENT: ${{ matrix.variant }}
+      TSUBAME_FLOOR: ${{ matrix.floor }}
+      TSUBAME_PASSIVE: ${{ matrix.passive }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -156,6 +174,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: experiment-${{ matrix.variant }}
+          name: experiment-${{ matrix.name }}
           path: out/
           retention-days: 7

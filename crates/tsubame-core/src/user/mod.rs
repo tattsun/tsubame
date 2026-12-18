@@ -1002,6 +1002,169 @@ impl UserData {
             .collect()
     }
 
+    /// EXPERIMENT (`forms`): the other forms of a conjugating word of the
+    /// system dictionary, `(reading, surface)`, as the dictionary has them:
+    /// the word is found in a table of endings by its class, its stem cut
+    /// off, and every other ending of the table put on the stem.
+    pub(crate) fn other_forms(
+        &self,
+        reading: &str,
+        surface: &str,
+        class: u16,
+    ) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for endings in self.conjugations.values() {
+            for ending in endings.iter().filter(|e| e.class == class) {
+                let (Some(stem_r), Some(stem_s)) = (
+                    reading.strip_suffix(&*ending.key),
+                    surface.strip_suffix(&*ending.value),
+                ) else {
+                    continue;
+                };
+                if stem_r.is_empty() || stem_s.is_empty() {
+                    continue;
+                }
+                for other in endings {
+                    let r = format!("{stem_r}{}", other.key);
+                    let w = format!("{stem_s}{}", other.value);
+                    if (r == reading && w == surface) || out.iter().any(|(a, b)| *a == r && *b == w)
+                    {
+                        continue;
+                    }
+                    let found = self.dict.lookup(&r).any(|id| {
+                        self.dict.surface(id) == w && self.dict.entry(id).left_id == other.class
+                    });
+                    if found && self.can_learn(&r, &w) {
+                        out.push((r, w));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// EXPERIMENT (`forms`): [`UserData::teach`], and the same change for
+    /// each of `derived` (the other forms of the words of `features`),
+    /// without counting them in the step's size.
+    pub(crate) fn teach_with(
+        &self,
+        features: &[Feature],
+        derived: &[Feature],
+        gap: i32,
+    ) -> Vec<Change> {
+        if derived.is_empty() {
+            return self.teach(features, gap);
+        }
+        let has_chosen = features.iter().any(|f| f.sign > 0);
+        let used =
+            |f: &&Feature| f.sign != 0 && (f.sign > 0 || self.params.penalize || !has_chosen);
+        let occurrences: usize = features
+            .iter()
+            .filter(used)
+            .map(|f| f.sign.unsigned_abs() as usize)
+            .sum();
+        let step = learning::step_size(gap, occurrences, &self.params);
+        let mut changes = self.teach(features, gap);
+        if step == 0 || changes.is_empty() {
+            return changes;
+        }
+        let extra: Vec<Feature> = derived.iter().filter(used).cloned().collect();
+        changes.extend(self.teach_fixed(&extra, step));
+        changes
+    }
+
+    /// EXPERIMENT (`floor`): each of `features` at least `floor` strong
+    /// in the direction of its sign (a chosen spelling cheaper, a replaced
+    /// one dearer).
+    pub(crate) fn at_least(&self, features: &[Feature], floor: i32) -> Vec<Change> {
+        let mut need = Vec::new();
+        {
+            let inner = self.read();
+            let clock = inner.clock;
+            for f in features {
+                let w = inner
+                    .overlay
+                    .find(&f.reading)
+                    .and_then(|id| {
+                        inner
+                            .overlay
+                            .node(id)
+                            .lessons
+                            .iter()
+                            .find(|l| l.surface == f.surface)
+                            .map(|l| l.effective(clock, self.params.half_life))
+                    })
+                    .unwrap_or(0);
+                let short = if f.sign > 0 { w + floor } else { floor - w };
+                if short > 0 {
+                    need.push((f.clone(), short));
+                }
+            }
+        }
+        let mut changes = Vec::new();
+        for (f, short) in need {
+            changes.extend(self.teach_fixed(std::slice::from_ref(&f), short));
+        }
+        changes
+    }
+
+    /// EXPERIMENT: every feature moved by `step` times its sign.
+    fn teach_fixed(&self, features: &[Feature], step: i32) -> Vec<Change> {
+        let mut inner = self.write();
+        let clock = inner.clock;
+        let mut changes = Vec::new();
+        let mut changed = false;
+        for feature in features {
+            let delta = step.saturating_mul(feature.sign.signum());
+            let id = inner.overlay.insert(&feature.reading);
+            let node = &mut inner.overlay.nodes[id as usize];
+            let at = match node
+                .lessons
+                .iter()
+                .position(|l| l.surface == feature.surface)
+            {
+                Some(at) => at,
+                None => {
+                    node.lessons.push(Lesson {
+                        surface: feature.surface.clone(),
+                        weight: 0,
+                        used: clock,
+                        word: false,
+                        class: None,
+                        choices: 0,
+                    });
+                    inner.lessons += 1;
+                    inner.overlay.nodes[id as usize].lessons.len() - 1
+                }
+            };
+            let node = &mut inner.overlay.nodes[id as usize];
+            let half_life = self.params.half_life;
+            for lesson in &mut node.lessons {
+                lesson.weight = lesson.effective(clock, half_life);
+                lesson.used = clock;
+            }
+            let lesson = &mut node.lessons[at];
+            let before = lesson.weight;
+            let limit = self.params.max_weight;
+            lesson.weight = before.saturating_sub(delta).clamp(-limit, limit);
+            changes.push(Change {
+                reading: feature.reading.clone(),
+                surface: feature.surface.clone(),
+                delta: lesson.weight - before,
+                word: false,
+                choices: None,
+            });
+            changed |= self.refresh(&mut inner, id);
+        }
+        if inner.lessons > MAX_LESSONS + LESSON_SLACK {
+            self.trim(&mut inner, MAX_LESSONS);
+            self.compact(&mut inner);
+        }
+        self.learning_revision.fetch_add(1, Ordering::AcqRel);
+        self.changed(changed);
+        changes
+    }
+
     /// Whether a word can carry a lesson.
     pub(crate) fn can_learn(&self, reading: &str, surface: &str) -> bool {
         !reading.is_empty()
