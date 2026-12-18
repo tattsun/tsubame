@@ -75,7 +75,7 @@ told from noise. About a third of the failures are homophones that need the
 sentence to decide; more than half differ from what the author wrote only in
 spelling (`色々` for `いろいろ`), which no engine can fully match. The
 second score, [right up to spelling](#right-up-to-spelling), counts most of
-those as right: 72.3% on dev.
+those as right: 72.4% on dev.
 [`docs/evaluation.md`](evaluation.md) has the sources that were
 considered, the derivation rules, the error analysis and the limits of the
 measure. CI fails if dev accuracy drops below 46%.
@@ -97,10 +97,11 @@ the run on `main` after that pull request was merged.
 "Fixed / broken" counts sentences that were wrong and became right, and the
 reverse, against the dictionary lane on the same items (`--dump`, then
 `--baseline`); all three differences are far outside chance (exact sign
-test). Later changes are listed below; since the latest of them (TSU-117),
-KNB dev is 57.7% (1,250; 286 fixed, 43 broken against the dictionary lane)
-and 85.3% [right up to spelling](#right-up-to-spelling) (1,849), and
-AJIMEE-Bench is unchanged, in the CI runs of its pull request.
+test). Later changes are listed below; since the latest of them (TSU-124),
+KNB dev is 57.8% (1,252; 288 fixed, 43 broken against the dictionary lane)
+and 85.4% [right up to spelling](#right-up-to-spelling) (1,851), and
+AJIMEE-Bench 87.0% (174; 68 fixed, 2 broken) and 87.5% right up to spelling
+(175), in the CI runs of its pull request.
 
 ```sh
 target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --dump before.tsv
@@ -144,7 +145,9 @@ How to read this:
   objected to by less than the margin. (Since the core's prefix search
   writes the numbers a reading spells, the stand-in reaches 99.1% on KNB
   dev, 19 sentences without a path, in the CI run of the pull request that
-  added [special conversions](special-conversions.md).)
+  added [special conversions](special-conversions.md). Since TSU-124 it is
+  99.4% on KNB dev and 99.5% on AJIMEE-Bench, 14 and 1 sentences without a
+  path: [gaps in the lattice](accuracy-analysis.md#gaps-in-the-lattice).)
 * **Near-ties are left alone** (see [The neural lane](architecture.md#the-neural-lane)). With
   every disagreement acted on, as in Zenzai, KNB dev was 56.0% with 328 fixed
   and 121 broken in an earlier CI run of the same pull request: the same
@@ -158,6 +161,13 @@ How to read this:
   right up to spelling (1,849 against 1,845; the same 6 fixed, 2 broken),
   AJIMEE-Bench and the IT loanwords unchanged
   ([the sweep](accuracy-analysis.md#names-the-dictionary-has)).
+* **Six sentences that no path could write** (TSU-124): the dictionary has
+  `々` where Mozc writes a kanji twice (`赤々`), and the lane admits a voiced
+  word after a word the model wants (`夜駆け`) and a kanji with `々`. With
+  the model, KNB dev 57.8% (1,252 against 1,250; the two `赤々`) and 85.4%
+  right up to spelling (1,851 against 1,849), AJIMEE-Bench 87.0% (174
+  against 173: `夜駆け`) and 87.5% (175), nothing broken
+  ([gaps in the lattice](accuracy-analysis.md#gaps-in-the-lattice)).
 * **The near-ties left alone are where the marks of live conversion come
   from** ([live-conversion.md](live-conversion.md#unsure-phrases)). The
   report ends with a section "unsure phrases": for each threshold of the

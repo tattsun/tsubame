@@ -63,6 +63,21 @@ const WORDS: &[(&str, &str, u16, i16)] = &[
     ("が", "が", PARTICLE, 400),
     ("け", "毛", NOUN, 4500),
     ("がけ", "崖", NOUN, 4300),
+    // A made-up word over あさが, so that the draft of あさがけ has no word
+    // boundary before the voiced が.
+    ("あさ", "朝", NOUN, 4000),
+    ("あさが", "アサガ", NOUN, 3000),
+    // One kanji for two lengths of a reading, as Mozc has 隣 for とな (a
+    // verb's stem) and for となり.
+    ("みなみ", "南", NOUN, 4000),
+    ("とな", "隣", NOUN, 6000),
+    ("となり", "隣", NOUN, 4000),
+    ("どなり", "怒鳴り", NOUN, 5000),
+    // Kanji said twice, written in kana or with the kanji twice.
+    ("あか", "赤", NOUN, 4000),
+    ("あかあか", "あかあか", NOUN, 3000),
+    ("しろ", "白", NOUN, 4000),
+    ("しろしろ", "白白", ADJECTIVE, 6000),
     ("おだ", "織田", NOUN, 3500),
     ("のぶなり", "信成", NOUN, 5000),
     ("のぶなが", "信長", NOUN, 3000),

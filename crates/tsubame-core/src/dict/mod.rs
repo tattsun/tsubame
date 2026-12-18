@@ -60,6 +60,7 @@
 
 pub mod builder;
 pub mod predict;
+pub mod repeat;
 pub mod source;
 pub mod special;
 pub mod special_source;

@@ -11,8 +11,8 @@ running locally, reads what the dictionary converted and corrects it.
 - **A language model checks each conversion.** The dictionary answers every
   key at once; then the model (zenz-v3.2-small) reads the result in context
   and fixes it. Typing never waits for the model. Sentences converted
-  exactly right: 54.0% with the dictionary alone and 86.5% with the model on
-  AJIMEE-Bench (200 sentences), 46.5% and 57.7% on 2,167 sentences from
+  exactly right: 54.0% with the dictionary alone and 87.0% with the model on
+  AJIMEE-Bench (200 sentences), 46.5% and 57.8% on 2,167 sentences from
   blogs (measured in CI, December 2026; [details](docs/benchmarks.md)).
 - **Live conversion:** text converts as you type, without Space, when you
   begin the next word or pause. It can be switched off.
