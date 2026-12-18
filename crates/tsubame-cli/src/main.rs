@@ -660,6 +660,12 @@ fn dict_build(raw: &[String]) -> Result<(), String> {
         .lines()
         .filter(|line| line.starts_with("conj."))
         .count();
+    let iteration_marks = data
+        .description
+        .lines()
+        .find_map(|line| line.strip_prefix("iteration_marks="))
+        .unwrap_or("0")
+        .to_string();
     // Symbols, 顔文字 and emoji, if their files are next to the dictionary's.
     let mut extras = if args.flag("no-special") {
         Extras::default()
@@ -729,6 +735,7 @@ fn dict_build(raw: &[String]) -> Result<(), String> {
         stats.postal_rows,
         stats.postal_bytes as f64 / (1024.0 * 1024.0)
     );
+    println!("  {iteration_marks} entries spelled with 々 where the source writes a kanji twice");
     if conjugations > 0 {
         println!(
             "  {conjugations} conjugation types for the user dictionary's verbs and adjectives"

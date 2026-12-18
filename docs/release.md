@@ -153,7 +153,9 @@ which way the manifest is signed, and why.
      against a pinned SHA-256. From the files that pin them, it also has
      llama.cpp, the model, Mozc's dictionary data, Japan Post's edition,
      and the tools that built it
-     ([`scripts/release-sbom.py`](../scripts/release-sbom.py)).
+     ([`scripts/release-sbom.py`](../scripts/release-sbom.py));
+   - with Authenticode on, uploads the MSI alone, the artifact SignPath is
+     given ([Signing](#signing)).
 
    The custom actions DLL, and the installer built around it, are not
    installed again before they are released.
@@ -168,6 +170,9 @@ which way the manifest is signed, and why.
      by this repository's release workflow at this commit, on this ref, on
      GitHub's own runners
      ([`release-provenance.sh`](../scripts/release-provenance.sh));
+   - with Authenticode on, sends the signing request to SignPath and waits
+     for SignPath's approval; the MSI SignPath signed takes the unsigned
+     one's place from here on ([Signing](#signing));
    - writes the manifest `tsubame-update-2.json` for the MSI
      ([`release-manifest.py`](../scripts/release-manifest.py)), a trial's
      in a trial;
@@ -200,10 +205,13 @@ which way the manifest is signed, and why.
    release's, and a trial's is verified with `verify-release --trial`. In
    a rehearsal no updater trusts the keys, so `ssh-keygen` checks the
    stand-in signatures instead. A manifest the owner still has to sign is
-   only read.
+   only read. With Authenticode on, in a trial or a release, it checks
+   every signature in and on the MSI and installs and removes the signed
+   MSI ([`release-verify-authenticode.ps1`](../scripts/release-verify-authenticode.ps1)).
 6. **`windows-attest-signed`** (releases only) records the provenance of
    the manifest. The owner's signing scripts check it before the owner
-   signs one by hand.
+   signs one by hand. With Authenticode on, also that of the signed MSI,
+   and the SBOM bound to it.
 7. **`windows-publish`** (releases only) publishes the GitHub release, with
    the notes file and every Windows file, marked *latest*. For an
    owner-signed release it makes a draft instead
@@ -702,7 +710,8 @@ public keys, a statement and its signature.
     built, then the MSI), so two approvals in SignPath and two taps.
     When SignPath approves:
     - create the project in SignPath with the repository's artifact
-      configuration;
+      configuration, `packaging/windows/signpath.xml` (pasted; a change
+      to the file is pasted again);
     - add a release-signing policy with the owner as approver;
     - set origin verification to GitHub and GitHub-hosted runners only;
     - make a CI user's token: `gh secret set --env release
@@ -964,12 +973,21 @@ files; delete it when done.
 
 Switched off: `SIGNING: "off"` at the top of the workflow. There is no
 certificate and no credential anywhere. The route is SignPath Foundation
-(the owner's decision of 2026-12-17): the workflow will get its steps,
-skipped while off, so that switching on is one reviewed pull request,
-`SIGNING: "signpath"` with `REQUIRE_AUTHENTICODE = true` in the updater.
-The design, SignPath's conditions (its own approval of every release, and
-version information in every signed program) and its open point (the
-custom actions DLL inside the MSI) are in
+(the owner's decision of 2026-12-17). The workflow has its steps,
+skipped while off: the MSI alone uploaded for SignPath, the signing
+request in `windows-sign` (it waits for SignPath's approval), the signed
+MSI in place of the unsigned one in the manifest and `SHA256SUMS`, its
+signatures and those of every program and DLL in it checked on Windows
+(`scripts/release-verify-authenticode.ps1`), and its provenance. SignPath's
+artifact configuration is `packaging/windows/signpath.xml`. Every program
+and DLL has the version information SignPath requires
+([windows-frontend.md](windows-frontend.md#version-information)).
+Switching on is one reviewed pull request: `SIGNING: "signpath"`,
+`REQUIRE_AUTHENTICODE = true` in the updater, `actions: read` for
+`windows-sign` and a longer timeout for it. The design, SignPath's
+conditions (its own approval of every release), the whole list of what
+switching on changes and the open point (the custom actions DLL inside the
+MSI) are in
 [release-ci.md](release-ci.md#authenticode-through-signpath-prepared-off).
 The owner's steps are step 10 of
 [the one-time steps](#the-owners-one-time-steps-in-order). Azure

@@ -31,6 +31,18 @@ pub fn is_hiragana(c: char) -> bool {
     matches!(c, '\u{3041}'..='\u{3096}' | '\u{309d}' | '\u{309e}')
 }
 
+/// True for the CJK ideographs (kanji), including the extensions and the
+/// compatibility block; not for the iteration mark `々`, which only stands
+/// for one.
+#[inline]
+pub fn is_kanji(c: char) -> bool {
+    matches!(c,
+        '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{20000}'..='\u{3134f}')
+}
+
 /// Converts every katakana character in `s` to hiragana.
 pub fn to_hiragana(s: &str) -> String {
     s.chars().map(char_to_hiragana).collect()
@@ -44,6 +56,12 @@ pub fn to_katakana(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kanji() {
+        assert!(is_kanji('赤') && is_kanji('㐂') && is_kanji('𠮷'));
+        assert!(!is_kanji('々') && !is_kanji('あ') && !is_kanji('ア') && !is_kanji('a'));
+    }
 
     #[test]
     fn round_trips() {

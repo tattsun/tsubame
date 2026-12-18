@@ -274,6 +274,69 @@ fn a_voiced_dictionary_word_is_admitted() {
 }
 
 #[test]
+fn a_voiced_word_may_follow_a_word_the_draft_does_not_have() {
+    // The draft has アサガ over あさが; the model wants 朝 and then 駆け, which
+    // is かけ in the dictionary.
+    let result = verify(OracleScorer::new().with("あさがけ", "朝駆け"), "あさがけ");
+    assert_eq!(result.draft, "アサガ毛");
+    assert_eq!(result.text(), "朝駆け");
+    assert_eq!(result.status, Status::Agreed);
+    let word = &result.admitted[0];
+    assert_eq!((word.start, word.end), (2, 4));
+    assert_eq!(
+        (word.reading.as_str(), word.surface.as_str()),
+        ("がけ", "駆け")
+    );
+}
+
+#[test]
+fn a_voiced_word_reads_as_much_as_it_can() {
+    // 隣 is とな and となり: the word takes どなり, so that は can follow.
+    let result = verify(
+        OracleScorer::new().with("みなみどなりは", "南隣は"),
+        "みなみどなりは",
+    );
+    assert_eq!(result.draft, "南怒鳴りは");
+    assert_eq!(result.text(), "南隣は");
+    assert_eq!(result.status, Status::Agreed);
+    let word = &result.admitted[0];
+    assert_eq!((word.start, word.end, word.surface.as_str()), (3, 6, "隣"));
+}
+
+#[test]
+fn a_kanji_said_twice_is_admitted_with_the_iteration_mark() {
+    let oracle = || OracleScorer::new().with("あかあか", "赤々");
+    let result = verify(oracle(), "あかあか");
+    assert_eq!(result.draft, "あかあか");
+    assert_eq!(result.text(), "赤々");
+    assert_eq!(result.status, Status::Agreed);
+    let word = &result.admitted[0];
+    assert_eq!(
+        (word.start, word.end, word.surface.as_str()),
+        (0, 4, "赤々")
+    );
+
+    // Not without the rule, and not for a reading that is not said twice.
+    let mut strict = Verifier::new(
+        dictionary(),
+        oracle(),
+        VerifyOptions {
+            admission: Admission {
+                repeats: false,
+                ..Admission::default()
+            },
+            ..VerifyOptions::default()
+        },
+    );
+    let result = strict.verify(&request(1, "あかあか"));
+    assert!(result.admitted.is_empty());
+    assert_eq!(result.status, Status::Unresolved);
+    let result = verify(OracleScorer::new().with("あかあさ", "赤々"), "あかあさ");
+    assert!(result.admitted.is_empty());
+    assert_eq!(result.status, Status::Unresolved);
+}
+
+#[test]
 fn typing_on_starts_from_what_was_confirmed() {
     let oracle = || {
         let mut oracle = OracleScorer::new();

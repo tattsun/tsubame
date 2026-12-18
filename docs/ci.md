@@ -144,7 +144,7 @@ Only the latency figures vary.
 | KNB corpus held-out, top-1 (`main` only) | at least 48% | 49.9% at the set's first run ([benchmarks.md](benchmarks.md#accuracy-on-the-larger-evaluation-set)) | 1.9 points (36 of 1,901) |
 | Learning from commits, KNB dev: gain of learning + class | at least +2.5 points | +3.14 | 0.64 points (14 sentences) |
 | Reverse lookup, KNB dev: readings exactly right | at least 82% | 85.3% | 3.3 points |
-| KNB corpus dev, right up to spelling ([benchmarks.md](benchmarks.md#right-up-to-spelling)) | at least 71.5% | 72.3% (1,567) | 0.8 points (17 of 2,167) |
+| KNB corpus dev, right up to spelling ([benchmarks.md](benchmarks.md#right-up-to-spelling)) | at least 71.5% | 72.4% (1,569; 1,567 before TSU-124) | 0.9 points (19 of 2,167) |
 | Host start-up: the fastest of five starts until the host converts, divided by a reference timed on the runner just before each start (three threads at once) | at most 1.3 | 1.00 to 1.02 | 0.28 (27% over the highest) |
 | User dictionary of made-up words: the expected output among the first ten | 100% | 100% (33 of 33) | none |
 | The same: a registered word meant, top-1 | at least 61% | 61.5% (8 of 13) | none: one sentence fails it |
@@ -194,16 +194,16 @@ half prints the score on `main` and has no floor on it.
 
 | Measurement | Limit | Recorded | Margin |
 | --- | --- | --- | --- |
-| AJIMEE-Bench with verification, top-1 | at least 78% | 86.5% | 8.5 points (17 sentences) |
-| KNB dev with verification, top-1 | at least 53% | 57.7% (1,250; 1,244 before TSU-117) | 4.7 points (101 sentences) |
+| AJIMEE-Bench with verification, top-1 | at least 78% | 87.0% (174; 173 before TSU-124) | 9 points (18 sentences) |
+| KNB dev with verification, top-1 | at least 53% | 57.8% (1,252; 1,250 before TSU-124, 1,244 before TSU-117) | 4.8 points (103 sentences) |
 | KNB held-out with verification, top-1 (`main` only) | at least 57% | 61.1% at its first run ([benchmarks.md](benchmarks.md#accuracy-with-the-neural-lane)) | 4.1 points (78 sentences) |
-| AJIMEE-Bench, oracle for a model, top-1 | at least 98% | 99.0% | 1 point (2 sentences) |
-| KNB dev, oracle for a model, top-1 | at least 98.5% | 99.1% (2,148) | 0.6 points (13 sentences) |
+| AJIMEE-Bench, oracle for a model, top-1 | at least 98% | 99.5% (199; 198 before TSU-124) | 1.5 points (3 sentences) |
+| KNB dev, oracle for a model, top-1 | at least 98.5% | 99.4% (2,153; 2,148 before TSU-124) | 0.9 points (18 sentences) |
 | Typing, key to verified result, p95 of all 1,682 keys | at most 120 ms | 41.8 to 83.4 ms | 44% over the slowest run |
 | Typing at one key every 120 ms: results that arrived while current | at least 95% | 98.1 to 100% | 3 points |
 | KNB dev, unsure phrases as shipped: marks per 100 sentences | at most 12 | 8.4 ([live-conversion.md](live-conversion.md#unsure-phrases)) | 3.6 marks per 100 sentences (about 78 marks) |
 | KNB dev, unsure phrases as shipped: marked phrases that are wrong | at least 35% | 43.6% (79 of 181) | 8.6 points (about 16 of 181 marks) |
-| KNB dev with verification, right up to spelling ([benchmarks.md](benchmarks.md#right-up-to-spelling)) | at least 81% | 85.3% (1,849; 1,845 before TSU-117) | 4.3 points (93 sentences) |
+| KNB dev with verification, right up to spelling ([benchmarks.md](benchmarks.md#right-up-to-spelling)) | at least 81% | 85.4% (1,851; 1,849 before TSU-124, 1,845 before TSU-117) | 4.4 points (95 sentences) |
 
 ### Neural lane through the engine host (`neural lane through the engine host`)
 
@@ -214,9 +214,9 @@ half prints the score on `main` and has no floor on it.
 | One key every 120 ms, nothing else running: verified while current | at least 95% | 99.7 to 100% | 4.7 points |
 | One key every 120 ms, three busy threads (one core free): verified while current | at least 50% | 78.3 to 98.0% (before TSU-32: 4.7 to 11.5%) | 28.3 points |
 | The same: the busy threads' work beside the lane, against beside a connection without it | at least 97% | 99.3 to 99.9% (before TSU-32: 96.1 to 97.6%) | 2.3 points |
-| AJIMEE-Bench through the host, top-1 | at least 78% | 86.5% | as in one process |
-| KNB dev through the host, top-1 | at least 53% | 57.7% | as in one process |
-| KNB dev through the host, right up to spelling | at least 81% | 85.3% | as in one process |
+| AJIMEE-Bench through the host, top-1 | at least 78% | 87.0% | as in one process |
+| KNB dev through the host, top-1 | at least 53% | 57.8% | as in one process |
+| KNB dev through the host, right up to spelling | at least 81% | 85.4% | as in one process |
 | Sentences whose first candidate differs from one process (AJIMEE-Bench; KNB dev) | exactly 0 | 0 | none |
 | Special conversions: readings whose list differs from one process | exactly 0 | 0 | none |
 | Special conversions: the expected candidate among the first ten | 100% | 100% | none |
@@ -272,7 +272,11 @@ on a Xeon 6975P-C. Two sentences took the room:
   (Xeon 6975P-C), and not after three in the four red runs, on the same
   processors. The dictionary cannot write `駆け` for `がけ`, so the
   correction leaves no lesson (0 in every run) and only the model writes
-  the sentence right.
+  the sentence right. Since TSU-124 the lane also admits `駆け` after `夜`
+  where the draft has `ヨガ` for `よが`
+  ([gaps in the lattice](accuracy-analysis.md#gaps-in-the-lattice)), and
+  the check was 9 of 10 in that pull request's run 50199326062 (EPYC
+  9V45).
 
 At 80% a set of ten has room for both; a third sentence that is not
 right after one correction still turns it red. The one committed as shown
