@@ -265,8 +265,10 @@ noise for a pull request's proof.
   in a step's `env:`;
 - the signing, attest and publishing jobs run only what an allowlist
   names: `set`, `cd`, `printf`, `echo`, `sha256sum`, `cmp`, `tr` and the
-  release scripts, with no command substitution; no build tool and
-  nothing that was built appears in those scripts either;
+  release scripts, with no command substitution; no build tool appears
+  in those scripts or the repository's scripts they run, and those run
+  other programs by name, the system's by path, never one through a
+  variable or by another path (such as a program of the bundle);
 - the signing jobs use no action but checkout, download-artifact,
   upload-artifact and SignPath's, and may read the repository and
   attestations, nothing more;
@@ -737,9 +739,13 @@ release bundle: that it was built for the team (`tsubame-host signing`,
 and `check-release.sh`, which must find nothing wrong but the missing
 signatures), the import check, and, every night with a stand-in Team ID
 (`0000000000`), that `build-release.sh` makes all three files from such a
-build, with the licences in the bundle, and that `sign-bundle.sh` refuses
-to sign it ad hoc. The owner tries the signed package on their own Mac
-before publishing.
+build, with the licences in the bundle, that `sign-bundle.sh` refuses
+to sign it ad hoc, and that the release's signing
+([`release-sign-macos.sh`](../scripts/release-sign-macos.sh), the steps 3
+to 5 below) goes through with self-signed stand-ins for the team's
+identities, everything but notarizing, stapling and Gatekeeper, which
+take Apple's certificates only. The owner tries the signed package on
+their own Mac before publishing.
 
 **Once, before the first macOS release** (the owner, in GitHub's web
 interface): the repository → **Settings** → **Secrets and variables** →
@@ -806,7 +812,10 @@ scripts/sign-macos.sh v0.4.0
 
 The names are read from the environment and never written anywhere in the
 clone. Either identity may be given by its SHA-1 hash instead (the first
-column of `security find-identity -v`). The script stops at the first
+column of `security find-identity -v`). The steps 3 to 5 are
+[`scripts/release-sign-macos.sh`](../scripts/release-sign-macos.sh), the
+script the release workflow's `macos-sign` job is to run in CI. No
+program of the bundle runs on this Mac. The script stops at the first
 problem, and uploads nothing before every check has passed:
 
 1. **This Mac and this clone**: the tag's commit checked out, no changes
@@ -818,11 +827,12 @@ problem, and uploads nothing before every check has passed:
    that this repository's release workflow made it, as that workflow is at
    the commit, from the commit, in a run on the tag or on `main`, on
    GitHub's own runners (the same check as for the manifest).
-3. **The bundle**: version of the tag, built for the team (`tsubame-host
-   signing`), signed with the Developer ID Application identity by
-   `sign-bundle.sh` (every program with its own entitlements from the
-   commit, the hardened runtime, a secure timestamp; the host's code hash
-   into `Info.plist`), then `check-release.sh`.
+3. **The bundle**: version of the tag, built for the team (each
+   program's file holds its requirement's words and the Team ID), signed
+   with the Developer ID Application identity by `sign-programs.sh`
+   (every program with its own entitlements from the commit, the hardened
+   runtime, a secure timestamp; the host's code hash into `Info.plist`),
+   then `check-release.sh`.
 4. **The installer package** made again around the signed bundle by
    `build-pkg.sh`, and compared with the workflow's unsigned one by
    [`compare-pkg.py`](../packaging/macos/compare-pkg.py): the same scripts,

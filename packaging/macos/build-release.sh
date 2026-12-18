@@ -75,8 +75,8 @@ first=$("$app/Contents/MacOS/tsubame-host" signing | sed -n 1p)
 # refuses this bundle, which has no signature yet, and must refuse it for
 # that alone: none of its programs may be found built for another team or
 # for none. Signing adds signatures and changes nothing those checks read,
-# so a bundle that passes here passes them again after the owner signs it
-# (sign-macos.sh runs check-release.sh in full then).
+# so a bundle that passes here passes them again once it is signed
+# (scripts/release-sign-macos.sh runs check-release.sh in full then).
 status=0
 "$here/check-release.sh" "$app" "$team" > "$folder/check-release.txt" 2>&1 || status=$?
 [ "$status" -eq 1 ] || {
