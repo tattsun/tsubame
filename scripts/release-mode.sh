@@ -99,11 +99,16 @@ rm -f latest.err
 [ -z "$latest_tag" ] || latest=${latest_tag#v}
 
 # The release files changed since the release published last (all of them
-# when none is).
+# when none is). Every repository script an approved job runs, and those
+# they run, is one: scripts/check-workflows.py checks that against this
+# list. The macOS ones sign with the entitlements files, also listed.
 critical() {
     case "$1" in
         .github/workflows/* | scripts/release-* | scripts/check-workflows.py | scripts/sign-* | \
-            packaging/update/* | crates/tsubame-update/src/keys.rs | packaging/github-known-hosts) return 0 ;;
+            packaging/update/* | crates/tsubame-update/src/keys.rs | packaging/github-known-hosts | \
+            packaging/macos/sign-programs.sh | packaging/macos/check-release.sh | packaging/macos/ids.sh | \
+            packaging/macos/build-pkg.sh | packaging/macos/agent-plist.sh | packaging/macos/compare-pkg.py | \
+            packaging/macos/check-entitlements.py | packaging/macos/*.entitlements) return 0 ;;
     esac
     return 1
 }
@@ -207,6 +212,7 @@ esac
     fi
     echo "| The CI key signs in this run | $ci_signs |"
     echo "| Authenticode | $signing |"
+    echo "| Approvals | each signing job asks when it is ready (Windows: \`windows-sign\`; macOS: \`macos-sign\`). GitHub approves the jobs waiting at the time of a tap: a part that reaches its approval later asks again |"
     echo "| Release files changed $since | ${#changed[@]} |"
     if [ "$files_changed" = true ]; then
         echo

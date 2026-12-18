@@ -24,9 +24,10 @@ name: Release
 # be on main for a trial or a release, so that only what a review merged is
 # signed or published.
 #
-# Only windows-sign (and, later, macos-sign) are in the `release`
-# environment: the owner approves them on GitHub (the phone app's
-# notification), and only they see its secrets. They build nothing: they
+# Only windows-sign and macos-sign are in the `release` environment: the
+# owner approves them on GitHub (the phone app's notification), and only
+# they see its secrets. Each asks when it is ready; a part that reaches its
+# approval after the other was approved asks again (a second tap). They build nothing: they
 # take the files the build jobs made, check their SHA-256 and their
 # provenance in this run, and sign. scripts/check-workflows.py keeps this
 # layout. No Windows job needs a macOS job: Windows is published as soon
@@ -548,6 +549,9 @@ jobs:
           TAG: ${{ needs.on-main.outputs.tag }}
           VERSION: ${{ needs.on-main.outputs.version }}
           OWNER_SIGNS: ${{ needs.on-main.outputs.owner-signs }}
+          # Whether this run makes the Mac files too (macos-team's rule,
+          # read here: no Windows job needs a macOS job).
+          MACOS_FOLLOWS: ${{ needs.on-main.outputs.macos == 'true' && vars.APPLE_TEAM_ID != '' }}
         run: scripts/release-publish-windows.sh signed
 
   # Whether this release has macOS files: only when the repository
@@ -606,9 +610,8 @@ jobs:
   # package, and the uninstaller package, with their SBOM. The Team ID is
   # the repository variable APPLE_TEAM_ID: it is compiled into the
   # programs, so that the signed ones accept only each other. It is no
-  # credential (every signed program shows it). Nothing here can sign: the
-  # owner signs, notarizes and staples on their own Mac
-  # (scripts/sign-macos.sh) until the macOS part is signed in CI.
+  # credential (every signed program shows it). Nothing here can sign:
+  # macos-sign does, after the owner's approval.
   macos-package:
     name: "macOS: the bundle and the packages, unsigned"
     needs: [on-main, macos-team, macos-test]
@@ -709,7 +712,7 @@ jobs:
           # against these sums.
           echo "sums=$(tr '\n' ';' < SHA256SUMS)" >> "$GITHUB_OUTPUT"
           {
-            echo '### macOS release files (unsigned: the owner signs them, scripts/sign-macos.sh)'
+            echo '### macOS release files, unsigned (macos-sign signs them)'
             echo '```'
             ls -l
             echo
@@ -724,9 +727,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Provenance of the three files the owner signs from (the tar file and
-  # both packages), and the SBOM bound to the installer package: the
-  # signing script verifies them before it signs anything.
+  # Provenance of the three files the signing reads (the tar file and both
+  # packages), and the SBOM bound to the installer package: macos-sign
+  # verifies them before it signs anything.
   macos-attest-built:
     name: "macOS: provenance of what was built"
     needs: [on-main, macos-package]
@@ -760,19 +763,229 @@ jobs:
           subject-path: built/tsubame-${{ needs.on-main.outputs.version }}-macos-arm64-unsigned.pkg
           sbom-path: built/tsubame-${{ needs.on-main.outputs.version }}-macos-arm64.cdx.json
 
-  # The macOS files, added to the draft windows-publish made when the
-  # owner signs (or to the version's draft, in a run of the macOS part
-  # alone): the owner then signs and notarizes them on their Mac
-  # (scripts/sign-macos.sh) before publishing. A failed Windows part gets
-  # nothing attached. The Mac files of a release the CI key signs are
-  # signed in CI (docs/release-ci.md), not built yet: until then such a
-  # release is published for Windows, and this job is skipped.
+  # After the owner's approval of the `release` environment (a second tap
+  # when the Windows part was approved before this was ready). Builds and
+  # runs nothing that was built: checks what macos-package made (SHA-256,
+  # provenance in this run), puts the Developer ID identities from the
+  # .p12 into a keychain of its own, and signs, notarizes and staples
+  # (scripts/release-sign-macos.sh, which the owner's sign-macos.sh runs
+  # too). The keychain is deleted whatever happened. Each secret reaches
+  # only the step that uses it.
+  macos-sign:
+    name: >-
+      macOS: signed and notarized (after the approval)${{ needs.on-main.outputs.release-files-changed == 'true'
+      && ' [release files changed: read the summary]' || '' }}
+    needs: [on-main, macos-package, macos-attest-built]
+    if: ${{ needs.on-main.outputs.signs == 'true' && needs.on-main.outputs.macos == 'true' }}
+    environment: release
+    runs-on: macos-26
+    # Apple's notary service usually answers in minutes; an hour, for a
+    # slow day.
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      sha256sums: ${{ steps.sign.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-built
+          path: built
+      - name: The files macos-package made, in this run
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          SUMS: ${{ needs.macos-package.outputs.sha256sums }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-check-macos.sh built --provenance
+      - name: The Developer ID identities, in a keychain of this job's
+        env:
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
+          APPLE_DEVELOPER_ID_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
+        run: scripts/release-keychain-macos.sh create "$RUNNER_TEMP/release.keychain-db" "$TEAM" "$RUNNER_TEMP/identities"
+      - name: Signed, notarized and stapled
+        id: sign
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: >-
+          scripts/release-sign-macos.sh --version "$VERSION" --team "$TEAM" --built built --out signed
+          --identities "$RUNNER_TEMP/identities" --notary-api
+      - name: The keychain, deleted
+        if: ${{ always() }}
+        run: scripts/release-keychain-macos.sh delete "$RUNNER_TEMP/release.keychain-db"
+      - name: Upload the signed files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-signed
+          path: signed
+          if-no-files-found: error
+          retention-days: 14
+
+  # A rehearsal's stand-in for macos-sign: the same scripts, with
+  # self-signed stand-ins for the two Developer ID identities made here
+  # and thrown away (scripts/release-stand-in-apple.sh). No environment, no
+  # secret, no provenance (a rehearsal attests nothing), and no
+  # notarization, which takes Apple's certificates only.
+  macos-sign-standin:
+    name: "macOS: signed with stand-in identities (rehearsal)"
+    needs: [on-main, macos-package]
+    if: ${{ needs.on-main.outputs.mode == 'rehearsal' && needs.on-main.outputs.macos == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      sha256sums: ${{ steps.sign.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-built
+          path: built
+      - name: The files macos-package made
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          SUMS: ${{ needs.macos-package.outputs.sha256sums }}
+        run: scripts/release-check-macos.sh built
+      - name: Signed with stand-in identities
+        id: sign
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          keys="$RUNNER_TEMP/stand-in-apple"
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          scripts/release-stand-in-apple.sh "$keys" "$TEAM"
+          trap 'scripts/release-keychain-macos.sh delete "$keychain"' EXIT
+          APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/developer-id.p12")" APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/password")" \
+            scripts/release-keychain-macos.sh create "$keychain" "$TEAM" "$RUNNER_TEMP/identities"
+          scripts/release-sign-macos.sh --version "$VERSION" --team "$TEAM" --built built --out signed \
+            --identities "$RUNNER_TEMP/identities" --stand-in
+      - name: Upload the signed files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-signed
+          path: signed
+          if-no-files-found: error
+          retention-days: 3
+
+  # Holding nothing, on two fresh runners at once: the signed package as a
+  # user gets it, with a download's quarantine mark, accepted by
+  # Gatekeeper, installed with macOS's installer, typed through, and
+  # removed with the uninstaller (packaging/macos/ci-try-release.sh). The
+  # release's programs accept only each other's team signatures, so this
+  # is the first place a release bundle runs. Not in a rehearsal: no
+  # stand-in signature meets those requirements or Gatekeeper.
+  macos-try:
+    name: "macOS: the signed package, installed and typed through (${{ matrix.runner }})"
+    needs: [on-main, macos-sign]
+    if: ${{ needs.on-main.outputs.signs == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest macOS tsubame supports, and the newest, as macos.yml.
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-signed
+          path: signed
+      - name: The files macos-sign made
+        env:
+          SUMS: ${{ needs.macos-sign.outputs.sha256sums }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$SUMS" | tr ';' '\n' > want
+          (cd signed && shasum -a 256 -c ../want && cmp SHA256SUMS ../want)
+      # For the host's counts of what was learned (ci-typing.sh): the
+      # command-line tool reaches the host by its socket, which checks the
+      # user and the session, not a signature.
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: The command-line tool
+        run: cargo build --release --locked -p tsubame-cli
+      - name: Installed, typed through and removed
+        timeout-minutes: 30
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+          TSUBAME_CLI: ${{ github.workspace }}/target/release/tsubame
+        run: packaging/macos/ci-try-release.sh signed "$VERSION" "$TEAM" evidence
+      - name: Keep what the typing showed
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-try-${{ matrix.runner }}
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Provenance of the two signed packages, once both runners installed and
+  # typed through them. A release only: a trial publishes nothing.
+  macos-attest-signed:
+    name: "macOS: provenance of the signed packages"
+    needs: [on-main, macos-sign, macos-try]
+    if: ${{ !cancelled() && needs.on-main.outputs.mode == 'release' && needs.macos-sign.result == 'success' && needs.macos-try.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-signed
+          path: signed
+      - name: The files macos-sign made
+        env:
+          SUMS: ${{ needs.macos-sign.outputs.sha256sums }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$SUMS" | tr ';' '\n' > want
+          (cd signed && sha256sum -c ../want && cmp SHA256SUMS ../want)
+      - name: Build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: signed/*.pkg
+
+  # A release only: the macOS files added to the release windows-publish
+  # made (published, or a draft when the owner signs the manifest), or, in
+  # a run of the macOS part alone, to the version's release: the signed
+  # packages, the unsigned files they were made from, the SBOM and
+  # SHA256SUMS-macos; and the line of the notes that said the Mac files
+  # would follow is removed. A failed Windows part gets nothing attached.
   macos-attach:
-    name: "macOS: added to the draft"
-    needs: [on-main, macos-package, macos-attest-built, windows-publish]
+    name: "macOS: added to the release"
+    needs: [on-main, macos-package, macos-attest-built, macos-sign, macos-try, macos-attest-signed, windows-publish]
     if: >-
-      ${{ !cancelled() && needs.on-main.outputs.mode == 'release' && needs.on-main.outputs.owner-signs == 'true'
+      ${{ !cancelled() && needs.on-main.outputs.mode == 'release'
       && needs.macos-package.result == 'success' && needs.macos-attest-built.result == 'success'
+      && needs.macos-sign.result == 'success' && needs.macos-try.result == 'success'
+      && needs.macos-attest-signed.result == 'success'
       && (needs.windows-publish.result == 'success'
       || (needs.on-main.outputs.windows == 'false' && needs.windows-publish.result == 'skipped')) }}
     runs-on: ubuntu-latest
@@ -787,9 +1000,15 @@ jobs:
         with:
           name: macos-built
           path: built
-      - name: Added to the draft
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-signed
+          path: signed
+      - name: Added to the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.on-main.outputs.tag }}
-          SUMS: ${{ needs.macos-package.outputs.sha256sums }}
-        run: scripts/release-attach-macos.sh built
+          COMMIT: ${{ github.sha }}
+          BUILT_SUMS: ${{ needs.macos-package.outputs.sha256sums }}
+          SIGNED_SUMS: ${{ needs.macos-sign.outputs.sha256sums }}
+        run: scripts/release-attach-macos.sh built signed

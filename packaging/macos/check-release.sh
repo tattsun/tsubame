@@ -2,7 +2,7 @@
 # Whether a signed tsubame.app is a release, before it is notarized and
 # given to anyone (docs/macos-frontend.md, "Signing"):
 #
-#   check-release.sh <tsubame.app> <Team ID>
+#   check-release.sh <tsubame.app> <Team ID> [--stand-in]
 #
 # A release is built with TSUBAME_TEAM_ID set to the team's ID, so that
 # its programs check each other's signatures by the team, and every
@@ -11,14 +11,26 @@
 # signed ad hoc, as CI and the testers' package are) is refused, with each
 # reason. The Team ID is given here, at checking time, and never kept in
 # the repository.
+#
+# --stand-in: signed by a rehearsal's self-signed stand-in for the team's
+# identity (scripts/release-stand-in-apple.sh), which gives no program a
+# team: TeamIdentifier=not set is expected instead of the Team ID, and
+# nothing else changes.
+#
+# It runs no program of the bundle: it reads their files, so that it can
+# run where the release is signed, beside the credentials
+# (scripts/release-sign-macos.sh). build-release.sh asks the host itself,
+# where the bundle is built.
 set -uo pipefail
 
-if [ $# -ne 2 ]; then
-  echo "usage: check-release.sh <tsubame.app> <Team ID>" >&2
+if [ $# -ne 2 ] && { [ $# -ne 3 ] || [ "$3" != --stand-in ]; }; then
+  echo "usage: check-release.sh <tsubame.app> <Team ID> [--stand-in]" >&2
   exit 2
 fi
 app=$1
 team=$2
+signed_by=$team
+[ $# -eq 2 ] || signed_by="not set"
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/ids.sh"
 macos="$app/Contents/MacOS"
@@ -63,7 +75,7 @@ for program in "$macos"/* "$settings_program"; do
     continue
   fi
   echo "$shown" | grep -qx "Identifier=$want" || problem "$name is not signed as $want"
-  echo "$shown" | grep -qx "TeamIdentifier=$team" || problem "$name is not signed by team $team"
+  echo "$shown" | grep -qx "TeamIdentifier=$signed_by" || problem "$name is not signed by team $team (TeamIdentifier=$signed_by expected)"
   echo "$shown" | grep -q '^Authority=Developer ID Application: ' ||
     problem "$name is not signed with a Developer ID Application certificate"
   echo "$shown" | grep -q '^Signature=adhoc' && problem "$name is signed ad hoc"
@@ -71,8 +83,7 @@ for program in "$macos"/* "$settings_program"; do
   echo "$shown" | grep -q '^Timestamp=' || problem "$name has no secure timestamp"
 done
 
-# Built for the team: the host says so, and the input method's requirement
-# of the host names the team.
+# Built for the team: each program's requirement of the others names it.
 #
 # built_for_team <program>: whether the program's file holds both parts of
 # a team build's requirement. The programs put the requirement together
@@ -82,9 +93,8 @@ done
 built_for_team() {
   grep -a -F -q 'certificate leaf[subject.OU] = "' "$1" && grep -a -F -q "$team" "$1"
 }
-# All of it is read: sed, not head, which closes the pipe on the host.
-first=$("$host" signing | sed -n 1p)
-[ "$first" = "team      $team" ] || problem "the host was not built for team $team (it says: $first)"
+# The host's requirement of its clients, and the input method's of the host.
+built_for_team "$host" || problem "the host was not built for team $team"
 built_for_team "$macos/tsubame" || problem "the input method was not built for team $team"
 # The settings app's requirement of the host, as the input method's.
 built_for_team "$settings_program" || problem "the settings app was not built for team $team"
