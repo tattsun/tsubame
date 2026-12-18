@@ -21,12 +21,16 @@
 #                        the statement <dir>/ci-key.json, not keys.rs and
 #                        packaging/update; no bridge release is fetched
 #
-# It writes `manifest-sha256` to GITHUB_OUTPUT, if that is set.
+# It writes `manifest-sha256` and `msi-sha256` to GITHUB_OUTPUT, if that is
+# set.
 #
 # The environment: UPDATE_CI_KEY, the CI key's private half (unless
 # --owner-signs), which goes into an ssh-agent started here and never onto
 # the disk; MINIMUM_VERSION and SIGNING from the workflow; PUBLISHER, the
-# publisher's name when signing is on; GH_TOKEN for the bridge release.
+# publisher's name when signing is on; AUTHENTICODE_DIR, with signing on,
+# the folder that holds the MSI as SignPath signed it, which takes the
+# unsigned one's place and is what the manifest names (windows-verify
+# checks its signatures, on Windows); GH_TOKEN for the bridge release.
 #
 # In order: the statement is verified against the owner's keys (namespace
 # tsubame-update-key) and read; the manifest is written for the MSI
@@ -85,6 +89,23 @@ for name in "$msi" "$sbom"; do
     [ -f "$built/$name" ] || fail "$built has no $name"
     cp "$built/$name" "$out/"
 done
+# Authenticode: the MSI SignPath signed, which must be another file than
+# the unsigned one (a signature was added), with nothing else beside it.
+authenticode_dir=${AUTHENTICODE_DIR:-}
+if [ "$SIGNING" = off ]; then
+    [ -z "$authenticode_dir" ] || fail "AUTHENTICODE_DIR with SIGNING off"
+elif [ "$mode" = rehearsal ]; then
+    # SignPath signs for the release environment only.
+    [ -z "$authenticode_dir" ] || fail "AUTHENTICODE_DIR in a rehearsal"
+    echo "a rehearsal: the MSI is not signed with Authenticode (SignPath signs in trials and releases)"
+else
+    [ -n "$authenticode_dir" ] || fail "SIGNING is $SIGNING: the MSI signed with Authenticode is needed (AUTHENTICODE_DIR)"
+    [ -d "$authenticode_dir" ] || fail "$authenticode_dir is not a folder"
+    [ "$(ls -A "$authenticode_dir")" = "$msi" ] || fail "$authenticode_dir holds other files than $msi: $(ls -A "$authenticode_dir" | tr '\n' ' ')"
+    ! cmp -s "$built/$msi" "$authenticode_dir/$msi" || fail "the MSI from SignPath is the unsigned one"
+    cp "$authenticode_dir/$msi" "$out/$msi"
+    echo "the MSI, signed with Authenticode: $(sha256sum "$out/$msi" | cut -d' ' -f1)"
+fi
 
 # The owner's keys, as allowed signers for a namespace ($1).
 owner_signers() {
@@ -195,4 +216,7 @@ fi
     sha256sum -- "${files[@]}" > SHA256SUMS
     cat SHA256SUMS
 )
-[ -z "${GITHUB_OUTPUT:-}" ] || echo "manifest-sha256=$(sha256sum "$out/$manifest" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    echo "manifest-sha256=$(sha256sum "$out/$manifest" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+    echo "msi-sha256=$(sha256sum "$out/$msi" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+fi

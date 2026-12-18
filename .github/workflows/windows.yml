@@ -454,6 +454,43 @@ jobs:
           cargo clippy -p tsubame-setup --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
           cargo build --release --locked --target x86_64-pc-windows-msvc -p tsubame-setup
           python -I scripts/check-pe-imports.py target/x86_64-pc-windows-msvc/release/tsubame_setup.dll
+      # SignPath Foundation signs only files with version information
+      # (docs/release-ci.md, "Authenticode through SignPath"): every program
+      # and DLL the installer puts on a machine, and its custom actions, as
+      # Windows reads it (packaging/windows/icon/resource.rs writes it).
+      - name: Every program and DLL has its version information
+        if: ${{ steps.setup-dll.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $version = ''
+          $inWorkspace = $false
+          foreach ($line in Get-Content -LiteralPath Cargo.toml) {
+            if ($line -match '^\[') { $inWorkspace = ($line.Trim() -eq '[workspace.package]') }
+            if ($inWorkspace -and $line -match '^version\s*=\s*"([^"]+)"') { $version = $Matches[1]; break }
+          }
+          if (-not $version) { Write-Host 'no version in Cargo.toml'; exit 1 }
+          $package = (Resolve-Path dist\tsubame-windows).Path
+          # The test probes are not installed (build-installer.ps1).
+          $files = @(Get-ChildItem -LiteralPath $package -Recurse -File -Include *.exe, *.dll |
+            Where-Object { $_.Name -ne 'tsubame-tsf-probe.exe' })
+          $files += Get-Item -LiteralPath target\x86_64-pc-windows-msvc\release\tsubame_setup.dll
+          $failed = 0
+          foreach ($file in $files) {
+            $info = $file.VersionInfo
+            $shown = "$($file.FullName.Replace($package, '.')): $($info.ProductName) $($info.ProductVersion), file $($info.FileVersion), $($info.OriginalFilename), '$($info.FileDescription)'"
+            if ($info.ProductName -ne 'tsubame' -or $info.ProductVersion -ne $version -or $info.FileVersion -ne $version -or
+                $info.OriginalFilename -ne $file.Name -or -not $info.FileDescription -or
+                $info.FileMajorPart -ne [int]($version.Split('.')[0]) -or $info.FileMinorPart -ne [int]($version.Split('.')[1]) -or
+                $info.FileBuildPart -ne [int]($version.Split('.')[2])) {
+              Write-Host "NOT AS EXPECTED: $shown"
+              $failed++
+            } else {
+              Write-Host $shown
+            }
+          }
+          if ($files.Count -lt 7) { Write-Host "only $($files.Count) files"; exit 1 }
+          if ($failed) { Write-Host "$failed of $($files.Count) files without the version information expected ($version)"; exit 1 }
+          Write-Host "$($files.Count) files: tsubame $version"
       # Three builds from the package above, none with the model: the one
       # that is uploaded, an earlier build to upgrade from, and one whose
       # 64-bit text service is the control DLL that needs the Visual C++
