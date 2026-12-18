@@ -28,7 +28,7 @@ pub const BITS: usize = 4096;
 /// accepts: the serial of the statement in the repository when it was
 /// built (`packaging/update/ci-key.json`, checked by the tests), so that
 /// a new installation never takes an older one. 0 while there is none.
-pub const CI_KEY_SERIAL_FLOOR: u64 = 0;
+pub const CI_KEY_SERIAL_FLOOR: u64 = 1;
 
 /// Which key signed: one of the two compiled in, or the CI key a
 /// statement by one of them names.

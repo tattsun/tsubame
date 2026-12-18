@@ -906,9 +906,12 @@ In the order of [The order of releases](#the-order-of-releases):
    [Authenticode through SignPath](#authenticode-through-signpath-prepared-off),
    skipped while `SIGNING` is `"off"`; the list of what switching on
    changes.
-6. Next: the owner's one-time steps, then the statement's pull request
-   and a trial on `main` (steps 3 to 5 of
-   [The order of releases](#the-order-of-releases)).
+6. **The statement** (step 4 of
+   [The order of releases](#the-order-of-releases)): serial 1, signed by
+   the owner's main key on 2026-12-18, in `packaging/update/ci-key.json`
+   and `.sig`, with `CI_KEY_SERIAL_FLOOR` 1 in `keys.rs`.
+7. Next, once the owner's one-time steps are done: a trial on `main`, then
+   the bridge release (steps 5 and 6).
 
 ## What changes elsewhere, when this is built
 

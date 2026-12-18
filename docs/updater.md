@@ -456,8 +456,8 @@ never passes for a statement, nor a statement's for a manifest. `"key":
 takes the next serial after the one in `packaging/update/ci-key.json`,
 checks that the CI key is RSA 4096 and not one of the owner's two, signs
 through the agent and verifies the result. The repository keeps the
-statement there, and the release workflow is to attach it to every
-release.
+statement there (serial 1, signed by the main key on 2026-12-18), and
+the release workflow attaches it to every release.
 
 **What the updater does.** On every check it fetches the statement with
 the manifest, if the release has one, and verifies its signature with the

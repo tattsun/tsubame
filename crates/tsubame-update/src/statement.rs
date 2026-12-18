@@ -168,10 +168,6 @@ impl fmt::Display for Refused {
 
 /// The lowest serial accepted: the higher of the one remembered and the
 /// one built in ([`crate::keys::CI_KEY_SERIAL_FLOOR`]).
-#[allow(
-    clippy::unnecessary_min_or_max,
-    reason = "the floor is 0 until the repository has a statement"
-)]
 pub fn lowest(remembered: Option<u64>) -> u64 {
     remembered.unwrap_or(0).max(keys::CI_KEY_SERIAL_FLOOR)
 }
