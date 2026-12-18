@@ -8,7 +8,7 @@
 # runs beside the credentials.
 #
 #     scripts/release-sign-macos.sh --version <a.b.c> --team <Team ID> --built <dir> --out <dir>
-#         --app-identity <SHA-1> --installer-identity <SHA-1>
+#         (--app-identity <SHA-1> --installer-identity <SHA-1> | --identities <file>)
 #         (--notary-profile <name> | --notary-api | --stand-in)
 #
 #     --built <dir>           the unsigned files, their SHA-256 and provenance
@@ -19,6 +19,9 @@
 #     --app-identity          the Developer ID Application identity, by its
 #                             SHA-1 hash (`security find-identity`)
 #     --installer-identity    the Developer ID Installer identity, likewise
+#     --identities <file>     both, from the lines app-identity=<SHA-1> and
+#                             installer-identity=<SHA-1> of a file
+#                             (what scripts/release-keychain-macos.sh writes)
 #     --notary-profile <name> notarytool's profile in the keychain (the
 #                             owner's Mac: xcrun notarytool store-credentials)
 #     --notary-api            the App Store Connect API key, from the
@@ -43,13 +46,15 @@
 #     fetched either way) and stapled; Gatekeeper must accept them, and
 #     the bundle, as notarized.
 # It writes tsubame-<version>-macos-arm64.pkg and tsubame-uninstall.pkg
-# into <out>, and their SHA-256 into <out>/SHA256SUMS.
+# into <out>, and their SHA-256 into <out>/SHA256SUMS; in a GitHub Actions
+# step also as the step's output `sums` (the lines joined with ";").
 set -euo pipefail
 
-version= team= built= out= app_identity= installer_identity= notary=
+version= team= built= out= app_identity= installer_identity= identities= notary=
 usage() {
-    echo "usage: $0 --version <a.b.c> --team <Team ID> --built <dir> --out <dir> --app-identity <SHA-1>" \
-        "--installer-identity <SHA-1> (--notary-profile <name> | --notary-api | --stand-in)" >&2
+    echo "usage: $0 --version <a.b.c> --team <Team ID> --built <dir> --out <dir>" \
+        "(--app-identity <SHA-1> --installer-identity <SHA-1> | --identities <file>)" \
+        "(--notary-profile <name> | --notary-api | --stand-in)" >&2
     exit 2
 }
 fail() { echo "::error::$*" >&2; exit 1; }
@@ -62,6 +67,7 @@ while [ $# -gt 0 ]; do
         --out) [ $# -ge 2 ] || usage; out=$2; shift ;;
         --app-identity) [ $# -ge 2 ] || usage; app_identity=$2; shift ;;
         --installer-identity) [ $# -ge 2 ] || usage; installer_identity=$2; shift ;;
+        --identities) [ $# -ge 2 ] || usage; identities=$2; shift ;;
         --notary-profile) [ $# -ge 2 ] || usage; notary=profile; profile=$2; shift ;;
         --notary-api) notary=api ;;
         --stand-in) notary=stand-in ;;
@@ -70,13 +76,18 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -n "$version" ] && [ -n "$team" ] && [ -n "$built" ] && [ -n "$out" ] && [ -n "$notary" ] || usage
+if [ -n "$identities" ]; then
+    [ -z "$app_identity" ] && [ -z "$installer_identity" ] || usage
+    [ -f "$identities" ] || fail "no file $identities"
+    app_identity=$(sed -n 's/^app-identity=//p' "$identities")
+    installer_identity=$(sed -n 's/^installer-identity=//p' "$identities")
+fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$version is not a version"
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || fail "$team is not a Team ID (ten upper-case letters and digits)"
 [[ "$app_identity" =~ ^[0-9A-F]{40}$ ]] || fail "--app-identity is an identity's SHA-1 hash (40 hexadecimal digits)"
 [[ "$installer_identity" =~ ^[0-9A-F]{40}$ ]] || fail "--installer-identity is an identity's SHA-1 hash (40 hexadecimal digits)"
 [ "$(uname -s)" = Darwin ] || fail "this runs on a Mac"
 root=$(cd "$(dirname "$0")/.." && pwd)
-macos="$root/packaging/macos"
 stem="tsubame-$version-macos-arm64"
 unsigned_tar="$stem-unsigned.tar.gz"
 unsigned_pkg="$stem-unsigned.pkg"
@@ -128,7 +139,7 @@ ok "the bundle is $version, built for team $team and signed for it"
 # 2. The installer package around the signed bundle, compared with the
 # unsigned one.
 "$root/packaging/macos/build-pkg.sh" "$app" "$work/rebuilt.pkg"
-python3 -I -B "$macos/compare-pkg.py" "$built/$unsigned_pkg" "$work/rebuilt.pkg" "$app" ||
+python3 -I -B "$root/packaging/macos/compare-pkg.py" "$built/$unsigned_pkg" "$work/rebuilt.pkg" "$app" ||
     fail "the package made here is not the unsigned one but for the signatures"
 ok "the package made here holds the signed bundle, and is the unsigned one but for the signatures"
 
@@ -175,3 +186,6 @@ if [ "$notary" != stand-in ]; then
     ok "Gatekeeper accepts the bundle as notarized"
 fi
 (cd "$out" && shasum -a 256 "$signed_pkg" "$signed_uninstaller" > SHA256SUMS && cat SHA256SUMS)
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    echo "sums=$(tr '\n' ';' < "$out/SHA256SUMS")" >> "$GITHUB_OUTPUT"
+fi

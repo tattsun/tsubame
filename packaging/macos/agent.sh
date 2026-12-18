@@ -35,43 +35,10 @@ list="$agents/$TSUBAME_HOST_LABEL.plist"
 # Where an earlier tsubame put the list, in the user's own Library.
 old_list="$HOME/Library/LaunchAgents/$TSUBAME_HOST_LABEL.plist"
 
-# Escapes text for a property list.
-xml() {
-  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
-}
-
+# The list, for a host program (agent-plist.sh, which build-pkg.sh uses
+# too).
 plist() {
-  host=$(xml "$1")
-  label=$(xml "$TSUBAME_HOST_LABEL")
-  cat <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>$label</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$host</string>
-    <string>serve</string>
-    <string>--quiet</string>
-    <string>--mach-service</string>
-    <string>$label</string>
-  </array>
-  <key>MachServices</key>
-  <dict>
-    <key>$label</key>
-    <true/>
-  </dict>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>ProcessType</key>
-  <string>Interactive</string>
-  <key>LimitLoadToSessionType</key>
-  <string>Aqua</string>
-</dict>
-</plist>
-PLIST
+  "$here/agent-plist.sh" "$1"
 }
 
 loaded() {

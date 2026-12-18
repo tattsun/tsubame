@@ -597,10 +597,8 @@ jobs:
           trap 'scripts/release-keychain-macos.sh delete "$keychain"' EXIT
           APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/developer-id.p12")" APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/password")" \
             scripts/release-keychain-macos.sh create "$keychain" 0000000000 "$RUNNER_TEMP/identities"
-          app_identity=$(sed -n 's/^app-identity=//p' "$RUNNER_TEMP/identities")
-          installer_identity=$(sed -n 's/^installer-identity=//p' "$RUNNER_TEMP/identities")
           scripts/release-sign-macos.sh --version "$version" --team 0000000000 --built target/release-try/out \
-            --out target/release-try/signed --app-identity "$app_identity" --installer-identity "$installer_identity" --stand-in
+            --out target/release-try/signed --identities "$RUNNER_TEMP/identities" --stand-in
           pkgutil --payload-files "target/release-try/signed/tsubame-$version-macos-arm64.pkg" |
             grep -F 'tsubame.app/Contents/MacOS/tsubame-host'
 

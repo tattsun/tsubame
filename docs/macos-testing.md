@@ -335,11 +335,12 @@ decided after trying it.
 
 ### A release signed with the Developer ID
 
-`scripts/sign-macos.sh` signs, packages, notarizes and staples a release
-from the release workflow's unsigned files, and checks what it can
-([release.md](release.md#signing-and-notarizing-on-the-owners-mac)). What
-it cannot check, on the owner's Mac, with the signed package from the
-draft:
+The release workflow signs, notarizes and staples a release
+(`macos-sign`), and `macos-try` installs the signed package with a
+download's quarantine mark, types through it in TextEdit, Terminal,
+Safari and Chrome and its own windows, and removes it, on macOS 15 and 26
+([release.md](release.md#macos)). What it cannot check, on a Mac of the
+owner's, with the signed package from the release:
 
 1. Downloaded with a browser (so that it has the quarantine mark), the
    package opens in Installer with no warning about its developer, and no

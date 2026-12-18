@@ -118,6 +118,7 @@ cannot read the way it reads the rest, a flow mapping with a key it checks
 checks on small examples of each mistake first.
 """
 
+import fnmatch
 import pathlib
 import re
 import sys
@@ -621,10 +622,12 @@ def runs_by_path(words):
     return None
 
 
-def builds(lines, start, end, read):
+def builds(lines, start, end, read, reached=None):
     """(line, what, where) of every build tool the job's scripts name, and
     the repository's shell scripts those run (outside comments), and of
-    every program those scripts run by a variable or a path."""
+    every program those scripts run by a variable or a path. The scripts
+    it reads go into `reached`, if given, with the line of the job's
+    script that leads to them."""
     found = []
     for n, _, script in run_blocks(lines):
         if not start < n < end:
@@ -650,8 +653,23 @@ def builds(lines, start, end, read):
                 for script_path in called:
                     if script_path not in seen:
                         seen.add(script_path)
+                        if reached is not None:
+                            reached.setdefault(script_path, n)
                         todo.append((read(script_path) or "", script_path, script_path))
     return found
+
+
+def release_file_patterns(read):
+    """The patterns of scripts/release-mode.sh's `critical`: what on-main
+    counts as a release file (bash `case` patterns), or None if this check
+    cannot read them."""
+    text = read("scripts/release-mode.sh")
+    if text is None:
+        return None
+    match = re.search(r'^critical\(\) \{\s*case "\$1" in\s*(.*?)\) return 0 ;;', text, re.S | re.M)
+    if not match:
+        return None
+    return [part.strip().strip("\\").strip() for part in match[1].replace("\\\n", " ").split("|")]
 
 
 # What a job that signs, attests or publishes may run: these commands, and
@@ -664,6 +682,9 @@ RELEASE_SCRIPTS = (
     "scripts/release-tag.sh",
     "scripts/release-publish-windows.sh",
     "scripts/release-attach-macos.sh",
+    "scripts/release-check-macos.sh",
+    "scripts/release-keychain-macos.sh",
+    "scripts/release-sign-macos.sh",
 )
 
 
@@ -828,6 +849,7 @@ def check_release_layout(name, lines, read):
         return any(other in targets or (other not in seen and reaches(other, targets, (*seen, job))) for other in graph.get(job, []))
 
     macos = {job for job in found if job.startswith("macos")}
+    patterns = release_file_patterns(read)
     for job, (start, end) in found.items():
         where = f"{name}:{start + 1}"
         condition = job_condition(lines, start, end)
@@ -857,8 +879,16 @@ def check_release_layout(name, lines, read):
         if job in SIGNING_JOBS or job in PUBLISHING_JOBS or "-attest-" in job:
             for n, why in not_allowed(lines, start, end):
                 problems.append(f"{name}:{n + 1}: `{job}` {why}")
-            for n, what, where in builds(lines, start, end, read):
+            reached = {}
+            for n, what, where in builds(lines, start, end, read, reached):
                 problems.append(f"{name}:{n + 1}: `{job}`: {what} ({where}); it builds nothing and runs nothing built")
+            if patterns is None and reached:
+                problems.append(f"{where}: `{job}` runs scripts, and scripts/release-mode.sh's `critical` cannot be read")
+            for path, n in sorted(reached.items()):
+                if patterns and not any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns):
+                    problems.append(
+                        f"{name}:{n + 1}: `{job}` runs {path}, which scripts/release-mode.sh's `critical` does not count as a release file"
+                    )
         if scopes.get("id-token") == 2 and not (
             "-attest-" in job or any(action == "./.github/workflows/macos.yml" for _, action in uses)
         ):
@@ -1585,7 +1615,15 @@ jobs:
         "scripts/release-publish-windows.sh": 'gh release create "$TAG"\n',
         "scripts/release-attach-macos.sh": 'gh release upload "$TAG" || fail "signed by hand (scripts/sign-macos.sh)"\n',
         "scripts/sign-macos.sh": "codesign Contents/MacOS/x\n",
+        "scripts/release-mode.sh": (
+            'critical() {\n    case "$1" in\n        .github/workflows/* | scripts/release-* | \\\n'
+            "            packaging/macos/build-pkg.sh | packaging/macos/ids.sh | packaging/macos/agent.sh) return 0 ;;\n"
+            "    esac\n    return 1\n}\n"
+        ),
     }
+    assert release_file_patterns(scripts.get) == [
+        ".github/workflows/*", "scripts/release-*", "packaging/macos/build-pkg.sh", "packaging/macos/ids.sh", "packaging/macos/agent.sh"
+    ], release_file_patterns(scripts.get)
     assert check("release.yml", layout, scripts.get) == [], check("release.yml", layout, scripts.get)
     sign_step = "      - name: Sign\n        env:\n          KEY: ${{ secrets.KEY }}\n"
     sign_job = "    environment: release\n    permissions:\n      contents: read\n      attestations: read\n"
@@ -1677,6 +1715,15 @@ jobs:
                 },
                 "runs a program by a variable in a function": {
                     "scripts/release-sign-windows.sh": 'check() {\n  if "$1" --version; then echo ok; fi\n}\n',
+                },
+                # The approval's marker must cover what the approved jobs
+                # run.
+                "runs a script that is not a release file": {
+                    "scripts/release-sign-windows.sh": '"$root/packaging/macos/check.sh" app\n',
+                    "packaging/macos/check.sh": 'echo "fine"\n',
+                },
+                "runs scripts while the release files cannot be read": {
+                    "scripts/release-mode.sh": "# critical() is gone\n",
                 },
             }.items()
         },
