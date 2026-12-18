@@ -15,9 +15,9 @@
 # root; Apple's Developer ID intermediate is the runner's, or fetched from
 # Apple and checked against its SHA-256 below), one of each, and appends
 # their SHA-1 hashes to <identities file> as app-identity=<hash> and
-# installer-identity=<hash> (the job's GITHUB_OUTPUT). The log shows the
-# hashes and the Team ID, not the certificates' names (which every signed
-# file shows anyway).
+# installer-identity=<hash>, for release-sign-macos.sh --identities. The
+# log shows the hashes and the Team ID, not the certificates' names (which
+# every signed file shows anyway).
 #
 # delete removes the keychain, with the identities, from the search list
 # and the disk.

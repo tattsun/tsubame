@@ -73,7 +73,12 @@ run may do:
 **Release files.** Some files decide what the approved jobs run and whom
 the updaters trust: `.github/workflows/`, `scripts/release-*`,
 `scripts/check-workflows.py`, `scripts/sign-*`, `packaging/update/`,
-`crates/tsubame-update/src/keys.rs` and `packaging/github-known-hosts`.
+`crates/tsubame-update/src/keys.rs`, `packaging/github-known-hosts`, and
+the macOS scripts `macos-sign` runs with the entitlements it signs with
+(`packaging/macos/`: `sign-programs.sh`, `check-release.sh`, `ids.sh`,
+`build-pkg.sh`, `agent-plist.sh`, `compare-pkg.py`,
+`check-entitlements.py`, `*.entitlements`). `check-workflows.py` fails CI
+when an approved job reaches a script that is not on the list.
 `main` requires CI to pass, not a review, so the approval is the only
 gate on them ([release-ci.md](release-ci.md#what-guards-a-release)).
 `on-main` lists those that changed since the release published last (all
@@ -247,14 +252,41 @@ is set ([macOS](#macos)).
 4. **`macos-attest-built`** (trials and releases) records the build
    provenance of the tar file and both packages, and the SBOM bound to the
    installer package.
-5. **`macos-attach`** (owner-signed releases only) adds the unsigned files
-   to the draft `windows-publish` made, and their lines to its
-   `SHA256SUMS`. In a run of the macOS part alone, it adds them to the
-   version's draft. The owner then signs them on their Mac. The macOS part
-   of a release that the CI key signs is not finished in CI yet: that is
-   TSU-121's next pull request. Until then, such a release is published for
-   Windows, its macOS files stay in the run's artifact, and this job is
-   skipped.
+5. **`macos-sign`** (trials and releases), after the owner's approval of
+   the `release` environment, on a macOS 26 runner, building nothing and
+   running nothing that was built:
+   - checks each file against `macos-package`'s SHA-256 and GitHub's
+     provenance in this run
+     ([`release-check-macos.sh`](../scripts/release-check-macos.sh));
+   - makes a keychain of its own from the `.p12` and finds one valid
+     identity of each kind for the team
+     ([`release-keychain-macos.sh`](../scripts/release-keychain-macos.sh));
+     the log shows their SHA-1 hashes and the Team ID;
+   - signs, notarizes and staples
+     ([`release-sign-macos.sh`](../scripts/release-sign-macos.sh), steps 3
+     to 5 of [the fallback](#the-fallback-signing-on-the-owners-mac), the
+     notary service reached with the API key);
+   - deletes the keychain, whatever happened.
+
+   In a rehearsal, `macos-sign-standin` runs the same scripts with
+   self-signed stand-ins for the identities, made in the job, and does not
+   notarize.
+6. **`macos-try`** (trials and releases), holding nothing, on macOS 15 and
+   26 at once
+   ([`ci-try-release.sh`](../packaging/macos/ci-try-release.sh)): the
+   signed package with a download's quarantine mark, stapled and accepted
+   by Gatekeeper; installed with `installer`; the bundle signed by the
+   team and accepted; its host answering; the typing test through it
+   (`ci-typing.sh`); then the uninstaller, after which nothing is left.
+7. **`macos-attest-signed`** (releases only) records the provenance of the
+   two signed packages.
+8. **`macos-attach`** (releases only) adds the files to the release
+   `windows-publish` made, published or a draft, or, in a run of the macOS
+   part alone, to the version's release: the signed packages, the
+   unsigned files, the SBOM and `SHA256SUMS-macos`
+   ([`release-attach-macos.sh`](../scripts/release-attach-macos.sh)). It
+   removes the line of the notes that said the Mac files would follow. A
+   failed Windows part gets nothing attached.
 
 Every job's files are kept as workflow artifacts for 14 days (3 in a
 rehearsal).
@@ -268,7 +300,7 @@ noise for a pull request's proof.
 ([release-ci.md](release-ci.md#what-check-workflowspy-enforces)):
 
 - it is started by hand only;
-- only `windows-sign` (and later `macos-sign`) are in the environment,
+- only `windows-sign` and `macos-sign` are in the environment,
   only in trials and releases, and only they have secrets: each by name,
   in a step's `env:`;
 - the signing, attest and publishing jobs run only what an allowlist
@@ -276,7 +308,8 @@ noise for a pull request's proof.
   release scripts, with no command substitution; no build tool appears
   in those scripts or the repository's scripts they run, and those run
   other programs by name, the system's by path, never one through a
-  variable or by another path (such as a program of the bundle);
+  variable or by another path (such as a program of the bundle); and
+  every repository script they reach is a release file (below);
 - the signing jobs use no action but checkout, download-artifact,
   upload-artifact and SignPath's, and may read the repository and
   attestations, nothing more;
@@ -341,8 +374,12 @@ checked this on 2026-12-17 with a request that changes nothing: GitHub
 refused it, asking for `deployments=write`
 ([release-ci.md](release-ci.md#what-guards-a-release)). Each signing job
 asks for its own approval, so a part that reaches its gate later asks for
-a second tap (the owner's decision of 2026-12-17). For now `windows-sign`
-is the only one.
+a second tap (the owner's decision of 2026-12-17): GitHub approves only
+the jobs waiting at the time of a tap. The macOS part is usually the
+later one (its tests take longer, and macOS runners are often busy).
+`macos-sign`'s approval says "macOS: signed and notarized (after the
+approval)". When `windows-publish` is done while the Mac part is still on
+its way, its summary says that another approval will come.
 
 ## Protecting the release tags
 
@@ -407,8 +444,9 @@ to try them.
    release-files-changed=true` when release files changed since the last
    release; `on-main` says so if it is missing), and tells the owner the
    version and commit, and which release files changed.
-3. The owner: the approval, on the phone ([The approval](#the-approval)).
-   Once Authenticode is on, also the signing request in SignPath.
+3. The owner: the approval, on the phone ([The approval](#the-approval)),
+   and a second one when `macos-sign` gets there later. Once Authenticode
+   is on, also the signing request in SignPath.
 4. The run publishes the Windows part. Check it from a Windows computer
    with an earlier version installed and updates on: *Check now*
    in the settings (*Updates*). The scheduled task then runs at once, as
@@ -423,7 +461,9 @@ to try them.
    any other; `pages.yml` publishes it when it merges.
 6. If the macOS part did not make it, Home starts it again later on the
    tag: `gh workflow run release.yml --ref v<version> -f version=<version>
-   -f commit=<the same commit> -f part=macos -f publish=true`.
+   -f commit=<the same commit> -f part=macos -f publish=true`. If CI
+   cannot sign it at all, the owner signs it on their Mac
+   ([the fallback](#the-fallback-signing-on-the-owners-mac)).
 
 Good to know:
 
@@ -455,8 +495,9 @@ unsigned and makes the tag. Before the bridge release, the manifest is
 under both names, the same bytes. After it, `tsubame-update.json` is the
 bridge release's, signed and frozen, and only `tsubame-update-2.json` is
 left to sign. `windows-publish` makes a *draft* with the notes, and
-`macos-attach` adds the unsigned macOS files to it. Then the owner signs
-on their own machine, never in CI.
+the macOS part, signed in CI as in any release, adds its files to it
+(`macos-attach`). Then the owner signs the manifest on their own machine,
+never in CI.
 
 **Once, before the first owner-signed release:**
 
@@ -531,12 +572,15 @@ on their own machine, never in CI.
    and the same file as `tsubame-update-2.json.sig`. After it, it goes up
    as `tsubame-update-2.json.sig` alone. At the first problem the script
    stops, says why, and uploads nothing.
-2. On a Mac: sign, notarize and staple the macOS packages, and try them
-   ([macOS](#signing-and-notarizing-on-the-owners-mac)).
+2. The macOS part signs in CI as in any release: `macos-attach` adds its
+   files to the draft (a second tap if `macos-sign` reaches its approval
+   later). Only if it cannot finish, sign on a Mac
+   ([the fallback](#the-fallback-signing-on-the-owners-mac)).
 3. Open the draft on GitHub. It has `tsubame-<version>-x64.msi`,
    `tsubame-<version>-x64.cdx.json`, `tsubame-update.json`,
    `tsubame-update-2.json`, both `.sig` files, the statement if there is
-   one, the macOS files ([the table below](#macos)) and `SHA256SUMS`.
+   one, `SHA256SUMS`, and the macOS files with `SHA256SUMS-macos` ([the
+   table below](#macos)).
    Read the notes.
 4. Publish it as an ordinary release, marked *latest*, then go on from
    step 4 of [Each release](#each-release).
@@ -633,9 +677,9 @@ public keys, a statement and its signature.
    `scripts/sign-ci-key.sh ci-key.pub`). Approve the signature in the
    password manager. Hand the two files it writes to Home, which commits
    them ([updater.md](updater.md#the-ci-key)). They are public.
-8. **Apple**, for the macOS part signed in CI (TSU-121's next pull
-   request; until then the Mac signs as [below](#signing-and-notarizing-on-the-owners-mac)).
-   On the Mac:
+8. **Apple**, for the macOS part, which `macos-sign` signs and notarizes
+   ([macOS](#macos)). Without these, `macos-sign` stops after its
+   approval and the Windows part goes on. On the Mac:
    - in Keychain Access, select the *Developer ID Application* and the
      *Developer ID Installer* identity (each with its private key) →
      Export 2 items → a `.p12` with a new, long password; then
@@ -704,11 +748,13 @@ holds it to GitHub's own runners. The manifest, `tsubame-update-2.json`
 Once signing is on, Windows shows the publisher when the installer is
 opened, and `Get-AuthenticodeSignature tsubame-<version>-x64.msi` checks it.
 
-**macOS.** The unsigned files (`*-unsigned.tar.gz`, `*-unsigned.pkg`,
-`tsubame-uninstall-unsigned.pkg`) are attested like the installer above,
-with the same command. The signed packages were made on the owner's Mac,
-so GitHub attests nothing of them; they carry the team's Developer ID and
-Apple's notarization instead, which any Mac checks:
+**macOS.** `shasum -a 256 -c SHA256SUMS-macos`. The unsigned files
+(`*-unsigned.tar.gz`, `*-unsigned.pkg`, `tsubame-uninstall-unsigned.pkg`)
+and the signed packages are attested like the installer above, with the
+same command (the signed ones by `macos-attest-signed`; not those of the
+[fallback](#the-fallback-signing-on-the-owners-mac), made on the owner's
+Mac). The signed packages also carry the team's Developer ID and Apple's
+notarization, which any Mac checks:
 
 ```
 pkgutil --check-signature tsubame-<version>-macos-arm64.pkg
@@ -729,15 +775,16 @@ python3 -I packaging/macos/compare-pkg.py tsubame-<version>-macos-arm64-unsigned
 
 ## macOS
 
-The macOS files of a release are built by the release workflow and, for
-now, signed by the owner. CI holds no Apple credential yet: no
-certificate, no notarization key. The owner signs, notarizes and staples
-on their own Mac with [`scripts/sign-macos.sh`](../scripts/sign-macos.sh)
-([below](#signing-and-notarizing-on-the-owners-mac)). TSU-121's next pull
-request moves this into `macos-sign`, a job of the `release` environment
-like `windows-sign`
-([release-ci.md](release-ci.md#macos)). `sign-macos.sh` then stays as the
-fallback.
+The macOS files of a release are built, signed, notarized, stapled and
+tried by the release workflow. `macos-sign` signs them after its own
+approval, like `windows-sign`
+([The jobs](#the-jobs), [release-ci.md](release-ci.md#macos)). The Apple
+credentials are in the `release` environment only: the Developer ID
+identities as a `.p12`, and an App Store Connect API key for the notary
+service ([The owner's one-time steps](#the-owners-one-time-steps-in-order),
+step 8). When CI cannot finish the Mac part, the owner can still sign on
+their own Mac with [`scripts/sign-macos.sh`](../scripts/sign-macos.sh), from
+a run's unsigned files ([below](#the-fallback-signing-on-the-owners-mac)).
 
 **The bundle is built for the owner's team.** The two ends of the Mach
 service check each other's code signature, and a release requires the
@@ -754,23 +801,29 @@ goes on (the owner's decision, 2026-12-17: a Windows release is not held
 up by the Apple account). A value that is not a Team ID stops the macOS
 part.
 
-**What CI tests of it, and what it cannot.** `macos.yml` runs whole on the
-same commit, and tests a development build of the same code, signed ad
-hoc, the installer packages included. The release bundle differs from it
-by the Team ID compiled in: its programs accept only each other's
-signatures by the team, so unsigned, or signed ad hoc, they do not work
-together, and nothing on CI types through it. What CI checks of the
-release bundle: that it was built for the team (`tsubame-host signing`,
-and `check-release.sh`, which must find nothing wrong but the missing
-signatures), the import check, and, every night with a stand-in Team ID
-(`0000000000`), that `build-release.sh` makes all three files from such a
-build, with the licences in the bundle, that `sign-bundle.sh` refuses
-to sign it ad hoc, and that the release's signing
-([`release-sign-macos.sh`](../scripts/release-sign-macos.sh), the steps 3
-to 5 below) goes through with self-signed stand-ins for the team's
-identities, everything but notarizing, stapling and Gatekeeper, which
-take Apple's certificates only. The owner tries the signed package on
-their own Mac before publishing.
+**What CI tests of it.** `macos.yml` runs whole on the same commit, and
+tests a development build of the same code, signed ad hoc, the installer
+packages included. The release bundle differs from it by the Team ID
+compiled in: its programs accept only each other's signatures by the
+team, so unsigned, signed ad hoc or signed by a stand-in, they do not
+work together. So:
+
+- before signing: that it was built for the team (`tsubame-host signing`
+  in `macos-package`, and `check-release.sh`, which must find nothing
+  wrong but the missing signatures), and the import check;
+- every night, with a stand-in Team ID (`0000000000`): that
+  `build-release.sh` makes all three files from such a build, with the
+  licences in the bundle; that `sign-bundle.sh` refuses to sign it ad hoc;
+  and that the release's signing
+  ([`release-sign-macos.sh`](../scripts/release-sign-macos.sh)) goes
+  through with self-signed stand-ins for the team's identities, everything
+  but notarizing, stapling and Gatekeeper, which take Apple's certificates
+  only. A rehearsal does the same in `macos-sign-standin`;
+- in a trial or a release, after the real signing: `macos-try` on macOS 15
+  and 26, as a user gets it (the package with a download's quarantine
+  mark accepted by Gatekeeper, installed with `installer`, the typing test
+  through the signed bundle, removed with the uninstaller). This is where
+  a release bundle first runs.
 
 **Once, before the first macOS release** (the owner, in GitHub's web
 interface): the repository → **Settings** → **Secrets and variables** →
@@ -778,27 +831,44 @@ interface): the repository → **Settings** → **Secrets and variables** →
 `APPLE_TEAM_ID`, value the Team ID of the Apple Developer account that
 signs (developer.apple.com → Account → Membership details → *Team ID*:
 ten upper-case letters and digits). A variable, not a secret: it grants
-nothing.
+nothing. Then the Apple secrets of step 8 of
+[The owner's one-time steps](#the-owners-one-time-steps-in-order).
 
 | File | Made by | For |
 |---|---|---|
-| `tsubame-<version>-macos-arm64-unsigned.tar.gz` | the release workflow | the bundle the owner signs |
-| `tsubame-<version>-macos-arm64-unsigned.pkg` | the release workflow | what the signed package is compared with |
-| `tsubame-uninstall-unsigned.pkg` | the release workflow | the uninstaller the owner signs |
-| `tsubame-<version>-macos-arm64.cdx.json` | the release workflow | the SBOM, bound to the unsigned installer package |
-| `tsubame-<version>-macos-arm64.pkg` | `sign-macos.sh` | **what people install**: signed, notarized, stapled |
-| `tsubame-uninstall.pkg` | `sign-macos.sh` | what people remove tsubame with: signed, notarized, stapled |
+| `tsubame-<version>-macos-arm64.pkg` | `macos-sign` | **what people install**: signed, notarized, stapled |
+| `tsubame-uninstall.pkg` | `macos-sign` | what people remove tsubame with: signed, notarized, stapled |
+| `tsubame-<version>-macos-arm64-unsigned.tar.gz` | `macos-package` | the bundle `macos-sign` signs |
+| `tsubame-<version>-macos-arm64-unsigned.pkg` | `macos-package` | what the signed package is compared with |
+| `tsubame-uninstall-unsigned.pkg` | `macos-package` | the uninstaller `macos-sign` signs |
+| `tsubame-<version>-macos-arm64.cdx.json` | `macos-package` | the SBOM, bound to the unsigned installer package |
+| `SHA256SUMS-macos` | `macos-attach` | the SHA-256 of all six, beside Windows' `SHA256SUMS` |
 
-The unsigned files stay in the published release beside the signed ones:
-they are what the attestations are of, and what a signed package can be
-compared with (`compare-pkg.py`, below). The workflow artifact that holds
-them is kept 14 days only. Their names say `unsigned`; macOS does not run
+The unsigned files stay in the release beside the signed ones: they are
+what the build attestations are of, and what a signed package can be
+compared with (`compare-pkg.py`, below). The workflow artifacts that hold
+them are kept 14 days only. Their names say `unsigned`; macOS does not run
 them as they are (the programs refuse each other until signed, and a
 browser's download of an unsigned package is stopped by Gatekeeper).
 
-### Signing and notarizing on the owner's Mac
+**When the Mac part comes later.** `macos-attach` adds the files to the
+release that `windows-publish` made, published or a draft. While the Mac
+part is still to come, the notes end with a line that says so
+(Mac 版のファイルは、準備ができしだい、このページに追加します。), and
+`macos-attach` removes it. When the macOS jobs fail, or GitHub gives up
+waiting for a runner, Home starts the macOS part alone on the tag
+([Each release](#each-release), step 6); it asks for a tap of its own.
 
-**Once, before the first macOS release:**
+### The fallback: signing on the owner's Mac
+
+For a Mac part that CI cannot finish (Apple refuses the API key, the
+runners are unavailable for days): `sign-macos.sh` does what `macos-sign`,
+`macos-attest-signed` and `macos-attach` do, but on the owner's Mac with
+the owner's own identities and notarytool profile, and without the
+attestation of the signed packages (they carry the Developer ID and
+Apple's notarization, which any Mac checks).
+
+**Once, before using it:**
 
 - An Apple Developer Program membership, the team whose ID is in
   `APPLE_TEAM_ID` (above).
@@ -823,35 +893,39 @@ browser's download of an unsigned package is stopped by Gatekeeper).
   for the manifest: `git`, `gh` signed in with `--source-digest` in `gh
   attestation verify`, `python3`, a clone with the tags.
 
-**For each owner-signed release**, after the run has made the draft and
-added the macOS files to it, in the clone, with the tag checked out (`git
-checkout v0.4.0`):
+**Each time**, with the id of a run of release.yml for the version whose
+`macos-package` finished (its artifact `macos-built` is kept 14 days; a
+run of the macOS part alone on the tag makes it again), in the clone,
+with the tag checked out (`git checkout v0.5.0`):
 
 ```
 export TSUBAME_TEAM_ID=<Team ID>
 export TSUBAME_APP_IDENTITY="Developer ID Application: <name> (<Team ID>)"
 export TSUBAME_INSTALLER_IDENTITY="Developer ID Installer: <name> (<Team ID>)"
 export TSUBAME_NOTARY_PROFILE=tsubame-notary
-scripts/sign-macos.sh v0.4.0
+scripts/sign-macos.sh v0.5.0 <run id>
 ```
 
 The names are read from the environment and never written anywhere in the
 clone. Either identity may be given by its SHA-1 hash instead (the first
-column of `security find-identity -v`). The steps 3 to 5 are
+column of `security find-identity -v`). Steps 3 to 5 are
 [`scripts/release-sign-macos.sh`](../scripts/release-sign-macos.sh), the
-script the release workflow's `macos-sign` job is to run in CI. No
+script `macos-sign` runs in CI, and step 6 is `macos-attach`'s
+[`release-attach-macos.sh`](../scripts/release-attach-macos.sh). No
 program of the bundle runs on this Mac. The script stops at the first
 problem, and uploads nothing before every check has passed:
 
 1. **This Mac and this clone**: the tag's commit checked out, no changes
    to tracked files, the tools; both identities in the keychain, valid, of
    the right kind and of the team; the notarytool profile works.
-2. **The draft**: a draft, with the three unsigned files and `SHA256SUMS`,
-   and no signed packages yet (`--force` replaces them). Each unsigned
-   file is in `SHA256SUMS` with its SHA-256, and GitHub's provenance says
-   that this repository's release workflow made it, as that workflow is at
-   the commit, from the commit, in a run on the tag or on `main`, on
-   GitHub's own runners (the same check as for the manifest).
+2. **The release and the run**: the release of the tag exists (published
+   or a draft), GitHub's tag is on the same commit, and it has no macOS
+   file yet. The run is one of release.yml on that commit. Its unsigned
+   files are each in its `SHA256SUMS` with their SHA-256, and GitHub's
+   provenance says that this repository's release workflow made them, as
+   that workflow is at the commit, from the commit, in a run on the tag or
+   on `main`, on GitHub's own runners (the same check as for the
+   manifest).
 3. **The bundle**: version of the tag, built for the team (each
    program's file holds its requirement's words and the Team ID), signed
    with the Developer ID Application identity by `sign-programs.sh`
@@ -875,16 +949,16 @@ problem, and uploads nothing before every check has passed:
    `stapler validate`, and Gatekeeper's verdict (`spctl --assess`) must be
    *accepted* as *Notarized Developer ID*, for both packages and for the
    bundle.
-6. **Upload**: `tsubame-<version>-macos-arm64.pkg` and
-   `tsubame-uninstall.pkg` to the draft, and their lines added to the
-   draft's `SHA256SUMS`.
+6. **Added to the release**: the signed packages, the unsigned files, the
+   SBOM and `SHA256SUMS-macos`; the line of the notes that said the Mac
+   files would follow is removed.
 
-It keeps its folder (it says where) with the signed files and Apple's
-logs; delete it when done.
+It keeps its folder (it says where) with the unsigned and the signed
+files; delete it when done.
 
-**Then try it on this Mac, as a user would**, before publishing:
+**Then try it on this Mac, as a user would** (`macos-try` did not):
 
-1. In the browser, signed in to GitHub, open the draft and download
+1. In the browser, open the release and download
    `tsubame-<version>-macos-arm64.pkg`: the browser marks it as
    downloaded, as it will for everyone. Open it. Installer must open it
    without a warning about the developer; its pages are in Japanese. It

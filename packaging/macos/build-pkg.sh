@@ -6,7 +6,7 @@
 #   build-pkg.sh --uninstaller <out.pkg>     the uninstaller
 #
 # The installer puts the bundle, as it is, into /Library/Input Methods and
-# the engine host's launchd agent (agent.sh plist) into /Library/LaunchAgents,
+# the engine host's launchd agent (agent-plist.sh) into /Library/LaunchAgents,
 # owned by root; its scripts (pkg/scripts) stop an earlier tsubame first and
 # load the agent into each graphical session afterwards. The uninstaller has
 # no files, only a script that removes all of that. Both run on the Mac's
@@ -70,7 +70,7 @@ else
   mkdir -p "$methods" "$agents"
   ditto --noextattr --noqtn --noacl "$app" "$methods/tsubame.app"
   chmod -R go-w,a+rX "$methods/tsubame.app"
-  "$here/agent.sh" plist "$TSUBAME_INPUT_METHODS/tsubame.app/Contents/MacOS/tsubame-host" \
+  "$here/agent-plist.sh" "$TSUBAME_INPUT_METHODS/tsubame.app/Contents/MacOS/tsubame-host" \
     > "$agents/$TSUBAME_HOST_LABEL.plist"
   chmod 644 "$agents/$TSUBAME_HOST_LABEL.plist"
   plutil -lint -s "$agents/$TSUBAME_HOST_LABEL.plist"

@@ -314,8 +314,9 @@ yet.
      (`spctl --assess`, *Notarized Developer ID*) for both packages and
      the bundle;
    - the artifact `macos-signed`.
-5. `macos-try`, holding nothing, on two fresh runners at once (macOS 15
-   and 26):
+5. `macos-try`
+   ([`ci-try-release.sh`](../packaging/macos/ci-try-release.sh)), holding
+   nothing, on two fresh runners at once (macOS 15 and 26):
    the signed package with a download's quarantine mark, accepted by
    Gatekeeper, installed with `installer`, the typing test through the
    signed bundle, then the uninstaller. Until now a release build could
@@ -573,7 +574,10 @@ choose, if the owner approves the run. What stands against that:
   and it is revoked by a statement;
 - the release files: `.github/workflows/`, `scripts/release-*`,
   `scripts/check-workflows.py`, `scripts/sign-*`, `packaging/update/`,
-  `crates/tsubame-update/src/keys.rs` and `packaging/github-known-hosts`.
+  `crates/tsubame-update/src/keys.rs`, `packaging/github-known-hosts`, and
+  the `packaging/macos/` scripts and entitlements `macos-sign` uses (the
+  list is `critical` in `scripts/release-mode.sh`; `check-workflows.py`
+  checks that it covers every script an approved job reaches).
   `on-main` lists those that changed since the release published last (by
   `git diff` against its tag), and stops unless the run was started with
   `release-files-changed` matching. So when any did, the run's name, which
@@ -729,6 +733,10 @@ into scripts, caches only with `without-caches`, every job needing
 - `id-token: write` appears only in the attest jobs, whose steps are
   download-artifact, `actions/attest` and checks without build tools, and
   in the call of `macos.yml`, as today.
+- Every repository script an approved, attest or publishing job reaches
+  (by the reading above) is a release file: it matches a pattern of
+  `critical` in `scripts/release-mode.sh`, so that the approval's marker
+  covers it.
 - `contents: write` appears only in `windows-publish` and `macos-attach`.
   They need a signing job and run only in a release (`mode == 'release'`),
   and they build nothing either.
@@ -874,9 +882,24 @@ In the order of [The order of releases](#the-order-of-releases):
    (Windows PowerShell and PowerShell 7) and `.sh`, after the bridge
    release, before it and on a trial's draft, against a stand-in for `gh`
    ([release.md](release.md#owner-signed-releases), "Tried in CI").
-4. **The macOS part signed in CI** (two pull requests): the signing as
-   one script for CI and the owner, merged; the jobs (`macos-sign` behind
-   its own approval, the second tap), in review.
+4. **The macOS part signed in CI** (two pull requests).
+   - First, the signing as one script for CI and the owner
+     (`release-sign-macos.sh`). It runs no program that was built: which
+     team a bundle was built for is read from its programs' files. CI
+     signs the release files every night with self-signed stand-in
+     identities.
+   - Then the jobs: `macos-sign` behind its own approval, its rehearsal
+     stand-in, `macos-try`, `macos-attest-signed`, and `macos-attach`
+     adding the signed files to the release, published or a draft, with
+     `SHA256SUMS-macos`. While the Mac files are to follow, the notes say
+     so, and the summaries say that a second approval will come. The
+     release files now include the macOS scripts `macos-sign` reaches,
+     and `check-workflows.py` checks that. `sign-macos.sh` is the
+     fallback, from a run's artifact.
+
+   Their proof is a rehearsal on the branch. Notarizing, stapling,
+   Gatekeeper and `macos-try` need the owner's Apple credentials, so a
+   trial on `main` proves them. Both pull requests merged on 2026-12-18.
 5. **SignPath's steps, prepared and off**: version information in every
    program and DLL and in the custom actions, checked on Windows;
    `packaging/windows/signpath.xml`; the steps of
