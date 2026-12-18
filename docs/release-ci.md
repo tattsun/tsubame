@@ -821,7 +821,12 @@ In the order of [The order of releases](#the-order-of-releases):
    since the last release; `check-workflows.py` keeps the privileged jobs
    to an allowlist and reads quoted job keys and expressions over several
    lines; and the updater remembers the statement on every check.
-3. **The macOS part signed in CI** (two pull requests).
+   Both pull requests merged on 2026-12-18.
+3. **The owner's signing scripts tried in CI**: `sign-update-manifest.ps1`
+   (Windows PowerShell and PowerShell 7) and `.sh`, after the bridge
+   release, before it and on a trial's draft, against a stand-in for `gh`
+   ([release.md](release.md#owner-signed-releases), "Tried in CI").
+4. **The macOS part signed in CI** (two pull requests).
    - First, the signing as one script for CI and the owner
      (`release-sign-macos.sh`). It runs no program that was built: which
      team a bundle was built for is read from its programs' files. CI
@@ -839,8 +844,11 @@ In the order of [The order of releases](#the-order-of-releases):
    Their proof is a rehearsal on the branch. Notarizing, stapling,
    Gatekeeper and `macos-try` need the owner's Apple credentials, so a
    trial on `main` proves them.
-4. Next: SignPath's steps, prepared and off, with version information in
-   every signed program.
+5. **SignPath's steps, prepared and off**, with version information in
+   every signed program: in review.
+6. Next: the owner's one-time steps, then the statement's pull request
+   and a trial on `main` (steps 3 to 5 of
+   [The order of releases](#the-order-of-releases)).
 
 ## What changes elsewhere, when this is built
 
