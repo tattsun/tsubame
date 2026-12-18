@@ -271,7 +271,7 @@ convenience.
 | F8 half-width, F9 full-width alphanumeric, F10 half-width alphanumeric | ✅ | ✅ | ✅ F8–F10, Control+L and Control+; | ✅ Win, with Ctrl+U, I, O, P, T | **P1** | M-ime-support; Z `data/keymap/ms-ime.tsv`; A-shortcuts; R-source `key.rs` |
 | Ctrl+U/I/O/P/T for the same | ✅ sec. only | ✅ | ✅ its own Control keys | ✅ Win | — | m-atmarkit-shortcuts, m-mynavi-series; Z `data/keymap/ms-ime.tsv`; R-source `tsubame-frontend/src/keymap/ms-ime.tsv` |
 | 無変換 cycles hiragana → katakana → half-width katakana | ✅ | ✅ | — | ✅ Win: while typing and on a phrase of a conversion; with nothing typed it steps through the kana input modes | — | M-ime-support; Z `data/keymap/ms-ime.tsv`; R-windows-testing |
-| Hiragana, katakana and width variants always among the candidates | ✅ sec.: which kinds appear is a setting | ✅ | ❓ | ◐ engine: hiragana and katakana of the phrase (version 2); no half-width katakana, no full-width Latin | P2 | m-mynavi-series; Z `rewriter/transliteration_rewriter.cc`; R-ipc-protocol |
+| Hiragana, katakana and width variants always among the candidates | ✅ sec.: which kinds appear is a setting | ✅ | ❓ | ◐ Win and Mac: a fixed block at the end of every list, each with a label: all hiragana, all katakana, full-width and half-width letters of the keys typed, capitalised, lowercase; ↑ from the first candidate goes to it (TSU-123, [candidate-list.md](candidate-list.md)). No half-width katakana in it (F8 writes it); with kana input the kana forms only; no setting | P2 | m-mynavi-series; Z `rewriter/transliteration_rewriter.cc`; R-candidate-list |
 | Notes beside candidates that tell homophones apart | ❓ current IME; sec.: fewer than ATOK | ✅ a usage dictionary shown in a side window | ✅ dictionary information beside the list | ❌ | P3 | m-mynavi-series; Z `rewriter/usage_rewriter.cc`; A-candidate-window |
 | Single-kanji candidates for a reading | ✅ sec.: a system dictionary, off by default | ✅ | ❓ | ✅ [note](#row-single-kanji) | P2 | m-mynavi-series; Z `rewriter/single_kanji_rewriter.cc`; R-special-conversions |
 | Variant forms (異体字, 旧字体) | ◐ sec.: a character-set setting that includes or excludes IVS | ✅ labelled on single-kanji candidates; IVS variants for some names | ◐ sec. only: "関連文字に変換" | ❌ | P3 | m-mynavi-series; Z `data/single_kanji/variant_rule.txt`; a-pcwatch-mac, a-mynavi-kanji |
@@ -1245,6 +1245,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 
 | Key | Source |
 |---|---|
+| R-candidate-list | [candidate-list.md](candidate-list.md) |
 | R-convert-runs | Conversions run with `tsubame convert --romaji` and the Mozc open-source dictionary on 2026-12-10, by the AI model that wrote this document |
 | R-installer | [installer.md](installer.md) |
 | R-ipc-protocol | [ipc-protocol.md](ipc-protocol.md) |

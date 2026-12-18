@@ -60,6 +60,11 @@ been verified and by whom. For installing and trying a build, see
   half-width katakana, full-width and half-width letters. The key table is in
   [`windows-testing.md`](windows-testing.md) and is what the state machine's
   tests assert.
+* **The forms at the end of every list** (TSU-123): all hiragana, all
+  katakana, full-width and half-width letters of the keys typed,
+  capitalised and lowercase, each labelled at the right of its row; ↑
+  from the first candidate goes there. See
+  [candidate-list.md](candidate-list.md).
 * **Widths and Latin words as people expect them from other input
   methods**: full-width symbols and digits while typing, a full-width space,
   a capital letter to type a Latin word inside Japanese text. See
@@ -339,6 +344,16 @@ the application's window while it is on screen.
   every font. When there is no memory for the picture, the window draws
   plain rectangles and no star. Screen readers are told in the entry's
   `ItemStatus` (below).
+* **The labels of the block of forms** (TSU-123). The entries at the end
+  of every list (すべてひらがな, すべてカタカナ, 全角英字, 半角英字,
+  先頭だけ大文字, すべて小文字; [candidate-list.md](candidate-list.md))
+  have their label right-aligned at the end of their rows, as text in the
+  colours of the entries' numbers (the secondary text colour, the selected
+  entry's text colour on its row, the scheme's text colour in high
+  contrast). A page that has one is wider by the widest label and room
+  before it; a row has a label or the model's star, never both. The label
+  is the entry's `ItemStatus` too, and the diagnostics say which rows were
+  drawn with one (`labels=`).
 * **An application that runs an older version** (TSU-96). An update
   cannot replace the text service in a program that has it loaded
   ([installer.md](installer.md#upgrading-while-tsubame-is-in-use)): that
@@ -464,7 +479,8 @@ the application's window while it is on screen.
     on that entry, whose `SelectionItemIsSelected` is then true;
   * each entry's `Name` is its candidate or suggestion; the language
     model's candidate (TSU-86) has the `ItemStatus`
-    「言語モデルが選んだ候補」, which a reader says after the name.
+    「言語モデルが選んだ候補」, which a reader says after the name, and an
+    entry of the block of forms (TSU-123) its label (「すべてカタカナ」, …).
 
   Beyond the letter: the list is a `List` named 変換候補 or サジェスト with
   the Selection pattern; each entry is a `ListItem` with its place in the
@@ -866,7 +882,9 @@ the DLL shows what it says:
   host pushes between keys leaves the list as it is. Committing an entry
   teaches the host its whole reading, as outside live conversion.
 * **Leaving live conversion.** F6 to F10 and 無変換 write the whole
-  reading another way, as in an ordinary composition; the composition goes
+  reading another way, as in an ordinary composition (F9 and F10 the keys
+  typed, which the state machine keeps for keys typed and deleted at the
+  end of a live composition); the composition goes
   on as an ordinary one, from its reading, and what was converted shows as
   kana again (Space converts it). So do switching to another input mode
   (katakana, full-width letters: they spell the text, not the converter),
@@ -1202,7 +1220,10 @@ has nothing for a layout without kana. Not tried either.
 gives `at` with F10 and `ａｔ` with F9, and が is two keys (`t@`). That is
 what Google Japanese Input's source does (its composition keeps the raw
 keys as well as the kana); what Microsoft IME does is neither documented
-nor tried. F6 to F8 work on the kana as in romaji input.
+nor tried. F6 to F8 work on the kana as in romaji input. The block of
+forms at the end of the candidate list has the two kana forms only here:
+letters of kana keys are not something anyone chooses from a list
+([candidate-list.md](candidate-list.md)).
 
 **Other keys.** With the candidate list open the digit keys still pick a
 candidate by the digit printed on them. Ctrl and Alt with a key make a
@@ -2402,13 +2423,23 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   time three pixels are read off the screen where the window's layout at
   its DPI puts them (the room inside the frame, the selected entry's fill,
   its mark) and must be the theme's colours, and the window is
-  photographed (`*-richedit-dark.png`, `*-richedit-hc.png`). If a switch
+  photographed (`*-richedit-dark.png`, `*-richedit-hc.png`), and in each
+  theme the block of forms at the end of the list is photographed too, ↑
+  twice from the second candidate and ↓ twice back
+  (`*-richedit-forms-light.png`, `-forms-dark.png`, `-forms-hc.png`). If a switch
   closes the window (on the runner, switching high contrast ends the
   composition), the probe logs what became of it (the text service's
   phase, the control's text, which window has the foreground) and opens it
   again by typing before it looks. In the
   sandboxed runs the probe notes whether the user's choice could be read
   from inside the sandbox.
+* *The block of forms*, in the rich edit control: `neko`, Space and ↑
+  must give `neko` with the window up; UI Automation must read the
+  block's labels as the `ItemStatus` of the last entries of the page, in
+  order, with the selected entry `neko`, すべて小文字, last in the whole
+  list; the window must have drawn a label beside exactly those rows
+  (`labels=`); ↑ gives `Neko` and ↓ `neko` again, and Enter commits
+  `neko` (`candidate-forms`, `candidate-forms-commit`).
 * *The mouse in the candidate window*, in the rich edit control, with
   real pointer input (`SendInput`) where the window's layout at its DPI
   puts its entries and buttons: the entry under the pointer is shaded and

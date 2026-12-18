@@ -94,7 +94,11 @@ half-width (`www`, `WWW`, `Www`), as for any keys. F6 and F7 write the
 reading as hiragana and katakana, and letters have no kana: they stay
 `ｗｗｗ`. F8 writes it half-width, letters too: `ﾈｺwww`. A small tsu on its
 own is typed `xtu` or `ltu` (or a pair and Backspace), so `っっw` is
-`xtuxtuw`.
+`xtuxtuw`. The block of forms at the end of the candidate list writes the
+same as these keys: its 半角英字 of `kusawww` is `kusawww`, its
+すべてひらがな `くさｗｗｗ` ([candidate-list.md](candidate-list.md)). Since
+TSU-123 F9 and F10 write the keys typed in a live composition too (they
+wrote its kana before).
 
 ### Conversion, live conversion, learning
 

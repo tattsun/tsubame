@@ -6,7 +6,8 @@
 //! {"eaten": true, "commit": "日本", "changed": true,
 //!  "marked": {"text": "語を", "spans": [{"start": 0, "length": 2, "style": "focused"}],
 //!             "caret": 2, "focus": [0, 1]},
-//!  "candidates": {"items": ["語を", "後を"], "selected": 0, "position": 1, "total": 2, "more": false},
+//!  "candidates": {"items": ["語を", "後を"], "selected": 0, "position": 1, "total": 2, "more": false,
+//!                 "labels": [null, null]},
 //!  "suggestions": null, "mode": "com.apple.inputmethod.Japanese",
 //!  "poll": 25, "retract": null, "reconvert": null, "replace": null}
 //! ```
@@ -15,7 +16,9 @@
 //! `marked`, `candidates` and `suggestions` are what is to be shown now
 //! (`null`: nothing); they matter only when `changed` is true. `replace`
 //! is the range of the text given to a reconversion that the composition
-//! now stands for.
+//! now stands for. `labels` has one entry per item: the name of its form
+//! for an entry of the block of character forms at the bottom of every
+//! list (`すべてカタカナ`, `docs/candidate-list.md`), `null` for the others.
 
 use std::fmt::Write;
 use std::ops::Range;
@@ -131,9 +134,17 @@ impl Reply {
                 strings(&mut out, &page.items);
                 let _ = write!(
                     out,
-                    ",\"selected\":{},\"position\":{},\"total\":{},\"more\":{}}}",
+                    ",\"selected\":{},\"position\":{},\"total\":{},\"more\":{}",
                     page.selected, page.position, page.total, page.more
                 );
+                out.push_str(",\"labels\":[");
+                for index in 0..page.items.len() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    optional_string(&mut out, page.label(index));
+                }
+                out.push_str("]}");
             }
         }
         out.push_str(",\"suggestions\":");
@@ -269,6 +280,7 @@ mod tests {
                 position: 2,
                 total: 2,
                 more: false,
+                labels: vec![None, Some("すべてひらがな")],
             }),
             poll: Some(25),
             mode: "com.apple.inputmethod.Japanese",
@@ -285,7 +297,8 @@ mod tests {
         );
         assert!(
             json.contains(
-                "\"candidates\":{\"items\":[\"家に\",\"\\\"\\\\\\n\"],\"selected\":1,\"position\":2,\"total\":2,\"more\":false}"
+                "\"candidates\":{\"items\":[\"家に\",\"\\\"\\\\\\n\"],\"selected\":1,\"position\":2,\"total\":2,\"more\":false,\
+                 \"labels\":[null,\"すべてひらがな\"]}"
             ),
             "{json}"
         );

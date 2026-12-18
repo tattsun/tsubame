@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use tsubame_core::dict::class;
 use tsubame_core::{Dictionary, RawEntry, SourceData, compile};
 
 const BOS: u16 = 0;
@@ -12,7 +13,12 @@ const PARTICLE: u16 = 2;
 const ADJECTIVE: u16 = 3;
 const NUMBER: u16 = 4;
 const UNKNOWN: u16 = 5;
-const CLASSES: usize = 6;
+/// A place name and a family name (`tsubame_core::dict::class`).
+const NAME: u16 = 6;
+const PERSON: u16 = 7;
+/// A number written with a counter, as Mozc has some compounds.
+const COUNT: u16 = 8;
+const CLASSES: usize = 9;
 
 /// Cost of a word with left id `right` following a word with right id `left`.
 fn connection(left: u16, right: u16) -> i16 {
@@ -60,6 +66,27 @@ const WORDS: &[(&str, &str, u16, i16)] = &[
     ("おだ", "織田", NOUN, 3500),
     ("のぶなり", "信成", NOUN, 5000),
     ("のぶなが", "信長", NOUN, 3000),
+    // A place name, and the common words that sound like it.
+    ("ぽんとちょう", "先斗町", NAME, 3000),
+    ("ぽんと", "ポンと", NOUN, 3500),
+    ("ちょう", "町", NOUN, 3500),
+    ("ちょう", "朝", NOUN, 3600),
+    // A spelling the dictionary has as a name and as a common word.
+    ("だん", "団", NOUN, 4000),
+    ("だん", "団", NAME, 3800),
+    ("だん", "段", NOUN, 4200),
+    // A family name that is also a place, and one that is mostly a family
+    // name; and a place that is also a number with a counter (`百万遍`
+    // means a million times, too).
+    ("かもがわ", "鴨川", NAME, 4000),
+    ("かもがわ", "鴨川", PERSON, 4500),
+    ("かもがわ", "加茂川", NAME, 4600),
+    ("ひが", "比嘉", PERSON, 4000),
+    ("ひが", "比嘉", NAME, 5000),
+    ("ひが", "日が", NOUN, 4500),
+    ("ひゃくまんべん", "百万遍", COUNT, 3300),
+    ("ひゃくまんべん", "百万遍", NAME, 5400),
+    ("じゅうろく", "十六", NAME, 3400),
 ];
 
 pub fn dictionary() -> Arc<Dictionary> {
@@ -86,8 +113,17 @@ pub fn dictionary() -> Arc<Dictionary> {
         eos_id: BOS,
         unknown_id: UNKNOWN,
         description: "source=test\n".to_string(),
-        // Nothing here depends on what kind of word a class is.
-        class_flags: Vec::new(),
+        // Only names and the counted number are told apart: every other
+        // class is an ordinary word, as in a dictionary that records
+        // nothing about its classes.
+        class_flags: (0..CLASSES as u16)
+            .map(|id| match id {
+                NAME => class::PROPER,
+                PERSON => class::PROPER | class::PERSON,
+                COUNT => class::NUMBER,
+                _ => 0,
+            })
+            .collect(),
     };
     let (bytes, _) = compile(source).expect("the test dictionary compiles");
     Arc::new(Dictionary::from_bytes(bytes).expect("the test dictionary loads"))

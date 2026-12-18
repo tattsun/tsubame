@@ -18,7 +18,9 @@
 # Changes the user's input methods and launch agents: for CI runners only.
 # Exit status 0 only if every application ends up with the converted
 # text, the candidate window opens under the phrase in text-probe, 英数
-# and かな switch Japanese input off and on there, a window that is slow
+# and かな switch Japanese input off and on there, Up from the first
+# candidate goes to the block of character forms at the bottom of the list
+# and Return commits the one chosen there, a window that is slow
 # to say where the text is while it handles a key gets every key, one
 # that answers with values that cannot be does not end the input method,
 # one with secure input on gets every key as it was typed, with nothing
@@ -307,6 +309,30 @@ wait_for 30 modes_done
 show
 modes_done
 in_modes=$?
+
+step "the block of character forms: neko, Space, Up, Up, Return"
+# Up from the first candidate goes round to the end of the list: the block
+# of character forms at its bottom (docs/candidate-list.md), すべて小文字
+# last, 先頭だけ大文字 above it. Photographed with the window open on it.
+converted() { grep -qxE 'marked=(猫|ネコ)' "$state"; }
+"$tools/type-keys" neko space
+wait_for 30 converted
+"$tools/type-keys" up
+wait_for 30 probe_has "marked=neko"
+wait_for 30 candidate_shown
+show
+shot candidate-forms
+probe_has "marked=neko" && candidate_shown
+forms_listed=$?
+"$tools/type-keys" up
+wait_for 30 probe_has "marked=Neko"
+shot candidate-forms-capitalized
+"$tools/type-keys" return
+forms_done() { grep -qxE 'text=日本語ネコabc(猫|ネコ)Neko' "$state" && probe_has "marked="; }
+wait_for 30 forms_done
+show
+[ "$forms_listed" -eq 0 ] && forms_done
+in_forms=$?
 
 # Applications other than tsubame's own window: nihongo, Space, Return
 # into the field that has the focus, read back through the Accessibility
@@ -1060,6 +1086,8 @@ step "result"
   echo "the candidate window was not as expected"
 [ "$in_modes" -eq 0 ] && echo "英数 and かな switched Japanese input off and on" ||
   echo "英数 and かな did not do what they should"
+[ "$in_forms" -eq 0 ] && echo "Up from the first candidate went to the block of character forms (neko, then Neko), and Return chose Neko from it" ||
+  echo "Up from the first candidate did not go to the block of character forms as it should"
 [ "$in_sandbox" -eq 0 ] && echo "the input method ran in App Sandbox" ||
   echo "the input method did not run in App Sandbox"
 [ "$in_slow" -eq 0 ] && echo "an application slow to answer while it handles a key got every key, soon" ||
@@ -1086,7 +1114,7 @@ for app in terminal safari chrome; do
   [ "${!status_var}" -eq 0 ] && echo "$app: 日本語 typed and committed" || echo "$app: 日本語 not found"
 done
 [ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ] &&
-  [ "$in_modes" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
+  [ "$in_modes" -eq 0 ] && [ "$in_forms" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
   [ "$in_hostile" -eq 0 ] && [ "$in_secure" -eq 0 ] && [ "$in_fed" -eq 0 ] &&
   [ "$in_menu" -eq 0 ] && [ "$in_process_name" -eq 0 ] &&
   [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&

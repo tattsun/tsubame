@@ -1,7 +1,10 @@
 //! The candidate window.
 //!
 //! A small pop-up owned by the text service: a numbered list of candidates
-//! with the selected one marked and a position counter underneath. It
+//! with the selected one marked and a position counter underneath. The
+//! entries of the block of forms at the end of the list (all hiragana, all
+//! katakana, full-width letters, ...; docs/candidate-list.md) have their
+//! label at the right end of their rows, in the numbers' colours. It
 //! never takes the focus or activation (the application must keep both,
 //! or the composition would end), and it is not resizable.
 //!
@@ -215,6 +218,9 @@ struct Listing {
     total: usize,
     /// Which item is the language model's candidate: it has a star.
     model: Option<usize>,
+    /// The label at the end of each item's row (`すべてカタカナ`, …): the
+    /// entries of the block of forms have one, the others none.
+    labels: Vec<Option<&'static str>>,
     /// Whether the note of an older version is under the list.
     note: bool,
 }
@@ -238,6 +244,9 @@ impl Listing {
             pages: pages_of(page),
             first: page.position.saturating_sub(1 + page.selected),
             total: page.total,
+            labels: (0..page.items.len())
+                .map(|index| page.label(index))
+                .collect(),
             note: false,
         }
     }
@@ -256,6 +265,7 @@ impl Listing {
             first: 0,
             total: list.items.len(),
             model: None,
+            labels: Vec::new(),
             note: false,
         }
     }
@@ -568,10 +578,14 @@ impl CandidateWindow {
     ) {
         let listing = Listing::of_page(page, model);
         let starred = listing.model.is_some();
+        let forms = listing.labels.iter().any(Option::is_some);
         self.show_listing(listing, anchor, owner, older);
         trace::count(Counter::WindowShown);
         if starred {
             trace::count(Counter::ModelListed);
+        }
+        if forms {
+            trace::count(Counter::FormsListed);
         }
     }
 
@@ -732,6 +746,13 @@ unsafe fn place_listing(window: HWND, cell: &RefCell<Paint>, page: Listing, anch
             .map(|item| text_width(dc, item))
             .max()
             .unwrap_or(0);
+        let label = page
+            .labels
+            .iter()
+            .flatten()
+            .map(|label| text_width(dc, label))
+            .max()
+            .unwrap_or(0);
         let footer = page.footer.as_deref().map(|footer| text_width(dc, footer));
         let note = page.note.then(|| {
             let widest = notice::LINES
@@ -754,6 +775,7 @@ unsafe fn place_listing(window: HWND, cell: &RefCell<Paint>, page: Listing, anch
                 pages: page.pages.is_some(),
                 line: paint.line,
                 star: page.model.is_some(),
+                label,
                 note,
             },
         );
@@ -924,6 +946,7 @@ pub unsafe fn view(window: HWND) -> Option<View> {
         items: listing.items.clone(),
         selected: listing.selected,
         model: listing.model,
+        labels: listing.labels.clone(),
         suggestions: listing.suggestions,
         first: listing.first,
         total: listing.total.max(listing.first + listing.items.len()),
@@ -1389,6 +1412,7 @@ unsafe fn draw(window: HWND, paint: &Paint) {
         if let (Some(page), Some(l)) = (&paint.listing, laid_out) {
             let previous = SelectObject(target, paint.font);
             SetBkMode(target, TRANSPARENT as i32);
+            let mut labelled = Vec::new();
             for (index, item) in page.items.iter().enumerate() {
                 let y = l.text_y(index);
                 let chosen = selected == Some(index);
@@ -1404,7 +1428,21 @@ unsafe fn draw(window: HWND, paint: &Paint) {
                 let color = if chosen { p.list_selected_text } else { p.text };
                 SetTextColor(target, color.colorref());
                 draw_text(target, l.text_x(), y, item);
+                // Its label, if it is a form of the block: right-aligned,
+                // in the numbers' colours.
+                if let Some(label) = page.labels.get(index).copied().flatten() {
+                    let color = if chosen {
+                        p.list_selected_text
+                    } else {
+                        p.text_secondary
+                    };
+                    SetTextColor(target, color.colorref());
+                    let width = text_width(target, label);
+                    draw_text(target, l.label_right() - width, y, label);
+                    labelled.push(index);
+                }
             }
+            trace::labels(&labelled);
             if let Some(footer) = &page.footer {
                 SetTextColor(target, p.text_secondary.colorref());
                 let width = text_width(target, footer);
@@ -1424,6 +1462,8 @@ unsafe fn draw(window: HWND, paint: &Paint) {
                 }
             }
             SelectObject(target, previous);
+        } else {
+            trace::labels(&[]);
         }
 
         if off_screen {

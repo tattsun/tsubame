@@ -23,7 +23,8 @@ and CI checks them there.
   sentences a reader would call wrong are about 6% of the set. `bench
   accuracy` now reports a conservative mechanical version of this count
   beside top-1 ([right up to
-  spelling](benchmarks.md#right-up-to-spelling), TSU-116): 85.1%. None of
+  spelling](benchmarks.md#right-up-to-spelling), TSU-116): 85.1%, and
+  85.3% since TSU-117. None of
   the settings compared below beats the shipped ones by it either (KNB
   dev in run 50122407988: 1,845 as shipped and with four times the
   passes, 1,835 following every objection, 1,831 and 1,830 with 20 and 80
@@ -41,7 +42,9 @@ and CI checks them there.
 * **Verification breaks 46 right drafts on KNB dev** (2 on AJIMEE-Bench).
   About 12 of them are real mistakes, most of them Kyoto place names the
   dictionary had right and the model rewrote (`百万遍` as `100万便`, `先斗町`
-  as `ポンと朝`).
+  as `ポンと朝`). Since TSU-117 the names of the dictionary need a larger
+  margin, and KNB dev is at 1,250 (43 broken):
+  [Names the dictionary has](#names-the-dictionary-has).
 * **The left context is worth 2 points on KNB dev and 4 on AJIMEE-Bench**
   (44 and 8 sentences net), and it misleads the model now and then: after
   sentences about rowing, `東大戦` became `灯台線`.
@@ -121,6 +124,62 @@ proper nouns of the corpus's city that the dictionary has: `百万遍` (twice),
 `裏らへん` → `ウララ編`, `先週` → `泉州`, `足んない` → `炭ない`. On AJIMEE-Bench
 one of the two is real (`裸一貫` → `高一貫`).
 
+## Names the dictionary has
+
+Since TSU-117 (December 2026), the loop acts on an objection against a word
+that the dictionary has only as the name of a place, an organisation or a
+thing only from a margin of 3, not 1 (`--proper-margin`;
+[architecture.md](architecture.md#the-neural-lane) says which words count
+and why people's names do not). The margin was chosen on KNB dev and
+AJIMEE-Bench together, against the loop without the rule, in CI run
+50116536221 of the branch `proper-margin-sweep` (an experiment, not merged):
+
+| Margin for names | KNB dev (fixed / broken) | KNB results with a name kept | AJIMEE-Bench | IT loanwords |
+| --- | --- | --- | --- | --- |
+| 1 (no rule) | 1,244 | — | 173 | 38 of 38 |
+| 1.5 | 1,246 (2 / 0) | 4 | 173 (0 / 0) | 38 |
+| 2 | 1,248 (4 / 0) | 11 | 173 (0 / 0) | 38 |
+| 2.5 | 1,249 (5 / 0) | 16 | 173 (0 / 0) | 38 |
+| **3** (shipped) | **1,250 (6 / 0)** | 18 | 173 (0 / 0) | 38 |
+| 4 | 1,250 (7 / 1) | 25 | 173 (0 / 0) | 38 |
+| 6 | 1,250 (7 / 1) | 28 | 173 (0 / 0) | 38 |
+| Never changed | 1,250 (7 / 1) | 30 | 173 (0 / 0) | 38 |
+
+* **Fixed at 3:** `先斗町` twice (it had become `ポンと朝` and `本都町`),
+  `宮内庁` (`区内町`), `地主神社` (`自主神社`), `東大` in a sentence about
+  rowing (`灯台`) and `川端通り` (`河端通り`). Nothing is broken, and
+  verification now turns 43 right drafts wrong instead of 46 (and 286 wrong
+  ones right instead of 283). AJIMEE-Bench has no name that the rule keeps
+  at 3; its one result that changes at all, never changing names, is wrong
+  both ways.
+* **Nine more KNB sentences change and stay wrong** for other words. In the
+  stretch that changed, five are better (`清水寺`, `角倉了以`, `東大`, `龍安寺`,
+  `御上神社`) and four worse (`どこも` → `ドコモ`, `黄桜` → `キザクラ` twice,
+  `二本` → `日本`): the model is right about a name now and then.
+* **From 4 up**, `鞍馬駅` (`蔵前期`) is kept as well, but a right sentence
+  breaks (`どこも対応` → `ドコモ対応`) and more names the model had right are
+  kept wrong (`琵琶湖`). 3 is where the gain stops.
+* **Not reached:** `百万遍` (twice) is also a number in Mozc (`百` with a
+  counter; the word also means "a million times"), so it does not count as
+  only a name. Letting numbers through would also make names of 131 number
+  words that Mozc lists as places too (`十六日`, `三百人`, `二番`), which the
+  model may rightly write in digits. In `丹波マンガン記念館` the model
+  rewrites `マンガン`, not the name.
+* **Right up to spelling** ([benchmarks.md](benchmarks.md#right-up-to-spelling),
+  TSU-116), KNB dev goes from 85.1% to 85.3% (1,845 → 1,849; CI run
+  50160934038): the same six fixed, and two broken. In those two the only
+  differences had been acceptable spellings, and the rule now keeps the
+  lattice's `キザクラ` where the model wanted `黄桜`, the reference's
+  spelling. Mozc has both as names of `きざくら` (`キザクラ` the cheaper),
+  so the model's objection counts as one against a name. Leaving a name
+  open to another name of the same reading would bring the two back, but
+  needs a sweep of its own: in `川端通り`, the model's `河端` is a name too.
+  AJIMEE-Bench is 87.0% (174) right up to spelling with the rule and
+  without it.
+* The rule costs a dictionary lookup per objection and changes the forward
+  passes little: 1.52 per KNB sentence against 1.53, and 1.37 per typed
+  key against 1.36 in the typing benchmark.
+
 ## Spelling
 
 The differences in the spelling-only failures, as stretches: the engine
@@ -182,7 +241,7 @@ were removed entirely and nothing else changed.
 | The same author's spelling, learned from their commits | about 127 (5.9 points), of which learning gets about 42 today | — (no authors) | Learning work; no latency |
 | Wrong words the model chooses | 90–99 | 24 | A better model: size and time (above) or training |
 | Proper nouns and jargon | 23–45 | 2 | Dictionary data, with its licence; the user's own dictionary |
-| Verification rewriting a right draft into a real mistake | about 12 | 1 | A rule in the loop; no latency |
+| Verification rewriting a right draft into a real mistake | about 12 (TSU-117 fixed 3 of them, and 3 sentences besides) | 1 | A rule in the loop; no latency |
 | The corpus's own slips | 44–58 | 0 | Corrected references (a new version of the set) |
 | No path in the lattice | 24, of which about 6 the dictionary could have (`赤々`, `進々堂`, `南隣`) | 2 | Small lattice rules |
 | More forward passes, every objection, a rerank | 0 or less | 0 or less | — |
@@ -200,9 +259,11 @@ The `where conversions go wrong (dev sets)` job converts every dev set
 (KNB dev, AJIMEE-Bench, the IT loanwords and the special readings) with the
 dictionary lane and with verification, then KNB dev and AJIMEE-Bench again
 with one setting changed at a time: no left context (`--no-context`), every
-objection followed (`--min-margin 0`), four times the forward passes
-(`--inference-limit 32`), 20 and 80 characters of left context instead of 40
-(`--context-chars`), and the model writing alone (`--model-alone`).
+objection followed (`--min-margin 0 --proper-margin off`), the names of the
+dictionary treated like any other word (`--proper-margin off`), four times
+the forward passes (`--inference-limit 32`), 20 and 80 characters of left
+context instead of 40 (`--context-chars`), and the model writing alone
+(`--model-alone`).
 The held-out half is never run. Its files are kept for 30 days as the
 artifact `accuracy-analysis`, with the corpora's licence notices.
 

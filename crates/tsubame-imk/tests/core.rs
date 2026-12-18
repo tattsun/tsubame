@@ -428,3 +428,41 @@ fn the_json_of_a_conversion_reads_back() {
         "{json}"
     );
 }
+
+/// Up from the first candidate goes round to the end of the list: the
+/// block of character forms (TSU-123), whose labels the reply carries for
+/// the window to show beside its entries.
+#[test]
+fn up_from_the_first_candidate_shows_the_block_with_its_labels() {
+    let mut rig = Rig::new();
+    rig.type_keys("neko");
+    rig.space();
+    assert_eq!(rig.marked, "猫");
+    let up = |rig: &mut Rig| rig.press(code::UP, flags::FUNCTION | flags::NUMERIC_PAD, "\u{F700}");
+    let reply = up(&mut rig);
+    assert!(reply.eaten);
+    let page = reply
+        .candidates
+        .clone()
+        .expect("the candidate window opens");
+    assert_eq!(page.position, page.total);
+    assert_eq!(page.items[page.selected], "neko");
+    assert_eq!(page.label(page.selected), Some("すべて小文字"));
+    assert_eq!(rig.marked, "neko");
+    let json = reply.to_json();
+    assert!(
+        json.contains("\"全角英字\",\"半角英字\",\"先頭だけ大文字\",\"すべて小文字\"]}"),
+        "{json}"
+    );
+    up(&mut rig);
+    assert_eq!(rig.marked, "Neko");
+    rig.enter();
+    assert_eq!(rig.document, "Neko");
+
+    // The candidates above the block have no label.
+    rig.type_keys("neko");
+    rig.space();
+    let reply = rig.space();
+    let json = reply.to_json();
+    assert!(json.contains("\"labels\":[null,null"), "{json}");
+}

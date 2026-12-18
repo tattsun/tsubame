@@ -731,7 +731,11 @@ Since TSU-94 a lesson counts the choices the user made behind it. A
 frontend says which commits the user chose (`COMMIT_CHOSEN`, protocol 12,
 [ipc-protocol.md](ipc-protocol.md)): a text with a phrase taken from the
 candidates other than the first, or written out with a conversion key (F6
-to F10). An Enter on what was converted or displayed is a plain commit.
+to F10) or with the same form taken from the block at the end of the list
+([candidate-list.md](candidate-list.md), which counts as a key). An Enter
+on what was converted or displayed is a plain commit. Letters taken for a
+kana reading (`neko` for ねこ) teach nothing, as with F10: the host learns
+only a spelling that has a path through the reading.
 
 * Every lesson puts its spelling first in the dictionary lane, as before,
   whatever commit taught it.

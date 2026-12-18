@@ -51,6 +51,9 @@ pub struct Run {
     /// Per item: forward passes the verification used.
     item_passes: Vec<u32>,
     with_admitted_words: usize,
+    /// Items in which an objection against a name of the dictionary was
+    /// passed over ([`tsubame_neural::Verified::names_kept`]).
+    with_names_kept: usize,
     passes: u64,
     tokens_evaluated: u64,
     tokens_reused: u64,
@@ -94,6 +97,7 @@ pub fn evaluate<S: Scorer>(
         statuses: Vec::with_capacity(items.len()),
         item_passes: Vec::with_capacity(items.len()),
         with_admitted_words: 0,
+        with_names_kept: 0,
         passes: 0,
         tokens_evaluated: 0,
         tokens_reused: 0,
@@ -118,6 +122,7 @@ pub fn evaluate<S: Scorer>(
         let verified = verifier.verify(&request);
         run.times.add(started.elapsed());
         run.with_admitted_words += usize::from(!verified.admitted.is_empty());
+        run.with_names_kept += usize::from(verified.names_kept > 0);
         run.passes += u64::from(verified.passes);
         run.tokens_evaluated += u64::from(verified.usage.evaluated);
         run.tokens_reused += u64::from(verified.usage.reused);
@@ -553,8 +558,8 @@ impl Run {
             |wanted: fn(&Status) -> bool| self.statuses.iter().filter(|s| wanted(s)).count();
         let _ = writeln!(
             out,
-            "how the loop ended    {} model agrees, {} model wanted what the lattice lacks, \
-             {} out of passes, {} not verified",
+            "how the loop ended    {} model agrees, {} model wanted what the lattice lacks \
+             (or a name was kept), {} out of passes, {} not verified",
             status(|s| *s == Status::Agreed),
             status(|s| *s == Status::Unresolved),
             status(|s| *s == Status::LimitReached),
@@ -565,6 +570,13 @@ impl Run {
                 out,
                 "admitted words        in {} results",
                 self.with_admitted_words
+            );
+        }
+        if self.with_names_kept > 0 {
+            let _ = writeln!(
+                out,
+                "names kept            in {} results (the model objected to a proper noun of the dictionary by less than the proper-noun margin)",
+                self.with_names_kept
             );
         }
         let wrong = n - self.verified.top1();

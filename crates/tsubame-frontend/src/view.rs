@@ -120,6 +120,17 @@ pub struct CandidatePage {
     /// The list goes on after those: moving past the last asks the engine
     /// for more (protocol 8).
     pub more: bool,
+    /// What is shown beside each item, in the same order: the name of its
+    /// form for an entry of the block at the bottom of the list
+    /// ([`crate::kana::Form::label`]), `None` for every other candidate.
+    pub labels: Vec<Option<&'static str>>,
+}
+
+impl CandidatePage {
+    /// The label beside item `index`, if it has one.
+    pub fn label(&self, index: usize) -> Option<&'static str> {
+        self.labels.get(index).copied().flatten()
+    }
 }
 
 impl fmt::Debug for CandidatePage {
@@ -130,6 +141,7 @@ impl fmt::Debug for CandidatePage {
             .field("position", &self.position)
             .field("total", &self.total)
             .field("more", &self.more)
+            .field("labels", &self.labels.iter().flatten().count())
             .finish()
     }
 }
@@ -219,6 +231,7 @@ mod tests {
             position: 1,
             total: 1,
             more: false,
+            labels: vec![None],
         };
         let list = SuggestionList {
             items: vec!["秘密基地".to_string()],

@@ -1340,3 +1340,138 @@ fn what_the_model_changed_is_reported_word_by_word() {
     assert_eq!(result.text(), "今日は良い転機");
     assert_eq!(words(&result), ["転機"]);
 }
+
+mod names {
+    //! The model against the proper nouns of the dictionary.
+
+    use std::sync::Arc;
+
+    use tsubame_core::{Session, UserData, UserEntry};
+
+    use super::*;
+
+    const READING: &str = "ぽんとちょう";
+    const NAME: &str = "先斗町";
+
+    /// A model that reads `先斗町` as `ポンと…` by `margin`, and is happy
+    /// with `ポンと町`.
+    fn doubter(margin: f32) -> Hesitant {
+        Hesitant(vec![(NAME, 0, "ポ", margin)])
+    }
+
+    fn options(proper_margin: f32) -> VerifyOptions {
+        VerifyOptions {
+            proper_margin,
+            ..VerifyOptions::default()
+        }
+    }
+
+    #[test]
+    fn a_name_of_the_dictionary_needs_a_surer_objection() {
+        let verify = |margin: f32, options: VerifyOptions| {
+            Verifier::new(dictionary(), doubter(margin), options).verify(&request(1, READING))
+        };
+        // Below the margin for names: the dictionary's name stands.
+        let result = verify(2.0, options(3.0));
+        assert_eq!((result.draft.as_str(), result.text()), (NAME, NAME));
+        assert_eq!(result.status, Status::Unresolved);
+        assert_eq!((result.names_kept, result.kept), (1, 0));
+        assert!(!result.changed());
+        // Above it, or with no margin of its own, the model is followed.
+        let result = verify(4.0, options(3.0));
+        assert_eq!((result.text(), result.names_kept), ("ポンと町", 0));
+        let off = VerifyOptions::default().min_margin;
+        assert_eq!(verify(2.0, options(off)).text(), "ポンと町");
+        // A near-tie is a near-tie, name or not.
+        let result = verify(0.5, options(3.0));
+        assert_eq!((result.text(), result.names_kept), (NAME, 0));
+        assert_eq!(result.status, Status::Agreed);
+        // Never changed.
+        let result = verify(100.0, options(f32::INFINITY));
+        assert_eq!((result.text(), result.names_kept), (NAME, 1));
+    }
+
+    #[test]
+    fn a_spelling_that_is_also_a_common_word_is_not_a_name() {
+        // 団 is in the dictionary as a name and as a common noun.
+        let scorer = Hesitant(vec![("団", 0, "段", 2.0)]);
+        let result = Verifier::new(dictionary(), scorer, options(3.0)).verify(&request(1, "だん"));
+        assert_eq!((result.draft.as_str(), result.text()), ("団", "段"));
+        assert_eq!(result.names_kept, 0);
+    }
+
+    #[test]
+    fn a_name_is_not_carried_past_the_objection() {
+        // Kept from the model, the name is not carried to the next key
+        // either, like a word the user taught.
+        let mut verifier = Verifier::new(dictionary(), doubter(2.0), options(3.0));
+        assert_eq!(verifier.verify(&request(1, READING)).text(), NAME);
+        assert_eq!(verifier.carried_prefix("", "ぽんとちょうだ"), "");
+    }
+
+    #[test]
+    fn what_the_user_taught_about_a_name_follows_its_own_rules() {
+        let user = UserData::new(dictionary());
+        let mut session = Session::with_user_data(Arc::clone(&user));
+        let verify_on = |session: &mut Session, options: VerifyOptions| {
+            let mut verifier = Verifier::new(dictionary(), doubter(2.0), options);
+            session.set_reading(READING);
+            verifier.verify_on(session, &request(1, READING))
+        };
+        // Nothing taught: kept as a name.
+        let result = verify_on(&mut session, options(3.0));
+        assert_eq!((result.text(), result.names_kept), (NAME, 1));
+
+        // Registered by the user: the user's word, kept whatever the
+        // margin for names says, as before.
+        user.add_entry(UserEntry::new(READING, NAME, "名詞").unwrap())
+            .unwrap();
+        let off = VerifyOptions::default().min_margin;
+        let result = verify_on(&mut session, options(off));
+        assert_eq!(
+            (result.text(), result.kept, result.names_kept),
+            (NAME, 1, 0)
+        );
+        assert_eq!(user.remove_entry(READING, NAME), 1);
+
+        // Corrected away from: not a name to keep from the model (and the
+        // dictionary lane no longer writes it first).
+        let word = tsubame_core::Segment {
+            reading: READING.to_string(),
+            surface: NAME.to_string(),
+            known: true,
+        };
+        assert!(crate::verify::is_dictionary_name(&mut session, &word));
+        session.set_reading(READING);
+        session.commit_chosen("ポンと町", None);
+        session.clear();
+        assert!(user.taught(READING, NAME) > 0);
+        assert!(!crate::verify::is_dictionary_name(&mut session, &word));
+        let result = verify_on(&mut session, options(f32::INFINITY));
+        assert_eq!((result.text(), result.names_kept), ("ポンと町", 0));
+    }
+
+    #[test]
+    fn only_a_word_of_the_dictionary_can_be_a_name() {
+        let mut session = Session::new(dictionary());
+        let word = |reading: &str, surface: &str, known: bool| tsubame_core::Segment {
+            reading: reading.to_string(),
+            surface: surface.to_string(),
+            known,
+        };
+        let mut name = |w| crate::verify::is_dictionary_name(&mut session, &w);
+        assert!(name(word(READING, NAME, true)));
+        assert!(!name(word(READING, NAME, false)));
+        assert!(!name(word("せんとちょう", NAME, true)));
+        assert!(!name(word(READING, "ポンと町", true)));
+        assert!(!name(word("だん", "団", true)));
+        assert!(!name(word("ちょう", "町", true)));
+        // A place that is also a family name; a family name that is also
+        // a place; a place that is also a number with a counter.
+        assert!(name(word("かもがわ", "鴨川", true)));
+        assert!(!name(word("ひが", "比嘉", true)));
+        assert!(!name(word("ひゃくまんべん", "百万遍", true)));
+        // A number, whatever the dictionary says.
+        assert!(!name(word("じゅうろく", "十六", true)));
+    }
+}

@@ -2,7 +2,10 @@
 // drawn by tsubame: a panel that never takes the focus, under the phrase
 // being converted, on the screen that phrase is on. The system's colours,
 // so that it follows light and dark mode and the accent colour; VoiceOver
-// is told the selected candidate. A click chooses an entry.
+// is told the selected candidate. A click chooses an entry. An entry of the
+// block of character forms at the bottom of every list has the name of its
+// form at the right of its row, in the secondary colour
+// (docs/candidate-list.md).
 //
 // Where the phrase is, only the application knows, and it can say
 // anything: a rectangle that cannot be one is not used
@@ -77,17 +80,24 @@ final class CandidateWindow {
         client: IMKTextInput
     ) {
         let rows: [String]
+        var labels: [String?] = []
         let selected: Int?
         var footer: String?
         var numbered = true
+        var spoken: String?
         if let candidates = candidates, !candidates.items.isEmpty {
             rows = candidates.items
+            labels = candidates.rowLabels
             selected = candidates.selected
             footer = "\(candidates.position)/\(candidates.total)\(candidates.more ? "+" : "")"
+            spoken = candidates.spoken
         } else if let suggestions = suggestions, !suggestions.items.isEmpty, marked != nil {
             rows = suggestions.items
             selected = suggestions.selected
             numbered = suggestions.selected != nil
+            if let selected = selected, rows.indices.contains(selected) {
+                spoken = Reply.spoken(rows[selected], label: nil, place: selected + 1)
+            }
         } else if marked == nil {
             // The composition has ended: the next one is somewhere else.
             hide()
@@ -98,7 +108,7 @@ final class CandidateWindow {
             announced = nil
             return
         }
-        list.set(rows: rows, selected: selected, numbered: numbered, footer: footer)
+        list.set(rows: rows, labels: labels, selected: selected, numbered: numbered, footer: footer)
         wanted = true
         let index = marked?.focus.first ?? 0
         let id = ObjectIdentifier(client as AnyObject)
@@ -108,8 +118,8 @@ final class CandidateWindow {
             place(under: known.line)
         }
         ask(client, about: index, id: id)
-        if let selected = selected, selected < rows.count {
-            announce("\(rows[selected])、\(selected + 1)番目")
+        if let spoken = spoken {
+            announce(spoken)
         }
     }
 
@@ -184,34 +194,48 @@ final class ListView: NSView {
     var onChoose: ((Int) -> Void)?
 
     private var rows: [String] = []
+    /// The name of each row's form, for an entry of the block; nil else.
+    private var labels: [String?] = []
     private var selected: Int?
     private var numbered = true
     private var footer: String?
 
     private let font = NSFont.systemFont(ofSize: 16)
     private let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    private let labelFont = NSFont.systemFont(ofSize: 12)
     private let footerFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     private let inset: CGFloat = 6
     private let numberWidth: CGFloat = 18
+    /// Room between a row's text and its label.
+    private let labelGap: CGFloat = 16
 
     private var rowHeight: CGFloat { ceil(font.ascender - font.descender + font.leading) + 6 }
     private var footerHeight: CGFloat { footer == nil ? 0 : 18 }
 
     override var isFlipped: Bool { true }
 
-    func set(rows: [String], selected: Int?, numbered: Bool, footer: String?) {
+    func set(rows: [String], labels: [String?], selected: Int?, numbered: Bool, footer: String?) {
         self.rows = rows
+        self.labels = rows.indices.map { labels.indices.contains($0) ? labels[$0] : nil }
         self.selected = selected
         self.numbered = numbered
         self.footer = footer
         needsDisplay = true
-        setAccessibilityLabel(rows.enumerated().map { "\($0.offset + 1) \($0.element)" }.joined(separator: "、"))
+        setAccessibilityLabel(Reply.listed(rows, labels: self.labels))
+    }
+
+    /// The width of the widest label, and the room before it; 0 for a page
+    /// without labels.
+    private var labelRoom: CGFloat {
+        let attributes: [NSAttributedString.Key: Any] = [.font: labelFont]
+        let widest = labels.compactMap { $0 }.map { ($0 as NSString).size(withAttributes: attributes).width }.max()
+        return widest.map { labelGap + ceil($0) } ?? 0
     }
 
     override var fittingSize: NSSize {
         let attributes: [NSAttributedString.Key: Any] = [.font: font]
         let widest = rows.map { ($0 as NSString).size(withAttributes: attributes).width }.max() ?? 0
-        let width = max(80, ceil(widest) + inset * 2 + (numbered ? numberWidth : 0) + 8)
+        let width = max(80, ceil(widest) + inset * 2 + (numbered ? numberWidth : 0) + 8 + labelRoom)
         let height = rowHeight * CGFloat(rows.count) + inset * 2 + footerHeight
         return NSSize(width: min(width, 600), height: height)
     }
@@ -236,10 +260,18 @@ final class ListView: NSView {
                 number.draw(at: NSPoint(x: x, y: frame.midY - size.height / 2), withAttributes: attributes)
                 x += numberWidth
             }
+            var right = frame.maxX - 4
+            if index < labels.count, let label = labels[index] {
+                let attributes: [NSAttributedString.Key: Any] = [.font: labelFont, .foregroundColor: secondary]
+                let size = (label as NSString).size(withAttributes: attributes)
+                right -= ceil(size.width)
+                (label as NSString).draw(at: NSPoint(x: right, y: frame.midY - size.height / 2), withAttributes: attributes)
+                right -= labelGap
+            }
             let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: text]
             let size = (row as NSString).size(withAttributes: attributes)
             (row as NSString).draw(
-                in: NSRect(x: x, y: frame.midY - size.height / 2, width: frame.maxX - x - 4, height: size.height),
+                in: NSRect(x: x, y: frame.midY - size.height / 2, width: max(0, right - x), height: size.height),
                 withAttributes: attributes)
         }
         if let footer = footer {
