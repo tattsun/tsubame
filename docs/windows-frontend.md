@@ -1913,10 +1913,10 @@ as the name of a program that still runs an earlier text service
 ([updater.md](updater.md)).
 
 What each file says: the product `tsubame`, the version of the build (the
-workspace's, `0.4.0` as text and 0.4.0.0 as numbers, the same for the file
-and the product), the copyright line of `LICENSE-MIT`, the file's own name,
-and what it is, in Japanese, the language of tsubame's pages (the resource's
-language is Japanese, its strings UTF-16):
+workspace's, for example `0.5.0` as text and 0.5.0.0 as numbers, the same
+for the file and the product), the copyright line of `LICENSE-MIT`, the
+file's own name, and what it is, in Japanese, the language of tsubame's
+pages (the resource's language is Japanese, its strings UTF-16):
 
 | File | Its description |
 |---|---|
