@@ -914,7 +914,8 @@ guard wrote. CI's analysis job keeps that file
 ([accuracy-analysis.md](accuracy-analysis.md#how-it-is-measured)), and the
 benchmark now prints each arm's score right up to spelling.
 
-The run of `main` it started from ([run
+The run of `main` it started from, before the lattice rules of TSU-124
+([run
 50196397629](https://github.com/tattsun/tsubame/actions/runs/50196397629),
 the arm `baseline`, on an EPYC 7763): verification 1,250, verification and
 learning 1,291, so 73 sentences fixed and 32 broken (+1.89 points). By the
