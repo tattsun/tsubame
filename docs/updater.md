@@ -406,9 +406,14 @@ it with
 signature and uploads the `.sig`; then the owner publishes the release
 ([release.md](release.md#owner-signed-releases)). A release without the
 signature is not offered by the updater. When the updater of the tag's
-commit reads `tsubame-update-2.json`, the draft has the manifest under
-both names, the same bytes: the script checks that, and uploads the one
-signature as `tsubame-update.json.sig` and `tsubame-update-2.json.sig`.
+commit reads `tsubame-update-2.json` and the commit has no
+`packaging/update/bridge.txt` (the bridge release and those before it),
+the draft has the manifest under both names, the same bytes: the script
+checks that, and uploads the one signature as `tsubame-update.json.sig`
+and `tsubame-update-2.json.sig`. With `bridge.txt`, the draft's
+`tsubame-update.json` and `.sig` are the bridge release's, frozen: the
+script checks them against the SHA-256 it pins, and signs
+`tsubame-update-2.json` alone.
 
 **Changed by the owner on 2026-12-17 (TSU-121):** routine releases are to
 be signed in CI, by a CI key of their own kept in the `release`
@@ -419,19 +424,22 @@ the CI key may not sign (below).
 
 ### The CI key
 
-Built into the updater from the bridge release on (the first release with
-this code, still signed by the owner); not in use until the owner has
-made the CI key and signed its statement, and the release workflow signs
-with it ([release-ci.md](release-ci.md#the-order-of-releases)).
+Built into the updater from the bridge release on: v0.5.0, the first
+release with this code, published on 2026-12-18 and still signed by the
+owner. The owner has made the CI key, and the statement names it
+(serial 1). `packaging/update/bridge.txt` pins the bridge release, so the
+release workflow signs with the CI key from the next release on
+([release-ci.md](release-ci.md#the-order-of-releases)).
 
 **The files.** The updater reads `tsubame-update-2.json`, which has the
 form of `tsubame-update.json` (format 1); only the name is new. The
 updaters of v0.1.0 to v0.4.0 read `tsubame-update.json` and trust no CI
-key. So from the first CI-signed release on, every release is to carry
-the bridge release's own `tsubame-update.json` and `.sig`, frozen: the
-older updaters install the bridge release from it, and its updater takes
-the latest release from `tsubame-update-2.json` the next day. Until then
-the two names have the same bytes and the owner's one signature.
+key. So from the first CI-signed release on, every release carries
+v0.5.0's own `tsubame-update.json` and `.sig`, frozen, with the SHA-256
+that `bridge.txt` pins: the older updaters install v0.5.0 from it, and
+its updater takes the latest release from `tsubame-update-2.json` the
+next day. Up to v0.5.0 the two names have the same bytes and the owner's
+one signature.
 
 **The statement**, `tsubame-update-key.json` in the release
 ([`statement.rs`](../crates/tsubame-update/src/statement.rs)):
@@ -507,8 +515,8 @@ again by the new one, since the new updaters no longer trust the old.
 verify-release` runs the release's own updater on the signed files,
 offline: the new manifest as the latest published version's updater would
 read it, the statement, and the frozen `tsubame-update.json` as the
-updaters before the bridge read it. The release workflow is to run it
-before publishing ([release-ci.md](release-ci.md), `windows-verify`).
+updaters before the bridge read it. The release workflow runs it before
+publishing ([release-ci.md](release-ci.md), `windows-verify`).
 
 **Trials.** A trial or a rehearsal of the release workflow writes its
 manifest with `"product": "tsubame-trial"`. Every updater refuses that,
