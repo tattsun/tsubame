@@ -4305,7 +4305,9 @@ mod probe {
                 &format!("{kind}/candidate-forms"),
                 shown && lowercase && read_ok && capitalised && again && listed > 0,
                 format!(
-                    "after neko, Space and ↑ the window is up: {shown}, the composition is                      neko: {lowercase}; {how}; ↑ once more gives Neko: {capitalised}, ↓ neko                      again: {again}; pages with the block shown: {listed}"
+                    "after neko, Space and ↑ the window is up: {shown}, the composition is \
+                     neko: {lowercase}; {how}; ↑ once more gives Neko: {capitalised}, ↓ neko \
+                     again: {again}; pages with the block shown: {listed}"
                 ),
             );
             press(VK_RETURN);
