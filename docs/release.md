@@ -1,133 +1,287 @@
 # Releases
 
-[`release.yml`](../.github/workflows/release.yml) builds a release: the
-Windows installer with the language model, the macOS bundle and its
-installer and uninstaller packages, unsigned ([macOS](#macos)),
-`SHA256SUMS`, software bills of materials, build provenance, and the
-manifest the Windows updater reads. The owner signs that manifest by hand,
-signs and notarizes the macOS packages on their own Mac, and publishes the
-release ([Publishing a release](#publishing-a-release)). The first,
-v0.1.0, was published on 2026-12-14, for Windows only.
+[`release.yml`](../.github/workflows/release.yml) builds a release and
+finishes it in CI, after one approval by the owner on GitHub. For Windows
+it makes the installer with the language model, its software bill of
+materials, build provenance, `SHA256SUMS`, and the update manifest the
+Windows updater reads, signed by the CI key
+([updater.md](updater.md#the-ci-key)), then publishes them. For macOS it
+makes the bundle and its installer and uninstaller packages, unsigned,
+which the owner still signs and notarizes on their own Mac
+([macOS](#macos)). Windows and macOS are released independently: no
+Windows job waits for a macOS job. The design, and what is still to come:
+[release-ci.md](release-ci.md). The first release, v0.1.0, was published
+on 2026-12-14, for Windows only.
 
-## How it runs
+Until the bridge release is pinned
+([release-ci.md](release-ci.md#the-order-of-releases)), the owner still
+signs the update manifest by hand. The workflow sees this by itself and
+makes a draft instead of publishing
+([Owner-signed releases](#owner-signed-releases)).
 
-Started only by a tag `v<version>` (which must match the version in
-`Cargo.toml`) or by hand:
+## Starting a release
+
+Only by hand (`workflow_dispatch`), by Home or the owner, once the
+version's pull request has merged. That pull request changes the version
+in `Cargo.toml` and adds the release notes,
+`packaging/release-notes/<version>.md`.
 
 ```
-gh workflow run release.yml --ref main                     # files only
-gh workflow run release.yml --ref <tag> -f attest=true     # with attestations
+gh workflow run release.yml --ref main -f version=0.5.0 -f commit=<the merge commit> -f publish=true
 ```
 
-Either way the commit must be on `main` (`main` itself or an earlier
-commit of it), so that only what a review merged is released:
+| Input | Default | Meaning |
+|---|---|---|
+| `version` | (required) | The version to release: must be the one in `Cargo.toml` |
+| `commit` | (required) | The commit meant: must be the run's own, so a run started after something else merged stops at once |
+| `part` | `both` | `windows`, `macos` or `both` |
+| `publish` | `false` | `false`: a trial or a rehearsal, which publishes nothing |
+| `owner-signs` | `false` | Leave the manifest for the owner to sign by hand ([Owner-signed releases](#owner-signed-releases)) |
+| `release-files-changed` | `false` | `true` exactly when a release file changed since the release published last (below): it puts a marker in the run's name, which the approval shows |
 
-0. **`on-main`** fetches `main` and stops the run, before anything is
-   built, if `main` does not contain the commit: a tag on such a commit,
-   or a run started by hand from a branch ahead of `main`, releases
-   nothing.
-   `scripts/check-workflows.py` fails CI if any other job of the release
-   can start without it (every job needs it, itself or through the jobs it
-   needs) or if its check is taken out. It cannot stop someone
-   who may push to `main` or move a tag; who may create, move or delete a
-   `v*` tag is a ruleset's to say
-   ([Protecting the release tags](#protecting-the-release-tags)).
-1. **`windows.yml`, whole**, on the same commit: build, the import check,
-   the fresh-machine installation, typing through it, the installer's own
-   tests, uninstalling. Its tests run in three jobs at once, each on the
-   package its build job uploaded: the files this release signs. What is
-   released is what passed, except the installer's custom actions DLL:
-   the release job builds it again from
-   the same commit and source (and checks its imports), and the installer
-   built around it is not installed again before it is released.
-   The job that calls it allows windows.yml's jobs at most `contents: read`
-   and `actions: read`. A called workflow's own permissions can only lower
-   that, so the jobs keep windows.yml's `contents: read`, except
-   `read-dump`: it is started by hand, skipped in a release, and asks for
-   `actions: read`. GitHub does not start a run in which a called job
-   asks for more than its caller allows, even a job that would be
-   skipped; that is why the first tag run of v0.3.0 did not start. Pull
-   requests never run `release.yml`, so `scripts/check-workflows.py` fails
-   CI on such a call.
-   **`macos-team`** looks at the repository variable `APPLE_TEAM_ID`
-   ([macOS](#macos)). Unset, the release has no macOS files: the macOS jobs
-   below are skipped, the run's summary and its annotations say so, and
-   the Windows release goes on. Set to anything but a Team ID, it stops
-   the release.
-   **`macos.yml`, whole**, on the same commit, beside `windows.yml`, when
-   the variable is set: the macOS tests, the frontend's typing test on
-   macOS 15 and 26, and the installer packages installed and removed
-   ([macos-installer.md](macos-installer.md#what-ci-checks)).
-   Its call allows `contents: read`, `id-token: write` and `attestations:
-   write`, because its `attest` job, which records the nightly testers'
-   package's provenance and is skipped in a release, asks for the last
-   two; its other jobs keep `macos.yml`'s `contents: read`.
-2. **The release job** takes the package that job built and tested:
-   - builds the installer's custom actions;
+The run is named after the version, the part and whether it publishes, so
+the approval says what it approves. Only one run per version runs at a
+time (`concurrency: release-<version>`): a second one waits, and nothing
+is cancelled. A tag no longer starts a release, because the approved job
+makes the tag.
+
+**Modes.** The first job, `on-main`
+([`scripts/release-mode.sh`](../scripts/release-mode.sh)), decides what the
+run may do:
+
+| Ref the run is started on | `publish` | Mode |
+|---|---|---|
+| `main` | `false` | **trial**: built, tested, attested and signed with the real credentials after the approval; nothing published, no tag. Its manifest is a trial's, which every updater refuses |
+| `main` | `true` | **release** of a new version: the approved job makes the tag `v<version>` |
+| `v<version>` | `true` | **release** that finishes a version whose tag exists: `part=macos` later, or `part=windows` when publishing failed after the tag was made |
+| `v<version>` | `false` | **trial** |
+| any other branch | `false` | **rehearsal**: stand-in keys made in the run, no environment, no attestation, nothing published; the proof of a pull request |
+| any other branch with `true`, or another tag | | stops |
+
+`on-main` stops the run before anything is built when:
+
+- the `commit` input is not the run's commit, or the version is not the
+  one in `Cargo.toml`;
+- in a trial or a release, `main` does not contain the commit (`git
+  merge-base --is-ancestor`), so only what a review merged is signed or
+  published;
+- the tag `v<version>` is on another commit; or, in a release started on
+  `main`, the tag exists at all (finish that version on the tag);
+- a release has no notes file;
+- `release-files-changed` is not what changed (below).
+
+**Release files.** Some files decide what the approved jobs run and whom
+the updaters trust: `.github/workflows/`, `scripts/release-*`,
+`scripts/check-workflows.py`, `scripts/sign-*`, `packaging/update/`,
+`crates/tsubame-update/src/keys.rs` and `packaging/github-known-hosts`.
+`main` requires CI to pass, not a review, so the approval is the only
+gate on them ([release-ci.md](release-ci.md#what-guards-a-release)).
+`on-main` lists those that changed since the release published last (all
+of them before the first). When any did, the run must be started with
+`-f release-files-changed=true`, and without it when none did; it stops
+otherwise, with the list. So the marker that input puts in the run's name
+(**RELEASE FILES CHANGED**), which the approval screen shows, is there
+exactly when it should be. The run's summary lists the files with a link
+to their changes, and `windows-sign`'s name carries the marker too.
+
+**Trials leave nothing a release could use.** A trial's or a rehearsal's
+manifest says `"product": "tsubame-trial"`, which every updater refuses,
+from the first version on ([updater.md](updater.md#the-ci-key),
+"Trials"). So a trial still proves that the CI key signs and that the
+updater accepts its chain, but its manifest cannot be put in the real
+release of that version. The owner's signing scripts refuse it as well,
+and it is not attested.
+
+`scripts/check-workflows.py` fails CI if any other job can start without
+`on-main` (every job needs it, itself or through the jobs it needs), or if
+the ancestry check is taken out of its script. It cannot stop someone who
+may push to `main`. Who may create, move or delete a `v*` tag is for the
+rulesets to decide ([Protecting the release tags](#protecting-the-release-tags)).
+
+**Whether the CI key signs.** In a release, the CI key signs the manifest
+only when all three of these hold:
+
+- a statement in `packaging/update/ci-key.json`, signed by the owner's
+  key, names the CI key;
+- the bridge release is pinned in `packaging/update/bridge.txt`;
+- `keys.rs` names the same keys as at the release published last (a
+  change of keys is for the owner to sign).
+
+Otherwise, or with `owner-signs=true`, the release is
+[owner-signed](#owner-signed-releases). A trial signs with the CI key
+whenever the statement names one, as a proof. The run's summary says
+which way the manifest is signed, and why.
+
+## The jobs
+
+**Windows.** None of these jobs needs a macOS job.
+
+1. **`windows-test`** runs `windows.yml` whole, on the same commit, without
+   caches: the build, the import check, the fresh-machine installation,
+   typing through it, the installer's own tests and uninstalling. Its tests
+   run in three jobs at once, each on the package its build job uploaded,
+   which is the package this release ships. The job that calls it allows
+   windows.yml's jobs at most `contents: read` and `actions: read`. A
+   called workflow's own permissions can only lower that, so the jobs keep
+   windows.yml's `contents: read`, except `read-dump`: it is started by
+   hand, skipped in a release, and asks for `actions: read`. GitHub does
+   not start a run in which a called job asks for more than its caller
+   allows, even a job that would be skipped. That is why the first tag
+   run of v0.3.0 did not start. Pull requests never run `release.yml`, so
+   `scripts/check-workflows.py` fails CI on such a call.
+2. **`windows-package`** holds no secret and no token that can write. From
+   that package it:
+   - builds the installer's custom actions DLL again from the same commit,
+     and checks its imports;
    - fetches the model from the address in `models.lock` (an immutable
-     revision), checked by size and SHA-256 by the package's own
-     `fetch-model.ps1`, and again by `build-installer.ps1`;
-   - *signing, switched off*: the programs and DLLs, before the installer
-     is built;
+     revision). The package's own `fetch-model.ps1` checks its size and
+     SHA-256, and `build-installer.ps1` checks them again;
    - builds `tsubame-<version>-x64.msi` with the model
      ([installer.md](installer.md));
-   - *signing, switched off*: the installer, then every signature checked;
-   - the SBOM, `tsubame-<version>-x64.cdx.json` (CycloneDX 1.5): the Rust
-     dependencies of every crate whose code is in the installer, from
+   - checks that the updater requires Authenticode signatures exactly when
+     the workflow signs ([Signing](#signing));
+   - makes the SBOM, `tsubame-<version>-x64.cdx.json` (CycloneDX 1.5).
+     It has the Rust dependencies of every crate whose code is in the
+     installer, from
      [cargo-cyclonedx](https://github.com/CycloneDX/cyclonedx-rust-cargo)
-     0.5.10 built from its crates.io source after checking that against a
-     pinned SHA-256; and, from the files that pin them, llama.cpp, the
-     model, Mozc's dictionary data, Japan Post's edition, and the tools
-     that built it ([`scripts/release-sbom.py`](../scripts/release-sbom.py));
-   - `tsubame-update.json`, the update manifest
-     ([updater.md](updater.md#the-manifest)), unsigned: the version, and
-     the installer's address, size and SHA-256
-     ([`scripts/release-manifest.py`](../scripts/release-manifest.py)),
-     read back by the release's own updater; also as
-     `tsubame-update-2.json`, the same bytes, the name updaters read from
-     the bridge release on ([updater.md](updater.md#the-ci-key)); and a
-     check that the
-     updater requires Authenticode signatures exactly when the workflow
-     signs ([Signing](#signing));
-   - `SHA256SUMS` of the installer, the SBOM and the manifest (both
-     names);
-   - on a tag, or by hand with `attest=true`: GitHub attestations, the
-     build provenance of the installer and the SBOM bound to it;
-   - the files as a workflow artifact, kept 14 days.
-   **The macOS release job**, when the variable is set and after
-   `macos.yml` passed, on a macOS 26 runner ([macOS](#macos)):
+     0.5.10, built from its crates.io source after checking that source
+     against a pinned SHA-256. From the files that pin them, it also has
+     llama.cpp, the model, Mozc's dictionary data, Japan Post's edition,
+     and the tools that built it
+     ([`scripts/release-sbom.py`](../scripts/release-sbom.py)).
+
+   The custom actions DLL, and the installer built around it, are not
+   installed again before they are released.
+3. **`windows-attest-built`** (trials and releases) checks the files'
+   SHA-256 against what `windows-package` reported. Then it records
+   GitHub's build provenance of the MSI and the SBOM bound to it. It holds
+   the token that signs attestations, and builds nothing.
+4. **`windows-sign`** is in the `release` environment, so it waits for
+   **the owner's approval** ([The approval](#the-approval)). It builds
+   nothing and runs nothing that was built. In order, it:
+   - checks the files' SHA-256 and their provenance: made by this run,
+     by this repository's release workflow at this commit, on this ref, on
+     GitHub's own runners
+     ([`release-provenance.sh`](../scripts/release-provenance.sh));
+   - writes the manifest `tsubame-update-2.json` for the MSI
+     ([`release-manifest.py`](../scripts/release-manifest.py)), a trial's
+     in a trial;
+   - signs it with the CI key
+     ([`release-sign-windows.sh`](../scripts/release-sign-windows.sh)). The
+     key goes from the secret into an `ssh-agent` started in that step and
+     never onto the disk. Its fingerprint must be the one the statement
+     names, and the signature is verified;
+   - adds `tsubame-update.json`, the manifest that updaters older than the
+     bridge release read. From the bridge release on, it is the bridge
+     release's copy, frozen, checked against `bridge.txt` and the owner's
+     keys. Before that, it is the same bytes as the new manifest, for the
+     owner to sign;
+   - adds the statement and `SHA256SUMS`;
+   - in a release started on `main`, makes the tag `v<version>` on the
+     commit with the tag key
+     ([`release-tag.sh`](../scripts/release-tag.sh)). This goes over SSH,
+     with GitHub's host keys pinned in `packaging/github-known-hosts`.
+
+   Each secret reaches only the step that uses it. In a rehearsal,
+   **`windows-sign-standin`** takes its place: the same script, with an
+   owner's key, a CI key and a statement made in the job and thrown away
+   ([`release-stand-in-keys.sh`](../scripts/release-stand-in-keys.sh)).
+5. **`windows-verify`** holds nothing
+   ([`release-verify-windows.sh`](../scripts/release-verify-windows.sh)).
+   The release's own updater, from the tested package, reads the signed
+   files offline, as the updater of the release published last would
+   (`tsubame-update verify-release`, [updater.md](updater.md)). A trial's
+   or a rehearsal's manifest must be refused by the updater as a
+   release's, and a trial's is verified with `verify-release --trial`. In
+   a rehearsal no updater trusts the keys, so `ssh-keygen` checks the
+   stand-in signatures instead. A manifest the owner still has to sign is
+   only read.
+6. **`windows-attest-signed`** (releases only) records the provenance of
+   the manifest. The owner's signing scripts check it before the owner
+   signs one by hand.
+7. **`windows-publish`** (releases only) publishes the GitHub release, with
+   the notes file and every Windows file, marked *latest*. For an
+   owner-signed release it makes a draft instead
+   ([`release-publish-windows.sh`](../scripts/release-publish-windows.sh)).
+   It never publishes over a release that exists.
+
+**macOS.** These jobs run only when the repository variable `APPLE_TEAM_ID`
+is set ([macOS](#macos)).
+
+1. **`macos-team`** looks at the variable. When it is unset, the release
+   has no macOS files: the macOS jobs below are skipped, the run's summary
+   and its annotations say so, and the Windows release goes on. When it is
+   set to anything but a Team ID, it stops the macOS part.
+2. **`macos-test`** runs `macos.yml` whole, on the same commit: the macOS
+   tests, the frontend's typing test on macOS 15 and 26, and the
+   installer packages installed and removed
+   ([macos-installer.md](macos-installer.md#what-ci-checks)). Its call
+   allows `contents: read`, `id-token: write` and `attestations: write`.
+   Its `attest` job, which records the nightly testers' package's
+   provenance and is skipped in a release, asks for the last two. Its
+   other jobs keep `macos.yml`'s `contents: read`.
+3. **`macos-package`**, on a macOS 26 runner:
    - fetches llama.cpp, the model and the dictionary data, each checked
      against its SHA-256 by its script, and builds the dictionary;
    - builds the bundle for the owner's team (the repository variable
-     `APPLE_TEAM_ID`), with its licences and `BUILD-INFO.txt`, runs the
-     import check on it and the part of `check-release.sh` that needs no
-     signature (every program built for the team), and makes, all unsigned
+     `APPLE_TEAM_ID`), with its licences and `BUILD-INFO.txt`;
+   - runs the import check on it, and the part of `check-release.sh` that
+     needs no signature (every program built for the team);
+   - makes these files, all unsigned
      ([`build-release.sh`](../packaging/macos/build-release.sh)):
      `tsubame-<version>-macos-arm64-unsigned.tar.gz` (the bundle),
      `tsubame-<version>-macos-arm64-unsigned.pkg` (the installer package)
      and `tsubame-uninstall-unsigned.pkg` (the uninstaller package);
-   - the SBOM, `tsubame-<version>-macos-arm64.cdx.json`, as for Windows,
-     of the crates `build-bundle.sh` builds into the bundle, with the
-     runner's Xcode as the tool that built it;
-   - `SHA256SUMS` of those files;
-   - on a tag, or by hand with `attest=true`: the build provenance of the
-     tar file and both packages, and the SBOM bound to the installer
-     package;
-   - the files as a workflow artifact, kept 14 days.
-3. **A tag only**: a *draft* release with the files of both, and one
-   `SHA256SUMS` for all of them. The owner signs the manifest, signs and
-   notarizes the macOS packages, reads the draft and publishes it; nothing
-   in the workflow publishes, and nothing in it can sign. Without
-   `APPLE_TEAM_ID` the draft has Windows' files only, and its notes begin
-   with **No macOS files in this release**. A macOS job that failed, or
-   was skipped because `macos.yml` failed, stops the draft while the
-   variable is set: a release does not lose its macOS files without
-   saying so.
+   - makes the SBOM, `tsubame-<version>-macos-arm64.cdx.json`, as for
+     Windows. It covers the crates `build-bundle.sh` builds into the
+     bundle, with the runner's Xcode as the tool that built it;
+   - writes `SHA256SUMS` of those files.
+4. **`macos-attest-built`** (trials and releases) records the build
+   provenance of the tar file and both packages, and the SBOM bound to the
+   installer package.
+5. **`macos-attach`** (owner-signed releases only) adds the unsigned files
+   to the draft `windows-publish` made, and their lines to its
+   `SHA256SUMS`. In a run of the macOS part alone, it adds them to the
+   version's draft. The owner then signs them on their Mac. The macOS part
+   of a release that the CI key signs is not finished in CI yet: that is
+   TSU-121's next pull request. Until then, such a release is published for
+   Windows, its macOS files stay in the run's artifact, and this job is
+   skipped.
 
-Why attestations are not made on every run by hand: they are signed through
+Every job's files are kept as workflow artifacts for 14 days (3 in a
+rehearsal).
+
+Attestations are not made in a rehearsal. They are signed through
 Sigstore and recorded in its public transparency log, permanently, with
 the repository, workflow and commit. That is the point for a release, and
-noise for a trial run.
+noise for a pull request's proof.
+
+**What check-workflows.py holds the workflow to**
+([release-ci.md](release-ci.md#what-check-workflowspy-enforces)):
+
+- it is started by hand only;
+- only `windows-sign` (and later `macos-sign`) are in the environment,
+  only in trials and releases, and only they have secrets: each by name,
+  in a step's `env:`;
+- the signing, attest and publishing jobs run only what an allowlist
+  names: `set`, `cd`, `printf`, `echo`, `sha256sum`, `cmp`, `tr` and the
+  release scripts, with no command substitution; no build tool and
+  nothing that was built appears in those scripts either;
+- the signing jobs use no action but checkout, download-artifact,
+  upload-artifact and SignPath's, and may read the repository and
+  attestations, nothing more;
+- the token that signs attestations goes only to the attest jobs (and the
+  call of `macos.yml`);
+- only `windows-publish` and `macos-attach` may write to the repository,
+  only in a release and after a signing job;
+- no Windows job needs a macOS job;
+- the stand-ins run in rehearsals only, with the same signing script;
+- every job's key, and every expression (also over several lines), is
+  one the check reads.
+
+Each rule has a self-test with an example of the mistake. It is a lint
+that keeps honest mistakes out, not a boundary: whoever can change
+`main` can change it too, which is what the release files' marker is for.
 
 **Caches.** A release restores none. `macos.yml` restores the same kinds
 on its own runs as `windows.yml`, and is called with `without-caches` too;
@@ -137,85 +291,164 @@ on its own runs: the llama.cpp source archive (checked against its SHA-256 again
 after restoring), the llama.cpp build (not checked again: compiled
 objects), the dictionary data (checked file by file again, except the
 extracted KNB corpus, trusted by a marker of its archive; it is measured
-against, never built in), and the model (used by tests only). A tag's run
-could read those from `main`, where any step of any workflow run on `main`
-can write a cache entry (a pull request cannot: GitHub scopes caches to the
-ref and the default branch). So nothing that runs on `main` may run code
-from a pull request: the MSIX experiment, which runs another run's package
-elevated, takes only runs of this repository's own code (the second
-security review found it would take a fork's pull request whose branch was
-named `main`). Decided
-(2026-12-12): releases are built without caches. `release.yml` runs
-`windows.yml` with `without-caches: true`, and each of its cache steps is
-skipped then, so everything is fetched, checked and built in the run
-itself; `scripts/check-workflows.py` fails CI if a step of `windows.yml`
-that restores or saves a cache (`actions/cache` and its sub-actions, the
-known caching actions, or a `cache:` input) does not have exactly that
-condition, or if a job of `release.yml` itself has such a step.
+against, never built in), and the model (used by tests only). A release
+run could read those from `main`, where any step of any workflow run on
+`main` can write a cache entry (a pull request cannot: GitHub scopes
+caches to the ref and the default branch). So nothing that runs on `main`
+may run code from a pull request: the MSIX experiment, which runs another
+run's package elevated, takes only runs of this repository's own code
+(the second security review found it would take a fork's pull request
+whose branch was named `main`). Decided (2026-12-12): releases are built
+without caches. `release.yml` runs `windows.yml` with `without-caches:
+true`, and each of its cache steps is skipped then, so everything is
+fetched, checked and built in the run itself; `scripts/check-workflows.py`
+fails CI if a step of `windows.yml` that restores or saves a cache
+(`actions/cache` and its sub-actions, the known caching actions, or a
+`cache:` input) does not have exactly that condition, or if a job of
+`release.yml` itself has such a step.
 
 **Third-party actions** in the workflow, each pinned by commit:
-`actions/checkout`, `actions/download-artifact`, `actions/upload-artifact`,
-`actions/attest`, and, only with signing on, `azure/login` and
-`Azure/artifact-signing-action`.
+`actions/checkout`, `actions/download-artifact`, `actions/upload-artifact`
+and `actions/attest`. With Authenticode on, SignPath's own action will be
+added ([Signing](#signing)).
+
+## The approval
+
+When a run reaches `windows-sign`, GitHub notifies the owner (the mobile
+app, or email). On the phone: the notification → **Review deployments** →
+tick `release` → **Approve and deploy**. The page shows the run's name
+(version, part, whether it publishes, and **RELEASE FILES CHANGED** when
+release files changed since the release published last) and its commit.
+The run's summary, written by `on-main`, says the mode, the tag, and
+whether the CI key or the owner signs the manifest, and why. Approve only
+a run that Home announced, for the version and commit it named. With the
+marker, first read the summary's list of release files and their
+changes (its link): what the approved job runs is what is on `main`, and
+`main` requires CI to pass, not a review.
+
+The token Home and the agents use cannot approve a deployment. An AI agent
+checked this on 2026-12-17 with a request that changes nothing: GitHub
+refused it, asking for `deployments=write`
+([release-ci.md](release-ci.md#what-guards-a-release)). Each signing job
+asks for its own approval, so a part that reaches its gate later asks for
+a second tap (the owner's decision of 2026-12-17). For now `windows-sign`
+is the only one.
 
 ## Protecting the release tags
 
-A tag `v*` starts a release, and `gh attestation verify --source-ref`
-(below) trusts what was built from it, so only the repository's
-administrators may create, move or delete one: the owner's decision of
-2026-12-12 on N3 of the
-[second security review](security-review-2026-12-12-round2.md). This is a
-*ruleset*, a setting of the repository, not of a workflow. The agent that
-did the rest of that work could not create it: GitHub refused its token
-("Resource not accessible by personal access token"), and it was not
-worked around. **The owner set it on 2026-12-12**, before the first
-release: the ruleset `Release tags`, active, as the check below
-describes (checked by an AI agent with those commands on 2026-12-15). The
-steps, to make it again, in GitHub's web interface, as someone who
-administers the repository:
+A `v*` tag marks a released commit, and `gh attestation verify
+--source-ref` (below) trusts what was built from it. So only the
+repository's administrators may move or delete one. That was the owner's
+decision of 2026-12-12 on N3 of the
+[second security review](security-review-2026-12-12-round2.md). Since
+releases finish in CI, `windows-sign` creates the tag with the tag key, a
+deploy key, which may create a `v*` tag and never move or delete one.
+These are *rulesets*, settings of the repository, not of a workflow:
+
+- **`Release tags`** (set by the owner on 2026-12-12, before the first
+  release): target `v*`; **Restrict updates**, **Restrict deletions**,
+  **Block force pushes**; bypass: *Repository admin* only. Until the
+  owner's one-time steps, it restricts creations too.
+- **`Release tag creation`** (one of [the owner's one-time
+  steps](#the-owners-one-time-steps-in-order)): target `v*`; **Restrict
+  creations**; bypass: *Repository admin* and **Deploy keys**.
+
+The agent that did the first ruleset's other work could not create it.
+GitHub refused its token ("Resource not accessible by personal access
+token"), and that was not worked around. An AI agent checked the first
+ruleset with the commands below on 2026-12-15. The steps to make a
+ruleset, in GitHub's web interface, as someone who administers the
+repository:
 
 1. The repository → **Settings** → in the sidebar, under "Code and
    automation", **Rules** → **Rulesets**.
 2. **New ruleset** → **New tag ruleset**.
-3. "Ruleset name": `Release tags`.
+3. "Ruleset name": as above.
 4. "Enforcement status": it starts as **Disabled**; choose **Active**.
 5. "Bypass list": **Add bypass** → search for *Repository admin*, select
    it under "Suggestions" → **Add Selected**. Next to it, "Always allow"
-   stays as it is. Add nothing else: not the *Write* or *Maintain* role,
-   no app.
+   stays as it is. For `Release tag creation` only, also **Deploy keys**.
+   Add nothing else: not the *Write* or *Maintain* role, no app.
 6. "Target tags": **Add a target** → **Include by pattern** → `v*` →
    **Add Inclusion pattern**. No exclusions.
-7. "Tag protections": tick **Restrict creations** and **Restrict
-   updates**. **Restrict deletions** is ticked already (and **Block force
-   pushes**, if it is): keep them.
+7. "Tag protections": tick the rules named above.
 8. **Create**.
 
-To check it afterwards, from a clone with the GitHub CLI:
+To check them afterwards, from a clone with the GitHub CLI:
 
 ```
 gh api 'repos/{owner}/{repo}/rulesets' --jq '.[] | [.id, .name, .target, .enforcement] | @tsv'
 gh api 'repos/{owner}/{repo}/rulesets/<id>' --jq '.conditions, .rules, .bypass_actors'
 ```
 
-The first must show a `tag` ruleset, `active`; the second, `refs/tags/v*`
-included, the rules `creation`, `update` and `deletion` (and
-`non_fast_forward` for the blocked force pushes), and one bypass actor of
-type `RepositoryRole`. Do not push a `v*` tag to try it: a tag
-on a commit of `main` starts a release.
+The first must show both `tag` rulesets, `active`. For each, the second
+must show `refs/tags/v*` included and the rules above: `update`,
+`deletion` and `non_fast_forward` for `Release tags`, `creation` for
+`Release tag creation`. It must also show the bypass actors: one of type
+`RepositoryRole`, plus `DeployKey` for the second. Do not push a `v*` tag
+to try them.
 
-What it changes: `release.yml` makes a draft release from a tag that
-exists (`gh release create --verify-tag`) and creates no tag, so it is not
-affected. A collaborator with write access, and any workflow's token, can
-no longer create or move a `v*` tag; the administrators can, as before.
+## Each release
 
-## Publishing a release
+1. Home: the version's pull request (the version in `Cargo.toml`, and the
+   notes in `packaging/release-notes/<version>.md`), reviewed and merged.
+2. Home: `gh workflow run release.yml --ref main -f version=<version> -f
+   commit=<its merge commit> -f publish=true` (with `-f
+   release-files-changed=true` when release files changed since the last
+   release; `on-main` says so if it is missing), and tells the owner the
+   version and commit, and which release files changed.
+3. The owner: the approval, on the phone ([The approval](#the-approval)).
+   Once Authenticode is on, also the signing request in SignPath.
+4. The run publishes the Windows part. Check it from a Windows computer
+   with an earlier version installed and updates on: *Check now*
+   in the settings (*Updates*). The scheduled task then runs at once, as
+   it does every day: it installs the new version, and the page says so.
+   (`tsubame-update.exe check` in a terminal is no substitute: it does not
+   know the sequence number the task remembered, so it cannot show a
+   refusal of an older manifest, and it installs nothing.)
+5. Home updates the official site from the published release: the
+   version, date, file name and size under its first download button, and
+   the file name in its first installation step, in `site/index.html`
+   ([site.md](site.md#on-each-release)). This goes in a pull request like
+   any other; `pages.yml` publishes it when it merges.
+6. If the macOS part did not make it, Home starts it again later on the
+   tag: `gh workflow run release.yml --ref v<version> -f version=<version>
+   -f commit=<the same commit> -f part=macos -f publish=true`.
 
-The release workflow makes a draft. The updater installs a release only
-when its manifest carries the owner's signature
-([updater.md](updater.md#authenticity)), so the owner signs the manifest
-before publishing. On the owner's own machine, never in CI.
+Good to know:
 
-**Once, before the first release:**
+- A release with a mistake is not taken back by deleting it: updaters that
+  installed it keep it, and they never install an older version. Publish
+  a fixed version with a higher number.
+- `MINIMUM_VERSION` at the top of the release workflow is the oldest
+  version a release updates; older installations are told to install by
+  hand. Raise it in a reviewed change when a release cannot update from
+  older ones.
+- Without the manifest's `.sig` the updater offers nothing ("not
+  signed (yet)").
+- Never publish a release as a **pre-release**: the updater asks GitHub
+  for the latest release, and GitHub never counts a pre-release as the
+  latest.
+
+## Owner-signed releases
+
+The owner signs the manifest by hand when:
+
+- no bridge release is pinned yet: the bridge release itself, and anything
+  before it;
+- the release changes keys;
+- no statement names a CI key, or the statement is revoked;
+- or the run was started with `owner-signs=true`.
+
+The run is the same, approval included. `windows-sign` leaves the manifest
+unsigned and makes the tag. Before the bridge release, the manifest is
+under both names, the same bytes. After it, `tsubame-update.json` is the
+bridge release's, signed and frozen, and only `tsubame-update-2.json` is
+left to sign. `windows-publish` makes a *draft* with the notes, and
+`macos-attach` adds the unsigned macOS files to it. Then the owner signs
+on their own machine, never in CI.
+
+**Once, before the first owner-signed release:**
 
 - `git`, and `gh` signed in (`gh auth login`) with access to the
   repository. A `gh` recent enough that `gh attestation verify --help`
@@ -233,15 +466,13 @@ before publishing. On the owner's own machine, never in CI.
   keys and the release workflow from it at the tag's commit, and the key
   to sign with at the tag of the release published last (below).
 
-**For each release:**
+**For each owner-signed release**, after the run has made the draft:
 
-1. Make the tag on a commit of `main` and push it:
-   `git tag v0.1.0 <commit>`, then `git push origin v0.1.0`. Wait until the
-   release workflow has finished. It makes a draft release.
-2. Check out the tag (`git checkout v0.1.0`) and run, in the clone:
+1. Fetch the tag the run made, check it out (`git fetch --tags`, then `git
+   checkout v0.5.0`) and run, in the clone:
    - Windows (PowerShell):
-     `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-update-manifest.ps1 -Tag v0.1.0`
-   - macOS or Linux: `scripts/sign-update-manifest.sh v0.1.0`
+     `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-update-manifest.ps1 -Tag v0.5.0`
+   - macOS or Linux: `scripts/sign-update-manifest.sh v0.5.0`
 
    The script takes the commit from **your clone's** tag, not from
    GitHub, and stops unless that commit is checked out. It reads the keys
@@ -250,7 +481,7 @@ before publishing. On the owner's own machine, never in CI.
    - the release is a draft, and the manifest is for this version;
    - the manifest names the commit's keys, its `MINIMUM_VERSION`, and
      `authenticode` on exactly when its `SIGNING` is not `off` (the
-     scripts know `off` and `azure`, and stop at any other value); a
+     scripts know `off` and `signpath`, and stop at any other value); a
      `publisher` only with signing on (the script shows it: is it the
      name in the certificate?);
    - the manifest's `sequence` (when it was written) is between a day
@@ -263,13 +494,17 @@ before publishing. On the owner's own machine, never in CI.
      draft;
    - each installer has the manifest's name, size and SHA-256, and is in
      `SHA256SUMS`;
+   - before the bridge release, `tsubame-update-2.json` is the same bytes
+     as `tsubame-update.json`. After it, the draft's `tsubame-update.json`
+     and its `.sig` have the SHA-256 that `bridge.txt` at the commit pins;
    - GitHub's provenance of each installer **and of the manifest**:
      made by this repository's release workflow, as that workflow is at
-     the commit, from the commit, for the tag, on GitHub's own runners
-     (`gh attestation verify` with `--source-digest` and `--signer-digest`
-     set to the commit, and `--deny-self-hosted-runners`). So a draft
-     whose files someone else built, from another commit or with another
-     workflow, is refused, even if the tag was moved and moved back.
+     the commit, from the commit, in a run on the tag or on `main`, on
+     GitHub's own runners (`gh attestation verify` with `--source-digest`
+     and `--signer-digest` set to the commit, and
+     `--deny-self-hosted-runners`). So a draft whose files someone else
+     built, from another commit or with another workflow, is refused,
+     even if the tag was moved and moved back.
 
    It signs with a key the installed updaters trust: the public key comes
    from `keys.rs` at the tag of the release published last (in your
@@ -282,56 +517,139 @@ before publishing. On the owner's own machine, never in CI.
    tsubame-update`). **The
    password manager asks for approval: approve only a signature you
    started just now.** Then the script verifies the signature and uploads
-   `tsubame-update.json.sig` to the draft, and the same file as
-   `tsubame-update-2.json.sig` when the draft has `tsubame-update-2.json`
-   (it checks that the two manifests are the same bytes). At the first
-   problem it stops, says why, and uploads nothing.
-3. On a Mac: sign, notarize and staple the macOS packages, and try them
+   it. Before the bridge release it goes up as `tsubame-update.json.sig`,
+   and the same file as `tsubame-update-2.json.sig`. After it, it goes up
+   as `tsubame-update-2.json.sig` alone. At the first problem the script
+   stops, says why, and uploads nothing.
+2. On a Mac: sign, notarize and staple the macOS packages, and try them
    ([macOS](#signing-and-notarizing-on-the-owners-mac)).
-4. Open the draft on GitHub. It has `tsubame-<version>-x64.msi`,
+3. Open the draft on GitHub. It has `tsubame-<version>-x64.msi`,
    `tsubame-<version>-x64.cdx.json`, `tsubame-update.json`,
-   `tsubame-update.json.sig`, `tsubame-update-2.json`,
-   `tsubame-update-2.json.sig` (from the version whose updater reads it
-   on), the macOS files
-   ([the table above](#macos)) and `SHA256SUMS`. Write the release notes.
-5. Publish it as an ordinary release, marked *latest*. **Not as a
-   pre-release**: the updater asks GitHub for the latest release, and
-   GitHub never counts a pre-release as the latest.
-6. Check it from a Windows computer with an earlier version installed and updates
-   on: *Check now* in the settings (*Updates*). The scheduled task then
-   runs at once, as it does every day: it installs the new version, and
-   the page says so. (`tsubame-update.exe check` in a terminal is no
-   substitute: it does not know the sequence number the task remembered,
-   so it cannot show a refusal of an older manifest, and it installs
-   nothing.)
-7. Update the official site: the version, date, file name and size under
-   its first download button, and the file name in its first installation
-   step, in `site/index.html`, from the published release
-   ([site.md](site.md#on-each-release)), in a pull request like any other;
-   `pages.yml` publishes it when it merges.
+   `tsubame-update-2.json`, both `.sig` files, the statement if there is
+   one, the macOS files ([the table below](#macos)) and `SHA256SUMS`.
+   Read the notes.
+4. Publish it as an ordinary release, marked *latest*, then go on from
+   step 4 of [Each release](#each-release).
 
-Good to know:
+The script never signs anything but the draft's manifest, and the private
+key never leaves the password manager: `ssh-keygen` gets the public key
+and the agent signs. A release that changes keys is signed with a key the
+installed updaters trust now, which the script takes from the release
+published last
+([updater.md](updater.md#replacing-keys-from-the-updaters-first-version)).
+That is the signing key when only the signing key changes and it is not
+lost or stolen. It is the spare (`-Spare`, `--spare`) when the spare
+changes too, or when the signing key is lost or stolen. A release
+published unsigned can be signed afterwards only by making a new one,
+because the script signs drafts only.
 
-- The script never signs anything but the draft's `tsubame-update.json`
-  (whose copy `tsubame-update-2.json` has the same bytes), and the private
-  key never leaves the password manager: `ssh-keygen` gets
-  the public key and the agent signs.
-- A release with a mistake is not taken back by deleting it: updaters that
-  installed it keep it, and they never install an older version. Publish
-  a fixed version with a higher number.
-- A release that changes keys is signed with a key the installed updaters
-  trust now, which the script takes from the release published last
-  ([updater.md](updater.md#replacing-keys-from-the-updaters-first-version)):
-  the signing key when only the signing key changes and it is not lost
-  or stolen; the spare (`-Spare`, `--spare`) when the spare changes too,
-  or the signing key is lost or stolen.
-- `MINIMUM_VERSION` at the top of the release workflow is the oldest
-  version a release updates; older installations are told to install by
-  hand. Raise it in a reviewed change when a release cannot update from
-  older ones.
-- Without the manifest's `.sig` the updater offers nothing ("not
-  signed (yet)"); a release published unsigned can be signed afterwards
-  only by making a new one, because the script signs drafts only.
+## The owner's one-time steps, in order
+
+On the owner's own machine, signed in to GitHub with `gh` as the
+repository's administrator. Nothing below goes into the repository except
+public keys, a statement and its signature.
+
+1. **Sign-in.** Sign in to GitHub with a security key or a passkey, not a
+   code from an app or a text message (Settings → Password and
+   authentication). The approval is only as strong as the sign-in.
+2. **Home's token.** Check that the token Home and the agents use has no
+   *Deployments*, *Environments*, *Secrets*, *Variables* or
+   *Administration* permission with write access (fine-grained token
+   settings). Home checks the first again before each release.
+3. **The environment.** The repository → Settings → Environments → New
+   environment `release` (if a run has already made it, GitHub made it
+   unprotected: edit it all the same, before any secret goes in):
+   - **Required reviewers**: the owner;
+   - **Prevent self-review**: off. Home starts the runs with the owner's
+     account, so turning it on would lock the owner out of their own
+     approval;
+   - **Allow administrators to bypass configured protection rules**: off;
+   - **Deployment branches and tags**: *Selected branches and tags*:
+     branch `main`, tag `v*`.
+4. **The tag rulesets**, in this order, so that creating a tag is never
+   unrestricted in between
+   ([Protecting the release tags](#protecting-the-release-tags)):
+   - first, the new tag ruleset `Release tag creation`: **Active**; target
+     `v*`; **Restrict creations** only; bypass: *Repository admin* and
+     **Deploy keys**;
+   - then, in `Release tags`, untick **Restrict creations**. Keep
+     **Restrict updates**, **Restrict deletions** and **Block force
+     pushes**, and keep *Repository admin* as its only bypass. The tag key
+     can then create a `v*` tag, but never move or delete one.
+5. **The tag key.**
+   ```
+   ssh-keygen -t ed25519 -N "" -C "tsubame release tags" -f tag-key
+   gh repo deploy-key add tag-key.pub --allow-write --title "release tags"
+   gh secret set --env release RELEASE_TAG_KEY < tag-key
+   ```
+   Then delete both files. Then check that it is the only deploy key that
+   may write, since the creation bypass of `Release tag creation` covers
+   every deploy key; and that no other ruleset lets deploy keys pass:
+   ```
+   gh api 'repos/{owner}/{repo}/keys' --jq '.[] | [.id, .title, .read_only] | @tsv'
+   gh api 'repos/{owner}/{repo}/rulesets' --jq '.[] | [.id, .name] | @tsv'
+   gh api 'repos/{owner}/{repo}/rulesets/<id>' --jq '.name, .bypass_actors'
+   ```
+   The first must show `release tags` with `false` and every other key
+   with `true` (delete any other that may write, or add it again read
+   only). For every ruleset but `Release tag creation`, the last must show
+   no actor of type `DeployKey`: not for `Default Branch`, which guards
+   `main`, nor for `Release tags`. Do the same check whenever a deploy key
+   is added.
+6. **The CI key for the update manifest.**
+   ```
+   ssh-keygen -t rsa -b 4096 -N "" -C "tsubame-update-ci" -f ci-key
+   gh secret set --env release UPDATE_CI_KEY < ci-key
+   ```
+   Delete `ci-key` (the private half). Keep `ci-key.pub` for the next step.
+7. **The statement**, with the main key in the password manager's agent, in
+   a clone at `main`: `scripts\sign-ci-key.ps1 -Key ci-key.pub` (or
+   `scripts/sign-ci-key.sh ci-key.pub`). Approve the signature in the
+   password manager. Hand the two files it writes to Home, which commits
+   them ([updater.md](updater.md#the-ci-key)). They are public.
+8. **Apple**, for the macOS part signed in CI (TSU-121's next pull
+   request; until then the Mac signs as [below](#signing-and-notarizing-on-the-owners-mac)).
+   On the Mac:
+   - in Keychain Access, select the *Developer ID Application* and the
+     *Developer ID Installer* identity (each with its private key) →
+     Export 2 items → a `.p12` with a new, long password; then
+     ```
+     base64 -i developer-id.p12 | gh secret set --env release APPLE_DEVELOPER_ID_P12
+     gh secret set --env release APPLE_DEVELOPER_ID_PASSWORD
+     ```
+     (the second asks for the password), and delete the `.p12`;
+   - App Store Connect → Users and Access → Integrations → App Store
+     Connect API → **Team Keys** → generate a key with **Developer**
+     access, the least that notarizes (if Apple refuses it for
+     notarization, App Manager). Only the Account Holder can first turn
+     on API access. Download the `.p8` (Apple allows it once), then
+     ```
+     gh secret set --env release APPLE_NOTARY_KEY < AuthKey_<key id>.p8
+     gh secret set --env release APPLE_NOTARY_KEY_ID
+     gh secret set --env release APPLE_NOTARY_ISSUER
+     ```
+     and delete the `.p8`. A lost one is revoked and generated again;
+   - the repository variable `APPLE_TEAM_ID`, if it is not set yet
+     ([macOS](#macos)).
+9. **Release immutability** stays off: Settings → General → Releases.
+10. **Later, SignPath** ([Signing](#signing)). Apply to SignPath Foundation
+    once its conditions are met. In the application, ask whether SignPath
+    can sign the installer's custom actions DLL inside the MSI's Binary
+    table, beside the programs in its files. If it cannot, signing needs
+    two requests per release (the programs and the DLL before the MSI is
+    built, then the MSI), so two approvals in SignPath and two taps.
+    When SignPath approves:
+    - create the project in SignPath with the repository's artifact
+      configuration;
+    - add a release-signing policy with the owner as approver;
+    - set origin verification to GitHub and GitHub-hosted runners only;
+    - make a CI user's token: `gh secret set --env release
+      SIGNPATH_API_TOKEN`;
+    - set the repository variables `SIGNPATH_ORGANIZATION_ID`,
+      `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_POLICY_SLUG` and
+      `PUBLISHER_NAME`.
+
+    Then comes the pull request that switches signing on.
 
 ## Checking a release
 
@@ -339,20 +657,23 @@ Good to know:
 sha256sum -c SHA256SUMS
 gh attestation verify tsubame-<version>-x64.msi --repo tattsun/tsubame \
   --signer-workflow tattsun/tsubame/.github/workflows/release.yml \
-  --source-ref refs/tags/v<version> \
+  --source-ref refs/heads/main \
   --source-digest <commit> --signer-digest <commit> --deny-self-hosted-runners
 ```
 
 The second shows which workflow run, on which commit, built the file. With
-`--repo` alone it would accept any workflow of the repository, and a run
-started by hand with `attest=true` (from `main`, or before the second
-security review from any branch): `--signer-workflow` and `--source-ref`
-hold it to the release workflow run for the version's tag. A tag can be
-moved, so `--source-digest` and `--signer-digest` hold it to the commit
-(the 40 hexadecimal digits `git rev-parse v<version>^{commit}` prints in a
-clone you trust: the certificate GitHub's attestation carries has the
-commit there exactly so, without a prefix), and `--deny-self-hosted-runners`
-to GitHub's own runners. `tsubame-update.json` is attested the same way.
+`--repo` alone it would accept any workflow of the repository:
+`--signer-workflow` and `--source-ref` hold it to the release workflow run
+on `main`. A release started on `main` (since TSU-121) is attested with
+`refs/heads/main`; one that ran on its tag (every release before, and a
+part finished later on the tag) with `refs/tags/v<version>`. A rehearsal,
+on another branch, attests nothing. A tag can be moved, so
+`--source-digest` and `--signer-digest` hold the check to the commit. That
+is the 40 hexadecimal digits `git rev-parse v<version>^{commit}` prints
+in a clone you trust: the certificate GitHub's attestation carries has
+the commit exactly so, without a prefix. `--deny-self-hosted-runners`
+holds it to GitHub's own runners. The manifest, `tsubame-update-2.json`
+(`tsubame-update.json` before TSU-121), is attested the same way.
 Once signing is on, Windows shows the publisher when the installer is
 opened, and `Get-AuthenticodeSignature tsubame-<version>-x64.msi` checks it.
 
@@ -381,12 +702,15 @@ python3 -I packaging/macos/compare-pkg.py tsubame-<version>-macos-arm64-unsigned
 
 ## macOS
 
-The macOS files of a release are built by the release workflow and signed
-by the owner. CI holds no Apple credential, and is not to: no certificate,
-no notarization password or key (the macOS beta's contract). The owner
-signs, notarizes and staples on their own Mac with
-[`scripts/sign-macos.sh`](../scripts/sign-macos.sh)
-([below](#signing-and-notarizing-on-the-owners-mac)).
+The macOS files of a release are built by the release workflow and, for
+now, signed by the owner. CI holds no Apple credential yet: no
+certificate, no notarization key. The owner signs, notarizes and staples
+on their own Mac with [`scripts/sign-macos.sh`](../scripts/sign-macos.sh)
+([below](#signing-and-notarizing-on-the-owners-mac)). TSU-121's next pull
+request moves this into `macos-sign`, a job of the `release` environment
+like `windows-sign`
+([release-ci.md](release-ci.md#macos)). `sign-macos.sh` then stays as the
+fallback.
 
 **The bundle is built for the owner's team.** The two ends of the Mach
 service check each other's code signature, and a release requires the
@@ -397,11 +721,11 @@ written in the repository. It is not a credential, and it is not secret
 once a release is out: every program signed with the Developer ID shows it
 (`codesign -dv`). It becomes public a little earlier, in the release job's
 log and in the unsigned files of its workflow artifact, which anyone can
-download. Without the variable a release has no macOS files, says so
-in the run's summary and in the draft's notes, and the Windows release
+download. Without the variable a release has no macOS files, the run's
+summary says so (the version's notes should too), and the Windows release
 goes on (the owner's decision, 2026-12-17: a Windows release is not held
-up by the Apple account). A value that is not a Team ID stops the
-release.
+up by the Apple account). A value that is not a Team ID stops the macOS
+part.
 
 **What CI tests of it, and what it cannot.** `macos.yml` runs whole on the
 same commit, and tests a development build of the same code, signed ad
@@ -468,8 +792,9 @@ browser's download of an unsigned package is stopped by Gatekeeper).
   for the manifest: `git`, `gh` signed in with `--source-digest` in `gh
   attestation verify`, `python3`, a clone with the tags.
 
-**For each release**, after the tag's release run has made the draft, in
-the clone, with the tag checked out (`git checkout v0.4.0`):
+**For each owner-signed release**, after the run has made the draft and
+added the macOS files to it, in the clone, with the tag checked out (`git
+checkout v0.4.0`):
 
 ```
 export TSUBAME_TEAM_ID=<Team ID>
@@ -491,8 +816,8 @@ problem, and uploads nothing before every check has passed:
    and no signed packages yet (`--force` replaces them). Each unsigned
    file is in `SHA256SUMS` with its SHA-256, and GitHub's provenance says
    that this repository's release workflow made it, as that workflow is at
-   the commit, from the commit, for the tag, on GitHub's own runners (the
-   same check as for the manifest).
+   the commit, from the commit, in a run on the tag or on `main`, on
+   GitHub's own runners (the same check as for the manifest).
 3. **The bundle**: version of the tag, built for the team (`tsubame-host
    signing`), signed with the Developer ID Application identity by
    `sign-bundle.sh` (every program with its own entitlements from the
@@ -538,8 +863,18 @@ logs; delete it when done.
 ## Signing
 
 Switched off: `SIGNING: "off"` at the top of the workflow. There is no
-certificate and no credential anywhere; the steps exist so that switching
-on is a reviewed change of one line plus the setup below.
+certificate and no credential anywhere. The route is SignPath Foundation
+(the owner's decision of 2026-12-17): the workflow will get its steps,
+skipped while off, so that switching on is one reviewed pull request,
+`SIGNING: "signpath"` with `REQUIRE_AUTHENTICODE = true` in the updater.
+The design, SignPath's conditions (its own approval of every release, and
+version information in every signed program) and its open point (the
+custom actions DLL inside the MSI) are in
+[release-ci.md](release-ci.md#authenticode-through-signpath-prepared-off).
+The owner's steps are step 10 of
+[the one-time steps](#the-owners-one-time-steps-in-order). Azure
+Artifact Signing, the earlier route, is kept below as the fallback; its
+steps are no longer in the workflow.
 
 What is signed: every `.exe` and `.dll` of the package and the custom
 actions DLL, before the installer is built (so that what Windows Installer
@@ -585,11 +920,11 @@ signing work (TSU-64) before that:
   Signing's certificates live for days. Revocation stays unchecked by
   design (the updater contacts only GitHub).
 
-### With Azure Artifact Signing (as designed in)
+### The fallback: Azure Artifact Signing (not wired in)
 
-Microsoft's signing service (formerly Trusted Signing). Decided by the
-owner (2026-12-12): the organisation's name may appear in the
-certificate, so this is the route, with a *public trust* certificate
+Microsoft's signing service (formerly Trusted Signing). This was the
+route the owner chose on 2026-12-12, before SignPath (2026-12-17): the
+organisation's name may appear in the certificate, with a *public trust* certificate
 profile validated for the organisation (Microsoft accepts organisations in
 Japan; individuals only in the United States or Canada). The validated
 name is the publisher Windows shows, and the installer's publisher in
@@ -678,9 +1013,13 @@ GitHub.
 
 *Then, in a pull request (reviewed like any other):*
 
-14. In `release.yml`: `SIGNING: "azure"`, and `environment: release` on
-    the release job. From then on the release job waits for a reviewer's
-    approval, and runs only for tags. In the same pull request, the
+14. In `release.yml`: `SIGNING: "azure"` (and that value taught to the
+    owner's signing scripts and to `ci.yml`'s check of them), and the Azure
+    steps in a job of the `release` environment. Since TSU-121 such a job
+    may not build (`scripts/check-workflows.py`), so the programs are signed
+    before `windows-package` builds the MSI around them, in a job that
+    only downloads, signs and uploads; then the MSI in `windows-sign`.
+    Each of those jobs asks for its own approval. In the same pull request, the
     updater ([updater.md](updater.md#authenticity)): `REQUIRE_AUTHENTICODE`
     in `crates/tsubame-update/src/lib.rs` set to `true`. The release
     workflow fails if `SIGNING` and `REQUIRE_AUTHENTICODE` disagree. With
@@ -699,10 +1038,8 @@ GitHub.
     Settle the two points in
     [Before switching on](#before-switching-on-the-updaters-authenticode-check)
     first.
-15. The first tag's run is the first signed build: its log lists each file
-    as signed by the publisher, or fails. To try signing before a tag,
-    allow the pull request's branch in the environment for that one run by
-    hand, and take it out again.
+15. A trial on `main` is the first signed build: its log lists each file
+    as signed by the publisher, or fails.
 
 Supply chain: the signing action downloads its tools when it runs (a
 PowerShell Gallery module, NuGet packages of Microsoft's signing client and
@@ -731,25 +1068,23 @@ generated and kept in hardware (FIPS 140-2 level 2 or Common Criteria EAL
   with a certificate of its own after reviewing the project; the publisher
   shown is then the foundation, not tsubame's owner.
 
-In each case the steps marked *Signing* are replaced; the rest of the
-workflow stays.
+In each case the signing steps are replaced; the rest of the workflow
+stays.
 
 ## Decisions for the owner
 
-All decided by the owner on 2026-12-12.
+Decided by the owner on 2026-12-12 (1 to 6) and 2026-12-17 (7 to 11).
 
 1. **Who signs, under which name.** Azure Artifact Signing under the
-   organisation's name, as designed in. The owner is setting it up (a
-   tenant made from Partner Center, a pay-as-you-go subscription, the
-   provider registered; the signing account and the identity validation
-   next): the steps above.
+   organisation's name. Replaced on 2026-12-17 by SignPath Foundation
+   (11); Azure stays the fallback, above.
 2. **A release build without caches.** Yes. Built (security review of
    2026-12-12): `windows.yml`'s `without-caches` input, set by this
    workflow only.
 3. **Attestations on every tag.** Yes, as designed.
-4. **The `release` environment with required reviewers.** Yes. Set up
-   together with signing (steps 11 and 14 above); `release.yml` gets
-   `environment: release` in that change.
+4. **The `release` environment with required reviewers.** Yes. Since
+   TSU-121 it holds every release credential, and its approval is the
+   owner's one tap ([The approval](#the-approval)).
 5. **A ruleset for `v*` tags** (second security review, N3). Yes: only the
    repository's administrators create, move or delete them. Set by the
    owner on 2026-12-12:
@@ -757,3 +1092,14 @@ All decided by the owner on 2026-12-12.
 6. **The publisher's name in the release steps' logs** (second security
    review, N5). Accepted: it stays a variable, printed once it is set; it
    is public in every signed file.
+7. **Releases finish in CI with one approval** (TSU-121's design,
+   [release-ci.md](release-ci.md)): the update manifest signed by a CI key
+   that the owner's statement names; Windows and macOS released
+   independently.
+8. **A late macOS part asks for a second tap** (the design's option A).
+9. **The owner signs in to GitHub with a security key or a passkey.**
+10. **Release notes come from `packaging/release-notes/<version>.md`**, in
+    the version's pull request.
+11. **SignPath Foundation for Authenticode**, with its own approval of
+    every release and version information in every signed program; the
+    Azure steps leave the workflow and stay documented as the fallback.

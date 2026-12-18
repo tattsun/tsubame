@@ -31,8 +31,9 @@
 #  0. this clone, the tools, the identities (of the team) and the profile;
 #  1. the draft and its unsigned macOS files, against SHA256SUMS and
 #     GitHub's provenance: made by this repository's release workflow, as
-#     it is at this commit, from this commit, for this tag, on GitHub's
-#     runners (as scripts/sign-update-manifest.sh checks the manifest);
+#     it is at this commit, from this commit, in a run on this tag or on
+#     main, on GitHub's runners (as scripts/sign-update-manifest.sh checks
+#     the manifest);
 #  2. the bundle: built for the team, signed with the Developer ID
 #     Application identity (sign-bundle.sh, hardened runtime, each
 #     program's entitlements), then check-release.sh;
@@ -159,11 +160,19 @@ gh release download "$tag" -R "$repository" -D "$work/draft" \
         shasum -a 256 -c "$name.sum" > /dev/null || fail "$name does not have its SHA-256 in SHA256SUMS"
     done
 )
+# In a run on the tag, or on main (a release started on main makes the
+# tag itself; docs/release-ci.md).
 for name in "$unsigned_tar" "$unsigned_pkg" "$unsigned_uninstaller"; do
-    gh attestation verify "$work/draft/$name" --repo "$repository" \
-        --signer-workflow "$repository/.github/workflows/release.yml" --source-ref "refs/tags/$tag" \
-        --source-digest "$commit" --signer-digest "$commit" --deny-self-hosted-runners > /dev/null ||
-        fail "$name was not made by the release workflow of commit $commit for $tag"
+    attested=
+    for ref in "refs/tags/$tag" refs/heads/main; do
+        if gh attestation verify "$work/draft/$name" --repo "$repository" \
+            --signer-workflow "$repository/.github/workflows/release.yml" --source-ref "$ref" \
+            --source-digest "$commit" --signer-digest "$commit" --deny-self-hosted-runners > /dev/null 2>&1; then
+            attested=1
+            break
+        fi
+    done
+    [ -n "$attested" ] || fail "$name was not made by the release workflow of commit $commit, in a run on $tag or main"
     ok "$name is in SHA256SUMS, built by the release workflow from $commit"
 done
 

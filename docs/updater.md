@@ -171,7 +171,7 @@ once releases are signed:
    oldest version it may be installed over, and for each installer its
    URL, size and SHA-256. `tsubame-update-2.json.sig` is an OpenSSH file
    signature of the manifest's exact bytes, RSA with SHA-512 (below), made
-   by the owner by hand ([release.md](release.md#publishing-a-release)),
+   by the owner by hand ([release.md](release.md#owner-signed-releases)),
    or, once it is set up, by the CI key in the release workflow
    ([The CI key](#the-ci-key)). The owner's two public keys are compiled
    into the updater; the CI key is named by a statement the owner signs. The installer is
@@ -404,7 +404,7 @@ it with
 `ssh-keygen -Y sign -n tsubame-update -f <public key file> tsubame-update.json`
 (given the public key, `ssh-keygen` has the agent sign), verifies the
 signature and uploads the `.sig`; then the owner publishes the release
-([release.md](release.md#publishing-a-release)). A release without the
+([release.md](release.md#owner-signed-releases)). A release without the
 signature is not offered by the updater. When the updater of the tag's
 commit reads `tsubame-update-2.json`, the draft has the manifest under
 both names, the same bytes: the script checks that, and uploads the one
@@ -592,7 +592,7 @@ one that machines remembered, which its time of writing gives a day
 later. Moving to hardware keys is an
 ordinary key change, signed by a key the updaters trust now (the signing
 scripts take it from the release published last,
-[release.md](release.md#publishing-a-release)): the current signing key
+[release.md](release.md#owner-signed-releases)): the current signing key
 if the spare stays, the current spare if it moves too. If the hardware keys hold
 RSA keys usable through an SSH agent the format stays; otherwise the
 updater that brings them also brings their format.

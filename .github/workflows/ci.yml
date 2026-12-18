@@ -167,7 +167,7 @@ jobs:
         with:
           persist-credentials: false
       # The owner's signing scripts read SIGNING and MINIMUM_VERSION from
-      # release.yml (docs/release.md, "Publishing a release"): with each
+      # release.yml (docs/release.md, "Owner-signed releases"): with each
       # value release.yml may have, both scripts (the .ps1 in Windows
       # PowerShell, as the owner runs it) must say the same, and refuse a
       # value they do not know.
@@ -176,7 +176,7 @@ jobs:
           set -euo pipefail
           temp="$(cygpath -u "$RUNNER_TEMP")"
           minimum="$(sed -n -E 's/^  MINIMUM_VERSION: "([0-9.]+)"$/\1/p' .github/workflows/release.yml)"
-          for case in off:false azure:true unknown:refused; do
+          for case in off:false signpath:true unknown:refused; do
             value="${case%%:*}"; expected="${case#*:}"
             file="$temp/release-$value.yml"
             sed -E "s/^  SIGNING: \"[a-z0-9-]+\"$/  SIGNING: \"$value\"/" .github/workflows/release.yml > "$file"
