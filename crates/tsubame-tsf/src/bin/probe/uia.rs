@@ -37,8 +37,8 @@ use windows_sys::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4, Vari
 use windows_sys::Win32::UI::Accessibility::{
     CUIAutomation, CUIAutomation8, NotificationKind, NotificationProcessing, TreeScope,
     TreeScope_Children, TreeScope_Subtree, UIA_CONTROLTYPE_ID, UIA_EVENT_ID,
-    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_MenuClosedEventId, UIA_MenuOpenedEventId,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PositionInSetPropertyId,
+    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_ItemStatusPropertyId, UIA_MenuClosedEventId,
+    UIA_MenuOpenedEventId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PositionInSetPropertyId,
     UIA_SelectionItem_ElementSelectedEventId, UIA_SelectionItemIsSelectedPropertyId,
     UIA_SizeOfSetPropertyId,
 };
@@ -60,6 +60,9 @@ pub struct Element {
     /// `PositionInSet` and `SizeOfSet`, 0 where there are none.
     pub position: i32,
     pub size: i32,
+    /// `ItemStatus`, empty where there is none: what a screen reader reads
+    /// after the name (the label of a form of the block, ...).
+    pub status: String,
 }
 
 /// A list and its entries.
@@ -242,6 +245,10 @@ fn describe(element: &IUIAutomationElement) -> Result<Element, String> {
         selected: property(element, UIA_SelectionItemIsSelectedPropertyId)? == Value::Bool(true),
         position: property(element, UIA_PositionInSetPropertyId)?.int(),
         size: property(element, UIA_SizeOfSetPropertyId)?.int(),
+        status: match property(element, UIA_ItemStatusPropertyId)? {
+            Value::Text(text) => text,
+            _ => String::new(),
+        },
     })
 }
 

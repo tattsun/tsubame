@@ -168,10 +168,22 @@ fn a_host_that_dies_during_a_conversion() {
     rig.key(Key::Space);
     assert_eq!(rig.preedit(), "[猫が]");
     rig.kill_host();
-    // The list cannot be fetched; the conversion and the kana remain.
+    // The list cannot be fetched; the conversion and the block of its
+    // forms remain, which need no host.
     rig.key(Key::Space);
     let all = rig.all_candidates();
-    assert_eq!(all, ["猫が", "ねこが", "ネコガ"]);
+    assert_eq!(
+        all,
+        [
+            "猫が",
+            "ねこが",
+            "ネコガ",
+            "ｎｅｋｏｇａ",
+            "nekoga",
+            "Nekoga",
+            "nekoga"
+        ]
+    );
     rig.key(Key::Up);
     assert_eq!(rig.preedit(), "[猫が]");
     rig.key(Key::Enter);
@@ -183,11 +195,19 @@ fn a_host_that_dies_during_a_conversion() {
     rig.key(Key::Space);
     rig.kill_host();
     rig.key(Key::Space);
-    assert_eq!(rig.page().total, 3);
+    assert_eq!(rig.page().total, 7);
+    let page = rig.page();
+    assert_eq!(page.items[page.selected], "ねこが");
     rig.start_host();
     rig.wait_for_retry();
+    // The host's candidates come in above the block, and the selection
+    // stays in it: it moves on from ねこが to the next form.
     rig.key(Key::Space);
-    assert!(rig.page().total > 3);
+    let page = rig.page();
+    assert!(page.total > 7);
+    assert_eq!(page.items[page.selected], "ネコガ");
+    assert_eq!(page.label(page.selected), Some("すべてカタカナ"));
+    assert_eq!(page.position, page.total - 4);
     // Escape closes the list, Escape again goes back to the kana, which
     // the new host has been told.
     rig.key(Key::Escape);

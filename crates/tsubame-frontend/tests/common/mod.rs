@@ -1273,6 +1273,29 @@ fn mini() -> PathBuf {
 /// than two pages of 64.
 pub const KANJI: usize = 150;
 
+/// The block of character forms at the bottom of the list of a phrase
+/// typed `neko` in romaji (TSU-123), each with its label, in order.
+pub const NEKO_FORMS: [(&str, &str); 6] = [
+    ("ねこ", "すべてひらがな"),
+    ("ネコ", "すべてカタカナ"),
+    ("ｎｅｋｏ", "全角英字"),
+    ("neko", "半角英字"),
+    ("Neko", "先頭だけ大文字"),
+    ("neko", "すべて小文字"),
+];
+
+/// How many entries that block has: every list typed in romaji has them
+/// all at its bottom.
+pub const BLOCK: usize = NEKO_FORMS.len();
+
+/// The texts of [`NEKO_FORMS`].
+pub fn neko_forms() -> Vec<String> {
+    NEKO_FORMS
+        .iter()
+        .map(|(text, _)| text.to_string())
+        .collect()
+}
+
 /// Those kanji, in the order of their table.
 pub fn kanji() -> Vec<String> {
     (0..KANJI as u32)

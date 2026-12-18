@@ -196,6 +196,34 @@ fn special_candidates_are_committed_and_learned_as_in_one_process() {
     host.shutdown();
 }
 
+/// The block of character forms at the bottom of a candidate list
+/// (TSU-123) commits the typed keys as letters, marked as chosen with a key
+/// as F9 and F10 are: no lesson, no learned word, no input history, and
+/// the reading converts as before. Its katakana teaches what F7's does.
+#[test]
+fn letters_chosen_with_a_key_teach_nothing() {
+    let fixture = Fixture::new();
+    let host = host(&fixture);
+    let client = fixture.client();
+    let first = best(&client, "ねこ");
+    let before = client.user_data().unwrap();
+    let history = client.suggestion_status().unwrap().history;
+    for letters in ["neko", "Neko", "ｎｅｋｏ"] {
+        client.set_reading("ねこ", Want::BEST).unwrap();
+        client.commit_chosen(letters, Chosen::Key).unwrap();
+    }
+    let after = client.user_data().unwrap();
+    assert_eq!(after.lessons, before.lessons);
+    assert_eq!(client.suggestion_status().unwrap().history, history);
+    assert_eq!(best(&client, "ねこ"), first);
+
+    client.set_reading("ねこ", Want::BEST).unwrap();
+    client.commit_chosen("ネコ", Chosen::Key).unwrap();
+    assert!(client.user_data().unwrap().lessons > before.lessons);
+    drop(client);
+    host.shutdown();
+}
+
 /// A frontend that speaks version 1 of the protocol (the first Windows text
 /// service did; here the thread-free client is held to it) needs none of
 /// version 2 to be learned from: its commits teach like anyone's, and a

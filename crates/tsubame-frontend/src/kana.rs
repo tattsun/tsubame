@@ -1,5 +1,7 @@
 //! The little a frontend needs to know about kana and character widths
-//! without the engine: what the function keys F6 to F10 write.
+//! without the engine: what the function keys F6 to F10 write, and the
+//! block of the same forms at the bottom of every candidate list
+//! ([`Form`]).
 
 /// Writes the hiragana in `text` as katakana; everything else is kept.
 pub fn to_katakana(text: &str) -> String {
@@ -109,28 +111,114 @@ pub fn widen_digits(text: &str) -> String {
     out
 }
 
+/// `keys` with their first letter a capital and every other letter
+/// small (`Tsubame`), as F10 writes them the third time.
+pub fn capitalized(keys: &str) -> String {
+    let mut out = String::with_capacity(keys.len());
+    let mut first = true;
+    for c in keys.chars() {
+        if first && c.is_ascii_alphabetic() {
+            out.push(c.to_ascii_uppercase());
+            first = false;
+        } else {
+            out.push(c.to_ascii_lowercase());
+        }
+    }
+    out
+}
+
 /// The spellings the alphanumeric keys (F9, F10) step through for typed
 /// keys: as typed, all capitals, first letter capital. Spellings that
 /// would repeat an earlier one are left out, so keys without letters have
 /// one spelling.
 pub fn letter_cases(keys: &str) -> Vec<String> {
-    let mut capitalized = String::with_capacity(keys.len());
-    let mut first = true;
-    for c in keys.chars() {
-        if first && c.is_ascii_alphabetic() {
-            capitalized.push(c.to_ascii_uppercase());
-            first = false;
-        } else {
-            capitalized.push(c.to_ascii_lowercase());
-        }
-    }
     let mut cases = vec![keys.to_string()];
-    for case in [keys.to_ascii_uppercase(), capitalized] {
+    for case in [keys.to_ascii_uppercase(), capitalized(keys)] {
         if !cases.contains(&case) {
             cases.push(case);
         }
     }
     cases
+}
+
+/// One entry of the block of character forms at the bottom of every
+/// candidate list (TSU-123), in the block's order. Each is written by the
+/// same function as the conversion key that writes it (F6, F7, F9 and F10
+/// at their first press, F10's capitalised spelling), so that the list and
+/// the keys never disagree: `docs/candidate-list.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// The reading in hiragana, digits as they were shown while typing
+    /// (`２０２４ねん`): F6.
+    Hiragana,
+    /// The same in katakana: F7.
+    Katakana,
+    /// The keys as typed, full-width (`ｔｓｕｂａｍｅ`): F9.
+    FullLetters,
+    /// The keys as typed (`tsubame`): F10.
+    HalfLetters,
+    /// The keys with the first letter a capital and every other letter
+    /// small (`Tsubame`): F10's capitalised spelling.
+    Capitalized,
+    /// The keys with every letter small (`tsubame`).
+    Lowercase,
+}
+
+impl Form {
+    /// Every form, in the block's order.
+    pub const ALL: [Form; 6] = [
+        Form::Hiragana,
+        Form::Katakana,
+        Form::FullLetters,
+        Form::HalfLetters,
+        Form::Capitalized,
+        Form::Lowercase,
+    ];
+
+    /// What the list shows beside the entry.
+    pub fn label(self) -> &'static str {
+        match self {
+            Form::Hiragana => "すべてひらがな",
+            Form::Katakana => "すべてカタカナ",
+            Form::FullLetters => "全角英字",
+            Form::HalfLetters => "半角英字",
+            Form::Capitalized => "先頭だけ大文字",
+            Form::Lowercase => "すべて小文字",
+        }
+    }
+
+    /// Whether the form spells the typed keys rather than the reading:
+    /// it means nothing for keys that were not romaji.
+    pub fn spells_keys(self) -> bool {
+        !matches!(self, Form::Hiragana | Form::Katakana)
+    }
+
+    /// The form of a phrase whose kana are `reading` and whose typed keys
+    /// are `keys`.
+    pub fn write(self, reading: &str, keys: &str) -> String {
+        match self {
+            Form::Hiragana => widen_digits(reading),
+            Form::Katakana => to_katakana(&widen_digits(reading)),
+            Form::FullLetters => to_full_width_ascii(keys),
+            Form::HalfLetters => keys.to_string(),
+            Form::Capitalized => capitalized(keys),
+            Form::Lowercase => keys.to_ascii_lowercase(),
+        }
+    }
+}
+
+/// The block of a phrase whose kana are `reading`: every form, in order.
+/// `keys` are the keys typed for it if they spell something, typed in
+/// romaji and all known; without them (kana input, a reconversion, keys
+/// no longer known) the forms that spell keys are left out. Two forms can
+/// have the same text (`tsubame` as typed and in small letters): both
+/// stay, so that each form keeps its place.
+pub fn forms(reading: &str, keys: Option<&str>) -> Vec<(Form, String)> {
+    Form::ALL
+        .into_iter()
+        .filter(|form| keys.is_some() || !form.spells_keys())
+        .map(|form| (form, form.write(reading, keys.unwrap_or_default())))
+        .collect()
 }
 
 #[cfg(test)]
@@ -212,6 +300,77 @@ mod tests {
         assert_eq!(to_full_width_ascii("neko 1!~"), "ｎｅｋｏ\u{3000}１！～");
         assert_eq!(to_full_width_ascii("ねこ"), "ねこ");
         assert_eq!(to_half_width(&to_full_width_ascii("Neko-1")), "Neko-1");
+    }
+
+    #[test]
+    fn the_block_of_forms() {
+        let text = |forms: Vec<(Form, String)>| -> Vec<String> {
+            forms.into_iter().map(|(_, text)| text).collect()
+        };
+        assert_eq!(
+            text(forms("つばめ", Some("tsubame"))),
+            [
+                "つばめ",
+                "ツバメ",
+                "ｔｓｕｂａｍｅ",
+                "tsubame",
+                "Tsubame",
+                "tsubame"
+            ]
+        );
+        // The keys as typed, whatever the reading made of them: laughter
+        // (TSU-112) is full-width letters in the reading, its keys are not.
+        assert_eq!(
+            text(forms("くさｗｗｗ", Some("kusawww"))),
+            [
+                "くさｗｗｗ",
+                "クサｗｗｗ",
+                "ｋｕｓａｗｗｗ",
+                "kusawww",
+                "Kusawww",
+                "kusawww"
+            ]
+        );
+        // A Latin run keeps its capitals as typed, the other forms not.
+        assert_eq!(
+            text(forms("Windowsを", Some("Windowswo"))),
+            [
+                "Windowsを",
+                "Windowsヲ",
+                "Ｗｉｎｄｏｗｓｗｏ",
+                "Windowswo",
+                "Windowswo",
+                "windowswo"
+            ]
+        );
+        // Digits are full-width in the kana, as typed in the letters.
+        assert_eq!(
+            text(forms("2024ねん", Some("2024nen"))),
+            [
+                "２０２４ねん",
+                "２０２４ネン",
+                "２０２４ｎｅｎ",
+                "2024nen",
+                "2024Nen",
+                "2024nen"
+            ]
+        );
+        // Without keys: the kana alone.
+        let kana = forms("ねこ", None);
+        assert_eq!(text(kana.clone()), ["ねこ", "ネコ"]);
+        assert_eq!(
+            kana.iter().map(|(form, _)| *form).collect::<Vec<_>>(),
+            [Form::Hiragana, Form::Katakana]
+        );
+        // Every label is short, and no two are the same.
+        for (index, form) in Form::ALL.into_iter().enumerate() {
+            assert!(form.label().chars().count() <= 8, "{form:?}");
+            assert!(
+                Form::ALL[..index]
+                    .iter()
+                    .all(|other| other.label() != form.label())
+            );
+        }
     }
 
     #[test]

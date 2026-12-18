@@ -312,6 +312,7 @@ mod probe {
     const VK_END: u16 = 0x23;
     const VK_HOME: u16 = 0x24;
     const VK_LEFT: u16 = 0x25;
+    const VK_UP: u16 = 0x26;
     const VK_RIGHT: u16 = 0x27;
     const VK_DOWN: u16 = 0x28;
     const VK_DELETE: u16 = 0x2E;
@@ -2823,6 +2824,7 @@ mod probe {
                     describe_look()
                 ),
             );
+            self.forms_picture(kind, start);
 
             // Dark while open, as the Settings app switches it.
             let set = set_apps_theme(Some(0));
@@ -2836,6 +2838,9 @@ mod probe {
                 format!("switched: {set}; the window shows {}", describe_look()),
             );
             self.theme_picture(kind, "dark");
+            if start != "dark" {
+                self.forms_picture(kind, "dark");
+            }
 
             // High contrast with the window open, as Windows switches it.
             // Windows runs its accessibility helper for that (`sethc.exe`,
@@ -2852,6 +2857,7 @@ mod probe {
                 format!("switched on: {on}; {how}"),
             );
             self.theme_picture(kind, "hc");
+            self.forms_picture(kind, "hc");
             let off = set_high_contrast(false);
             let back = set_apps_theme(was);
             let (restored, how) = self.theme_shown(control, start);
@@ -4179,6 +4185,134 @@ mod probe {
                 Ok(()) => println!("probe: screenshot written to {}", path.display()),
                 Err(error) => println!("probe: no screenshot: {error}"),
             }
+        }
+
+        /// A picture of the block of forms at the end of the list, with
+        /// `theme`'s colours, named after it: from the second candidate,
+        /// where the themes' checks look, ↑ twice goes to the first and
+        /// round to the last, the block's; ↓ twice comes back.
+        fn forms_picture(&mut self, kind: &str, theme: &str) {
+            if self.screenshot.is_none() {
+                return;
+            }
+            press(VK_UP);
+            press(VK_UP);
+            wait_for(Duration::from_secs(2), || {
+                diagnostic("labels").is_some_and(|labels| labels != "none")
+            });
+            pump(Duration::from_millis(100));
+            self.theme_picture(kind, &format!("forms-{theme}"));
+            press(VK_DOWN);
+            press(VK_DOWN);
+            pump(Duration::from_millis(100));
+        }
+
+        /// The block of forms at the end of the candidates (all hiragana,
+        /// all katakana, full-width and half-width letters, capitalised,
+        /// lowercase; docs/candidate-list.md): ↑ from the first candidate
+        /// goes to its last entry at once, which writes the keys as typed;
+        /// the window draws the block's labels beside its entries and
+        /// tells UI Automation the same (`ItemStatus`); Enter commits what
+        /// is selected.
+        fn forms(&mut self, kind: &str, control: HWND) {
+            const LABELS: [&str; 6] = [
+                "すべてひらがな",
+                "すべてカタカナ",
+                "全角英字",
+                "半角英字",
+                "先頭だけ大文字",
+                "すべて小文字",
+            ];
+            let step = || pump(Duration::from_millis(5));
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            let listed_before = counter("forms_listed");
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_UP);
+            let shown = list_shown();
+            let lowercase = wait_for(TEXT_TIMEOUT, || text_of(control) == "neko");
+            let window = candidate_window() as usize;
+            let read = uia::pumping(&step, move |automation| {
+                uia::list(automation, window as HWND)
+            });
+            let (read_ok, how) = match &read {
+                Ok(list) => {
+                    let entries = &list.entries;
+                    let labelled: Vec<usize> = entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, entry)| LABELS.contains(&entry.status.as_str()))
+                        .map(|(at, _)| at)
+                        .collect();
+                    let statuses: Vec<&str> = labelled
+                        .iter()
+                        .map(|&at| entries[at].status.as_str())
+                        .collect();
+                    // The block ends the list: its labels are the last
+                    // entries of the last page, in their order.
+                    let tail = LABELS.len().min(entries.len());
+                    let ends = statuses.len() == tail
+                        && statuses == LABELS[LABELS.len() - tail..]
+                        && labelled.first() == Some(&(entries.len() - tail));
+                    let selected = entries.iter().find(|entry| entry.selected);
+                    let last = selected.is_some_and(|entry| {
+                        entry.name == "neko"
+                            && entry.status == "すべて小文字"
+                            && entry.position == entry.size
+                    });
+                    // Drawn beside the same entries (the window records
+                    // which when it paints, which may come a little later).
+                    let expected = labelled
+                        .iter()
+                        .map(usize::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let drawn = wait_for(Duration::from_secs(2), || {
+                        diagnostic("labels").as_deref() == Some(expected.as_str())
+                    });
+                    (
+                        ends && last && drawn,
+                        format!(
+                            "{} entries; labelled (ItemStatus) {labelled:?}: {}; drawn with a \
+                             label: {}; selected: {}",
+                            entries.len(),
+                            statuses.join(" "),
+                            diagnostic("labels").unwrap_or_default(),
+                            selected.map_or_else(
+                                || "none".to_string(),
+                                |entry| format!(
+                                    "{} ({}) at {} of {}",
+                                    code_points(&entry.name),
+                                    entry.status,
+                                    entry.position,
+                                    entry.size
+                                )
+                            )
+                        ),
+                    )
+                }
+                Err(why) => (false, format!("UI Automation: {why}")),
+            };
+            // The form above it, and back.
+            press(VK_UP);
+            let capitalised = wait_for(TEXT_TIMEOUT, || text_of(control) == "Neko");
+            press(VK_DOWN);
+            let again = wait_for(TEXT_TIMEOUT, || text_of(control) == "neko");
+            let listed = counter("forms_listed") - listed_before;
+            self.check(
+                &format!("{kind}/candidate-forms"),
+                shown && lowercase && read_ok && capitalised && again && listed > 0,
+                format!(
+                    "after neko, Space and ↑ the window is up: {shown}, the composition is \
+                     neko: {lowercase}; {how}; ↑ once more gives Neko: {capitalised}, ↓ neko \
+                     again: {again}; pages with the block shown: {listed}"
+                ),
+            );
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/candidate-forms-commit"), control, "neko");
+            self.clear(control);
         }
 
         /// A list longer than one request brings (protocol 8): こう has
@@ -9685,6 +9819,7 @@ mod probe {
         probe.typing("richedit", rich);
         probe.candidates("richedit", rich);
         probe.themes("richedit", rich);
+        probe.forms("richedit", rich);
         probe.mouse("richedit", rich);
         probe.screens("richedit", rich);
         probe.access("richedit", rich);

@@ -1570,3 +1570,34 @@ fn a_commit_of_the_models_text_leaves_the_users_choices() {
     // The lesson against 橋 was not the user's choice, and goes.
     assert_eq!(weight(&user, "はし", "橋"), 0);
 }
+
+/// What the block of character forms at the bottom of a candidate list
+/// commits (TSU-123), as the frontend's conversion keys do: the keys typed
+/// for the reading as letters (`neko`, `Neko`, `ｎｅｋｏ`), chosen. They are
+/// no way to write the reading's words, so they teach nothing: no lesson,
+/// no learned word, nothing for suggestions; the reading converts as
+/// before. (The kana forms are spellings of the reading, and teach as a
+/// choice in kana does: `a_reading_chosen_in_kana_holds_only_what_was_on_screen`.)
+#[test]
+fn letters_chosen_for_a_kana_reading_teach_nothing() {
+    let dict = mini_dict();
+    let user = UserData::with_params(Arc::clone(&dict), no_fading());
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    let first = best(&mut session, "ねこ");
+    for letters in ["neko", "Neko", "ｎｅｋｏ", "NEKO"] {
+        session.set_reading("ねこ");
+        let report = session.commit_chosen(letters, None);
+        assert_eq!(report.learned, 0, "{letters}");
+        assert!(!report.recognized, "{letters}");
+    }
+    assert_eq!(lessons(&user), []);
+    assert_eq!(user.history_count(), 0);
+    assert_eq!(best(&mut session, "ねこ"), first);
+
+    // A Latin word typed as such (its reading is the letters) written in
+    // small letters: no lesson either.
+    session.set_reading("Neko");
+    let report = session.commit_chosen("neko", None);
+    assert_eq!(report.learned, 0);
+    assert_eq!(lessons(&user), []);
+}
