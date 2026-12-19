@@ -1100,6 +1100,37 @@ kbd {
   }
 }
 
+/* The Mac steps: what they are for, and a sketch of the Apple menu with
+   ログアウト marked. */
+.section-lede {
+  margin-top: 1.25rem;
+  text-align: center;
+}
+
+.menu-art .menu-window {
+  width: min(12rem, 100%);
+  padding: 0.35rem;
+  border: 2px solid #1e2a5a;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #1e2a5a;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.menu-row {
+  padding: 0.15rem 0.6rem;
+  border-radius: 5px;
+}
+
+.menu-row.menu-mark {
+  background: #1f5fae;
+  color: #ffffff;
+  font-weight: 700;
+  outline: 3px solid var(--sun);
+  outline-offset: 2px;
+}
+
 .note {
   margin-top: 2rem;
   padding: 1.2rem 1.35rem;

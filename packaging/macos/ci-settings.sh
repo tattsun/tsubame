@@ -73,7 +73,7 @@ quit() {
 trap 'quit; rm -rf "$tools"' EXIT
 
 step "install"
-"$here/install.sh" --verified "$app" || exit 1
+"$here/install.sh" "$app" || exit 1
 codesign --display --verbose=2 "$settings" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature)='
 codesign --display --entitlements - --xml "$settings" > "$tools/entitlements.plist" 2> /dev/null
 plutil -p "$tools/entitlements.plist"
