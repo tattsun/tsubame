@@ -86,7 +86,8 @@ fn signed_copy(
 /// Runs the test `name` again from a copy of this program signed as the
 /// input method, which the host accepts as a frontend.
 fn run_signed_as_input_method(name: &str) {
-    let dir = std::env::temp_dir().join(format!("tsubame-launchd-{}", std::process::id()));
+    // One folder for each test: the tests run at the same time.
+    let dir = std::env::temp_dir().join(format!("tsubame-launchd-{}-{name}", std::process::id()));
     let (copy, _) = signed_copy(
         &std::env::current_exe().unwrap(),
         &dir,
@@ -300,6 +301,102 @@ fn refusal(endpoint: &Endpoint) -> String {
             }
         }
     }
+}
+
+/// Stops a process (SIGSTOP) until dropped (SIGCONT), so that a failed
+/// assertion does not leave it stopped.
+struct Stopped(u32);
+
+impl Stopped {
+    fn new(pid: u32) -> Stopped {
+        signal("-STOP", pid);
+        Stopped(pid)
+    }
+}
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        signal("-CONT", self.0);
+    }
+}
+
+fn signal(which: &str, pid: u32) {
+    let status = Command::new("/bin/kill")
+        .args([which, &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success(), "kill {which} {pid}");
+}
+
+/// The input method waits 50 ms for the Mach service's answer and keeps a
+/// later one for its next attempt (`tsubame_imk::ffi`). In a release, both
+/// ends check the other's Developer ID signature, which the first time in
+/// a process took the runners 0.1 to 0.45 s, so the first answer came late
+/// (release.yml's first macOS try, 2026-12-19); and the host closes a
+/// connection that has not greeted it within its handshake deadline. An
+/// answer kept longer than that must not be handed out: the next attempt
+/// asks the service again and connects. Here the host is stopped
+/// (SIGSTOP) while it is asked, which makes its answer late in any build.
+#[test]
+fn an_answer_the_host_has_given_up_on_is_not_used() {
+    if !enabled() {
+        return;
+    }
+    if std::env::var_os(SIGNED).is_none() {
+        return run_signed_as_input_method("an_answer_the_host_has_given_up_on_is_not_used");
+    }
+    let handshake = tsubame_host::Timeouts::default().handshake;
+    let fixture = Fixture::new();
+    let label = format!("io.github.tattsun.tsubame.test.l{}", std::process::id());
+    let programs = fixture.dir.join("programs");
+    let (host, cdhash) = signed_copy(Path::new(HOST), &programs, "tsubame-host", HOST_ID, true);
+    let endpoint = fixture
+        .endpoint
+        .clone()
+        .with_service(&label)
+        .unwrap()
+        .with_host_code(&cdhash)
+        .unwrap();
+    let job = Job::load(&fixture, &endpoint, &label, &host, "late");
+    let mut client = connect(&endpoint, Duration::from_secs(20));
+    wait_until_ready(&mut client);
+    let pid = client.host_pid().expect("the host's process id");
+    drop(client);
+
+    // As the input method connects (ffi.rs: 50 ms to connect).
+    let quick = InlineOptions {
+        call_timeout: Duration::from_millis(100),
+        connect_timeout: Duration::from_millis(50),
+    };
+    let stopped = Stopped::new(pid);
+    let asked = InlineClient::connect(&endpoint, quick);
+    assert!(asked.is_err(), "a stopped host answered");
+    std::thread::sleep(Duration::from_millis(500));
+    drop(stopped);
+    // The answer comes now and is kept; the host gives up on its end of
+    // the connection when its handshake deadline has passed.
+    std::thread::sleep(handshake + Duration::from_secs(1));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !job.log().contains("closed: no handshake in time") {
+        assert!(
+            Instant::now() < deadline,
+            "the host did not give up on the late connection: {}",
+            job.log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The next attempt connects, with the time the input method allows a
+    // key: through a new answer, not the one the host has given up on.
+    let options = InlineOptions {
+        call_timeout: Duration::from_secs(1),
+        connect_timeout: Duration::from_secs(1),
+    };
+    let mut again = InlineClient::connect(&endpoint, options)
+        .unwrap_or_else(|error| panic!("no connection after a late answer: {error}"));
+    assert_eq!(again.host_pid(), Some(pid));
+    assert_eq!(again.input("ne", Want::BEST).unwrap().kana, "ね");
+    drop(again);
+    drop(job);
 }
 
 #[test]

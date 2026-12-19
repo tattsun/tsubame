@@ -562,6 +562,47 @@ jobs:
           path: target/package/tsubame-macos.tar.gz
           if-no-files-found: error
           retention-days: 30
+      # That package's bundle, with Mozc's dictionary, put in place as a
+      # release's is: by an installer package made around it (build-pkg.sh),
+      # installed by macOS's installer as root, then typed through as it was
+      # installed (TSUBAME_INSTALLED=1, as release.yml's macos-try types
+      # through the signed package) and removed by the uninstaller package.
+      # What only the team's signatures make different is tried in
+      # ci-typing.sh's step "a host whose answer comes late". The first
+      # macOS try of a release (2026-12-19) failed in both, which the
+      # typing test above, on the test dictionary, could not show.
+      - name: The package for trying it by hand, installed by an installer package and typed through
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          TSUBAME_CLI: ${{ github.workspace }}/target/release/tsubame
+        run: |
+          set -uo pipefail
+          work=target/package-typed
+          rm -rf "$work"
+          mkdir -p "$work"
+          packaging/macos/build-pkg.sh target/package/tsubame-macos/tsubame.app "$work/tsubame.pkg"
+          packaging/macos/build-pkg.sh --uninstaller "$work/tsubame-uninstall.pkg"
+          sudo installer -pkg "$work/tsubame.pkg" -target /
+          host="/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame-host"
+          for _ in $(seq 100); do
+            "$host" status --mach-service io.github.tattsun.tsubame.host > /dev/null 2>&1 && break
+            sleep 0.2
+          done
+          "$host" status --mach-service io.github.tattsun.tsubame.host | sed -n 1,5p
+          status=0
+          TSUBAME_INSTALLED=1 packaging/macos/ci-typing.sh "/Library/Input Methods/tsubame.app" \
+            target/evidence-package || status=1
+          sudo installer -pkg "$work/tsubame-uninstall.pkg" -target / || status=1
+          exit "$status"
+      - name: Keep what typing through the package showed
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-package-typed-${{ matrix.runner }}
+          path: target/evidence-package
+          if-no-files-found: warn
+          retention-days: 7
       # What the release workflow builds (build-release.sh, docs/release.md),
       # with a stand-in Team ID: the bundle built for a team, with the
       # licences, unsigned, as a tar file and in both packages. Kept
