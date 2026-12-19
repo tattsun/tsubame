@@ -7,11 +7,21 @@
 //! to do: insert text, mark the composition, show or hide the candidate
 //! window and the suggestions, switch the client's input mode, call
 //! [`Core::poll`] again after a while.
+//!
+//! The host's Mach service can answer after connecting stopped waiting
+//! (50 ms; a release's first answer in a process came 0.1 to 0.45 s after
+//! the question, while both ends checked the other's Developer ID
+//! signature). The answer is kept for the next attempt, and the host closes
+//! a connection that has not greeted it within two seconds. So while a
+//! host is on its way and there is no connection, with nothing composed,
+//! the core asks to be polled ([`CONNECT_POLL_MS`]), and takes the answer
+//! when it comes rather than at the next key, which may be long after.
 
 use std::time::{Duration, Instant};
 
 use tsubame_frontend::user_keys::UserKeys;
 use tsubame_frontend::{HostEngine, Machine, Outcome, Policy, Reach, Surrounding};
+use tsubame_ipc::client::LinkState;
 
 use crate::keys::{self, Keyboard, Translated};
 use crate::modes;
@@ -30,14 +40,24 @@ const POLL_FOR: Duration = Duration::from_millis(1500);
 /// composition waits for it.
 const WAIT_FOR_HOST: Duration = Duration::from_secs(10);
 
+/// How often, with nothing composed, it looks for a host that is on its
+/// way and not connected yet (see the module documentation). Each look
+/// that finds the service's answer still to come waits for it as long as
+/// connecting may take (50 ms), so not every 25 ms.
+pub const CONNECT_POLL_MS: u32 = 100;
+
 /// The input method's state.
 #[derive(Debug)]
 pub struct Core {
     machine: Machine,
     engine: HostEngine,
     keys: UserKeys,
-    /// Until when [`Core::poll`] is wanted; `None`: not polling.
+    /// Until when [`Core::poll`] is wanted for what is composed; `None`:
+    /// not polling for it.
     polling_until: Option<Instant>,
+    /// Until when [`Core::poll`] is wanted to look for a host on its way,
+    /// with nothing composed; `None`: not looking.
+    connecting_until: Option<Instant>,
     /// The text given to the last [`Core::reconvert`], for turning the
     /// machine's range of characters into the client's UTF-16 range.
     reconverting: Option<Surrounding>,
@@ -66,6 +86,7 @@ impl Core {
             engine,
             keys: UserKeys::new(),
             polling_until: None,
+            connecting_until: None,
             reconverting: None,
             secure: false,
         }
@@ -180,6 +201,9 @@ impl Core {
 
     /// The poll the last reply asked for.
     pub fn poll(&mut self, now: Instant) -> Reply {
+        if self.polling_until.is_none() && self.connecting_until.is_some() {
+            return self.look_for_host(now);
+        }
         let expired = self.polling_until.is_none_or(|until| now >= until);
         if expired || !self.machine.wants_poll() {
             self.polling_until = None;
@@ -218,6 +242,30 @@ impl Core {
         self.reply(out, now)
     }
 
+    /// A poll with nothing composed, while a host is on its way: the
+    /// connection is looked after as after a key's release, which takes
+    /// the service's answer if it has come.
+    fn look_for_host(&mut self, now: Instant) -> Reply {
+        let expired = self.connecting_until.is_none_or(|until| now >= until);
+        if expired || !self.awaits_host(now) {
+            self.connecting_until = None;
+            return self.reply_without_polling(Outcome::default());
+        }
+        self.machine.key_up(&mut self.engine);
+        self.reply(Outcome::default(), now)
+    }
+
+    /// Whether the input method waits for a host that is on its way and
+    /// not connected yet, where it would ask for one: Japanese input on,
+    /// secure input off.
+    fn awaits_host(&self, now: Instant) -> bool {
+        let link = self.engine.link();
+        !self.secure
+            && self.machine.is_open()
+            && link.state() != LinkState::Connected
+            && link.host_starting(now)
+    }
+
     /// Asks the host for the user's keys if it is time, and uses them;
     /// whether kana input was switched.
     fn refresh_keys(&mut self, now: Instant) -> bool {
@@ -248,9 +296,16 @@ impl Core {
         } else {
             self.polling_until = None;
         }
+        if self.polling_until.is_none() && self.awaits_host(now) {
+            self.connecting_until.get_or_insert(now + WAIT_FOR_HOST);
+        } else {
+            self.connecting_until = None;
+        }
         let mut reply = self.reply_without_polling(out);
         if self.polling_until.is_some() {
             reply.poll = Some(POLL_INTERVAL_MS);
+        } else if self.connecting_until.is_some() {
+            reply.poll = Some(CONNECT_POLL_MS);
         }
         reply
     }

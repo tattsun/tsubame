@@ -69,6 +69,19 @@ use std::time::Duration;
 /// Longest instance name accepted by [`Endpoint::with_instance`].
 pub const MAX_INSTANCE_NAME_LEN: usize = 24;
 
+/// macOS: how long the Mach service's answer that came after
+/// [`Connection::connect`] stopped waiting for it is kept for the next
+/// call. The host closes a connection that has not completed its handshake
+/// within its handshake deadline (two seconds; `tsubame_host::Timeouts`,
+/// whose launchd test checks that this is shorter), so the socket of an
+/// older answer is likely closed already: the next call asks the service
+/// again instead. A release's first answer in a process comes late (both
+/// ends check the other's Developer ID signature, 0.1 to 0.45 s the first
+/// time on the CI runners), and the input method's next attempt can come
+/// long after that.
+#[cfg(target_os = "macos")]
+pub const LATE_ANSWER_KEPT_FOR: Duration = Duration::from_secs(1);
+
 /// Names the place where a host listens.
 ///
 /// The default endpoint is derived from who is asking: the user, the login

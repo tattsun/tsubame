@@ -345,7 +345,14 @@ fn an_answer_the_host_has_given_up_on_is_not_used() {
     if std::env::var_os(SIGNED).is_none() {
         return run_signed_as_input_method("an_answer_the_host_has_given_up_on_is_not_used");
     }
+    // What the frontend keeps a late answer for is shorter than what the
+    // host waits for a handshake.
     let handshake = tsubame_host::Timeouts::default().handshake;
+    let kept = tsubame_ipc::transport::LATE_ANSWER_KEPT_FOR;
+    assert!(
+        kept < handshake,
+        "{kept:?} is not shorter than the host's handshake deadline, {handshake:?}"
+    );
     let fixture = Fixture::new();
     let label = format!("io.github.tattsun.tsubame.test.l{}", std::process::id());
     let programs = fixture.dir.join("programs");

@@ -1155,6 +1155,7 @@ late_probe() {
   if ! wait_for 150 asked; then
     kill -CONT "$late_host"
     kill "$streaming" 2> /dev/null
+    wait "$streaming" 2> /dev/null
     echo "    no input method asked the host for a connection within 15 s (running: $(pgrep -x tsubame || echo none)): not checked"
     return 1
   fi
@@ -1166,7 +1167,9 @@ late_probe() {
   wait_for 30 late_done
   sed 's/^/      /' "$late_state"
   shot late-host
+  # Waited for, so that the shell does not report how it ended.
   kill "$streaming" 2> /dev/null
+  wait "$streaming" 2> /dev/null
   cp "$late_log" "$evidence/late-host-log.txt" 2> /dev/null || true
   echo "    the input method asked the host for a connection $(questions) times"
   if late_done; then

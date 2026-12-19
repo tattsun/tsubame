@@ -35,10 +35,12 @@ final class Session {
     }
 
     func deactivate(client: IMKTextInput, controller: IMKInputController) {
-        // What is shown stays in the client that is left.
-        apply(Core.finish(), client: client, controller: controller)
+        // What is shown stays in the client that is left, and the polling
+        // for it ends. A poll the core asks for after that is for a host on
+        // its way, which is no client's (Core.poll), and goes on.
         pollTimer?.invalidate()
         pollTimer = nil
+        apply(Core.finish(), client: client, controller: controller)
         CandidateWindow.shared.hide()
         if same(self.client, client) {
             self.client = nil
@@ -91,7 +93,13 @@ final class Session {
 
     private func poll() {
         pollTimer = nil
-        guard let client = client, let controller = controller else { return }
+        guard let client = client, let controller = controller else {
+            // No client, so nothing composed to show: the core may still be
+            // looking for a host on its way, whose answer the host gives up
+            // on if it is not taken within two seconds (core.rs).
+            schedulePoll(Core.poll()?.poll)
+            return
+        }
         apply(Core.poll(), client: client, controller: controller)
     }
 
