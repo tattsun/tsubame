@@ -931,7 +931,19 @@ In the order of [The order of releases](#the-order-of-releases):
    `windows-verify` (the release's own updater, `verify-release --trial`)
    accepted that signature and the statement, and refused the trial's
    manifest as a release's. The Mac part with the real credentials
-   (notarizing, stapling, `macos-try`, `macos-attach`) has not run yet.
+   (notarizing, stapling, `macos-try`, `macos-attach`) had not run yet.
+   Its first trial, run
+   [50365879681](https://github.com/tattsun/tsubame/actions/runs/50365879681)
+   on 2026-12-19 (version 0.5.1, `part=macos`), signed, notarized and
+   stapled both packages, and Gatekeeper accepted them and the installed
+   bundle. `macos-try` failed on both runners in the typing test: its
+   checks expected the test dictionary's candidates (a release has
+   Mozc's), and the host's first answer, late because of the Developer ID
+   checks, lost the first keys typed in TextEdit on macOS 15
+   ([macos-frontend.md](macos-frontend.md#how-the-input-method-reaches-the-host)).
+   Both are fixed, and `macos.yml` now types through a package with
+   Mozc's dictionary installed as a release's is, and makes the host's
+   answer late in any build. `macos-attach` has not run yet.
 8. **The bridge release** (step 6): v0.5.0, Windows only, from run
    [50254763371](https://github.com/tattsun/tsubame/actions/runs/50254763371).
    The owner signed its manifest with the main key, under both names, and

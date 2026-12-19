@@ -51,7 +51,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use super::{Identity, TransportError, check_peer, own_identity};
-use crate::transport::signing;
+use crate::transport::{LATE_ANSWER_KEPT_FOR, signing};
 
 /// The version of the exchange. A host refuses a request of another.
 const VERSION: u64 = 1;
@@ -637,13 +637,31 @@ struct Asking {
 }
 
 /// The requests of this process. One at a time: a frontend asks again only
-/// when the answer to the last one has been taken.
+/// when the answer to the last one has been taken, or was kept too long.
 #[derive(Debug, Default)]
 struct Client {
     asking: Option<Asking>,
-    /// The answer to the last request, for the service and requirement
-    /// it was made with ([`asked`]), until taken.
-    answer: Option<(String, Result<Given, Refusal>)>,
+    /// The answer to the last request, until taken.
+    answer: Option<Answer>,
+}
+
+/// An answer, kept until a call takes it.
+#[derive(Debug)]
+struct Answer {
+    /// The service and requirement the request was made with ([`asked`]).
+    asked: String,
+    /// When it came.
+    came: Instant,
+    result: Result<Given, Refusal>,
+}
+
+impl Answer {
+    /// Whether a call made now may take it: one that is older than
+    /// [`LATE_ANSWER_KEPT_FOR`] is dropped and the service asked again, as
+    /// the host has most likely closed its end of the socket by then.
+    fn usable(&self, key: &str) -> bool {
+        self.asked == key && self.came.elapsed() < LATE_ANSWER_KEPT_FOR
+    }
 }
 
 /// What the service gave a client: one end of the socket pair, and the
@@ -672,8 +690,9 @@ const GIVE_UP_AFTER: Duration = Duration::from_secs(2);
 /// `host_code` be that build of it ([`signing::host_requirement`]).
 /// Returns the socket and the host's process id. A request that is not
 /// answered by then stays on its way, and its answer is what the next call
-/// returns; meanwhile this reports [`TransportError::NotRunning`] (the host
-/// is being started).
+/// returns if it comes within [`LATE_ANSWER_KEPT_FOR`] of it (an older one
+/// is dropped and the service asked again); meanwhile this reports
+/// [`TransportError::NotRunning`] (the host is being started).
 pub(super) fn connect(
     name: &str,
     host_code: Option<&str>,
@@ -690,10 +709,12 @@ pub(super) fn connect(
     let deadline = Instant::now() + timeout;
     let mut client = lock(&CLIENT);
     loop {
-        if let Some((answered, answer)) = client.answer.take()
-            && answered == key
+        // An answer for another request, or one kept too long, is dropped
+        // here (and its socket closed).
+        if let Some(answer) = client.answer.take()
+            && answer.usable(&key)
         {
-            return answer.map_err(Refusal::error);
+            return answer.result.map_err(Refusal::error);
         }
         match &mut client.asking {
             None => ask(&mut client, name, &requirement)?,
@@ -769,7 +790,11 @@ fn ask(client: &mut Client, name: &str, requirement: &CStr) -> Result<(), Transp
                 Err(Refusal::Absent) if given_up => Err(Refusal::NoAnswer),
                 answer => answer,
             };
-            client.answer = Some((asked, answer));
+            client.answer = Some(Answer {
+                asked,
+                came: Instant::now(),
+                result: answer,
+            });
             ANSWERED.notify_all();
         });
     match spawned {
@@ -1120,6 +1145,20 @@ mod tests {
             Refusal::Impostor.error(),
             TransportError::Untrusted(why) if why.contains("not signed as tsubame's engine host")
         ));
+    }
+
+    #[test]
+    fn a_kept_answer_is_taken_only_for_its_request_and_not_when_it_is_old() {
+        let answer = |asked: &str, age: Duration| Answer {
+            asked: asked.to_string(),
+            came: Instant::now().checked_sub(age).unwrap(),
+            result: Err(Refusal::Absent),
+        };
+        assert!(answer("a", Duration::ZERO).usable("a"));
+        assert!(!answer("a", Duration::ZERO).usable("b"));
+        assert!(answer("a", LATE_ANSWER_KEPT_FOR / 2).usable("a"));
+        assert!(!answer("a", LATE_ANSWER_KEPT_FOR).usable("a"));
+        assert!(!answer("a", Duration::from_secs(5)).usable("a"));
     }
 
     #[test]
