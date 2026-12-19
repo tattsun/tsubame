@@ -16,11 +16,12 @@ running locally, reads what the dictionary converted and corrects it.
   blogs (measured in CI, December 2026; [details](docs/benchmarks.md)).
 - **Live conversion:** text converts as you type, without Space, when you
   begin the next word or pause. It can be switched off.
-- **Bring your words:** on Windows, imports the user dictionary exported
-  from Microsoft IME, Google Japanese Input or Mozc.
-- **Microsoft IME's keys** by default (ATOK and Kotoeri layouts too); kana
-  input, suggestions, reconversion, dates and numbers. On the Mac, the keys
-  of the Mac's own Japanese input (Kotoeri), with romaji input.
+- **Bring your words:** imports the user dictionary exported from
+  Microsoft IME, Google Japanese Input or Mozc, and on the Mac the one
+  exported from the Mac's own Japanese input.
+- **Microsoft IME's keys** by default (ATOK and Kotoeri layouts too); on
+  the Mac, Kotoeri's by default, and the other two as well. Kana input,
+  suggestions, reconversion, dates and numbers.
 - **Built for Windows' Store apps and the Start menu's search box** as well.
 - **Nothing you type leaves your computer** ([Privacy](#privacy)).
 
@@ -61,17 +62,22 @@ from a right click on あ / A in the taskbar, or from the Start menu's
 
 ### Mac
 
-1. Download `tsubame-<version>-macos-arm64.pkg` (about {{MAC_SIZE}} MB) from
+1. Download `tsubame-<version>-macos-arm64.pkg` (about 90 MB) from
    the [latest release](https://github.com/tattsun/tsubame/releases/latest)
-   and open it.
+   and open it. The package is signed and has been notarized by Apple, so
+   it opens as it is.
 2. Follow the installer. It installs for every user of the Mac, so it asks
    for an administrator's password.
 3. Log out from the Apple menu and log in again.
 4. Open System Settings > Keyboard, and under Text Input choose "Edit…"
    for Input Sources. Press "+" at the bottom left, choose tsubame under
    Japanese, and press "Add".
-5. Choose "ひらがな (tsubame)" in the input menu of the menu bar. The かな
-   key switches to Japanese and the 英数 key to Latin letters.
+5. Choose "ひらがな (tsubame)" in the input menu of the menu bar. On a
+   Japanese keyboard, the かな key switches to Japanese and the 英数 key to
+   Latin letters.
+
+The settings open from "設定を開く…" in the input menu; adding and
+importing words is on their 辞書と学習 page.
 
 ## Privacy
 
@@ -92,8 +98,9 @@ from a right click on あ / A in the taskbar, or from the Start menu's
 - **Your user dictionary and what tsubame learned** are stored only on
   your computer (`%LOCALAPPDATA%\tsubame` on Windows,
   `~/Library/Application Support/tsubame` on the Mac), readable by you
-  alone. Nothing is learned in password fields or in private mode. On the
-  Mac, tsubame converts nothing in password fields.
+  alone. On Windows, nothing is learned in password fields or in private
+  mode. On the Mac, while macOS protects what is typed (password fields
+  and the like), tsubame converts nothing and learns nothing.
 - On Windows, tsubame's programs are **excluded from Windows Error
   Reporting**, so that a crash does not send their memory, with what was
   being typed, to Microsoft.
@@ -116,14 +123,17 @@ Details: [your data and how to delete it](docs/user-data.md),
 
 ### Mac
 
-- **Updates**: download the newer package from the
+- **Updates**: the Mac version does not update itself. When a new version
+  is out, download its package from the
   [latest release](https://github.com/tattsun/tsubame/releases/latest),
   open it, then log out and in. Your words and what tsubame learned stay.
-  To get an email when a new version is out, choose Watch > Custom >
+  To get a GitHub notification when a new version is out, choose Watch > Custom >
   Releases on [tsubame's GitHub page](https://github.com/tattsun/tsubame)
   (this needs a GitHub account).
 - **Uninstall**: download `tsubame-uninstall.pkg` from the latest release
-  and open it. Your words and what tsubame learned
+  and open it; it asks for an administrator's password. Text you are in
+  the middle of typing with tsubame is lost, so switch to another input
+  source first. Your words and what tsubame learned
   (`~/Library/Application Support/tsubame`) stay; delete that folder if you
   no longer want them. If tsubame is still in the input menu, select it in
   System Settings > Keyboard > Input Sources > Edit…, press "−", then log
