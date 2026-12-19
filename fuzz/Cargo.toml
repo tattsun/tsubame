@@ -29,7 +29,7 @@ tsubame-neural = { path = "../crates/tsubame-neural" }
 tsubame-core = { path = "../crates/tsubame-core" }
 tsubame-host = { path = "../crates/tsubame-host" }
 # The updater's readers of what it downloads (manifest, signature,
-# redirects). Pure Rust apart from its Windows-only module.
+# statement, redirects). Pure Rust apart from its Windows-only module.
 tsubame-update = { path = "../crates/tsubame-update" }
 
 [[bin]]
@@ -84,6 +84,13 @@ bench = false
 [[bin]]
 name = "update_signature"
 path = "fuzz_targets/update_signature.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_statement"
+path = "fuzz_targets/update_statement.rs"
 test = false
 doc = false
 bench = false

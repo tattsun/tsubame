@@ -10,8 +10,14 @@
 //! Windows 11's lists have. A list of more than one page has two buttons
 //! at the left of that line, for the previous and the next page. The
 //! language model's candidate has a small star at the right end of its
-//! row, for which a list that has it is a little wider. Every size is
-//! given at 96 DPI and scaled to the window's DPI.
+//! row, for which a list that has it is a little wider. The entries of the
+//! block of forms at the end of the candidates (`すべてカタカナ`, …) have
+//! their label there instead, right-aligned, and a list that shows one is
+//! wide enough for its widest label after its widest entry. Under all that, a
+//! note may follow, after a thin line across the window: the lines that
+//! say the application runs an older version of tsubame (`notice`), which
+//! the window is as wide as it needs to be for. Every size is given at 96
+//! DPI and scaled to the window's DPI.
 //!
 //! [`Layout::hit`] says what a point of the window is: an entry, one of
 //! the buttons, or nothing. [`place`] says where on screen the window
@@ -94,6 +100,13 @@ pub struct Measured {
     pub line: i32,
     /// Whether an entry has the star of the language model's candidate.
     pub star: bool,
+    /// The width of the widest label at the end of an entry's row, 0 if
+    /// no entry has one. (The model's candidate is never in the block of
+    /// forms, so a row has a star or a label, not both.)
+    pub label: i32,
+    /// The note under the list, if there is one: the width of its widest
+    /// line, and how many lines it has.
+    pub note: Option<(i32, usize)>,
 }
 
 /// Where everything goes, for one list at one DPI.
@@ -125,11 +138,17 @@ impl Layout {
             0
         };
         let star = if measured.star { m.gap * 4 + m.star } else { 0 };
-        let width = (2 * edge + 2 * m.padding + number + measured.widest + star)
+        let label = if measured.label > 0 {
+            label_gap(m) + measured.label
+        } else {
+            0
+        };
+        let width = (2 * edge + 2 * m.padding + number + measured.widest + star.max(label))
             .max(2 * edge + 2 * m.padding + buttons + measured.footer.unwrap_or(0))
+            .max(2 * edge + 2 * m.padding + measured.note.map_or(0, |(width, _)| width))
             .max(m.slot * 4);
         let slots = measured.rows as i32 + i32::from(measured.footer.is_some() || measured.pages);
-        let height = 2 * edge + m.slot * slots;
+        let height = 2 * edge + m.slot * slots + note_height(m, &measured);
         Layout {
             width,
             height,
@@ -173,6 +192,12 @@ impl Layout {
         [right - size, top, right, top + size]
     }
 
+    /// Where the labels of the entries end: they are right-aligned at the
+    /// end of their rows, inside the fill's padding.
+    pub fn label_right(&self) -> i32 {
+        self.slot(0)[2] - self.metrics.padding
+    }
+
     /// Where the numbers start.
     pub fn number_x(&self) -> i32 {
         self.slot(0)[0] + self.metrics.padding
@@ -197,6 +222,27 @@ impl Layout {
     /// Where the right-aligned text of the line under the entries ends.
     pub fn footer_right(&self) -> i32 {
         self.slot(0)[2] - self.metrics.padding
+    }
+
+    /// The top of the note's thin line, at the top of the note: just under
+    /// the slots, `None` if there is no note.
+    pub fn note_rule(&self) -> Option<i32> {
+        self.measured.note?;
+        let m = self.metrics;
+        let slots = self.measured.rows as i32
+            + i32::from(self.measured.footer.is_some() || self.measured.pages);
+        Some(m.frame + m.inset + m.slot * slots + m.gap)
+    }
+
+    /// Where line `index` of the note starts from the top.
+    pub fn note_y(&self, index: usize) -> Option<i32> {
+        let m = self.metrics;
+        Some(self.note_rule()? + m.gap * 3 + index as i32 * (self.measured.line + m.gap))
+    }
+
+    /// Where the note's lines start: where the numbers do.
+    pub fn note_x(&self) -> i32 {
+        self.number_x()
     }
 
     /// The line under the entries, if there is one.
@@ -250,6 +296,21 @@ pub enum Hit {
     Previous,
     /// The button for the next page.
     Next,
+}
+
+/// The height of the note under the list (none: 0): a gap, its thin line,
+/// a little room, its lines, and room under them.
+fn note_height(m: Metrics, measured: &Measured) -> i32 {
+    measured.note.map_or(0, |(_, lines)| {
+        m.gap * 8 + lines as i32 * (measured.line + m.gap)
+    })
+}
+
+/// The room between an entry's text and its label: wider than the one
+/// before the star, so that the label reads as a note about the entry and
+/// not as more of its text.
+fn label_gap(m: Metrics) -> i32 {
+    m.gap * 8
 }
 
 /// The size of a page button: square, as high as a selected entry's fill.
@@ -319,6 +380,49 @@ mod tests {
                 assert!(((top - slot[1]) - (slot[3] - bottom)).abs() <= 1);
                 assert_eq!((right - left, bottom - top), (m.star, m.star));
             }
+        }
+    }
+
+    #[test]
+    fn a_label_has_room_at_the_end_of_its_row() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let m = metrics(dpi);
+            let measured = Measured {
+                rows: 9,
+                number: scale(8, dpi),
+                widest: scale(120, dpi),
+                footer: Some(scale(30, dpi)),
+                pages: true,
+                line: scale(18, dpi),
+                ..Measured::default()
+            };
+            let plain = Layout::new(m, measured);
+            let label = scale(70, dpi);
+            let labelled = Layout::new(m, Measured { label, ..measured });
+            assert_eq!(labelled.width, plain.width + label_gap(m) + label, "{dpi}");
+            // The label ends where the line under the entries does, and
+            // starts after the widest entry with room between them.
+            assert_eq!(labelled.label_right(), labelled.footer_right());
+            assert!(
+                labelled.label_right() - label
+                    >= labelled.text_x() + measured.widest + label_gap(m),
+                "{dpi}"
+            );
+            assert!(labelled.label_right() < labelled.slot(0)[2]);
+            // A page with the model's star and a label is as wide as the
+            // wider of the two needs, not both.
+            let both = Layout::new(
+                m,
+                Measured {
+                    label,
+                    star: true,
+                    ..measured
+                },
+            );
+            assert_eq!(both.width, labelled.width, "{dpi}");
+            // Labels change nothing else.
+            assert_eq!(labelled.height, plain.height);
+            assert_eq!(labelled.text_x(), plain.text_x());
         }
     }
 
@@ -399,6 +503,8 @@ mod tests {
             pages: false,
             line: 20,
             star: false,
+            label: 0,
+            note: None,
         }
     }
 
@@ -457,6 +563,8 @@ mod tests {
                 pages: false,
                 line: 20,
                 star: false,
+                label: 0,
+                note: None,
             },
         );
         let m = layout.metrics;
@@ -577,5 +685,72 @@ mod tests {
         assert_eq!(plain.text_x(), numbered.number_x());
         assert!(numbered.text_x() > numbered.number_x() + 8);
         assert!(plain.width < numbered.width);
+    }
+
+    #[test]
+    fn a_note_goes_under_everything_and_the_window_is_wide_and_tall_enough_for_it() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let m = metrics(dpi);
+            let line = (layout_line(dpi)) as i32;
+            let plain = Layout::new(m, Measured { line, ..nine() });
+            let noted = Layout::new(
+                m,
+                Measured {
+                    line,
+                    note: Some((scale(330, dpi), 2)),
+                    ..nine()
+                },
+            );
+            assert_eq!(plain.note_rule(), None);
+            assert_eq!(plain.note_y(0), None);
+            // Under the footer, inside the window.
+            let footer = noted.footer().unwrap();
+            let rule = noted.note_rule().unwrap();
+            assert!(rule >= footer[3], "{dpi}");
+            let first = noted.note_y(0).unwrap();
+            let second = noted.note_y(1).unwrap();
+            assert!(first > rule, "{dpi}");
+            assert_eq!(second - first, line + m.gap, "{dpi}");
+            assert!(second + line <= noted.height - m.frame - m.inset, "{dpi}");
+            // Taller by the note only; as wide as its widest line needs.
+            assert_eq!(
+                noted.height - plain.height,
+                m.gap * 8 + 2 * (line + m.gap),
+                "{dpi}"
+            );
+            assert!(
+                noted.width - noted.note_x() - m.padding - m.frame - m.inset >= scale(330, dpi),
+                "{dpi}"
+            );
+            // The entries start where they did (and reach as far as the
+            // wider window).
+            for index in 0..9 {
+                let [left, top, right, bottom] = noted.slot(index);
+                let [was_left, was_top, was_right, was_bottom] = plain.slot(index);
+                assert_eq!((left, top, bottom), (was_left, was_top, was_bottom));
+                assert!(right >= was_right);
+                assert_eq!(
+                    noted.hit(noted.number_x(), noted.text_y(index)),
+                    Some(Hit::Entry(index))
+                );
+            }
+            // The note is nothing to click.
+            assert_eq!(noted.hit(noted.note_x() + 4, first + 2), None);
+        }
+    }
+
+    #[test]
+    fn a_narrow_note_does_not_make_the_window_wider() {
+        let measured = Measured {
+            note: Some((10, 2)),
+            ..nine()
+        };
+        let m = metrics(96);
+        assert_eq!(Layout::new(m, measured).width, Layout::new(m, nine()).width);
+    }
+
+    /// A line of the window's font at `dpi`, about as Yu Gothic UI has it.
+    fn layout_line(dpi: u32) -> u32 {
+        (metrics(dpi).font as u32 * 4).div_ceil(3)
     }
 }

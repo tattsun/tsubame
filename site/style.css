@@ -655,6 +655,191 @@ kbd {
   }
 }
 
+/* Where the AI changed the text: the blue line under it as it is typed,
+   and the star in the list of candidates. The list is drawn in the
+   colours of tsubame's own candidate window (light, and dark with the
+   page), the line in the blue the text service gives it. */
+
+.mark-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2rem;
+  align-items: center;
+  margin-top: 2.25rem;
+}
+
+.mark-text p + p {
+  margin-top: 0.8rem;
+}
+
+.mark-demo {
+  width: 100%;
+  max-width: 26rem;
+  margin-inline: auto;
+}
+
+.mark-art {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.mark-typed {
+  padding: 1.3rem 1.1rem 1.2rem;
+  font-family: var(--even);
+  font-feature-settings: normal;
+  font-size: clamp(1.25rem, 5.6vw, 1.625rem);
+  letter-spacing: 0;
+  line-height: 1.6;
+}
+
+/* Each phrase underlined on its own, as an input method shows them: the
+   words in kana dotted. */
+.mark-plain,
+.mark-ai {
+  margin-right: 0.12em;
+  text-decoration-line: underline;
+  text-decoration-thickness: 2px;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 0.22em;
+}
+
+.mark-plain {
+  text-decoration-color: var(--ink-soft);
+  text-decoration-style: dotted;
+}
+
+/* The text service's blue (#0078D4), the same on light and dark pages.
+   With forced colours it takes the text's colour, as the line does in
+   high contrast. */
+.mark-ai {
+  text-decoration-color: #0078d4;
+}
+
+.mark-demo figcaption {
+  margin-top: 0.9rem;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+.mark-list {
+  width: max-content;
+  min-width: 11.5rem;
+  margin-left: clamp(1rem, 22%, 6rem);
+  padding: 0.3rem;
+  border: 1px solid #eaeaea;
+  border-radius: 8px;
+  background: #f9f9f9;
+  box-shadow: 0 8px 18px rgba(30, 42, 90, 0.18);
+  color: #1a1a1a;
+  font-size: 1rem;
+  line-height: 1.6;
+}
+
+.mark-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.2rem 0.7rem;
+  border-radius: 4px;
+}
+
+.mark-num {
+  min-width: 0.7em;
+  color: #5d5d5d;
+}
+
+.mark-selected {
+  background: #f0f0f0;
+}
+
+/* The short mark at the selected entry's left edge. */
+.mark-selected::before {
+  content: "";
+  position: absolute;
+  top: 25%;
+  bottom: 25%;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: #005fb8;
+}
+
+/* Room for the star after the text, as the window makes it. */
+.mark-item span + span {
+  margin-right: 1.4rem;
+}
+
+.mark-star {
+  width: 0.8em;
+  height: 0.8em;
+  margin-left: auto;
+  fill: #005fb8;
+}
+
+@media (prefers-color-scheme: dark) {
+  .mark-list {
+    border-color: #3e3e3e;
+    background: #2c2c2c;
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.4);
+    color: #ffffff;
+  }
+
+  .mark-num {
+    color: #cfcfcf;
+  }
+
+  .mark-selected {
+    background: #383838;
+  }
+
+  .mark-selected::before {
+    background: #60cdff;
+  }
+
+  .mark-star {
+    fill: #60cdff;
+  }
+}
+
+@media (min-width: 52rem) {
+  .mark-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 3.5rem;
+  }
+}
+
+@media (forced-colors: active) {
+  .mark-list {
+    border-color: CanvasText;
+  }
+
+  .mark-selected {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+
+  .mark-selected .mark-num {
+    color: HighlightText;
+  }
+
+  .mark-selected::before {
+    display: none;
+  }
+
+  .mark-star {
+    fill: CanvasText;
+  }
+
+  /* On the selected row the star takes the row's text colour, as the
+     window draws it in high contrast. */
+  .mark-selected .mark-star {
+    fill: HighlightText;
+  }
+}
+
 /* Icons: navy lines, bright fills. */
 
 .icon,

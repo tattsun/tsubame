@@ -14,18 +14,18 @@
 use std::fmt;
 
 use super::{
-    Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EntryList,
-    ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, HistoryEntry, HistoryPage, LessonKind,
-    LessonPage, ListedLesson, LiveStatus, MAX_CANDIDATES, MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES,
-    MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN,
-    MAX_KEYS_BYTES, MAX_LISTED, MAX_LISTED_BYTES, MAX_MODEL_NAME_BYTES, MAX_PAGE_ITEMS,
-    MAX_PHRASES, MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES, MAX_READING_BYTES,
+    Candidate, CandidateList, Chosen, Composition, Display, DisplayPiece, Edit, EngineState,
+    EntryList, ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, HistoryEntry, HistoryPage,
+    LessonKind, LessonPage, ListedLesson, LiveStatus, MAX_CANDIDATES, MAX_COMMIT_BYTES,
+    MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES,
+    MAX_FRAME_LEN, MAX_KEYS_BYTES, MAX_LISTED, MAX_LISTED_BYTES, MAX_MODEL_NAME_BYTES,
+    MAX_PAGE_ITEMS, MAX_PHRASES, MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES, MAX_READING_BYTES,
     MAX_RECONVERT_BYTES, MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES,
     MAX_SEARCH_BYTES, MAX_SEGMENTS, MAX_SETTING_NAME_BYTES, MAX_SETTING_VALUE_BYTES,
     MAX_SUGGESTION_BYTES, MAX_SUGGESTIONS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState,
-    NeuralStatus, Phrase, PhraseList, PieceState, Reconversion, Reply, Request, Segment, Setting,
-    SettingValue, Status, Suggestion, SuggestionSource, SuggestionStatus, TextList, TextPage,
-    Update, UpdateSource, UserDataStatus, UserEntry, Want,
+    NeuralStatus, Phrase, PhraseList, PieceState, Protections, Reconversion, Reply, Request,
+    Segment, Setting, SettingValue, Status, Suggestion, SuggestionSource, SuggestionStatus,
+    TextList, TextPage, Update, UpdateSource, UserDataStatus, UserEntry, Want,
 };
 
 // Message types, client to host.
@@ -46,6 +46,7 @@ const T_PHRASE_CANDIDATES: u8 = 0x1a;
 // Protocol 8, next to the request it pages; its reply is its type with the
 // high bit set.
 const T_PHRASE_PAGE: u8 = 0x1b;
+const T_COMMIT_CHOSEN: u8 = 0x1c;
 const T_USER_DATA: u8 = 0x20;
 const T_SET_LEARNING: u8 = 0x21;
 const T_CLEAR_LEARNING: u8 = 0x22;
@@ -85,6 +86,10 @@ const T_LIST_HISTORY: u8 = 0x2e;
 // Message types, host to client.
 const T_HELLO_ACK: u8 = 0x81;
 const T_STATUS_REPLY: u8 = 0x82;
+// Protocol 13: STATUS with what the host took away from itself after it.
+// A type of its own, so that STATUS keeps its shape for older frontends,
+// whose decoders refuse bytes after its last field.
+const T_STATUS_PROTECTIONS: u8 = 0x83;
 const T_COMPOSITION: u8 = 0x90;
 const T_CANDIDATE_LIST: u8 = 0x91;
 const T_ACK: u8 = 0x92;
@@ -485,6 +490,10 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
         Request::Commit { text } => framed(out, T_COMMIT, seq, |w| {
             w.string("text", text, MAX_COMMIT_BYTES)
         }),
+        Request::CommitChosen { text, how } => framed(out, T_COMMIT_CHOSEN, seq, |w| {
+            w.u8(how.code());
+            w.string("text", text, MAX_COMMIT_BYTES)
+        }),
         Request::Cancel => framed(out, T_CANCEL, seq, |_| Ok(())),
         Request::SetLeftContext { text } => framed(out, T_SET_LEFT_CONTEXT, seq, |w| {
             w.string("text", text, MAX_CONTEXT_BYTES)
@@ -661,14 +670,26 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             w.u8(state_to_wire(*state));
             Ok(())
         }),
-        Reply::Status(status) => framed(out, T_STATUS_REPLY, seq, |w| {
-            w.u8(state_to_wire(status.state));
-            w.u16(status.protocol_version);
-            w.u32(status.dictionary_entries);
-            w.u16(status.connections);
-            w.u8(u8::from(status.late_updates_available));
-            w.string("host version", &status.host_version, MAX_VERSION_BYTES)
-        }),
+        Reply::Status(status) => {
+            let message_type = match status.protections {
+                None => T_STATUS_REPLY,
+                Some(_) => T_STATUS_PROTECTIONS,
+            };
+            framed(out, message_type, seq, |w| {
+                w.u8(state_to_wire(status.state));
+                w.u16(status.protocol_version);
+                w.u32(status.dictionary_entries);
+                w.u16(status.connections);
+                w.u8(u8::from(status.late_updates_available));
+                w.string("host version", &status.host_version, MAX_VERSION_BYTES)?;
+                if let Some(protections) = status.protections {
+                    w.u16(protections.wanted);
+                    w.u16(protections.held);
+                    w.u8(protections.privileges);
+                }
+                Ok(())
+            })
+        }
         Reply::Composition(composition) => {
             // Without suggestions a composition is exactly what protocols 1
             // to 3 send; with them it is a message type of its own, so that
@@ -1492,6 +1513,13 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
         T_COMMIT => Request::Commit {
             text: r.string(MAX_COMMIT_BYTES)?,
         },
+        T_COMMIT_CHOSEN => {
+            let how = Chosen::from_code(r.u8()?).ok_or(DecodeError::InvalidValue)?;
+            Request::CommitChosen {
+                how,
+                text: r.string(MAX_COMMIT_BYTES)?,
+            }
+        }
         T_CANCEL => Request::Cancel,
         T_SET_LEFT_CONTEXT => Request::SetLeftContext {
             text: r.string(MAX_CONTEXT_BYTES)?,
@@ -1645,14 +1673,27 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             version: r.u16()?,
             state: state_from_wire(r.u8()?)?,
         },
-        T_STATUS_REPLY => Reply::Status(Status {
-            state: state_from_wire(r.u8()?)?,
-            protocol_version: r.u16()?,
-            dictionary_entries: r.u32()?,
-            connections: r.u16()?,
-            late_updates_available: r.boolean()?,
-            host_version: r.string(MAX_VERSION_BYTES)?,
-        }),
+        T_STATUS_REPLY | T_STATUS_PROTECTIONS => {
+            let mut status = Status {
+                state: state_from_wire(r.u8()?)?,
+                protocol_version: r.u16()?,
+                dictionary_entries: r.u32()?,
+                connections: r.u16()?,
+                late_updates_available: r.boolean()?,
+                host_version: r.string(MAX_VERSION_BYTES)?,
+                protections: None,
+            };
+            if message_type == T_STATUS_PROTECTIONS {
+                // Bits this build does not know are kept: they name what a
+                // newer host takes away, which is no reason to refuse it.
+                status.protections = Some(Protections {
+                    wanted: r.u16()?,
+                    held: r.u16()?,
+                    privileges: r.u8()?,
+                });
+            }
+            Reply::Status(status)
+        }
         T_COMPOSITION | T_SUGGESTED => {
             let revision = r.u32()?;
             let flags = r.flags(FLAG_TRUNCATED)?;
@@ -2031,6 +2072,14 @@ mod tests {
             Request::Commit {
                 text: "今日はいい天気ですね".to_string(),
             },
+            Request::CommitChosen {
+                text: "今日は良い天気ですね".to_string(),
+                how: Chosen::List,
+            },
+            Request::CommitChosen {
+                text: "キョウハ".to_string(),
+                how: Chosen::Key,
+            },
             Request::Cancel,
             Request::SetLeftContext {
                 text: "昨日、".to_string(),
@@ -2207,6 +2256,20 @@ mod tests {
                 dictionary_entries: 1_220_000,
                 connections: 3,
                 late_updates_available: true,
+                protections: None,
+            }),
+            Reply::Status(Status {
+                state: EngineState::Warming,
+                protocol_version: 13,
+                host_version: "0.5.0".to_string(),
+                dictionary_entries: 0,
+                connections: 1,
+                late_updates_available: false,
+                protections: Some(Protections {
+                    wanted: 0x00ff,
+                    held: 0x8077,
+                    privileges: 1,
+                }),
             }),
             Reply::Composition(Composition {
                 revision: 17,
@@ -2515,6 +2578,48 @@ mod tests {
                 assert_eq!(display_len(display), frame.len(), "{display:?}");
             }
         }
+    }
+
+    #[test]
+    fn status_keeps_its_shape_and_the_protections_come_after_it() {
+        let plain = Status {
+            state: EngineState::Ready,
+            protocol_version: 12,
+            host_version: "0.5.0".to_string(),
+            dictionary_entries: 7,
+            connections: 2,
+            late_updates_available: false,
+            protections: None,
+        };
+        let mut out = Vec::new();
+        encode_reply(4, &Reply::Status(plain.clone()), &mut out).unwrap();
+        assert_eq!(out[FRAME_HEADER_LEN], T_STATUS_REPLY);
+        // What a frontend of protocol 1 to 12 decodes: 1 + 2 + 4 + 2 + 1
+        // bytes and the version string.
+        assert_eq!(out.len(), FRAME_HEADER_LEN + 5 + 10 + 2 + 5);
+        let protected = Status {
+            protocol_version: 13,
+            protections: Some(Protections {
+                wanted: 0x00ff,
+                held: 0x00fe,
+                privileges: 3,
+            }),
+            ..plain
+        };
+        let mut with_protections = Vec::new();
+        encode_reply(4, &Reply::Status(protected.clone()), &mut with_protections).unwrap();
+        assert_eq!(with_protections[FRAME_HEADER_LEN], T_STATUS_PROTECTIONS);
+        assert_eq!(with_protections.len(), out.len() + 5);
+        assert_eq!(
+            &with_protections[with_protections.len() - 5..],
+            &[0xff, 0x00, 0xfe, 0x00, 3]
+        );
+        // Under the old type, the protections are bytes too many.
+        let mut old_type = body(&with_protections).to_vec();
+        old_type[0] = T_STATUS_REPLY;
+        assert_eq!(decode_reply(&old_type), Err(DecodeError::TrailingBytes));
+        let (_, decoded) = decode_reply(body(&with_protections)).unwrap();
+        assert_eq!(decoded, Reply::Status(protected));
     }
 
     #[test]

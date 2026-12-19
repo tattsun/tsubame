@@ -137,7 +137,7 @@ updater asks GitHub for a newer release; [updater.md](updater.md) has what
 it checks), progress, and a last page saying what happened. In
 Japanese when Windows' display language is Japanese, English otherwise.
 CI presses through them in both languages and keeps pictures of each page
-in the **windows-probe-evidence** artifact (`installer/page-*.png`). What
+in the **windows-probe-evidence-installer** artifact (`installer/page-*.png`). What
 only a person can judge:
 
 - **How the Japanese reads**: no boxes or question marks, nothing cut off
@@ -151,7 +151,14 @@ only a person can judge:
   browser): whether a page *Programs are using tsubame* comes, and whether
   *Continue* goes on without closing them; the last page says they use
   the new version after a restart. Is that true when you type in them
-  again, and after you restart them? If you cleared *Check for updates
+  again, and after you restart them? While they still run the older
+  version, the settings window's 更新 page should name them under the
+  installed version, and each should leave that list once you restart it.
+  If the older build is one after v0.3.0, the first candidate or
+  suggestion list you open in such a program should have two lines under
+  it saying it runs the previous version, read out by Narrator, gone once
+  the list closes and not back in that program. Are they easy to
+  understand, and are they in the way? If you cleared *Check for updates
   automatically* when you installed the older build, the box is cleared
   this time too (as a standard user approving with an administrator's
   password, too: CI's account is an administrator).
@@ -343,7 +350,7 @@ most of them are worth trying both ways.
 | Space | a full-width space (Shift+Space: an ordinary one) | convert; in the suggestion list, the next suggestion | next candidate (Shift+Space: previous); the second press opens the list |
 | 変換 | reconvert (再変換): the selection, or with nothing selected the phrase at the cursor, becomes a conversion again | convert | next candidate |
 | Tab, Shift+Tab | | enter the suggestion list at the first, the last suggestion; in it, next, previous | next, previous candidate |
-| ↑ ↓, PageUp, PageDown | | ↓ and ↑ as Tab and Shift+Tab | move in the candidate list, a page at a time |
+| ↑ ↓, PageUp, PageDown | | ↓ and ↑ as Tab and Shift+Tab | move in the candidate list, a page at a time; ↑ from the first candidate goes to the end of the list, the forms with labels ([candidate-list.md](candidate-list.md)) |
 | ← →, Home, End | | move the cursor inside what was typed | move to another phrase |
 | Delete | | delete what is behind the cursor | |
 | Shift+←, Shift+→ | | | make the focused phrase shorter, longer |
@@ -468,6 +475,13 @@ number (CONTRIBUTING.md, "Shared files"). -->
    (`Windows11wotukau` Space). `PCwokau` should give `PCを買う`. Is this what
    Microsoft IME and Google Japanese Input do for you? Where it differs,
    which do you want?
+1. **Laughter.** `kusawww` should show `くさｗｗｗ` as you type and give
+   `草ｗｗｗ`, never `っっw`; so should `ww` alone (`ｗｗ`), and `ww.` gives
+   `ｗｗ。`. The letters are full-width; F10 gives `www`, F9 `ｗｗｗ`. A
+   doubled consonant is as before: `wwa` gives `っわ`, `kitte` `きって`,
+   `sugggoi` `すっっごい`; `kkk` and `zzz` at the end are letters, as typed
+   ([romaji.md](romaji.md)). Does laughter come out as you expect in
+   every program, live conversion on and off?
 1. **The cursor inside what you type.** Type `nekosakana`, press ← three
    times, type `ga`: ねこがさかな, and the cursor should be visible where
    you type. Delete, Backspace, Home, End. Does every program show the
@@ -501,6 +515,14 @@ number (CONTRIBUTING.md, "Shared files"). -->
    PageUp, and forward again: nothing should move or appear twice. Pick a
    kanji far down with its digit and press Enter: what you saw is what is
    typed. Try `shou`, `kan` and `ki` too.
+1. **The forms at the end of the list.** `neko` Space, then ↑: the list
+   should open at its end, on `neko` labelled すべて小文字, with
+   先頭だけ大文字, 半角英字, 全角英字, すべてカタカナ and すべてひらがな
+   above it. Is each label easy to read, in light, dark and high contrast,
+   and on the selected row? Enter commits what is selected; ↓ from the end
+   goes back to the first candidate. `kusawww`: 半角英字 should be
+   `kusawww`. Does Narrator read the label after the entry? With kana
+   input (Alt+あ) only the two kana forms should be there.
 1. **The space bar with nothing typed**: a full-width space. Shift+Space: an
    ordinary one. Tell us if you want the ordinary one by default.
 1. **Learning.** Convert something, pick the second or third candidate,
@@ -713,6 +735,14 @@ number (CONTRIBUTING.md, "Shared files"). -->
     elsewhere in the middle of a composition, Alt+Tab while the candidate
     window is open. What was on screen should stay where it was typed.
 1. **Sign out and in**: is `tsubame-host.exe` running (Task Manager → Details)?
+1. **What the host gave up.** In a command prompt, after typing somewhere:
+    `"%ProgramFiles%\tsubame\tsubame-host.exe" status | more`. The line
+    `protections` lists what the host took away from itself as it started
+    (its privileges, and Windows' mitigation policies); there should be no
+    `did not take` line, and `privileges left` should be 1. In a command
+    prompt run as administrator the same command asks the host of elevated
+    programs, once you have typed in one. If something did not take, say
+    what the lines said and which antivirus or security program you use.
 
 **Settings, word registration, the dictionary tool** (new; only automation
 has opened these windows)
@@ -1220,6 +1250,18 @@ contain any: they are states, counts and timings.
   the end; if you interrupt it, check as above and with `tsubame.exe live
   status`. From an elevated PowerShell add
   `--integrity medium`.
+* `C:\Program Files\tsubame-probe\tsubame-tsf-probe.exe strict`, from an
+  ordinary PowerShell, repeats CI's test of a program in strict mode: it
+  starts itself with strict Control Flow Guard and, if your machine can
+  give a process shadow stacks (newer Intel and AMD processors, Windows 10
+  2004 or later), strict shadow stacks; it says which. First without a
+  window, where it also refuses DLLs not marked compatible with shadow
+  stacks, to load tsubame's DLL; then it types into a small window (do
+  not touch the keyboard or the mouse meanwhile). Learning and live
+  conversion are off while it types and put back after. CI also gives it
+  two control DLLs that must be refused (`--controls`); the package has
+  none, so on your machine it says that this part is not checked. From an
+  elevated PowerShell add `--integrity medium`.
 
 When reporting a problem, the most useful things are: the application and its
 version, what you pressed, what you expected, what happened, and the output of

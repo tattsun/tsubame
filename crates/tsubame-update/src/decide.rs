@@ -56,6 +56,9 @@ pub enum Refusal {
     OlderSequence { remembered: u64, offered: u64 },
     /// The manifest replaces or drops the spare key but was not signed by it.
     SpareChangedWithoutSpare,
+    /// The CI key signed a manifest that changes keys, which only the two
+    /// keys compiled in may sign.
+    KeysChangedByCiKey,
     /// This version is older than the oldest the offered one may update.
     TooOld { minimum: Version },
     /// Nothing for this machine's architecture.
@@ -78,6 +81,9 @@ impl fmt::Display for Refusal {
             }
             Refusal::SpareChangedWithoutSpare => f.write_str(
                 "the manifest changes the spare key but was not signed by the spare key",
+            ),
+            Refusal::KeysChangedByCiKey => f.write_str(
+                "the manifest changes keys but was signed by the CI key, which may not",
             ),
             Refusal::TooOld { minimum } => write!(
                 f,
@@ -116,6 +122,15 @@ pub fn decide<'a>(
         && situation.signed_by != Role::Spare
     {
         return (Decision::Refuse(Refusal::SpareChangedWithoutSpare), None);
+    }
+    // The CI key signs routine releases only: never a change of keys, so
+    // that a stolen CI key cannot replace the main key's either. (It can
+    // still offer an installer that does anything, as the main key can:
+    // docs/updater.md, "The CI key".)
+    if situation.signed_by == Role::Ci
+        && manifest.keys.signing != situation.trusted.signing_fingerprint
+    {
+        return (Decision::Refuse(Refusal::KeysChangedByCiKey), None);
     }
     // Never lower than before, never far past the clock.
     let remember = Some(
@@ -386,6 +401,46 @@ mod tests {
         assert!(matches!(
             decide(&new_signing, &situation(&trusted)).0,
             Decision::Install { .. }
+        ));
+    }
+
+    #[test]
+    fn the_ci_key_signs_routine_releases_only() {
+        let trusted = Trusted::compiled();
+        let by_ci = Situation {
+            signed_by: Role::Ci,
+            ..situation(&trusted)
+        };
+        assert!(matches!(
+            decide(&example(), &by_ci),
+            (Decision::Install { .. }, Some(3))
+        ));
+        let mut new_signing = example();
+        new_signing.keys.signing = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB".into();
+        assert_eq!(
+            decide(&new_signing, &by_ci),
+            (Decision::Refuse(Refusal::KeysChangedByCiKey), None)
+        );
+        let mut new_spare = example();
+        new_spare.keys.spare = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
+        assert_eq!(
+            decide(&new_spare, &by_ci),
+            (Decision::Refuse(Refusal::SpareChangedWithoutSpare), None)
+        );
+        // Like the main key, it cannot replace the publisher built in.
+        let mut renamed = example();
+        renamed.authenticode = true;
+        renamed.publisher = "Renamed".into();
+        let built = Situation {
+            publisher: "Built",
+            ..by_ci
+        };
+        assert!(matches!(
+            decide(&renamed, &built).0,
+            Decision::Install {
+                publisher: "Built",
+                ..
+            }
         ));
     }
 

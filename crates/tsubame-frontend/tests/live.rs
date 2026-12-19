@@ -140,6 +140,39 @@ fn typing_shows_what_the_host_converts() {
     assert_eq!(rig.take_calls(), [Call::Commit("猫が魚を".to_string())]);
 }
 
+/// Laughter (TSU-112): repeated `w` is letters while it is typed and in
+/// what Enter commits, whichever Enter the user chose.
+#[test]
+fn laughter_is_shown_and_committed_as_letters() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nekogaw");
+    assert_eq!(rig.typing(), "猫がw^");
+    rig.type_keys("w");
+    assert_eq!(rig.typing(), "猫がｗｗ^");
+    rig.type_keys("w");
+    assert_eq!(rig.typing(), "猫がｗｗｗ^");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫がｗｗｗ");
+    rig.type_keys("nekoww.");
+    assert_eq!(rig.typing(), "猫ｗｗ。^");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫がｗｗｗ猫ｗｗ。");
+
+    for enter in [EnterMode::Convert, EnterMode::Twice] {
+        let mut rig = live(STEADY_NO_PAUSE, enter);
+        // While one `w` is pending, the word before it is at the caret.
+        rig.type_keys("nekow");
+        assert_eq!(rig.typing(), "ねこw^");
+        // The letters of a run are in the reading: they are the word at
+        // the caret now, and the word before them is done.
+        rig.type_keys("w");
+        assert_eq!(rig.typing(), "猫ｗｗ^");
+        // Nothing is left to convert: the first Enter commits, in both.
+        rig.key(Key::Enter);
+        assert_eq!(rig.document, "猫ｗｗ", "{enter:?}");
+    }
+}
+
 #[test]
 fn a_pause_converts_the_word_at_the_caret() {
     let mut rig = live("steady,burst=off,adapt=off,pause=1000", EnterMode::Shown);

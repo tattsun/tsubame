@@ -1,50 +1,7 @@
-// The Rust core (src/ffi.rs) as Swift sees it: each call returns a Reply,
-// or nil if the core is not started or has stopped.
+// The Rust core (src/ffi.rs) as Swift sees it: each call returns a Reply
+// (Reply.swift), or nil if the core is not started or has stopped.
 
 import Foundation
-
-/// What the core says after a call (src/reply.rs). Offsets are UTF-16.
-struct Reply: Decodable {
-    struct Span: Decodable {
-        let start: Int
-        let length: Int
-        /// "input", "converted", "focused" or "unsure".
-        let style: String
-    }
-
-    struct Marked: Decodable {
-        let text: String
-        let spans: [Span]
-        let caret: Int
-        /// Where the focused phrase starts and ends.
-        let focus: [Int]
-    }
-
-    struct Candidates: Decodable {
-        let items: [String]
-        let selected: Int
-        let position: Int
-        let total: Int
-        let more: Bool
-    }
-
-    struct Suggestions: Decodable {
-        let items: [String]
-        let selected: Int?
-    }
-
-    let eaten: Bool
-    let commit: String?
-    let changed: Bool
-    let marked: Marked?
-    let candidates: Candidates?
-    let suggestions: Suggestions?
-    let mode: String
-    let poll: Int?
-    let retract: String?
-    let reconvert: String?
-    let replace: [Int]?
-}
 
 enum Core {
     /// Decodes and frees a reply.

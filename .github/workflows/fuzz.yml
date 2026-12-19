@@ -4,8 +4,9 @@ name: Fuzz
 # application meets it, and the import of dictionary files from other input
 # methods (see fuzz/README.md): every night, on demand for a chosen time and
 # targets (`gh workflow run fuzz.yml --ref <branch> -f seconds=600 -f
-# targets="decode_request frames"`), and briefly (60 seconds a target) on pull
-# requests that touch the protocol code, the host or the import.
+# targets="decode_request frames"`), and briefly (60 seconds a target, up to
+# four targets a job) on pull requests that touch the protocol code, the
+# host or the import.
 on:
   schedule:
     # Every night at 18:07 UTC, ten minutes a target.
@@ -58,47 +59,65 @@ jobs:
   # The targets are the files in fuzz/fuzz_targets: adding a target means
   # adding its file (and its [[bin]] in fuzz/Cargo.toml), not editing a list
   # here that every other new target edits too.
+  #
+  # Each job of the matrix below fuzzes a group of targets, one after the
+  # other. On a pull request a group has up to four (a minute each), so
+  # that a pull request starts three jobs instead of one per target: every
+  # job has the same minute or so of setting up and building, and eleven at
+  # once took more than half of the twenty runners the repository's runs
+  # share (docs/ci.md, "Runners"). Every other run has one target a job.
   targets:
     name: list the targets
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      targets: ${{ steps.list.outputs.targets }}
+      groups: ${{ steps.list.outputs.groups }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: List fuzz/fuzz_targets
         id: list
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
-          list=""
+          size=1
+          [ "$EVENT" = pull_request ] && size=4
+          groups="" group="" count=0
           for file in fuzz/fuzz_targets/*.rs; do
             [ -f "$file" ] || continue
             name=$(basename "$file" .rs)
             case "$name" in
               ''|*[!a-z0-9_]*) echo "error: unexpected file name: $file" >&2; exit 1 ;;
             esac
-            list="$list${list:+,}\"$name\""
+            group="$group${group:+ }$name"
+            count=$((count + 1))
+            if [ "$count" -eq "$size" ]; then
+              groups="$groups${groups:+,}\"$group\""
+              group="" count=0
+            fi
           done
-          if [ -z "$list" ]; then
+          [ -n "$group" ] && groups="$groups${groups:+,}\"$group\""
+          if [ -z "$groups" ]; then
             echo "error: no fuzz targets in fuzz/fuzz_targets" >&2
             exit 1
           fi
-          echo "targets: [$list]"
-          echo "targets=[$list]" >> "$GITHUB_OUTPUT"
+          echo "groups: [$groups]"
+          echo "groups=[$groups]" >> "$GITHUB_OUTPUT"
 
   fuzz:
-    name: ${{ matrix.target }}
+    name: ${{ matrix.targets }}
     needs: targets
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      # Started by hand with `-f targets=...`: only those targets do anything.
-      SELECTED: ${{ !inputs.targets || contains(format(' {0} ', inputs.targets), format(' {0} ', matrix.target)) }}
+      # Started by hand with `-f targets=...`: only those targets do anything
+      # (by hand, a group is one target).
+      SELECTED: ${{ !inputs.targets || contains(format(' {0} ', inputs.targets), format(' {0} ', matrix.targets)) }}
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(needs.targets.outputs.targets) }}
+        targets: ${{ fromJSON(needs.targets.outputs.groups) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.SELECTED == 'true'
@@ -128,7 +147,7 @@ jobs:
       - name: Fuzz
         if: env.SELECTED == 'true'
         env:
-          TARGET: ${{ matrix.target }}
+          TARGETS: ${{ matrix.targets }}
           EVENT: ${{ github.event_name }}
           REQUESTED: ${{ inputs.seconds }}
         run: |
@@ -140,10 +159,20 @@ jobs:
           case "$seconds" in
             ''|*[!0-9]*) echo "error: seconds must be a number" >&2; exit 2 ;;
           esac
-          mkdir -p "fuzz/corpus/$TARGET"
-          cargo "+$FUZZ_TOOLCHAIN" fuzz run "$TARGET" \
-            "$PWD/fuzz/corpus/$TARGET" "$PWD/fuzz/seeds/$TARGET" -- \
-            -max_total_time="$seconds" -max_len=70000 -rss_limit_mb=1024
+          # Every target of the group runs, also after one has failed.
+          failed=""
+          for target in $TARGETS; do
+            echo "::group::$target, $seconds s"
+            mkdir -p "fuzz/corpus/$target"
+            cargo "+$FUZZ_TOOLCHAIN" fuzz run "$target" \
+              "$PWD/fuzz/corpus/$target" "$PWD/fuzz/seeds/$target" -- \
+              -max_total_time="$seconds" -max_len=70000 -rss_limit_mb=1024 || failed="$failed $target"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::fuzzing failed:$failed (the input is printed by the next step)"
+            exit 1
+          fi
       - name: Print the failing input
         if: failure()
         run: |

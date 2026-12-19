@@ -9,6 +9,9 @@ name: CI
 # How the lane gives way to other programs, on Linux and Windows, against
 # another version on the same runners (by hand only):
 #   gh workflow run ci.yml --ref <branch> -f measure=contention [-f compare=main]
+# Where conversions go wrong, sentence by sentence, on the dev sets only
+# (docs/accuracy-analysis.md; by hand only):
+#   gh workflow run ci.yml --ref <branch> -f measure=analysis
 # CONTRIBUTING.md says which change asks for which; docs/ci.md has the
 # thresholds that make those runs fail.
 on:
@@ -21,10 +24,10 @@ on:
   workflow_dispatch:
     inputs:
       measure:
-        description: "The neural lane's measurements to run: in one process, through the engine host, both, or only typing beside busy threads (contention)"
+        description: "The neural lane's measurements to run: in one process, through the engine host, both, only typing beside busy threads (contention), or only the per-sentence analysis of the dev sets (analysis)"
         type: choice
         default: both
-        options: [both, in-process, through-host, contention]
+        options: [both, in-process, through-host, contention, analysis]
       compare:
         description: "With contention: a branch, tag or commit whose host and inference process take turns with this one's on each runner"
         type: string
@@ -54,10 +57,39 @@ env:
   MSRV: "1.88.0"
 
 jobs:
+  # What a pull request changes. One that changes only documentation
+  # (Markdown at the top or under docs/, and the site) has no code to build
+  # or test, so the jobs and steps below that do are skipped for it; GitHub
+  # counts a skipped job as passed for the checks a merge requires. The
+  # workflow rules, the links and the icon are checked on every run. On
+  # every other event this job is skipped and everything runs; if it fails,
+  # everything runs too (docs/ci.md, "Pull requests that change only
+  # documentation").
+  changes:
+    name: what the pull request changes
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.files.outputs.docs-only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge of the pull request into its base, and the base.
+          fetch-depth: 2
+      - name: Files changed against the base
+        id: files
+        run: python3 -I -B scripts/ci-docs-only.py >> "$GITHUB_OUTPUT"
+
   lint-and-test:
     name: fmt, clippy, tests (Linux)
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      CODE: ${{ needs.changes.outputs.docs-only != 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,8 +101,10 @@ jobs:
       - name: Workflow rules and the import checks' self-tests
         run: |
           python3 -I scripts/check-workflows.py --self-test
+          python3 -I -B scripts/ci-docs-only.py --self-test
           python3 -I scripts/check-pe-imports.py --self-test
           python3 -I scripts/check-macho-imports.py --self-test
+          python3 -I scripts/ci-all-passed.py --self-test
       # Every relative link between the Markdown files, and every #anchor
       # in them, resolves (docs/README.md is the index); the site's links
       # stay inside site/ and it loads nothing from elsewhere
@@ -83,17 +117,22 @@ jobs:
       - name: The Windows icon is the mark, drawn
         run: python3 -I -B scripts/make-icon.py --check
       - name: Install the pinned toolchain
+        if: env.CODE == 'true'
         run: scripts/ci-install-rust.sh
       - name: Format
+        if: env.CODE == 'true'
         run: cargo fmt --all --check
       - name: Clippy
+        if: env.CODE == 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
+        if: env.CODE == 'true'
         run: cargo test --workspace --locked
         env:
           # Enables the access-control tests that need a second user.
           TSUBAME_TEST_SUDO: "1"
       - name: Docs
+        if: env.CODE == 'true'
         run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
@@ -101,6 +140,7 @@ jobs:
       # process without rights. The engine host, which sees every keystroke,
       # must never link it, whatever features are on.
       - name: The host does not link the model runtime
+        if: env.CODE == 'true'
         run: |
           cargo tree --locked -p tsubame-host -e normal,build --all-features > host-tree.txt
           if grep -E 'tsubame-infer|tsubame-cli' host-tree.txt; then
@@ -108,24 +148,26 @@ jobs:
             exit 1
           fi
       - name: Minimum supported Rust version
+        if: env.CODE == 'true'
         run: |
           rustup toolchain install "$MSRV" --profile minimal --no-self-update
           cargo "+$MSRV" check --workspace --all-targets --locked
 
   build-and-test:
-    name: build + tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # A name without an expression: the ruleset requires this check by
+    # name, and a job its `if:` skips reports its name unexpanded
+    # (docs/ci.md, "Pull requests that change only documentation").
+    name: build + tests (windows-latest)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
+    runs-on: windows-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The owner's signing scripts read SIGNING and MINIMUM_VERSION from
-      # release.yml (docs/release.md, "Publishing a release"): with each
+      # release.yml (docs/release.md, "Owner-signed releases"): with each
       # value release.yml may have, both scripts (the .ps1 in Windows
       # PowerShell, as the owner runs it) must say the same, and refuse a
       # value they do not know.
@@ -134,7 +176,7 @@ jobs:
           set -euo pipefail
           temp="$(cygpath -u "$RUNNER_TEMP")"
           minimum="$(sed -n -E 's/^  MINIMUM_VERSION: "([0-9.]+)"$/\1/p' .github/workflows/release.yml)"
-          for case in off:false azure:true unknown:refused; do
+          for case in off:false signpath:true unknown:refused; do
             value="${case%%:*}"; expected="${case#*:}"
             file="$temp/release-$value.yml"
             sed -E "s/^  SIGNING: \"[a-z0-9-]+\"$/  SIGNING: \"$value\"/" .github/workflows/release.yml > "$file"
@@ -151,6 +193,81 @@ jobs:
                 { echo "::error::SIGNING \"$value\": expected \"$wanted\" from both scripts"; exit 1; }
             fi
           done
+      # The owner's statement scripts (docs/updater.md, "The CI key"), end
+      # to end, with keys made here and thrown away: the .ps1 in Windows
+      # PowerShell through Windows' own agent, as the owner runs it, then
+      # the .sh through Git's. What each writes must be byte for byte the
+      # statement the updater reads (statement.rs, render), with the next
+      # serial, signed by the key keys.rs names.
+      - name: The statement scripts write what the updater reads
+        run: |
+          set -euo pipefail
+          temp="$(cygpath -u "$RUNNER_TEMP")/ci-key"
+          clone="$temp/clone"
+          mkdir -p "$clone/scripts" "$clone/crates/tsubame-update/src"
+          cp scripts/sign-ci-key.ps1 scripts/sign-ci-key.sh "$clone/scripts/"
+          cp .gitattributes "$clone/"
+          for key in main spare ci; do ssh-keygen -q -t rsa -b 4096 -N "" -C test -f "$temp/$key"; done
+          ssh-keygen -q -t ed25519 -N "" -C test -f "$temp/other"
+          fingerprint() { ssh-keygen -l -E sha256 -f "$temp/$1.pub" | awk '{ print $2 }'; }
+          line() { awk '{ print $1 " " $2 " tsubame-update" }' "$temp/$1.pub"; }
+          {
+            echo "pub const SIGNING: &str = \"$(line main)\";"
+            echo "pub const SIGNING_FINGERPRINT: &str = \"$(fingerprint main)\";"
+            echo "pub const SPARE: &str = \"$(line spare)\";"
+            echo "pub const SPARE_FINGERPRINT: &str = \"$(fingerprint spare)\";"
+          } > "$clone/crates/tsubame-update/src/keys.rs"
+          commit() { git -C "$clone" add -A && git -C "$clone" -c user.name=ci -c user.email=ci@example.invalid commit -qm "$1"; }
+          git -C "$clone" init -q
+          commit keys
+          # The serial, the key named (empty: none) and the key that signed.
+          check() {
+            file="$clone/packaging/update/ci-key.json"
+            made="$(sed -n 's/^  "made": \([0-9][0-9]*\)$/\1/p' "$file")"
+            printf '{\n  "format": 1,\n  "product": "tsubame",\n  "purpose": "update-ci-key",\n  "serial": %s,\n  "key": "%s",\n  "made": %s\n}\n' \
+              "$1" "$2" "$made" > "$temp/expected.json"
+            cmp "$temp/expected.json" "$file"
+            echo "owner namespaces=\"tsubame-update-key\" $(line "$3")" > "$temp/allowed_signers"
+            ssh-keygen -Y verify -f "$temp/allowed_signers" -I owner -n tsubame-update-key -s "$file.sig" < "$file"
+            commit "serial $1"
+          }
+          # Windows' agent, which Windows' ssh-keygen asks (the key files
+          # readable by this user alone, as Windows' ssh-add wants).
+          cat > "$temp/agent.ps1" <<'EOF'
+          param([string]$Dir)
+          $ErrorActionPreference = 'Continue'
+          Set-Service ssh-agent -StartupType Manual
+          Start-Service ssh-agent
+          foreach ($name in 'main', 'spare') {
+              $key = Join-Path $Dir $name
+              icacls $key /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
+              & "$env:SystemRoot\System32\OpenSSH\ssh-add.exe" $key
+              if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          EOF
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$temp/agent.ps1")" -Dir "$(cygpath -w "$temp")"
+          ps1() { powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$clone/scripts/sign-ci-key.ps1")" "$@"; }
+          ps1 -Key "$(cygpath -w "$temp/ci.pub")"
+          check 1 "$(fingerprint ci)" main
+          ps1 -Revoke -Spare
+          check 2 "" spare
+          for refused in main other; do
+            if ps1 -Key "$(cygpath -w "$temp/$refused.pub")"; then echo "::error::the .ps1 named $refused as the CI key"; exit 1; fi
+          done
+          git -C "$clone" diff --quiet
+          eval "$(ssh-agent -s)"
+          ssh-add -q "$temp/main"
+          sh "$clone/scripts/sign-ci-key.sh" "$temp/ci.pub"
+          check 3 "$(fingerprint ci)" main
+          ssh-agent -k
+      # The owner's manifest signing scripts (docs/release.md, "Owner-signed
+      # releases"), end to end against a stand-in for gh, with keys made
+      # here and thrown away: the .ps1 in Windows PowerShell, as the owner
+      # runs it, and in PowerShell 7, through Windows' own agent; the .sh
+      # through Git's. The drafts are release-sign-windows.sh's, after the
+      # bridge release, before it, and a trial's.
+      - name: The owner's manifest signing scripts, against a stand-in for gh
+        run: scripts/ci-owner-signing.sh "$(cygpath -u "$RUNNER_TEMP")/owner-signing" powershell pwsh sh
       - name: Install the pinned toolchain
         run: scripts/ci-install-rust.sh
       - name: Build
@@ -179,6 +296,8 @@ jobs:
 
   benchmarks:
     name: accuracy + latency benchmarks
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -402,6 +521,8 @@ jobs:
   # either. Nothing here uses a secret.
   neural:
     name: neural lane (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -415,7 +536,7 @@ jobs:
       # A missing model fails the tests here instead of skipping them.
       TSUBAME_REQUIRE_MODEL: "1"
       # The benchmarks at the end: not on pull requests (see the top).
-      MEASURE: ${{ github.event_name != 'pull_request' && inputs.measure != 'through-host' && inputs.measure != 'contention' }}
+      MEASURE: ${{ github.event_name != 'pull_request' && inputs.measure != 'through-host' && inputs.measure != 'contention' && inputs.measure != 'analysis' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -458,12 +579,15 @@ jobs:
       # (.cargo/config.toml) and tsubame-infer's build.rs tells CMake to
       # compile llama.cpp the same way. If the two ever disagree, the
       # inference program imports the Visual C++ runtime DLLs again; this is
-      # where that shows.
+      # where that shows. The same for the hardening (Control Flow Guard,
+      # /CETCOMPAT, /DEPENDENTLOADFLAG): the programs have it, and every
+      # object of llama.cpp was compiled with /guard:cf.
       - name: The C and C++ runtime is linked statically (Windows)
         if: runner.os == 'Windows'
-        run: >
-          python -I scripts/check-pe-imports.py --forbid-only
-          target/release/tsubame-infer.exe target/release/tsubame-host.exe target/release/tsubame.exe
+        run: |
+          python -I scripts/check-pe-imports.py --forbid-only --hardening \
+            target/release/tsubame-infer.exe target/release/tsubame-host.exe target/release/tsubame.exe
+          python -I scripts/check-pe-imports.py --guarded-objects target/tsubame-llama/*/lib
       # tsubame-infer's tests start the inference process the way the engine
       # host does: with reduced rights, the model as an open file, and a
       # private pipe. They fail if the restrictions of that operating system
@@ -596,7 +720,7 @@ jobs:
   # Measurements only: not on pull requests (see the top).
   neural-host:
     name: neural lane through the engine host
-    if: github.event_name != 'pull_request' && inputs.measure != 'in-process' && inputs.measure != 'contention'
+    if: github.event_name != 'pull_request' && inputs.measure != 'in-process' && inputs.measure != 'contention' && inputs.measure != 'analysis'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -747,6 +871,21 @@ jobs:
         run: |
           target/release/tsubame bench learning --data data/eval/knbc-dev.json \
             --through-host --jobs 3 --threads 1 | tee host-learning.txt
+      # Recovery from wrong commits (docs/learning.md, "Wrong commits"): a
+      # user of its own for every sentence and case types it with live
+      # conversion on, in real time, commits something wrong once and then
+      # what they meant. Choices over a right display on the IT sentences
+      # and AJIMEE-Bench, wrong displays committed as shown on AJIMEE-Bench
+      # and KNB dev. Three hosts at a time, one inference thread each.
+      - name: Recovery from wrong commits, through the host (IT sentences, AJIMEE-Bench, KNB corpus dev)
+        run: |
+          set -euo pipefail
+          recover() {
+            target/release/tsubame bench learning --recover --through-host --jobs 3 --threads 1 "$@"
+          }
+          recover --data crates/tsubame-cli/benchdata/it-loanwords.json | tee host-recovery-it.txt
+          recover --data data/ajimee/evaluation_items.json --items 60 | tee host-recovery-ajimee.txt
+          recover --data data/eval/knbc-dev.json --items 80 --cases accepted | tee host-recovery-dev.txt
       # As in the job above: every limit, said in words when one fails.
       - name: Thresholds
         if: ${{ !cancelled() }}
@@ -761,7 +900,10 @@ jobs:
                         accuracy-ajimee:'accuracy, AJIMEE-Bench' \
                         accuracy-dev:'accuracy, KNB corpus dev set' \
                         accuracy-special:'special conversions, the same lists as in one process' \
-                        learning:'learning with verification, KNB corpus dev set'; do
+                        learning:'learning with verification, KNB corpus dev set' \
+                        recovery-it:'recovery from wrong commits, IT sentences' \
+                        recovery-ajimee:'recovery from wrong commits, AJIMEE-Bench' \
+                        recovery-dev:'recovery from wrong commits, KNB corpus dev set'; do
               [ -f "host-${part%%:*}.txt" ] || continue
               echo "### Through the engine host: ${part#*:} (shared CI runner, CPU only)"
               echo '```'
@@ -895,8 +1037,169 @@ jobs:
           name: contention-${{ matrix.os }}-${{ matrix.runner }}
           path: contention/
 
+  # Where conversions go wrong (docs/accuracy-analysis.md): the neural lane
+  # on the dev sets, one line per sentence with what the model thinks of the
+  # result, of the dictionary's draft and of the reference, then the two
+  # larger sets again with one setting changed at a time. Never the held-out
+  # half. By hand only; no limits. The files are kept as an artifact: they
+  # hold sentences of the KNB corpus (BSD-3-Clause) and AJIMEE-Bench
+  # (CC BY-SA 3.0), whose licences allow it with the notice that goes with
+  # them.
+  neural-analysis:
+    name: where conversions go wrong (dev sets)
+    if: github.event_name == 'workflow_dispatch' && inputs.measure == 'analysis'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      TSUBAME_LLAMA_CPU: x86-64-v3
+      TSUBAME_REQUIRE_MODEL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: Cache the llama.cpp source archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/llama.cpp.tar
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock') }}
+      - name: Fetch pinned llama.cpp
+        run: scripts/fetch-llama.sh
+      - name: Identify the runner image
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Cache the llama.cpp build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tsubame-llama
+          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs') }}
+      - name: Cache the model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models
+          key: model-${{ hashFiles('crates/tsubame-neural/models.lock') }}
+          enableCrossOsArchive: true
+      - name: Fetch the pinned model
+        run: scripts/fetch-model.sh
+      - name: Cache benchmark and dictionary data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            data/mozc
+            data/postal
+            data/ajimee
+            data/knbc
+          key: data-${{ hashFiles('scripts/fetch-data.sh') }}
+      - name: Build
+        run: |
+          cargo build --release --locked -p tsubame-cli --features neural
+          cargo build --release --locked -p tsubame-infer --features llama
+          cargo build --release --locked -p tsubame-host
+      - name: Fetch pinned data and build the dictionary
+        run: |
+          scripts/fetch-data.sh data
+          target/release/tsubame dict build --mozc data/mozc --output data/tsubame.dic
+          target/release/tsubame bench derive \
+            --knbc data/knbc/KNBC_v1.0_090925_utf8/corpus1 --output data/eval
+      # Every dev set as shipped: the dictionary lane, then the model, with
+      # one line per sentence of each.
+      - name: The dev sets, sentence by sentence
+        run: |
+          mkdir -p analysis
+          for set in knbc-dev:data/eval/knbc-dev.json \
+                     ajimee:data/ajimee/evaluation_items.json \
+                     it-loanwords:crates/tsubame-cli/benchdata/it-loanwords.json \
+                     special-readings:crates/tsubame-cli/benchdata/special-readings.json; do
+            name=${set%%:*} file=${set#*:}
+            target/release/tsubame bench accuracy --data "$file" \
+              --dump "analysis/$name-dictionary.tsv" > "analysis/$name-dictionary.txt"
+            target/release/tsubame bench accuracy --data "$file" --neural \
+              --dump "analysis/$name-neural.tsv" --explain "analysis/$name-explain.tsv" \
+              --baseline "analysis/$name-dictionary.tsv" > "analysis/$name-neural.txt"
+            echo "$name: $(grep -m1 '^top-1 accuracy' "analysis/$name-neural.txt")"
+          done
+      # What each part of the loop is worth: without the left context (with
+      # the model's view of every sentence again), with 20 and 80 characters
+      # of it instead of 40, with every objection followed, with the names
+      # of the dictionary treated like any other word, with four times the
+      # passes, and the model writing alone.
+      - name: One setting changed at a time
+        run: |
+          variant() {
+            name=$1 file=$2 label=$3
+            shift 3
+            explain=()
+            [ "$label" = no-context ] && explain=(--explain "analysis/$name-$label-explain.tsv")
+            target/release/tsubame bench accuracy --data "$file" --neural "$@" "${explain[@]}" \
+              --dump "analysis/$name-$label.tsv" --baseline "analysis/$name-neural.tsv" \
+              > "analysis/$name-$label.txt"
+            echo "$name $label: $(grep -m1 '^top-1 accuracy' "analysis/$name-$label.txt")"
+          }
+          for set in knbc-dev:data/eval/knbc-dev.json ajimee:data/ajimee/evaluation_items.json; do
+            name=${set%%:*} file=${set#*:}
+            variant "$name" "$file" no-context --no-context
+            variant "$name" "$file" context-20 --context-chars 20
+            variant "$name" "$file" context-80 --context-chars 80
+            variant "$name" "$file" margin-0 --min-margin 0 --proper-margin off
+            variant "$name" "$file" proper-off --proper-margin off
+            variant "$name" "$file" passes-32 --inference-limit 32
+            variant "$name" "$file" model-alone --model-alone
+          done
+      # Learning with verification through the engine host, as the
+      # through-host job measures it, with one line per sentence: each
+      # arm's result, and the draft and the verified text of verification
+      # and learning together (docs/learning.md, "What learning adds to the
+      # model"). Three hosts at a time, one inference thread each.
+      - name: Learning through the host, sentence by sentence (KNB corpus dev)
+        run: |
+          set -euo pipefail
+          target/release/tsubame bench learning --data data/eval/knbc-dev.json \
+            --through-host --jobs 3 --threads 1 --dump analysis/knbc-dev-learning.tsv \
+            > analysis/knbc-dev-learning.txt
+          grep -m1 '^learning added to verification ' analysis/knbc-dev-learning.txt
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          cat > analysis/NOTICE.txt <<'NOTICE'
+          These files hold sentences of two evaluation sets, converted by tsubame.
+          KNB corpus 1.0 (Kyoto University and NTT), dev half as derived by
+          `tsubame bench derive`: BSD-3-Clause; its copyright notice, conditions
+          and disclaimer are in KNBC-README.txt. AJIMEE-Bench JWTD_v2/v1
+          (https://github.com/azooKey/AJIMEE-Bench): CC BY-SA 3.0, from the
+          Japanese Wikipedia Typo Dataset; its README is AJIMEE-Bench-README.md.
+          The files it-loanwords and special-readings are tsubame's own
+          (MIT or Apache-2.0).
+          NOTICE
+          cp data/knbc/KNBC_v1.0_090925_utf8/README.txt analysis/KNBC-README.txt
+          cp data/ajimee/README.md analysis/AJIMEE-Bench-README.md
+          {
+            echo "### Where conversions go wrong (dev sets only)"
+            echo '```'
+            for f in analysis/*.txt; do
+              case $f in
+                */NOTICE.txt | */KNBC-README.txt) continue ;;
+                */knbc-dev-learning.txt)
+                  echo "knbc-dev learning: $(grep -m1 '^learning added to verification ' "$f")"
+                  continue ;;
+              esac
+              echo "$(basename "$f" .txt): $(grep -m1 '^top-1 accuracy' "$f")"
+              grep -m1 -A1 '^compared with the baseline' "$f" | tail -n 1 || true
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the outputs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: accuracy-analysis
+          path: analysis/
+          retention-days: 30
+
   dependencies:
     name: licenses + advisories (cargo-deny)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

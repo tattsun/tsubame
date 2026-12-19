@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Fails if a Windows program file needs a DLL that Windows itself lacks.
+"""Fails if a Windows program file needs a DLL that Windows itself lacks,
+or lacks the hardening every file of the package is built with.
 
-    check-pe-imports.py [--forbid-only] [--self-test] <file or directory>...
+    check-pe-imports.py [--forbid-only [--hardening]] [--self-test] <file or directory>...
+    check-pe-imports.py --guarded-objects <.lib file or directory>...
 
 Reads the import tables (ordinary and delay-loaded) of every file given, or
 found under a directory given that is named `.dll` or `.exe` or starts as a
@@ -14,9 +16,28 @@ friends), a freshly installed Windows does not, and a program that imports
 one cannot be loaded there. Nothing run on the build machine notices. See
 "The C runtime" in docs/windows-frontend.md.
 
+Each file must also have been built with the hardening of
+.cargo/config.toml, which its headers say: address space layout
+randomization (DYNAMIC_BASE, with relocations; HIGH_ENTROPY_VA for 64-bit
+files), data execution prevention (NX_COMPAT), Control Flow Guard (GUARD_CF,
+and instrumented code in the load configuration), compatibility with shadow
+stacks for x86 and x64 (/CETCOMPAT: a debug directory entry of type 20), and
+imports looked for in System32 only (/DEPENDENTLOADFLAG:0x800, in the load
+configuration). Why: the text service's DLL is part of every program the
+user types in, and a program started with strict Control Flow Guard or
+strict shadow stacks refuses a DLL built without them. See "Hardening" in
+docs/windows-frontend.md.
+
 `--forbid-only` checks only for the runtime DLLs named in FORBIDDEN: for
 programs that are not in the package and may use more of Windows than the
-list allows.
+list allows. With `--hardening` also for the hardening.
+
+`--guarded-objects` reads static libraries instead (`.lib`, given or found
+under a directory given) and fails if an object in them was not compiled
+with /guard:cf (the compiler's mark, bit 0x800 of the symbol @feat.00): the
+linker marks a program as guarded whatever its objects were compiled
+with, and the indirect calls of code compiled without it go unchecked.
+CI runs it on llama.cpp's libraries, the only native code.
 
 Without it, the check also looks through each file's bytes for the names
 in NETWORK_NAMES (Windows' networking DLLs, its HTTP and XML COM objects,
@@ -91,6 +112,13 @@ ALLOWED_FOR = {
     # signature (bcrypt), and the Authenticode check of a signed installer
     # (wintrust, and crypt32 for the signer's name).
     "bcrypt.dll": {"tsubame-update.exe"},
+    # The settings program's Updates page names the programs that still
+    # have an older text service loaded after an update: Windows' Restart
+    # Manager says which processes use the files the update set aside, and
+    # each program file's version information gives its name
+    # (crates/tsubame-settings/src/win/older.rs).
+    "rstrtmgr.dll": {"tsubame-settings.exe"},
+    "version.dll": {"tsubame-settings.exe"},
     "crypt32.dll": {"tsubame-update.exe"},
     "winhttp.dll": {"tsubame-update.exe"},
     "wintrust.dll": {"tsubame-update.exe"},
@@ -205,76 +233,304 @@ class NotPe(Exception):
     pass
 
 
+class Image:
+    """The headers of a PE image that the checks read."""
+
+    def __init__(self, data):
+        self.data = data
+        try:
+            if data[:2] != b"MZ":
+                raise NotPe("no MZ header")
+            pe = self.u32(0x3C)
+            if data[pe : pe + 4] != b"PE\0\0":
+                raise NotPe("no PE header")
+            self.machine = self.u16(pe + 4)
+            section_count = self.u16(pe + 6)
+            self.characteristics = self.u16(pe + 22)
+            optional = pe + 24
+            magic = self.u16(optional)
+            if magic == 0x10B:  # PE32
+                self.plus = False
+                self.directories = optional + 96
+            elif magic == 0x20B:  # PE32+
+                self.plus = True
+                self.directories = optional + 112
+            else:
+                raise NotPe(f"unknown optional header {magic:#x}")
+            # At the same place in both.
+            self.dll_characteristics = self.u16(optional + 70)
+            self.directory_count = self.u32(self.directories - 4)
+            self.sections = []
+            table = optional + self.u16(pe + 20)
+            for index in range(section_count):
+                entry = table + 40 * index
+                virtual_size, virtual_address, raw_size, raw_offset = struct.unpack_from(
+                    "<IIII", data, entry + 8
+                )
+                self.sections.append((virtual_address, max(virtual_size, raw_size), raw_offset))
+        except (struct.error, ValueError, IndexError) as error:
+            raise NotPe(f"truncated or damaged: {error}") from None
+
+    def u16(self, offset):
+        return struct.unpack_from("<H", self.data, offset)[0]
+
+    def u32(self, offset):
+        return struct.unpack_from("<I", self.data, offset)[0]
+
+    def offset_of(self, rva):
+        for virtual_address, size, raw_offset in self.sections:
+            if virtual_address <= rva < virtual_address + size:
+                return rva - virtual_address + raw_offset
+        raise NotPe(f"address {rva:#x} is in no section")
+
+    def name_at(self, rva):
+        start = self.offset_of(rva)
+        end = self.data.index(b"\0", start)
+        return self.data[start:end].decode("ascii")
+
+    def directory(self, index):
+        """(address, size) of a data directory; (0, 0) if there is none."""
+        if index >= self.directory_count:
+            return 0, 0
+        return struct.unpack_from("<II", self.data, self.directories + 8 * index)
+
+
 def imports(data):
     """(machine, [DLL names]) of a PE image."""
-
-    def u16(offset):
-        return struct.unpack_from("<H", data, offset)[0]
-
-    def u32(offset):
-        return struct.unpack_from("<I", data, offset)[0]
-
     try:
-        if data[:2] != b"MZ":
-            raise NotPe("no MZ header")
-        pe = u32(0x3C)
-        if data[pe : pe + 4] != b"PE\0\0":
-            raise NotPe("no PE header")
-        machine = u16(pe + 4)
-        section_count = u16(pe + 6)
-        optional = pe + 24
-        magic = u16(optional)
-        if magic == 0x10B:  # PE32
-            directories = optional + 96
-        elif magic == 0x20B:  # PE32+
-            directories = optional + 112
-        else:
-            raise NotPe(f"unknown optional header {magic:#x}")
-        directory_count = u32(directories - 4)
-        sections = []
-        table = optional + u16(pe + 20)
-        for index in range(section_count):
-            entry = table + 40 * index
-            virtual_size, virtual_address, raw_size, raw_offset = struct.unpack_from(
-                "<IIII", data, entry + 8
-            )
-            sections.append((virtual_address, max(virtual_size, raw_size), raw_offset))
-
-        def offset_of(rva):
-            for virtual_address, size, raw_offset in sections:
-                if virtual_address <= rva < virtual_address + size:
-                    return rva - virtual_address + raw_offset
-            raise NotPe(f"address {rva:#x} is in no section")
-
-        def name_at(rva):
-            start = offset_of(rva)
-            end = data.index(b"\0", start)
-            return data[start:end].decode("ascii")
-
-        def directory(index):
-            if index >= directory_count:
-                return 0
-            return u32(directories + 8 * index)
-
+        image = Image(data)
         names = []
         # Import directory: 20-byte entries, the name's address at +12,
         # ended by an entry of zeros.
-        rva = directory(1)
+        rva = image.directory(1)[0]
         if rva:
-            entry = offset_of(rva)
+            entry = image.offset_of(rva)
             while any(data[entry : entry + 20]):
-                names.append(name_at(u32(entry + 12)))
+                names.append(image.name_at(image.u32(entry + 12)))
                 entry += 20
         # Delay-load directory: 32-byte entries, the name's address at +4.
-        rva = directory(13)
+        rva = image.directory(13)[0]
         if rva:
-            entry = offset_of(rva)
+            entry = image.offset_of(rva)
             while any(data[entry : entry + 32]):
-                names.append(name_at(u32(entry + 4)))
+                names.append(image.name_at(image.u32(entry + 4)))
                 entry += 32
-        return MACHINES.get(machine, f"machine {machine:#x}"), names
+        return MACHINES.get(image.machine, f"machine {image.machine:#x}"), names
     except (struct.error, ValueError, IndexError) as error:
         raise NotPe(f"truncated or damaged: {error}") from None
+
+
+# The hardening every program and DLL of the package is built with
+# (.cargo/config.toml; "Hardening" in docs/windows-frontend.md), as the
+# bits of the optional header's DllCharacteristics that say so.
+DYNAMIC_BASE = 0x0040  # address space layout randomization
+HIGH_ENTROPY_VA = 0x0020  # ... over the whole 64-bit address space
+NX_COMPAT = 0x0100  # data execution prevention
+GUARD_CF = 0x4000  # Control Flow Guard
+# The file header's Characteristics: no relocations, so no randomization.
+RELOCS_STRIPPED = 0x0001
+# The load configuration's GuardFlags: the code checks indirect calls.
+GUARD_CF_INSTRUMENTED = 0x00000100
+# A debug directory entry of type 20 (IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS)
+# holds more such bits; this one is /CETCOMPAT.
+DEBUG_TYPE_EX_DLLCHARACTERISTICS = 20
+EX_CET_COMPAT = 0x0001
+# The load configuration's DependentLoadFlags (/DEPENDENTLOADFLAG): where
+# the DLLs the file imports are looked for. LOAD_LIBRARY_SEARCH_SYSTEM32.
+SEARCH_SYSTEM32 = 0x0800
+# x86 and x64 have shadow stacks (CET), ARM64 has not.
+CET_MACHINES = {0x014C, 0x8664}
+
+
+def hardening(data):
+    """What `data`, a PE image, lacks of the hardening the package needs,
+    as a list of reasons (empty: nothing), and a short summary of what it
+    has."""
+    try:
+        image = Image(data)
+        bits = image.dll_characteristics
+        missing = []
+        has = []
+        if bits & DYNAMIC_BASE and not image.characteristics & RELOCS_STRIPPED:
+            has.append("ASLR")
+        else:
+            missing.append(
+                "no address space layout randomization (DYNAMIC_BASE, with relocations)"
+            )
+        if image.plus:
+            if bits & HIGH_ENTROPY_VA:
+                has.append("high-entropy ASLR")
+            else:
+                missing.append("no high-entropy address space layout randomization (HIGH_ENTROPY_VA)")
+        if bits & NX_COMPAT:
+            has.append("DEP")
+        else:
+            missing.append("no data execution prevention (NX_COMPAT)")
+
+        # The load configuration: its first field is its own size, and a
+        # field past that size is not there (older linkers wrote less).
+        guard_flags = 0
+        dependent = 0
+        rva = image.directory(10)[0]
+        if rva:
+            at = image.offset_of(rva)
+            size = image.u32(at)
+            # (DependentLoadFlags, GuardFlags) offsets, PE32+ and PE32.
+            dependent_at, guard_at = (0x4E, 0x90) if image.plus else (0x36, 0x58)
+            if size >= dependent_at + 2:
+                dependent = image.u16(at + dependent_at)
+            if size >= guard_at + 4:
+                guard_flags = image.u32(at + guard_at)
+        if bits & GUARD_CF and guard_flags & GUARD_CF_INSTRUMENTED:
+            has.append("CFG")
+        else:
+            missing.append(
+                "no Control Flow Guard (GUARD_CF, and instrumented code in the load configuration)"
+            )
+
+        if image.machine in CET_MACHINES:
+            extended = None
+            rva, size = image.directory(6)
+            if rva:
+                at = image.offset_of(rva)
+                for entry in range(at, at + size - 27, 28):
+                    if image.u32(entry + 12) != DEBUG_TYPE_EX_DLLCHARACTERISTICS:
+                        continue
+                    raw_size, raw_rva, raw_offset = struct.unpack_from("<III", data, entry + 16)
+                    if raw_size >= 4:
+                        offset = raw_offset or image.offset_of(raw_rva)
+                        extended = image.u32(offset)
+            if extended is not None and extended & EX_CET_COMPAT:
+                has.append("CET")
+            else:
+                missing.append("not marked compatible with shadow stacks (/CETCOMPAT)")
+
+        if dependent & SEARCH_SYSTEM32:
+            has.append("imports from System32")
+        else:
+            missing.append(
+                f"imports may be loaded from outside System32 (DependentLoadFlags {dependent:#x}, "
+                "not /DEPENDENTLOADFLAG:0x800)"
+            )
+        return missing, ", ".join(has)
+    except (struct.error, ValueError, IndexError) as error:
+        raise NotPe(f"truncated or damaged: {error}") from None
+
+
+# The mark the compiler puts in every object it compiled: the value of the
+# symbol @feat.00. 0x800: compiled with /guard:cf.
+FEAT_GUARD_CF = 0x800
+# ANON_OBJECT_HEADER_BIGOBJ's class id (objects compiled with /bigobj).
+BIGOBJ_CLASS = uuid.UUID("d1baa1c7-baee-4ba9-af20-faf66aa4dcb8").bytes_le
+
+
+def library_members(data):
+    """(name, bytes) of each object in a static library (`.lib`, the ar
+    format Microsoft's librarian writes)."""
+    if data[:8] != b"!<arch>\n":
+        raise NotPe("not a static library (no !<arch>)")
+    at = 8
+    names = b""
+    while at + 60 <= len(data):
+        header = data[at : at + 60]
+        name = header[:16].rstrip(b" ")
+        try:
+            size = int(header[48:58])
+        except ValueError:
+            raise NotPe(f"a damaged member header at {at}") from None
+        body = data[at + 60 : at + 60 + size]
+        at += 60 + size + (size & 1)
+        if name == b"//":
+            names = body
+            continue
+        # The symbol tables ("/", twice) and other members of the
+        # librarian's own ("/<ECSYMBOLS>/").
+        if name == b"/" or name.startswith(b"/<"):
+            continue
+        if name.startswith(b"/") and name[1:].isdigit():
+            start = int(name[1:])
+            end = min(i for i in (names.find(b"\0", start), names.find(b"/\n", start), len(names)) if i >= 0)
+            name = names[start:end]
+        yield name.rstrip(b"/").decode("utf-8", "replace"), body
+
+
+def object_features(obj):
+    """The value of @feat.00 in a COFF object; None if it has none. Raises
+    NotPe for what is not an ordinary or /bigobj COFF object: code compiled
+    for link-time code generation (/GL) cannot be checked."""
+    try:
+        sig1, sig2 = struct.unpack_from("<HH", obj, 0)
+        if sig1 == 0 and sig2 == 0xFFFF:
+            version = struct.unpack_from("<H", obj, 4)[0]
+            if version >= 2 and obj[12:28] == BIGOBJ_CLASS:
+                symbols, count = struct.unpack_from("<II", obj, 48)
+                record = 20
+            elif version == 0:
+                return "import"  # a short import entry, not code
+            else:
+                raise NotPe("not an ordinary object (compiled with /GL?)")
+        else:
+            symbols, count = struct.unpack_from("<II", obj, 8)
+            record = 18
+        index = 0
+        while index < count:
+            at = symbols + record * index
+            if obj[at : at + 8] == b"@feat.00":
+                return struct.unpack_from("<I", obj, at + 8)[0]
+            auxiliary = obj[at + record - 1]
+            index += 1 + auxiliary
+        return None
+    except (struct.error, IndexError) as error:
+        raise NotPe(f"truncated or damaged: {error}") from None
+
+
+def guarded_objects(paths):
+    """Checks that every object in the static libraries under `paths` was
+    compiled with /guard:cf. Prints a line per library; returns the number
+    of problems."""
+    failed = 0
+    libraries = []
+    for path in paths:
+        if os.path.isdir(path):
+            for directory, _, files in sorted(os.walk(path)):
+                libraries += [os.path.join(directory, n) for n in sorted(files) if n.lower().endswith(".lib")]
+        else:
+            libraries.append(path)
+    if not libraries:
+        print("error: no static library (.lib) found")
+        return 1
+    for library in libraries:
+        try:
+            with open(library, "rb") as file:
+                data = file.read()
+            members = list(library_members(data))
+        except (OSError, NotPe) as error:
+            print(f"{library}: cannot be read as a static library: {error}")
+            failed += 1
+            continue
+        unguarded = []
+        objects = 0
+        for name, body in members:
+            try:
+                features = object_features(body)
+            except NotPe as error:
+                unguarded.append(f"{name} ({error})")
+                continue
+            if features == "import":
+                continue
+            objects += 1
+            if features is None or not features & FEAT_GUARD_CF:
+                unguarded.append(name if features is None else f"{name} (@feat.00 {features:#x})")
+        if unguarded or objects == 0:
+            print(f"{library}: {objects} object(s)")
+            for name in unguarded:
+                print(f"  error: {name} was not compiled with Control Flow Guard (/guard:cf)")
+            if objects == 0:
+                print("  error: no object in it")
+            failed += len(unguarded) + (objects == 0)
+        else:
+            print(f"{library}: {objects} object(s), each compiled with /guard:cf")
+    return failed
 
 
 def network_names(data):
@@ -346,6 +602,158 @@ def self_test():
     assert network_names(b"\0CoGetObjectContext\0CoCreateInstance\0") == []
     assert network_names(b"improve") == []
     print("self-test: the network names are found in both widths, and the class ids and functions")
+    self_test_hardening()
+    self_test_objects()
+
+
+def build_image(machine=0x8664, bits=None, cet=EX_CET_COMPAT, guard=GUARD_CF_INSTRUMENTED,
+                dependent=SEARCH_SYSTEM32, stripped=False, config_size=None):
+    """A small PE image with the headers the hardening check reads: one
+    section holding a debug directory (with an entry of type 20 unless
+    `cet` is None) and a load configuration."""
+    plus = machine != 0x014C
+    if bits is None:
+        bits = DYNAMIC_BASE | NX_COMPAT | GUARD_CF | (HIGH_ENTROPY_VA if plus else 0)
+    optional_size = 240 if plus else 224
+    image = bytearray(0x400)
+    image[0:2] = b"MZ"
+    struct.pack_into("<I", image, 0x3C, 0x40)
+    image[0x40:0x44] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", image, 0x44, machine, 1, 0, 0, 0, optional_size,
+                     0x2022 | (RELOCS_STRIPPED if stripped else 0))
+    optional = 0x58
+    struct.pack_into("<H", image, optional, 0x20B if plus else 0x10B)
+    struct.pack_into("<H", image, optional + 70, bits)
+    directories = optional + (112 if plus else 96)
+    struct.pack_into("<I", image, directories - 4, 16)
+    section = optional + optional_size
+    image[section : section + 8] = b".rdata\0\0"
+    struct.pack_into("<IIII", image, section + 8, 0x200, 0x1000, 0x200, 0x200)
+    # The debug directory at 0x1000, its data at 0x1020; the load
+    # configuration at 0x1040.
+    if cet is not None:
+        struct.pack_into("<II", image, directories + 8 * 6, 0x1000, 28)
+        struct.pack_into("<IIHHIIII", image, 0x200, 0, 0, 0, 0,
+                         DEBUG_TYPE_EX_DLLCHARACTERISTICS, 4, 0x1020, 0x220)
+        struct.pack_into("<I", image, 0x220, cet)
+    size = config_size if config_size is not None else (0x94 if plus else 0x5C)
+    struct.pack_into("<II", image, directories + 8 * 10, 0x1040, size)
+    struct.pack_into("<I", image, 0x240, size)
+    dependent_at, guard_at = (0x4E, 0x90) if plus else (0x36, 0x58)
+    struct.pack_into("<H", image, 0x240 + dependent_at, dependent)
+    struct.pack_into("<I", image, 0x240 + guard_at, guard)
+    return bytes(image)
+
+
+def self_test_hardening():
+    for machine in (0x8664, 0x014C, 0xAA64):
+        missing, has = hardening(build_image(machine))
+        assert missing == [], (machine, missing)
+        assert "CFG" in has and ("CET" in has) == (machine != 0xAA64), (machine, has)
+        # ARM64 needs no shadow stack mark, and has none to give.
+        assert hardening(build_image(machine, cet=None))[0] == (
+            [] if machine == 0xAA64 else ["not marked compatible with shadow stacks (/CETCOMPAT)"]
+        ), machine
+    full = DYNAMIC_BASE | NX_COMPAT | GUARD_CF | HIGH_ENTROPY_VA
+    # Each missing piece is found, and only that one.
+    cases = {
+        "DYNAMIC_BASE": {"bits": full & ~DYNAMIC_BASE},
+        "with relocations": {"stripped": True},
+        "HIGH_ENTROPY_VA": {"bits": full & ~HIGH_ENTROPY_VA},
+        "NX_COMPAT": {"bits": full & ~NX_COMPAT},
+        "GUARD_CF": {"bits": full & ~GUARD_CF},
+        "instrumented": {"guard": 0},
+        "/CETCOMPAT": {"cet": 0},
+        "DependentLoadFlags 0x0": {"dependent": 0},
+        # A load configuration too short to have the fields.
+        "DependentLoadFlags 0x0,": {"config_size": 0x40},
+    }
+    for word, change in cases.items():
+        missing = hardening(build_image(0x8664, **change))[0]
+        expected = 2 if word == "DependentLoadFlags 0x0," else 1
+        assert len(missing) == expected and word.rstrip(",") in " ".join(missing), (word, missing)
+    # A 32-bit file has no high-entropy addresses to ask for.
+    assert hardening(build_image(0x014C, bits=DYNAMIC_BASE | NX_COMPAT | GUARD_CF))[0] == []
+    print("self-test: each missing piece of the hardening is found, for x64, x86 and ARM64")
+
+
+def build_object(feat, bigobj=False, auxiliary=True):
+    """A COFF object with a symbol before @feat.00 (with an auxiliary record
+    after it, which the scan must skip), then @feat.00 = `feat` (none if
+    None)."""
+    record = 20 if bigobj else 18
+    symbols = []
+    name = b".text\0\0\0"
+    if bigobj:
+        symbols.append(name + struct.pack("<IiHBB", 0, 1, 0, 3, 1 if auxiliary else 0))
+    else:
+        symbols.append(name + struct.pack("<IhHBB", 0, 1, 0, 3, 1 if auxiliary else 0))
+    if auxiliary:
+        # Made to look like @feat.00, which the scan must not take for it.
+        symbols.append(b"@feat.00" + b"\xff" * (record - 8))
+    if feat is not None:
+        if bigobj:
+            symbols.append(b"@feat.00" + struct.pack("<IiHBB", feat, -1, 0, 3, 0))
+        else:
+            symbols.append(b"@feat.00" + struct.pack("<IhHBB", feat, -1, 0, 3, 0))
+    if bigobj:
+        header = struct.pack("<HHHHI16sIIIIIII", 0, 0xFFFF, 2, 0x8664, 0, BIGOBJ_CLASS,
+                             0, 0, 0, 0, 0, 56, len(symbols))
+    else:
+        header = struct.pack("<HHIIIHH", 0x8664, 0, 0, 20, len(symbols), 0, 0)
+    return header + b"".join(symbols) + struct.pack("<I", 4)
+
+
+def build_library(members):
+    """An ar archive as Microsoft's librarian writes it: two symbol tables,
+    the long names, then the objects."""
+
+    def member(name, body):
+        header = name.ljust(16) + b"0".ljust(12) + b"".ljust(6) + b"".ljust(6) + b"0".ljust(8)
+        header += str(len(body)).encode().ljust(10) + b"`\n"
+        return header + body + (b"\n" if len(body) & 1 else b"")
+
+    long_names = b"".join(name.encode() + b"\0" for name, _ in members)
+    out = b"!<arch>\n" + member(b"/", b"\0" * 4) + member(b"/", b"\0" * 9) + member(b"//", long_names)
+    offset = 0
+    for name, body in members:
+        out += member(f"/{offset}".encode(), body)
+        offset += len(name) + 1
+    return out
+
+
+def self_test_objects():
+    guarded = FEAT_GUARD_CF | 0x10 | 0x1
+    for bigobj in (False, True):
+        assert object_features(build_object(guarded, bigobj)) == guarded
+        assert object_features(build_object(0x10, bigobj)) == 0x10
+        assert object_features(build_object(None, bigobj)) is None
+        assert object_features(build_object(guarded, bigobj, auxiliary=False)) == guarded
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory:
+        good = os.path.join(directory, "good.lib")
+        bad = os.path.join(directory, "sub", "bad.lib")
+        os.makedirs(os.path.dirname(bad))
+        with open(good, "wb") as file:
+            file.write(build_library([("a.obj", build_object(guarded)), ("b.obj", build_object(guarded, True))]))
+        with open(bad, "wb") as file:
+            file.write(build_library([
+                ("ggml.c.obj", build_object(guarded)),
+                ("ggml-cpu.cpp.obj", build_object(0x10, True)),
+                ("asm.obj", build_object(None)),
+            ]))
+        names = [name for name, _ in library_members(open(bad, "rb").read())]
+        assert names == ["ggml.c.obj", "ggml-cpu.cpp.obj", "asm.obj"], names
+        import contextlib
+        import io
+
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            assert guarded_objects([good]) == 0
+            assert guarded_objects([directory]) == 2
+        assert "ggml-cpu.cpp.obj (@feat.00 0x10)" in printed.getvalue(), printed.getvalue()
+        assert "asm.obj was not" in printed.getvalue(), printed.getvalue()
+    print("self-test: objects compiled without /guard:cf are found in a library, /bigobj ones too")
 
 
 def starts_as_program(path):
@@ -370,16 +778,34 @@ def find(paths):
             yield path
 
 
+OPTIONS = ("--forbid-only", "--hardening", "--self-test", "--guarded-objects")
+
+
 def main(arguments):
     forbid_only = "--forbid-only" in arguments
+    # The hardening is checked in the full check, and with --forbid-only
+    # when asked for.
+    check_hardening = not forbid_only or "--hardening" in arguments
     if "--self-test" in arguments:
         self_test()
-    paths = [a for a in arguments if a not in ("--forbid-only", "--self-test")]
+    paths = [a for a in arguments if a not in OPTIONS]
     if "--self-test" in arguments and not paths:
         return 0
-    if not paths or any(a.startswith("-") for a in paths):
+    if (
+        not paths
+        or any(a.startswith("-") for a in paths)
+        or ("--hardening" in arguments and not forbid_only)
+        or ("--guarded-objects" in arguments and (forbid_only or "--hardening" in arguments))
+    ):
         print(__doc__.strip(), file=sys.stderr)
         return 2
+    if "--guarded-objects" in arguments:
+        failed = guarded_objects(paths)
+        if failed:
+            print(f"error: {failed} problem(s)")
+            return 1
+        print("ok: every object in the libraries was compiled with /guard:cf")
+        return 0
     checked = 0
     failed = 0
     for path in find(paths):
@@ -388,6 +814,7 @@ def main(arguments):
             with open(path, "rb") as file:
                 data = file.read()
             machine, names = imports(data)
+            missing, has = hardening(data) if check_hardening else ([], "")
         except (OSError, NotPe) as error:
             print(f"{path}: cannot be read as a Windows program: {error}")
             failed += 1
@@ -395,6 +822,11 @@ def main(arguments):
         # Windows compares these names without regard to case.
         unique = sorted({name.lower() for name in names})
         print(f"{path} ({machine}): {' '.join(unique) or '(no imports)'}")
+        if check_hardening:
+            print(f"  hardened: {has or 'nothing'}")
+            for reason in missing:
+                print(f"  error: {reason} (see .cargo/config.toml)")
+                failed += 1
         for name in unique:
             if FORBIDDEN.match(name):
                 print(
@@ -428,12 +860,18 @@ def main(arguments):
     if failed:
         print(f"error: {failed} problem(s) in {checked} file(s)")
         return 1
+    hardened = (
+        ", each with ASLR, DEP, Control Flow Guard, shadow stack compatibility (x86, x64) "
+        "and imports from System32 only"
+        if check_hardening
+        else ""
+    )
     if forbid_only:
-        print(f"ok: {checked} file(s) import no C or C++ runtime DLL")
+        print(f"ok: {checked} file(s) import no C or C++ runtime DLL{hardened}")
     else:
         print(
             f"ok: {checked} file(s) import only what Windows itself has, "
-            "and name no networking DLL, HTTP object or network class"
+            f"and name no networking DLL, HTTP object or network class{hardened}"
         )
     return 0
 

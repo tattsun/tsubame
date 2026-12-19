@@ -375,6 +375,35 @@ fn unknown_characters_pass_through() {
     assert!(best.segments[0].known);
 }
 
+/// Laughter typed in romaji (TSU-112) is letters in the reading, `www`
+/// and not `っっw`, and they convert as any other letters do: they pass
+/// through, and the words around them convert as without them.
+#[test]
+fn typed_laughter_converts_as_letters() {
+    let dict = mini_dict();
+    let mut session = Session::new(Arc::clone(&dict));
+    for (keys, reading, best) in [
+        ("kyouhawww", "きょうはｗｗｗ", "今日はｗｗｗ"),
+        ("kyouhaww", "きょうはｗｗ", "今日はｗｗ"),
+        ("kyouhaww.", "きょうはｗｗ。", "今日はｗｗ。"),
+        ("wwwkyouha", "ｗｗｗきょうは", "ｗｗｗ今日は"),
+        (
+            "kyouhawwwwwwtenki",
+            "きょうはｗｗｗｗｗｗてんき",
+            "今日はｗｗｗｗｗｗ天気",
+        ),
+        // A doubled consonant before a vowel is a small tsu as ever.
+        ("kyouhawwa", "きょうはっわ", "今日はっわ"),
+    ] {
+        let mut composer = crate::Composer::new();
+        composer.push_str(keys);
+        assert_eq!(composer.reading(), reading, "{keys}");
+        assert_eq!(best_text(&mut session, reading), best, "{keys}");
+        let candidates = convert(&dict, &Request::new(reading).n_best(5));
+        assert_matches_reference(&dict, reading, "", 5, &candidates);
+    }
+}
+
 #[test]
 fn readings_outside_the_bmp() {
     let dict = mini_dict();

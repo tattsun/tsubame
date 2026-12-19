@@ -111,7 +111,10 @@ Inside the core:
   consonants, `n`/`nn`, small tsu, backspace), driven entirely by a rule table
   that can be replaced or extended
   ([default table](../crates/tsubame-core/src/romaji_default.tsv)); a user's
-  table is read in Google Japanese Input's format, with bounds.
+  table is read in Google Japanese Input's format, with bounds. Beyond the
+  table it decides how a run of one key ends: a run that no kana follows is
+  letters, so `www` is laughter (`ｗｗｗ`, full-width) and not `っっw`
+  ([romaji.md](romaji.md)).
 * **`dict`**: a compiled binary dictionary that is memory-mapped and read in
   place, and the builder that produces it. Sources are pluggable through the
   `DictionarySource` trait; Mozc's open-source dictionary is the first one.
@@ -283,6 +286,16 @@ of postal codes). The format
 favours simplicity and lookup speed over size; a succinct trie and a
 compressed matrix could roughly halve it.
 
+Reading Mozc's data adds one kind of spelling that it lacks. A kanji
+repeated within a word is written with `々`, and Mozc has most such words
+both ways (`色々` and `色色`), but has 195 spellings only with the kanji
+twice: `赤赤` for `あかあか`, `黒黒`, `忌忌しい`. Each of their 205 entries gets a copy with
+`々`, in the same class and one point cheaper, so that it comes just before
+the doubled spelling wherever that one would be offered, and nowhere else
+([`dict/repeat.rs`](../crates/tsubame-core/src/dict/repeat.rs)). Only
+readings that say one stretch twice count (`くろぐろ` with the second voiced
+too), and never proper nouns: `明明` for `あきまさ` is a given name.
+
 **Search.** The lattice has one node per dictionary entry per matching stretch
 of the reading. The forward pass keeps, for each position, the cheapest path
 per distinct right context id; a word's best predecessor is then one scan of
@@ -376,6 +389,28 @@ the same accuracy within noise, but with each step fewer drafts that were
 right became wrong, and fewer forward passes were needed. The margin was
 chosen on the dev set only.
 
+**Names the dictionary has.** The model knows few of the place names that
+the dictionary has, and reads one it does not know as common words that
+sound alike: `先斗町` became `ポンと朝`, `宮内庁` became `区内町`. An
+objection against a word that the dictionary has only as the name of a
+place, an organisation or a thing is therefore acted on only from a margin
+of 3 (`--proper-margin`). The dictionary records which word classes
+are names, and which of those are people's, from Mozc's class table. A
+spelling that the dictionary also has as another kind of word does not
+count, nor one that writes a number (`十六` is a place in Mozc), nor one
+whose cheapest entry as a name is a person's. Mozc gives 385,000 of its
+1.08 million spellings an entry as a name, common words among them (`団`
+and `方` as family names, `ボタン` as a given name, `十六日` as a place);
+and when the lattice writes a common word as a person's name (`麻衣子` for
+`舞妓`, `継体` for `携帯`), the model is usually right to change it: eight of
+the KNB dev sentences that verification fixes are such. What the user
+taught or registered follows its own rules instead
+([learning.md](learning.md#with-the-neural-lane)). On KNB dev the rule
+keeps a name in 18 of the 2,167 results and gains 6 sentences (1,244 to
+1,250, none broken); AJIMEE-Bench (173 of 200) and the IT loanwords (38 of
+38) are unchanged. The margin was chosen on KNB dev and AJIMEE-Bench
+together ([the sweep](accuracy-analysis.md#names-the-dictionary-has)).
+
 **Dead ends.** Sometimes no path through the lattice starts the way the model
 wants: the model drifted from the reading, or wants a word the dictionary
 lacks. Then the constraint is refused and the loop goes on to the model's next
@@ -392,12 +427,23 @@ sentence of the 2,167 in the KNB dev set comes out differently, and one of
 prefers an accepted output, the lattice could produce an accepted output for
 almost every benchmark sentence, so missing words are a small part of the
 errors ([the numbers](benchmarks.md#accuracy-with-the-neural-lane)). The lane therefore admits a word from the
-model only when its reading can be *derived* rather than trusted: a
-dictionary word whose first sound is voiced in a compound (`かけ` 駆け read
-`がけ` after 夜). An admitted word is added to the lattice of that one
+model only when its reading can be *derived* rather than trusted:
+
+* a dictionary word whose first sound is voiced in a compound (`かけ` 駆け
+  read `がけ` after 夜). The word before it may be one the model wants and
+  the draft did not have there (`夜` where the draft had `ヨガ` for `よが`);
+  of two readings with the same spelling the longer is taken (`隣` for
+  `どなり`, not `どな`, in `南隣`);
+* a kanji of the dictionary followed by `々` where its reading is said twice
+  (`赤々` for `あかあか`, `進々堂`).
+
+The model is asked to write out what it wants only where one of these could
+follow. An admitted word is added to the lattice of that one
 composition and competes like any other word. Everything else the model
 proposes without a path, such as `織田信長` for `おだのぶなり`, is refused. This
-can be switched off (`--no-admit`).
+can be switched off (`--no-admit`). [Gaps in the
+lattice](accuracy-analysis.md#gaps-in-the-lattice) has what the second
+derivation and the wider first one reach.
 
 Digits for a spelled-out number (`よんじゅうご` → `45`, never `54`) used to be
 admitted the same way. They no longer need to be: the core's search under a
@@ -457,7 +503,7 @@ the caller's process.
 compile time (no run-time dispatch: a distributed build needs AVX2 and
 checks for it); no GPU backend is built (the model's
 process may only compute, see `docs/ipc-security.md`); words are
-admitted only for voiced compounds; when the loop runs out of
+admitted only for voiced compounds and kanji said twice; when the loop runs out of
 passes the tail of the result has not been read by the model; the display
 policy ([`docs/live-conversion.md`](live-conversion.md)) is measured
 by simulated typing, by typing through the engine host, which runs it, and

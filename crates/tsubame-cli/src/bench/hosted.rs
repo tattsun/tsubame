@@ -31,11 +31,11 @@ use super::learning;
 use super::stats::sign_test;
 use super::{Item, machine};
 use tsubame_core::romaji::kana_to_romaji;
-use tsubame_core::{Dictionary, LearningParams, RomajiTable};
+use tsubame_core::{Dictionary, LearningParams, RomajiTable, Session};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
 use tsubame_ipc::proto::{
-    Composition, EngineState, ErrorCode, MAX_CANDIDATES, NeuralState, NeuralStatus, Setting,
-    Update, Want,
+    Chosen, Composition, EngineState, ErrorCode, MAX_CANDIDATES, NeuralState, NeuralStatus,
+    Setting, Update, Want,
 };
 use tsubame_ipc::transport::{Endpoint, TransportError};
 
@@ -451,6 +451,7 @@ pub fn accuracy(
         ranked: ranked.to_vec(),
         kind: None,
         detail: String::new(),
+        spelling: None,
     };
     let control = running.connect()?;
     for item in items {
@@ -1298,6 +1299,12 @@ const ARMS: [Arm; 5] = [
 
 struct ArmRun {
     run: learning::Run,
+    /// The dictionary's first candidate for each item, before the lane
+    /// verified it (the output itself where the lane is off).
+    drafts: Vec<String>,
+    /// For each item, whether the output is right up to spelling
+    /// (docs/benchmarks.md, "Right up to spelling"); judged after the run.
+    spelling: Vec<bool>,
     /// Items whose update changed the first candidate.
     changed: usize,
     /// Items for which no update arrived.
@@ -1337,6 +1344,8 @@ fn simulate(
             lessons: 0,
             commit_seconds: 0.0,
         },
+        drafts: vec![String::new(); items.len()],
+        spelling: Vec::new(),
         changed: 0,
         unverified: 0,
     };
@@ -1369,23 +1378,25 @@ fn simulate(
                     }
                     None => {
                         out.unverified += 1;
-                        draft
+                        draft.clone()
                     }
                 }
             } else {
-                draft
+                draft.clone()
             };
             let correct = item.expected.contains(&output);
             // As in the in-process benchmark: a right conversion is
-            // accepted, a wrong one corrected to what the user meant.
-            let committed = if correct {
-                output.clone()
-            } else {
-                item.expected[item.expected.len() - 1].clone()
-            };
-            out.run.outcomes[index] = learning::Outcome { correct, output };
+            // accepted, a wrong one corrected to what the user meant, which
+            // the user chooses (from the candidates, as a frontend says).
             let started = Instant::now();
-            call("commit", client.commit(&committed))?;
+            if correct {
+                call("commit", client.commit(&output))?;
+            } else {
+                let committed = &item.expected[item.expected.len() - 1];
+                call("commit", client.commit_chosen(committed, Chosen::List))?;
+            }
+            out.run.outcomes[index] = learning::Outcome { correct, output };
+            out.drafts[index] = draft;
             out.run.commit_seconds += started.elapsed().as_secs_f64();
         }
         out.run.lessons += call("user data", control.user_data())?.lessons as usize;
@@ -1458,6 +1469,19 @@ pub fn learning(
     for (arm, result) in ARMS.into_iter().zip(results) {
         arms.push((arm, result.expect("every arm was run")?));
     }
+    // Right up to spelling, judged on the plain dictionary's lattice of
+    // each reading, as `bench accuracy` judges it.
+    let mut session = Session::new(Arc::clone(dict));
+    for (_, result) in &mut arms {
+        result.spelling = items
+            .iter()
+            .zip(&result.run.outcomes)
+            .map(|(item, outcome)| {
+                outcome.correct
+                    || super::spelling::right_up_to_spelling(&mut session, item, &outcome.output)
+            })
+            .collect();
+    }
 
     // The two arms without the lane are what `bench learning` measures in
     // this process: the host must give the same answers.
@@ -1501,6 +1525,42 @@ impl HostedLearning {
             |_| true,
         );
         100.0 * (fixed as f64 - broken as f64) / n as f64
+    }
+
+    /// One tab-separated line per item: whether each arm got it right, in
+    /// the order of [`ARMS`], and what the arms with the lane showed, with
+    /// the dictionary's draft of the product arm before the lane verified it.
+    pub fn render_dump(&self, items: &[Item]) -> String {
+        let clean = |text: &str| text.replace(['\t', '\n'], " ");
+        let arm = |name: &str| {
+            &self
+                .arms
+                .iter()
+                .find(|(arm, _)| arm.name == name)
+                .expect("a name from ARMS")
+                .1
+        };
+        let mut out = String::from(
+            "#index\tbefore\tdictionary\tlearning\tverification\tproduct\tunguarded\t\
+             verification_output\tproduct_draft\tproduct_output\tunguarded_output\texpected\n",
+        );
+        for (index, item) in items.iter().enumerate() {
+            let _ = write!(out, "{}\t{}", clean(&item.index), self.prior[index]);
+            for (_, result) in &self.arms {
+                let _ = write!(out, "\t{}", u8::from(result.run.outcomes[index].correct));
+            }
+            let product = arm("verification + learning");
+            let _ = writeln!(
+                out,
+                "\t{}\t{}\t{}\t{}\t{}",
+                clean(&arm("verification").run.outcomes[index].output),
+                clean(&product.drafts[index]),
+                clean(&product.run.outcomes[index].output),
+                clean(&arm("the same without the guard").run.outcomes[index].output),
+                clean(&item.expected[item.expected.len() - 1]),
+            );
+        }
+        out
     }
 
     pub fn render(&self, items: &[Item]) -> String {
@@ -1574,6 +1634,44 @@ impl HostedLearning {
             "verification + learning",
         );
 
+        let _ = writeln!(
+            out,
+            "\nright up to spelling (docs/benchmarks.md, \"Right up to spelling\"):"
+        );
+        for (arm, result) in &self.arms {
+            let right = result.spelling.iter().filter(|&&right| right).count();
+            let _ = writeln!(
+                out,
+                "{:<30}{:>20}",
+                arm.name,
+                format!("{:.1}% ({right}/{n})", percent(right, n)),
+            );
+        }
+        let spelling = |name: &str| {
+            &self
+                .arms
+                .iter()
+                .find(|(arm, _)| arm.name == name)
+                .expect("a name from ARMS")
+                .1
+                .spelling
+        };
+        let (fixed, broken) = spelling("verification")
+            .iter()
+            .zip(spelling("verification + learning"))
+            .fold((0, 0), |(fixed, broken), (&before, &after)| {
+                (
+                    fixed + usize::from(!before && after),
+                    broken + usize::from(before && !after),
+                )
+            });
+        let _ = writeln!(
+            out,
+            "learning added to verification, right up to spelling: {fixed} fixed, {broken} \
+             broken, {:+.2} points",
+            100.0 * (fixed as f64 - broken as f64) / n.max(1) as f64
+        );
+
         learning::render_buckets(
             &mut out,
             &self.users,
@@ -1637,5 +1735,69 @@ mod tests {
         for wrong in ["", "x", "1:2:3:4.0", "-1", "a:00.10"] {
             assert_eq!(parse_ps_time(wrong), None, "{wrong}");
         }
+    }
+
+    fn arm_run(outputs: &[(&str, bool)], drafts: &[&str]) -> ArmRun {
+        ArmRun {
+            run: learning::Run {
+                outcomes: outputs
+                    .iter()
+                    .map(|&(output, correct)| learning::Outcome {
+                        correct,
+                        output: output.to_string(),
+                    })
+                    .collect(),
+                recognized: 0,
+                taught: 0,
+                lessons: 0,
+                commit_seconds: 0.0,
+            },
+            drafts: drafts.iter().map(|d| d.to_string()).collect(),
+            spelling: vec![false; outputs.len()],
+            changed: 0,
+            unverified: 0,
+        }
+    }
+
+    #[test]
+    fn the_dump_has_a_line_per_sentence_with_every_arm() {
+        let items: Vec<Item> = ["時", "僕"]
+            .iter()
+            .enumerate()
+            .map(|(n, text)| Item {
+                index: format!("A-{n}"),
+                reading: String::new(),
+                context: String::new(),
+                expected: vec![format!("x\t{text}")],
+                category: String::new(),
+                cluster: "A".to_string(),
+            })
+            .collect();
+        let outputs: [&[(&str, bool)]; 5] = [
+            &[("とき", false), ("ぼく", false)],
+            &[("時", true), ("ぼく", false)],
+            &[("とき", false), ("僕", true)],
+            &[("時", true), ("僕", true)],
+            &[("とき", false), ("僕", true)],
+        ];
+        let arms = ARMS
+            .iter()
+            .zip(outputs)
+            .map(|(arm, outputs)| (*arm, arm_run(outputs, &["d0", "d1"])))
+            .collect();
+        let report = HostedLearning {
+            arms,
+            users: vec![vec![0, 1]],
+            prior: vec![0, 1],
+            differs_plain: 0,
+            differs_learning: 0,
+        };
+        let dump = report.render_dump(&items);
+        let lines: Vec<&str> = dump.lines().collect();
+        assert_eq!(lines.len(), 3, "{dump}");
+        assert_eq!(lines[0].split('\t').count(), 12);
+        // A tab in a text is written as a space.
+        assert_eq!(lines[1], "A-0\t0\t0\t1\t0\t1\t0\tとき\td0\t時\tとき\tx 時");
+        assert_eq!(lines[2], "A-1\t1\t0\t0\t1\t1\t1\t僕\td1\t僕\t僕\tx 僕");
     }
 }

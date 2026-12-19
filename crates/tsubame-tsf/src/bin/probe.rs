@@ -44,6 +44,9 @@
 //!                       [--integrity medium]
 //! tsubame-tsf-probe marks --screenshot <file.bmp> [--host <tsubame-host.exe>]
 //!                       [--integrity medium]
+//! tsubame-tsf-probe older --screenshot <file.bmp> [--high-contrast on]
+//!                       [--host <tsubame-host.exe>] [--integrity medium]
+//! tsubame-tsf-probe strict [--controls <directory>] [--integrity medium]
 //! tsubame-tsf-probe exports <tsubame_tsf.dll>
 //! tsubame-tsf-probe ordinary <program> [<argument>...]
 //! ```
@@ -77,6 +80,33 @@
 //! the line's colour, to say which programs draw it. Learning is off while
 //! it types, and the live conversion and theme settings are put back
 //! after.
+//!
+//! `older` checks the note an application that runs an older version of
+//! the text service than the host shows under its first list (TSU-96). CI
+//! runs it with a text service built to say it is 0.1.0
+//! (`TSUBAME_TSF_TEST_VERSION`) installed in place of the real one, so that
+//! the host is newer. The note must be under the first list the probe
+//! opens (the suggestions, or else the candidates), with its text as the
+//! list's help text and told to a screen reader once as a notification;
+//! it must stay while light and dark are switched with the list open, and
+//! be gone, for good, once the list has closed: the next list has none.
+//! Each is photographed. With `--high-contrast on` it switches high
+//! contrast on before the first list (and off at the end). Learning is off
+//! while it types; nothing is committed.
+//!
+//! `strict` types in a program that runs in strict mode: it starts itself
+//! again with strict Control Flow Guard and, where the machine has them,
+//! strict shadow stacks, as some browsers start their processes, and there
+//! checks that the policies are in force, that a control DLL from
+//! `--controls` built without Control Flow Guard (`no-guard.dll`) is
+//! refused (where given), and that the text service loads and types. Before
+//! that it starts itself without a window, where shadow stacks also refuse
+//! DLLs not marked /CETCOMPAT, and checks that `no-guard.dll` and
+//! `no-cet.dll` (built without /CETCOMPAT) are refused there and the text
+//! service's DLL is loaded: a process with that policy cannot show a
+//! window on today's Windows (see `probe/strict.rs`). Where there are no
+//! shadow stacks it says so and checks Control Flow Guard alone. Learning
+//! and live conversion are off while it types and put back after.
 //!
 //! `ordinary` runs another program the way an ordinary program runs when
 //! the user is an administrator but has not chosen "Run as administrator":
@@ -113,6 +143,7 @@ fn main() {
 
 #[cfg(windows)]
 mod probe {
+    mod strict;
     mod uia;
     mod uiless;
 
@@ -126,8 +157,10 @@ mod probe {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
+    use tsubame_frontend::version::is_later;
     use tsubame_frontend::{InputMode, kana_input};
     use tsubame_ipc::client::{Client, ClientError, ClientOptions};
+    use tsubame_ipc::confine::{self, protection};
     use tsubame_ipc::inline::{InlineClient, InlineOptions};
     use tsubame_ipc::proto::{
         Edit, EngineState, EnterMode, ErrorCode, FixedPhrase, NeuralState, Setting, UserDataStatus,
@@ -279,6 +312,7 @@ mod probe {
     const VK_END: u16 = 0x23;
     const VK_HOME: u16 = 0x24;
     const VK_LEFT: u16 = 0x25;
+    const VK_UP: u16 = 0x26;
     const VK_RIGHT: u16 = 0x27;
     const VK_DOWN: u16 = 0x28;
     const VK_DELETE: u16 = 0x2E;
@@ -391,6 +425,16 @@ mod probe {
         /// Timer messages [`queue_keys`] took out of the queue between the
         /// keys and did not hand on.
         static TIMERS_HELD: Cell<u64> = const { Cell::new(0) };
+        /// The message [`pump`] took longest to handle since
+        /// [`longest_message`] was last asked, and how long.
+        static LONGEST: Cell<(u32, Duration)> = const { Cell::new((0, Duration::ZERO)) };
+    }
+
+    /// The message [`pump`] took longest to handle since this was last
+    /// called, as `0x0113 for 2 ms`; then starts again.
+    fn longest_message() -> String {
+        let (message, took) = LONGEST.with(|longest| longest.replace((0, Duration::ZERO)));
+        format!("{message:#06x} for {} ms", took.as_millis())
     }
 
     /// Starts writing down the keys that reach the windows.
@@ -429,8 +473,15 @@ mod probe {
                             }
                         });
                     }
+                    let handled = Instant::now();
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
+                    let took = handled.elapsed();
+                    LONGEST.with(|longest| {
+                        if took > longest.get().1 {
+                            longest.set((message.message, took));
+                        }
+                    });
                 }
             }
             if Instant::now() >= until {
@@ -2021,6 +2072,55 @@ mod probe {
         found
     }
 
+    /// The files of the modules loaded in the process `pid`, its program
+    /// first. A 32-bit program sees only the 32-bit modules of another.
+    fn modules_of(pid: u32) -> Result<Vec<String>, String> {
+        use windows_sys::Win32::Foundation::{ERROR_BAD_LENGTH, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW,
+            TH32CS_SNAPMODULE,
+        };
+        let mut snapshot = INVALID_HANDLE_VALUE;
+        // A process that is loading a module at that moment is answered
+        // with ERROR_BAD_LENGTH; asking again is what Microsoft advises.
+        for _ in 0..10 {
+            // SAFETY: a snapshot of this moment, closed below.
+            snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid) };
+            if snapshot != INVALID_HANDLE_VALUE
+                || std::io::Error::last_os_error().raw_os_error() != Some(ERROR_BAD_LENGTH as i32)
+            {
+                break;
+            }
+        }
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(format!(
+                "its modules could not be listed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let mut found = Vec::new();
+        // SAFETY: the snapshot is live until it is closed at the end; the
+        // entry's size is set as the calls require.
+        unsafe {
+            let mut entry = MODULEENTRY32W {
+                dwSize: size_of::<MODULEENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut more = Module32FirstW(snapshot, &mut entry) != 0;
+            while more {
+                let len = entry
+                    .szExePath
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(entry.szExePath.len());
+                found.push(String::from_utf16_lossy(&entry.szExePath[..len]));
+                more = Module32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+        }
+        Ok(found)
+    }
+
     /// Watches the programs every 10 ms until `watching` is cleared, and
     /// returns the engine hosts that appeared meanwhile that this process
     /// did not start, each as "id from the parent's program (its id)". The
@@ -2140,6 +2240,13 @@ mod probe {
         if window.is_null() {
             return "no window".to_string();
         }
+        let (class, program) = class_and_program(window);
+        format!("`{class}` of {program}")
+    }
+
+    /// The class of a window and the file name of its program (`?` if it
+    /// cannot be read).
+    fn class_and_program(window: HWND) -> (String, String) {
         let mut class = [0u16; 128];
         // SAFETY: the buffer is valid for its length; a window that is gone
         // gives 0.
@@ -2171,7 +2278,7 @@ mod probe {
                 CloseHandle(process);
             }
         }
-        format!("`{class}` of {program}")
+        (class, program)
     }
 
     struct Probe {
@@ -2403,6 +2510,136 @@ mod probe {
             ))
         }
 
+        /// What the engine host took away from itself as it started
+        /// (`tsubame_ipc::confine`): what it says in `STATUS`, what is seen
+        /// of its process from outside, and what it has loaded. The host is
+        /// the one the text service started for this pass: the ordinary
+        /// one at medium integrity, the elevated one otherwise. Where the
+        /// probe's job keeps what it starts (the CI runner's does), the
+        /// text service started it at the first key from inside that job,
+        /// as it does in an accessibility helper's (TSU-78).
+        fn confinement(&mut self) {
+            let options = InlineOptions {
+                call_timeout: Duration::from_secs(2),
+                connect_timeout: Duration::from_secs(2),
+            };
+            let asked = InlineClient::connect(&Endpoint::new(), options).and_then(|mut client| {
+                let pid = client.host_pid();
+                let version = client.protocol_version();
+                client
+                    .status()
+                    .map(|status| (pid, version, status.protections))
+            });
+            let (pid, protections) = match asked {
+                Ok((Some(pid), _, Some(protections))) => (pid, protections),
+                Ok((pid, version, protections)) => {
+                    let said = if protections.is_some() {
+                        "said"
+                    } else {
+                        "did not say"
+                    };
+                    self.check(
+                        "setup/host-confined",
+                        false,
+                        format!(
+                            "the host {said} what it took away from itself (protocol \
+                             {version}); its process: {pid:?}"
+                        ),
+                    );
+                    return;
+                }
+                Err(error) => {
+                    self.check(
+                        "setup/host-confined",
+                        false,
+                        format!("the host could not be asked: {error}"),
+                    );
+                    return;
+                }
+            };
+            let missing = protections.wanted & !protections.held;
+            self.check(
+                "setup/host-confined",
+                protections.wanted == protection::ALL
+                    && missing == 0
+                    && protections.privileges == 1,
+                format!(
+                    "host {pid} says: in force: {}; did not take: {}; privileges left: {}",
+                    protection::describe(protections.held),
+                    protection::describe(missing),
+                    protections.privileges
+                ),
+            );
+            match confine::inspect(pid) {
+                Ok(outside) => {
+                    let integrity = outside
+                        .integrity
+                        .map_or("unknown".to_string(), |rid| format!("{rid:#x}"));
+                    let in_job = outside
+                        .in_job
+                        .map_or("unknown".to_string(), |in_job| in_job.to_string());
+                    self.check(
+                        "setup/host-confined-outside",
+                        outside.held == protections.held
+                            && outside.privileges == ["SeChangeNotifyPrivilege"],
+                        format!(
+                            "seen from outside: in force: {}; privileges: {}; integrity \
+                             level {integrity}; in a job: {in_job}",
+                            protection::describe(outside.held),
+                            outside.privileges.join(" "),
+                        ),
+                    );
+                }
+                Err(error) => self.check(
+                    "setup/host-confined-outside",
+                    false,
+                    format!("host {pid} could not be looked at from outside: {error}"),
+                ),
+            }
+            if cfg!(target_pointer_width = "32") {
+                self.note(
+                    "setup/host-modules",
+                    "skipped: a 32-bit program cannot list a 64-bit program's modules".into(),
+                );
+                return;
+            }
+            // Microsoft-signed images only: what the host loaded before it
+            // took that policy must be Windows' own as well.
+            let windows = std::env::var("SystemRoot")
+                .unwrap_or_else(|_| r"C:\Windows".to_string())
+                .to_lowercase();
+            match modules_of(pid) {
+                Ok(modules) if !modules.is_empty() => {
+                    let others: Vec<&str> = modules[1..]
+                        .iter()
+                        .filter(|path| !path.to_lowercase().starts_with(&format!("{windows}\\")))
+                        .map(|path| path.rsplit('\\').next().unwrap_or(path))
+                        .collect();
+                    self.check(
+                        "setup/host-modules",
+                        others.is_empty(),
+                        format!(
+                            "{} modules besides the program; outside the Windows directory: {}",
+                            modules.len() - 1,
+                            if others.is_empty() {
+                                "none".to_string()
+                            } else {
+                                others.join(", ")
+                            }
+                        ),
+                    );
+                }
+                Ok(_) => self.check(
+                    "setup/host-modules",
+                    false,
+                    format!("host {pid} has no modules"),
+                ),
+                Err(error) => {
+                    self.check("setup/host-modules", false, format!("host {pid}: {error}"))
+                }
+            }
+        }
+
         /// The typing tests that every kind of control must pass.
         fn typing(&mut self, kind: &str, control: HWND) {
             self.focus(control);
@@ -2587,6 +2824,7 @@ mod probe {
                     describe_look()
                 ),
             );
+            self.forms_picture(kind, start);
 
             // Dark while open, as the Settings app switches it.
             let set = set_apps_theme(Some(0));
@@ -2600,6 +2838,9 @@ mod probe {
                 format!("switched: {set}; the window shows {}", describe_look()),
             );
             self.theme_picture(kind, "dark");
+            if start != "dark" {
+                self.forms_picture(kind, "dark");
+            }
 
             // High contrast with the window open, as Windows switches it.
             // Windows runs its accessibility helper for that (`sethc.exe`,
@@ -2616,6 +2857,7 @@ mod probe {
                 format!("switched on: {on}; {how}"),
             );
             self.theme_picture(kind, "hc");
+            self.forms_picture(kind, "hc");
             let off = set_high_contrast(false);
             let back = set_apps_theme(was);
             let (restored, how) = self.theme_shown(control, start);
@@ -2910,17 +3152,31 @@ mod probe {
         /// entry's place in the whole list, and Invoke choosing one.
         fn access(&mut self, kind: &str, control: HWND) {
             let step = || pump(Duration::from_millis(5));
+            longest_message();
             let mut watcher = match uia::Watcher::start(&step) {
                 Ok(watcher) => watcher,
                 Err(why) => {
                     self.check(
                         &format!("{kind}/access"),
                         false,
-                        format!("UI Automation's events could not be watched: {why}"),
+                        format!(
+                            "UI Automation's events could not be watched: {why}; the \
+                             longest message on the probe's thread meanwhile: {}",
+                            longest_message()
+                        ),
                     );
                     return;
                 }
             };
+            self.note(
+                &format!("{kind}/access-watcher"),
+                format!(
+                    "registered: {}; the longest message on the probe's thread \
+                     meanwhile: {}",
+                    watcher.started(),
+                    longest_message()
+                ),
+            );
             let answers = counter("access_answers");
             let events = counter("access_events");
             let invoked = counter("entries_invoked");
@@ -3774,7 +4030,20 @@ mod probe {
                 let ours = counter("dpi_changes");
                 let theirs = WITNESS_TOLD.load(Ordering::Relaxed);
                 let set = set_scale(percent);
-                let open = set && wait_for(Duration::from_secs(10), || at(dpi));
+                // Windows tells every per-monitor-aware window at once, the
+                // witness too. When the witness has heard nothing two
+                // seconds after the change, Windows told nobody (as on the
+                // CI runner, every time): waiting the full ten seconds for
+                // the open window then only cost twenty seconds a pass.
+                let started = Instant::now();
+                let nobody_told = || {
+                    !witness.is_null()
+                        && WITNESS_TOLD.load(Ordering::Relaxed) == theirs
+                        && started.elapsed() >= Duration::from_secs(2)
+                };
+                let open = set
+                    && wait_for(Duration::from_secs(10), || at(dpi) || nobody_told())
+                    && at(dpi);
                 let seen = candidate_dpi_and_height();
                 let told = counter("dpi_changes") - ours;
                 let witness_told = WITNESS_TOLD.load(Ordering::Relaxed) - theirs;
@@ -3916,6 +4185,134 @@ mod probe {
                 Ok(()) => println!("probe: screenshot written to {}", path.display()),
                 Err(error) => println!("probe: no screenshot: {error}"),
             }
+        }
+
+        /// A picture of the block of forms at the end of the list, with
+        /// `theme`'s colours, named after it: from the second candidate,
+        /// where the themes' checks look, ↑ twice goes to the first and
+        /// round to the last, the block's; ↓ twice comes back.
+        fn forms_picture(&mut self, kind: &str, theme: &str) {
+            if self.screenshot.is_none() {
+                return;
+            }
+            press(VK_UP);
+            press(VK_UP);
+            wait_for(Duration::from_secs(2), || {
+                diagnostic("labels").is_some_and(|labels| labels != "none")
+            });
+            pump(Duration::from_millis(100));
+            self.theme_picture(kind, &format!("forms-{theme}"));
+            press(VK_DOWN);
+            press(VK_DOWN);
+            pump(Duration::from_millis(100));
+        }
+
+        /// The block of forms at the end of the candidates (all hiragana,
+        /// all katakana, full-width and half-width letters, capitalised,
+        /// lowercase; docs/candidate-list.md): ↑ from the first candidate
+        /// goes to its last entry at once, which writes the keys as typed;
+        /// the window draws the block's labels beside its entries and
+        /// tells UI Automation the same (`ItemStatus`); Enter commits what
+        /// is selected.
+        fn forms(&mut self, kind: &str, control: HWND) {
+            const LABELS: [&str; 6] = [
+                "すべてひらがな",
+                "すべてカタカナ",
+                "全角英字",
+                "半角英字",
+                "先頭だけ大文字",
+                "すべて小文字",
+            ];
+            let step = || pump(Duration::from_millis(5));
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            let listed_before = counter("forms_listed");
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_UP);
+            let shown = list_shown();
+            let lowercase = wait_for(TEXT_TIMEOUT, || text_of(control) == "neko");
+            let window = candidate_window() as usize;
+            let read = uia::pumping(&step, move |automation| {
+                uia::list(automation, window as HWND)
+            });
+            let (read_ok, how) = match &read {
+                Ok(list) => {
+                    let entries = &list.entries;
+                    let labelled: Vec<usize> = entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, entry)| LABELS.contains(&entry.status.as_str()))
+                        .map(|(at, _)| at)
+                        .collect();
+                    let statuses: Vec<&str> = labelled
+                        .iter()
+                        .map(|&at| entries[at].status.as_str())
+                        .collect();
+                    // The block ends the list: its labels are the last
+                    // entries of the last page, in their order.
+                    let tail = LABELS.len().min(entries.len());
+                    let ends = statuses.len() == tail
+                        && statuses == LABELS[LABELS.len() - tail..]
+                        && labelled.first() == Some(&(entries.len() - tail));
+                    let selected = entries.iter().find(|entry| entry.selected);
+                    let last = selected.is_some_and(|entry| {
+                        entry.name == "neko"
+                            && entry.status == "すべて小文字"
+                            && entry.position == entry.size
+                    });
+                    // Drawn beside the same entries (the window records
+                    // which when it paints, which may come a little later).
+                    let expected = labelled
+                        .iter()
+                        .map(usize::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let drawn = wait_for(Duration::from_secs(2), || {
+                        diagnostic("labels").as_deref() == Some(expected.as_str())
+                    });
+                    (
+                        ends && last && drawn,
+                        format!(
+                            "{} entries; labelled (ItemStatus) {labelled:?}: {}; drawn with a \
+                             label: {}; selected: {}",
+                            entries.len(),
+                            statuses.join(" "),
+                            diagnostic("labels").unwrap_or_default(),
+                            selected.map_or_else(
+                                || "none".to_string(),
+                                |entry| format!(
+                                    "{} ({}) at {} of {}",
+                                    code_points(&entry.name),
+                                    entry.status,
+                                    entry.position,
+                                    entry.size
+                                )
+                            )
+                        ),
+                    )
+                }
+                Err(why) => (false, format!("UI Automation: {why}")),
+            };
+            // The form above it, and back.
+            press(VK_UP);
+            let capitalised = wait_for(TEXT_TIMEOUT, || text_of(control) == "Neko");
+            press(VK_DOWN);
+            let again = wait_for(TEXT_TIMEOUT, || text_of(control) == "neko");
+            let listed = counter("forms_listed") - listed_before;
+            self.check(
+                &format!("{kind}/candidate-forms"),
+                shown && lowercase && read_ok && capitalised && again && listed > 0,
+                format!(
+                    "after neko, Space and ↑ the window is up: {shown}, the composition is \
+                     neko: {lowercase}; {how}; ↑ once more gives Neko: {capitalised}, ↓ neko \
+                     again: {again}; pages with the block shown: {listed}"
+                ),
+            );
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/candidate-forms-commit"), control, "neko");
+            self.clear(control);
         }
 
         /// A list longer than one request brings (protocol 8): こう has
@@ -8020,9 +8417,31 @@ mod probe {
     impl Look {
         /// Whether these are the colours of `theme`.
         fn matches(&self, theme: &str) -> bool {
+            let Some((palette, mark)) = Look::palette(theme) else {
+                return false;
+            };
+            self.theme == theme
+                && self.background == palette.flyout.colorref()
+                && self.selected == palette.list_selected.colorref()
+                && (!mark || self.mark == palette.accent.colorref())
+        }
+
+        /// Whether the text service says it drew `theme` and the room
+        /// inside the frame has its colour: for a list with no entry
+        /// selected (the suggestions), where `matches` would look at a
+        /// selection that is not there.
+        fn fills_as(&self, theme: &str) -> bool {
+            Look::palette(theme).is_some_and(|(palette, _)| {
+                self.theme == theme && self.background == palette.flyout.colorref()
+            })
+        }
+
+        /// The palette of `theme`, and whether its selected entry has a
+        /// mark.
+        fn palette(theme: &str) -> Option<(Palette, bool)> {
             // SAFETY: GetSysColor only reads.
             let sys = |index| Rgb::from_colorref(unsafe { GetSysColor(index) });
-            let (palette, mark) = match theme {
+            Some(match theme {
                 "light" => (Palette::light(), true),
                 "dark" => (Palette::dark(), true),
                 "high-contrast" => (
@@ -8037,12 +8456,8 @@ mod probe {
                     }),
                     false,
                 ),
-                _ => return false,
-            };
-            self.theme == theme
-                && self.background == palette.flyout.colorref()
-                && self.selected == palette.list_selected.colorref()
-                && (!mark || self.mark == palette.accent.colorref())
+                _ => return None,
+            })
         }
     }
 
@@ -9396,6 +9811,7 @@ mod probe {
                 ),
             );
         }
+        probe.confinement();
         probe.starting_mode();
         probe.indicator();
         let live_was = probe.live_default(rich, plain);
@@ -9403,6 +9819,7 @@ mod probe {
         probe.typing("richedit", rich);
         probe.candidates("richedit", rich);
         probe.themes("richedit", rich);
+        probe.forms("richedit", rich);
         probe.mouse("richedit", rich);
         probe.screens("richedit", rich);
         probe.access("richedit", rich);
@@ -9966,6 +10383,290 @@ mod probe {
             off && back,
             format!("high contrast off: {off}; AppsUseLightTheme back to {was:?}: {back}"),
         );
+    }
+
+    /// The reading `older` types: a word with candidates and suggestions.
+    const OLDER_TEXT: &str = "nihongo";
+
+    /// Opens the first list for what `older` typed: the suggestions if they
+    /// come, else the candidates (Space until the list is up). Which, or
+    /// `None` if no list came.
+    fn open_first_list() -> Option<&'static str> {
+        if wait_for(Duration::from_secs(3), list_visible) {
+            return Some("suggestions");
+        }
+        for _ in 0..3 {
+            press(VK_SPACE);
+            if wait_for(Duration::from_secs(2), list_visible) {
+                return Some("candidates");
+            }
+        }
+        None
+    }
+
+    /// The help text of the candidate window as UI Automation reads it.
+    fn list_help_text() -> Result<String, String> {
+        let window = candidate_window() as usize;
+        uia::pumping(&|| pump(Duration::from_millis(5)), move |automation| {
+            uia::help_text(automation, window as HWND)
+        })
+    }
+
+    /// See the module's documentation.
+    fn older(host: Option<PathBuf>, screenshot: PathBuf, high_contrast: bool) -> i32 {
+        let mut probe = new_probe(host, Some(screenshot));
+        let frame = probe.frame;
+        let rich = probe.control("RICHEDIT50W", ES_MULTILINE, 0);
+        // SAFETY: a message to our own control.
+        unsafe {
+            SendMessageW(rich, EM_SETEDITSTYLE, SES_USECTF as WPARAM, SES_USECTF);
+        }
+        let plain = probe.control("EDIT", 0, 1);
+        pump(Duration::from_millis(200));
+        // Before the text service is loaded, so that the first list is
+        // drawn in it.
+        let contrast = high_contrast && set_high_contrast(true);
+        if high_contrast {
+            probe.check(
+                "older/high-contrast-on",
+                contrast,
+                format!("high contrast switched on: {contrast}"),
+            );
+            // Windows starts its accessibility helper for the switch, which
+            // can take the foreground for a moment (see `model_lists`).
+            pump(Duration::from_secs(3));
+        }
+        let foreground = take_foreground(frame);
+        probe.focus(rich);
+        let selected = select_tsubame();
+        probe.focus(plain);
+        probe.focus(rich);
+        let loaded = wait_for(Duration::from_secs(10), || counter("activations") > 0);
+        let ready = loaded && probe.wait_for_engine(Duration::from_secs(90));
+        let framework = Framework::open();
+        if !foreground || selected.is_err() || !ready || framework.is_err() {
+            probe.check(
+                "older/setup",
+                false,
+                format!(
+                    "foreground: {foreground}; tsubame selected: {selected:?}; loaded: \
+                     {loaded}; engine ready: {ready}; framework: {:?}",
+                    framework.as_ref().err()
+                ),
+            );
+            return older_finish(probe, contrast);
+        }
+        probe.framework = framework.ok();
+        if let Some(status) = user_data().filter(|status| status.available) {
+            let off = set_learning(false);
+            probe.learning_was = Some(status.learning);
+            probe.check(
+                "older/learning-off",
+                off,
+                format!("learning switched off while the probe types: {off}"),
+            );
+        }
+
+        // This text service says it is older than the host.
+        let own = diagnostic("version").unwrap_or_default();
+        let host_version = Client::connect(&Endpoint::new(), ClientOptions::default())
+            .and_then(|client| client.status())
+            .map(|status| status.host_version)
+            .unwrap_or_default();
+        let state = diagnostic("note").unwrap_or_default();
+        let older = is_later(&host_version, &own);
+        probe.check(
+            "older/versions",
+            older && state == "unseen",
+            format!(
+                "the text service in this process is {own}, the host {host_version}: the \
+                 host is later: {older}; the note: {state}"
+            ),
+        );
+        if !older {
+            return older_finish(probe, contrast);
+        }
+
+        let step = || pump(Duration::from_millis(5));
+        let mut notices = match uia::Watcher::notices(&step) {
+            Ok(notices) => Some(notices),
+            Err(why) => {
+                probe.check(
+                    "older/narrator",
+                    false,
+                    format!("UI Automation's notifications could not be watched: {why}"),
+                );
+                None
+            }
+        };
+        let note = tsubame_tsf::notice::text();
+        let shown = counter("notes_shown");
+        let announced = counter("notes_announced");
+        // Typed again, once, if no list came and the note was not shown:
+        // something else may have had the foreground (high contrast's
+        // helper, above).
+        let mut first = None;
+        let mut typed = Vec::new();
+        for attempt in 0..2 {
+            if attempt > 0 {
+                let _ = take_foreground(frame);
+                pump(Duration::from_millis(500));
+            }
+            probe.focus(plain);
+            probe.focus(rich);
+            probe.japanese();
+            probe.clear(rich);
+            type_text(OLDER_TEXT);
+            first = open_first_list();
+            typed.push(format!(
+                "{} ({})",
+                code_points(&text_of(rich)),
+                first.unwrap_or("no list")
+            ));
+            if first.is_some() || counter("notes_shown") > shown {
+                break;
+            }
+        }
+        let noted = wait_for(Duration::from_secs(3), || counter("notes_shown") > shown);
+        pump(Duration::from_millis(300));
+        let state = diagnostic("note").unwrap_or_default();
+        probe.check(
+            "older/note",
+            first.is_some() && noted && counter("notes_shown") == shown + 1 && state == "shown",
+            format!(
+                "the first list ({}) has the note: {noted} (shown {} time(s)); the note: \
+                 {state}; typed: {}",
+                first.unwrap_or("none came"),
+                counter("notes_shown") - shown,
+                typed.join(", then ")
+            ),
+        );
+        let help = list_help_text();
+        let heard = notices.as_ref().is_some_and(|notices| {
+            wait_for(Duration::from_secs(5), || {
+                notices.seen().iter().any(|notice| notice.text == note)
+            })
+        });
+        let seen = notices.as_ref().map(uia::Watcher::seen).unwrap_or_default();
+        let told = counter("notes_announced") - announced;
+        probe.check(
+            "older/narrator",
+            help.as_deref() == Ok(note.as_str()) && heard && told == 1,
+            format!(
+                "the list's help text: {}; a screen reader was told it: {heard} ({told} \
+                 time(s) by the text service; notifications heard: {})",
+                match &help {
+                    Ok(text) if *text == note => "the note".to_string(),
+                    Ok(text) => code_points(text),
+                    Err(why) => why.clone(),
+                },
+                seen.iter()
+                    .map(|notice| format!("{} [{}]", code_points(&notice.text), notice.activity))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        );
+        let theme = diagnostic("theme").unwrap_or_default();
+        if high_contrast {
+            let look = window_look().is_some_and(|look| look.fills_as("high-contrast"));
+            probe.check(
+                "older/high-contrast",
+                look,
+                format!("the window shows {}", describe_look()),
+            );
+        }
+        marks_picture(&probe, frame, &theme);
+
+        // The other of light and dark, while the list is open: the note
+        // stays.
+        if !high_contrast && first.is_some() {
+            let was = apps_theme();
+            let (value, switched_to) = if theme == "dark" {
+                (Some(1), "light")
+            } else {
+                (Some(0), "dark")
+            };
+            let set = set_apps_theme(value);
+            let looks = set
+                && wait_for(Duration::from_secs(5), || {
+                    window_look().is_some_and(|look| look.fills_as(switched_to))
+                });
+            pump(Duration::from_millis(300));
+            let state = diagnostic("note").unwrap_or_default();
+            probe.check(
+                &format!("older/note-{switched_to}"),
+                looks && list_visible() && state == "shown",
+                format!(
+                    "switched: {set}; the window shows {}; the list is up: {}; the note: {state}",
+                    describe_look(),
+                    list_visible()
+                ),
+            );
+            marks_picture(&probe, frame, switched_to);
+            let back = set_apps_theme(was);
+            wait_for(Duration::from_secs(5), || {
+                window_look().is_some_and(|look| look.fills_as(&theme))
+            });
+            probe.check(
+                "cleanup/older-theme",
+                back,
+                format!("AppsUseLightTheme back to {was:?}: {back}"),
+            );
+        }
+
+        // Closed, the note is gone for this process: the next list has none.
+        probe.clear(rich);
+        let closed = wait_for(Duration::from_secs(3), || !list_visible());
+        let state = diagnostic("note").unwrap_or_default();
+        probe.check(
+            "older/closed",
+            closed && state == "done",
+            format!("the list closed: {closed}; the note: {state}"),
+        );
+        let announced = counter("notes_announced");
+        probe.focus(plain);
+        probe.focus(rich);
+        type_text(OLDER_TEXT);
+        let next = open_first_list();
+        pump(Duration::from_millis(300));
+        let help = list_help_text();
+        probe.check(
+            "older/once",
+            next.is_some()
+                && counter("notes_shown") == shown + 1
+                && counter("notes_announced") == announced
+                && help.as_deref() == Ok(""),
+            format!(
+                "the next list ({}) has no note: shown {} time(s) in all, told {} more \
+                 time(s); its help text: {help:?}",
+                next.unwrap_or("none came"),
+                counter("notes_shown") - shown,
+                counter("notes_announced") - announced
+            ),
+        );
+        if !high_contrast {
+            marks_picture(&probe, frame, "after");
+        }
+        probe.clear(rich);
+        if let Some(mut notices) = notices.take()
+            && let Err(why) = notices.finish(&step)
+        {
+            probe.note("older/narrator-end", why);
+        }
+        older_finish(probe, contrast)
+    }
+
+    /// High contrast off again if `older` switched it on, then `finish`.
+    fn older_finish(mut probe: Probe, contrast: bool) -> i32 {
+        if contrast {
+            let off = set_high_contrast(false);
+            probe.check(
+                "cleanup/older-high-contrast",
+                off,
+                format!("high contrast off: {off}"),
+            );
+        }
+        finish(probe)
     }
 
     /// See the module's documentation.
@@ -11352,7 +12053,78 @@ mod probe {
                 }
                 marks(host, screenshot)
             }
+            Some("older") => {
+                let mut host = None;
+                let mut screenshot = None;
+                let mut high_contrast = false;
+                let mut medium = false;
+                let mut passed_on = Vec::new();
+                for pair in arguments[1..].chunks(2) {
+                    let [option, value] = pair else {
+                        return usage();
+                    };
+                    match option.as_str() {
+                        "--host" => host = Some(PathBuf::from(value)),
+                        "--screenshot" => screenshot = Some(PathBuf::from(value)),
+                        "--high-contrast" if value == "on" => high_contrast = true,
+                        "--integrity" if value == "medium" => {
+                            medium = true;
+                            continue;
+                        }
+                        "--integrity" if value == "is-medium" => continue,
+                        _ => return usage(),
+                    }
+                    passed_on.extend([option.clone(), value.clone()]);
+                }
+                let Some(screenshot) = screenshot else {
+                    return usage();
+                };
+                if medium {
+                    return run_at_medium_integrity("older", &passed_on);
+                }
+                older(host, screenshot, high_contrast)
+            }
             Some("sandboxed-child") if arguments.len() == 6 => sandboxed_child(&arguments[1..]),
+            Some("strict") => {
+                let mut controls = None;
+                let mut medium = false;
+                let mut expect_medium = false;
+                let mut passed_on = Vec::new();
+                for pair in arguments[1..].chunks(2) {
+                    let [option, value] = pair else {
+                        return usage();
+                    };
+                    match option.as_str() {
+                        "--controls" => controls = Some(PathBuf::from(value)),
+                        "--integrity" if value == "medium" => {
+                            medium = true;
+                            continue;
+                        }
+                        "--integrity" if value == "is-medium" => {
+                            expect_medium = true;
+                            continue;
+                        }
+                        _ => return usage(),
+                    }
+                    passed_on.extend([option.clone(), value.clone()]);
+                }
+                if medium {
+                    return run_at_medium_integrity("strict", &passed_on);
+                }
+                strict::strict(controls.as_deref(), expect_medium)
+            }
+            Some("strict-child")
+                if arguments.len() == 3 && ["on", "off"].contains(&arguments[1].as_str()) =>
+            {
+                let controls = (arguments[2] != "-").then(|| PathBuf::from(&arguments[2]));
+                strict::strict_child(arguments[1] == "on", controls.as_deref())
+            }
+            Some("strict-load")
+                if arguments.len() == 3 && ["on", "off"].contains(&arguments[1].as_str()) =>
+            {
+                let controls = (arguments[2] != "-").then(|| PathBuf::from(&arguments[2]));
+                strict::strict_load(arguments[1] == "on", controls.as_deref())
+            }
             Some("ordinary") if arguments.len() >= 2 => {
                 run_as_ordinary_program(&arguments[1], &arguments[2..])
             }
@@ -11370,6 +12142,9 @@ mod probe {
              [--rounds <n>] [--pause-ms <ms>] [--live <on|off>] [--integrity medium]\n       \
              tsubame-tsf-probe marks --screenshot <file.bmp> [--host <tsubame-host.exe>] \
              [--integrity medium]\n       \
+             tsubame-tsf-probe older --screenshot <file.bmp> [--high-contrast on] \
+             [--host <tsubame-host.exe>] [--integrity medium]\n       \
+             tsubame-tsf-probe strict [--controls <directory>] [--integrity medium]\n       \
              tsubame-tsf-probe exports <tsubame_tsf.dll>\n       \
              tsubame-tsf-probe ordinary <program> [<argument>...]"
         );

@@ -34,9 +34,22 @@ use std::process::Command;
 #[path = "../../packaging/windows/icon/resource.rs"]
 mod resource;
 
+// Refuses a Windows build without Control Flow Guard, /CETCOMPAT and
+// /DEPENDENTLOADFLAG (see .cargo/config.toml).
+#[path = "../../packaging/windows/hardening.rs"]
+mod hardening;
+
 fn main() {
+    hardening::require();
     println!("cargo:rerun-if-changed=build.rs");
-    resource::embed("rustc-link-arg-bin=tsubame-infer");
+    resource::embed(
+        "rustc-link-arg-bin=tsubame-infer",
+        &resource::Program {
+            file: "tsubame-infer.exe",
+            description: "tsubame の AI による変換",
+            dll: false,
+        },
+    );
     if env::var_os("CARGO_FEATURE_LLAMA").is_none() {
         return;
     }
@@ -159,6 +172,19 @@ fn build() -> Result<(), String> {
                 "MultiThreaded"
             } else {
                 "MultiThreadedDLL"
+            }
+        ));
+        // Control Flow Guard for llama.cpp's code too, when the Rust side
+        // has it (`.cargo/config.toml`; the check above refuses a Windows
+        // build without it). Code compiled without it would still link
+        // into a program marked as guarded, and its indirect calls would
+        // simply go unchecked: nothing would say so.
+        configure.arg(format!(
+            "-DTSUBAME_LLAMA_GUARD={}",
+            if hardening::control_flow_guard() {
+                "ON"
+            } else {
+                "OFF"
             }
         ));
     }

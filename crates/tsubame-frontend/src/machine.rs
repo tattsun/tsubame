@@ -209,14 +209,15 @@ use std::sync::Arc;
 
 use tsubame_ipc::proto::codec::is_reconvert_range;
 use tsubame_ipc::proto::{
-    Candidate, Composition, Display, Edit, EnterMode, FixedPhrase, MAX_READING_BYTES,
+    Candidate, Chosen, Composition, Display, Edit, EnterMode, FixedPhrase, MAX_READING_BYTES,
     MAX_RECONVERT_BYTES, Phrase, PieceState, Suggestion, SuggestionSource, Update, Want,
 };
 use tsubame_ipc::settings::{LIVE, LIVE_ENTER};
 
 use crate::engine::{Engine, EngineError};
 use crate::kana::{
-    full_width_symbol, letter_cases, to_full_width_ascii, to_half_width, to_katakana, widen_digits,
+    Form, forms, full_width_symbol, letter_cases, to_full_width_ascii, to_half_width, to_katakana,
+    widen_digits,
 };
 use crate::kana_input::{is_sound_mark, with_sound_mark};
 use crate::key::{Key, KeyEvent};
@@ -1012,18 +1013,29 @@ impl Typing {
 }
 
 /// One phrase of a conversion.
+///
+/// Its list is `candidates` and then `forms`, the block of character forms
+/// that ends every list (TSU-123); an index (`selected`, `keyed`, the
+/// conversion's `listing`) counts through both.
 #[derive(Clone, PartialEq, Eq)]
 struct Segment {
     reading: String,
     /// Ways to write it; never empty. Candidates are only ever added at
-    /// the end, so that an index keeps meaning the text it was shown with.
+    /// their end, so that an index keeps meaning the text it was shown with
+    /// (one in the block below moves down with it: [`Segment::offer`]).
     candidates: Vec<String>,
+    /// The block at the bottom of the list, once the list has been asked
+    /// for: each form and its text ([`crate::kana::forms`]). It may repeat
+    /// a candidate above it.
+    forms: Vec<(Form, String)>,
     selected: usize,
     /// Whether the engine has been asked for the list.
     complete: bool,
     /// Where the engine's list goes on, if it may (protocol 8): asked for
     /// when the user moves past the last candidate there is.
     more: Option<More>,
+    /// The candidate a conversion key (F6–F10) wrote, if one did.
+    keyed: Option<usize>,
 }
 
 /// The rest of a phrase's list, which the host has and has not sent yet.
@@ -1040,24 +1052,61 @@ impl Segment {
         Segment {
             reading,
             candidates: vec![text],
+            forms: Vec::new(),
             selected: 0,
             complete: false,
             more: None,
+            keyed: None,
         }
     }
 
     fn text(&self) -> &str {
-        self.candidates
-            .get(self.selected)
-            .or(self.candidates.first())
-            .map_or("", String::as_str)
+        self.entry(self.selected)
+            .or(self.candidates.first().map(String::as_str))
+            .unwrap_or("")
     }
 
     fn chars(&self) -> usize {
         count(&self.reading)
     }
 
+    /// How many entries the list has: the candidates and the block.
+    fn len(&self) -> usize {
+        self.candidates.len() + self.forms.len()
+    }
+
+    /// The text of entry `index` of the list.
+    fn entry(&self, index: usize) -> Option<&str> {
+        match index.checked_sub(self.candidates.len()) {
+            None => self.candidates.get(index).map(String::as_str),
+            Some(form) => self.forms.get(form).map(|(_, text)| text.as_str()),
+        }
+    }
+
+    /// The label beside entry `index`: the name of its form, for an entry
+    /// of the block.
+    fn label(&self, index: usize) -> Option<&'static str> {
+        let form = index.checked_sub(self.candidates.len())?;
+        self.forms.get(form).map(|(form, _)| form.label())
+    }
+
+    /// The entries `range` of the list, with their labels.
+    fn entries(&self, range: Range<usize>) -> (Vec<String>, Vec<Option<&'static str>>) {
+        range
+            .filter_map(|index| Some((self.entry(index)?.to_string(), self.label(index))))
+            .unzip()
+    }
+
+    /// Whether the entry selected was written by a conversion key, or
+    /// taken from the block, which writes what those keys write.
+    fn is_keyed(&self) -> bool {
+        self.keyed == Some(self.selected) || self.selected >= self.candidates.len()
+    }
+
     /// Makes `text` a candidate if it is not one, and returns its index.
+    /// A new one goes after the other candidates, above the block: the
+    /// selection and the keyed entry, if they are in the block, move down
+    /// with it.
     fn offer(&mut self, text: String) -> usize {
         if text.is_empty() {
             return self.selected;
@@ -1065,8 +1114,17 @@ impl Segment {
         match self.candidates.iter().position(|c| *c == text) {
             Some(index) => index,
             None => {
+                let at = self.candidates.len();
                 self.candidates.push(text);
-                self.candidates.len() - 1
+                for index in [Some(&mut self.selected), self.keyed.as_mut()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if *index >= at {
+                        *index += 1;
+                    }
+                }
+                at
             }
         }
     }
@@ -1108,9 +1166,43 @@ impl Conversion {
         self.segments.iter().map(Segment::text).collect()
     }
 
+    /// Whether the user chose this text, and how: a phrase written another
+    /// way than the engine first had it, by a conversion key (or the whole
+    /// reading written out by one) or from its candidates. `None`: every
+    /// phrase is as the engine first wrote it, which the user accepted.
+    fn chosen(&self) -> Option<Chosen> {
+        if self.plain
+            || self
+                .segments
+                .iter()
+                .any(|s| s.selected != 0 && s.is_keyed())
+        {
+            Some(Chosen::Key)
+        } else if self.segments.iter().any(|s| s.selected != 0) {
+            Some(Chosen::List)
+        } else {
+            None
+        }
+    }
+
     /// The segment that has the focus.
     fn focused(&mut self) -> Option<&mut Segment> {
         self.segments.get_mut(self.focus)
+    }
+
+    /// [`Segment::offer`] for the focused segment, whose entry the list
+    /// was opened at (`listing`) moves down with the block too.
+    fn offer(&mut self, text: String) -> Option<usize> {
+        let segment = self.segments.get_mut(self.focus)?;
+        let at = segment.candidates.len();
+        let index = segment.offer(text);
+        if segment.candidates.len() > at
+            && let Some(before) = self.listing.as_mut()
+            && *before >= at
+        {
+            *before += 1;
+        }
+        Some(index)
     }
 
     /// Where the focused segment starts and ends, in characters of the
@@ -1230,6 +1322,12 @@ struct Live {
     /// The entry of the list of suggestions (`display.suggestions`) that is
     /// selected, as [`Typing::chosen`].
     chosen: Option<usize>,
+    /// The keys typed for the reading, recorded as an ordinary composition
+    /// records them ([`Typing::adopt`]): its `kana` is the whole reading,
+    /// and it follows keys typed and deleted at the end. Anything else
+    /// (an edit elsewhere) leaves what was there before unknown. F9, F10
+    /// and the block of the candidate list spell the keys from it.
+    typed: Typing,
 }
 
 impl Live {
@@ -1250,15 +1348,57 @@ impl Live {
         self.caret() == 0 && self.display.pending.is_empty()
     }
 
-    /// Takes what the host says to show in reply to a request. The entry
-    /// selected in the list of suggestions stays selected while the list
-    /// is the same; the list is one page, as while typing.
-    fn show(&mut self, mut display: Display) {
+    /// Takes what the host says to show in reply to a request, which made
+    /// `change`. The entry selected in the list of suggestions stays
+    /// selected while the list is the same; the list is one page, as while
+    /// typing.
+    fn show(&mut self, mut display: Display, change: Change<'_>) {
         display.suggestions.truncate(PAGE_SIZE);
         if display.suggestions != self.display.suggestions {
             self.chosen = None;
         }
+        let at_end = self.caret() == self.chars();
         self.display = display;
+        self.track(at_end, change);
+    }
+
+    /// Brings the record of the typed keys up to date with the display,
+    /// after `change` (`at_end`: the caret was at the end before it).
+    fn track(&mut self, at_end: bool, change: Change<'_>) {
+        let reading = &self.display.reading;
+        let pending = &self.display.pending;
+        if self.typed.kana == *reading && self.typed.pending == *pending {
+            // Nothing typed or deleted: the caret moved, or the host only
+            // showed the same reading another way.
+            return;
+        }
+        if at_end && self.caret() == self.chars() {
+            let mut resolved_reading = reading.clone();
+            resolved_reading.push_str(resolved(pending));
+            self.typed.adopt(
+                Composition {
+                    revision: 0,
+                    kana: reading.clone(),
+                    pending: pending.clone(),
+                    reading: resolved_reading,
+                    candidates: Vec::new(),
+                    truncated: false,
+                    suggestions: Vec::new(),
+                },
+                None,
+                change,
+            );
+            return;
+        }
+        // Changed elsewhere than at the end: which keys made what is no
+        // longer known ([`Typing::repair`] says so of all of it).
+        self.typed = Typing {
+            kana: reading.clone(),
+            pending: pending.clone(),
+            loose: pending.clone(),
+            ..Typing::default()
+        };
+        self.typed.repair();
     }
 
     /// Takes a display the host pushed for the current revision. Its list
@@ -1538,21 +1678,32 @@ impl Live {
         let after = slice(&self.display.reading, caret, self.chars());
         let pending = self.display.pending.clone();
         let total = count(&kana) + count(&after);
-        Typing {
-            reading: format!("{kana}{}{after}", resolved(&pending)),
-            kana,
-            loose: pending.clone(),
-            pending,
-            revision: None,
-            // The keys behind the kana are not known.
-            chunks: if total > 0 {
+        // The keys behind the kana, as far as they are known.
+        let mut typed = self.typed.clone();
+        typed.repair();
+        let known = typed.kana == self.display.reading
+            && typed.pending == pending
+            && typed.after.is_empty();
+        let (chunks, loose) = if known {
+            (typed.chunks, typed.loose)
+        } else if total > 0 {
+            (
                 vec![Chunk {
                     keys: String::new(),
                     kana: total,
-                }]
-            } else {
-                Vec::new()
-            },
+                }],
+                pending.clone(),
+            )
+        } else {
+            (Vec::new(), pending.clone())
+        };
+        Typing {
+            reading: format!("{kana}{}{after}", resolved(&pending)),
+            kana,
+            loose,
+            pending,
+            revision: None,
+            chunks,
             after,
             latin: None,
             source: None,
@@ -2053,13 +2204,18 @@ impl Machine {
         conversion.listing?;
         let segment = conversion.segments.get(conversion.focus)?;
         let first = segment.selected / PAGE_SIZE * PAGE_SIZE;
-        let last = (first + PAGE_SIZE).min(segment.candidates.len());
+        let last = (first + PAGE_SIZE).min(segment.len());
+        let (items, labels) = segment.entries(first..last);
+        if items.is_empty() {
+            return None;
+        }
         Some(CandidatePage {
-            items: segment.candidates.get(first..last)?.to_vec(),
+            items,
             selected: segment.selected - first,
             position: segment.selected + 1,
-            total: segment.candidates.len(),
+            total: segment.len(),
             more: segment.more.is_some(),
+            labels,
         })
     }
 
@@ -2073,7 +2229,7 @@ impl Machine {
         conversion.listing?;
         let segment = conversion.segments.get(conversion.focus)?;
         Some(WholeList {
-            items: segment.candidates.clone(),
+            items: segment.entries(0..segment.len()).0,
             selected: segment.selected,
             more: segment.more.is_some(),
         })
@@ -2114,6 +2270,8 @@ impl Machine {
             .nth(conversion.focus)??;
         let segment = conversion.segments.get(conversion.focus)?;
         let first = segment.selected / PAGE_SIZE * PAGE_SIZE;
+        // Among the candidates: the block below them writes the phrase
+        // another way, whatever the model chose.
         let last = (first + PAGE_SIZE).min(segment.candidates.len());
         segment
             .candidates
@@ -2195,7 +2353,7 @@ impl Machine {
         let (chosen, total) = match &mut self.state {
             State::Converting(conversion) if conversion.listing.is_some() => {
                 if let Some(segment) = conversion.segments.get_mut(conversion.focus)
-                    && index < segment.candidates.len()
+                    && index < segment.len()
                     && segment.selected != index
                 {
                     segment.selected = index;
@@ -2227,7 +2385,7 @@ impl Machine {
             State::Converting(conversion) => {
                 if let Some(before) = conversion.listing.take() {
                     if let Some(segment) = conversion.focused()
-                        && before < segment.candidates.len()
+                        && before < segment.len()
                     {
                         segment.selected = before;
                     }
@@ -2570,7 +2728,7 @@ impl Machine {
     pub fn composition_terminated(&mut self, engine: &mut dyn Engine) -> Outcome {
         let mut out = Outcome::default();
         self.last = None;
-        let (text, teach) = match std::mem::replace(&mut self.state, State::Idle) {
+        let (text, teach, chosen) = match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => return out,
             State::Composing(mut typing) => {
                 let text = match typing.suggestion() {
@@ -2581,18 +2739,23 @@ impl Machine {
                     self.synced = None;
                 }
                 let _ = self.synchronise(&mut typing, engine);
-                (text, teaches(&typing, self.synced))
+                (text, teaches(&typing, self.synced), None)
             }
             State::Converting(mut conversion) => {
                 let _ = self.synchronise(&mut conversion.typing, engine);
-                (conversion.text(), teaches(&conversion.typing, self.synced))
+                let chosen = conversion.chosen();
+                (
+                    conversion.text(),
+                    teaches(&conversion.typing, self.synced),
+                    chosen,
+                )
             }
             State::Live(live) => {
                 self.sync_live(&live, engine);
-                (live.shown_text(), true)
+                (live.shown_text(), true, None)
             }
         };
-        self.tell_committed(&text, teach, engine);
+        self.tell_committed(&text, teach, chosen, engine);
         // Where the cursor is now is anybody's guess: nothing to take back.
         self.undo = None;
         out.changed = true;
@@ -3078,6 +3241,7 @@ impl Machine {
                 let keys = typing.keys_of(0, count(&reading));
                 let mut segment = Segment::new(reading.clone(), reading.clone());
                 segment.selected = segment.offer(rewritten(action, &reading, &keys, &reading));
+                segment.keyed = Some(segment.selected);
                 out.changed = true;
                 State::Converting(Conversion {
                     typing,
@@ -3478,6 +3642,7 @@ impl Machine {
             flushed: false,
             latin: None,
             chosen: None,
+            typed: Typing::default(),
         })
     }
 
@@ -3649,7 +3814,14 @@ impl Machine {
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) -> State {
-        match self.live_call(&mut live, engine, |engine| engine.edit(edit)) {
+        // What the edit does to the reading, for the record of the keys.
+        let mut buffer = [0u8; 4];
+        let change = match input {
+            Input::Type(c, _) => Change::Typed(c.encode_utf8(&mut buffer)),
+            Input::Act(Action::Backspace) => Change::Erased,
+            _ => Change::CaughtUp,
+        };
+        match self.live_call(&mut live, engine, change, |engine| engine.edit(edit)) {
             Ok(()) => {
                 live.flushed = false;
                 out.changed = true;
@@ -3672,11 +3844,12 @@ impl Machine {
     }
 
     /// A request about the live composition, on the connection that has
-    /// it. Its reply is what to show.
+    /// it, which makes `change` to the reading. Its reply is what to show.
     fn live_call(
         &mut self,
         live: &mut Live,
         engine: &mut dyn Engine,
+        change: Change<'_>,
         request: impl FnOnce(&mut dyn Engine) -> Result<Display, EngineError>,
     ) -> Result<(), EngineError> {
         if self.synced != Some(live.connection) || engine.connection() != Some(live.connection) {
@@ -3686,7 +3859,7 @@ impl Machine {
         }
         match request(engine) {
             Ok(display) => {
-                live.show(display);
+                live.show(display, change);
                 Ok(())
             }
             Err(EngineError::Unavailable) => {
@@ -3724,7 +3897,9 @@ impl Machine {
         };
         if convert {
             let shown = live.shown_text();
-            let flushed = self.live_call(&mut live, engine, |engine| engine.edit(Edit::Flush));
+            let flushed = self.live_call(&mut live, engine, Change::CaughtUp, |engine| {
+                engine.edit(Edit::Flush)
+            });
             if flushed.is_ok() && live.enter == EnterMode::Twice && live.shown_text() != shown {
                 // Shown converted; the next Enter commits.
                 live.flushed = true;
@@ -3752,7 +3927,7 @@ impl Machine {
         // The whole reading in front of the caret, as an ordinary
         // conversion has it.
         if !live.display.pending.is_empty() || live.caret() < live.chars() {
-            match self.live_call(&mut live, engine, |engine| {
+            match self.live_call(&mut live, engine, Change::CaughtUp, |engine| {
                 engine.edit(Edit::Caret(u16::MAX))
             }) {
                 Ok(()) => live.flushed = false,
@@ -3761,7 +3936,9 @@ impl Machine {
             }
         }
         // Nothing automatic changes the display while it is converted.
-        match self.live_call(&mut live, engine, |engine| engine.converting(true)) {
+        match self.live_call(&mut live, engine, Change::CaughtUp, |engine| {
+            engine.converting(true)
+        }) {
             Ok(()) => {}
             Err(EngineError::Unavailable) => return self.leave_live(live, input, engine, out),
             Err(_) => return State::Live(live),
@@ -3953,9 +4130,14 @@ impl Machine {
             | Action::CycleKana => {
                 let (from, to) = conversion.focus_range();
                 let keys = conversion.typing.keys_of(from, to);
-                if let Some(segment) = conversion.focused() {
+                if let Some(segment) = conversion.segments.get(conversion.focus) {
                     let text = rewritten(action, &segment.reading, &keys, segment.text());
-                    segment.selected = segment.offer(text);
+                    if let Some(index) = conversion.offer(text)
+                        && let Some(segment) = conversion.focused()
+                    {
+                        segment.selected = index;
+                        segment.keyed = Some(index);
+                    }
                     conversion.touched = true;
                     out.changed = true;
                 }
@@ -3971,7 +4153,7 @@ impl Machine {
                 // written as it was before the list was opened.
                 let before = conversion.listing.take();
                 if let (Some(segment), Some(before)) = (conversion.focused(), before)
-                    && before < segment.candidates.len()
+                    && before < segment.len()
                 {
                     segment.selected = before;
                 }
@@ -3981,7 +4163,9 @@ impl Machine {
                 out.changed = true;
                 if let Some(mut live) = conversion.live.take() {
                     // Back to live typing, as the host shows it again.
-                    let back = self.live_call(&mut live, engine, |engine| engine.converting(false));
+                    let back = self.live_call(&mut live, engine, Change::CaughtUp, |engine| {
+                        engine.converting(false)
+                    });
                     if back.is_ok() && !live.is_empty() {
                         return State::Live(*live);
                     }
@@ -4066,17 +4250,19 @@ impl Machine {
         self.load_candidates(conversion, engine);
         if by > 0
             && let Some(segment) = conversion.segments.get(conversion.focus)
-            && segment.selected + 1 >= segment.candidates.len()
+            && segment.selected + 1 == segment.candidates.len()
         {
-            // Past the end of what there is: the next page, if the host has
-            // one; else round to the first.
+            // Past the last candidate there is: the next page, if the host
+            // has one; else into the block, and from its end round to the
+            // first. (Up from the first goes round to the block's end at
+            // once, as in Microsoft IME and Google Japanese Input.)
             self.load_more(conversion, engine);
         }
         let Some(segment) = conversion.segments.get_mut(conversion.focus) else {
             return;
         };
         let before = segment.selected;
-        let total = segment.candidates.len().max(1) as isize;
+        let total = segment.len().max(1) as isize;
         segment.selected = (segment.selected as isize + by).rem_euclid(total) as usize;
         conversion.listing.get_or_insert(before);
         conversion.touched = true;
@@ -4095,9 +4281,12 @@ impl Machine {
         self.load_candidates(conversion, engine);
         if by > 0
             && let Some(segment) = conversion.segments.get(conversion.focus)
+            && segment.selected < segment.candidates.len()
             && (segment.selected / PAGE_SIZE + 1) * PAGE_SIZE >= segment.candidates.len()
         {
-            // The last page there is: the next, if the host has one.
+            // The page with the last candidate there is: the next, if the
+            // host has one. (Its candidates come above the block: from the
+            // block itself there is nothing to ask for.)
             self.load_more(conversion, engine);
         }
         let Some(segment) = conversion.segments.get_mut(conversion.focus) else {
@@ -4105,7 +4294,7 @@ impl Machine {
         };
         let before = segment.selected;
         let page = (segment.selected / PAGE_SIZE) as isize + by;
-        if page >= 0 && (page as usize) * PAGE_SIZE < segment.candidates.len() {
+        if page >= 0 && (page as usize) * PAGE_SIZE < segment.len() {
             segment.selected = page as usize * PAGE_SIZE;
         }
         conversion.listing.get_or_insert(before);
@@ -4187,19 +4376,39 @@ impl Machine {
             found.clear();
             more = None;
         }
+        // The block at the bottom, engine or not: the phrase's forms, the
+        // ones that spell keys only if the keys were typed in romaji and
+        // are all known (else they would spell kana keys, or the kana).
+        let (from, to) = conversion.focus_range();
+        let keys = conversion.typing.keys_of(from, to);
+        let spelled =
+            !self.kana_input && !keys.is_empty() && keys.chars().all(|c| c.is_ascii_graphic());
+        let Some(segment) = conversion.segments.get(conversion.focus) else {
+            return;
+        };
+        let block = forms(&segment.reading, spelled.then_some(keys.as_str()));
+        let reading = segment.reading.clone();
+        for text in found {
+            conversion.offer(text);
+        }
         let Some(segment) = conversion.segments.get_mut(conversion.focus) else {
             return;
         };
-        for text in found {
-            segment.offer(text);
-        }
         segment.complete = complete;
         segment.more = more;
-        // Always on offer, engine or not: the reading itself, both ways,
-        // and as it was shown while it was typed.
-        segment.offer(segment.reading.clone());
-        segment.offer(to_katakana(&segment.reading));
-        segment.offer(widen_digits(&segment.reading));
+        segment.forms = block;
+        // On offer as candidates as well, engine or not: the reading
+        // itself both ways, where the block does not have it (digits are
+        // full-width there, as they were shown while typing).
+        for text in [reading.clone(), to_katakana(&reading)] {
+            let in_block = conversion
+                .segments
+                .get(conversion.focus)
+                .is_some_and(|segment| segment.forms.iter().any(|(_, form)| *form == text));
+            if !in_block {
+                conversion.offer(text);
+            }
+        }
     }
 
     /// Asks the engine for the next page of the focused segment's list, if
@@ -4243,13 +4452,16 @@ impl Machine {
             };
             let before = segment.candidates.len();
             let next = usize::from(page.start) + page.texts.len();
-            for text in page.texts {
-                segment.offer(text);
-            }
             segment.more = page.more.then_some(More {
                 fixed: more.fixed,
                 next: next as u16,
             });
+            for text in page.texts {
+                conversion.offer(text);
+            }
+            let Some(segment) = conversion.segments.get(conversion.focus) else {
+                return;
+            };
             if segment.candidates.len() > before {
                 self.stats.pages += 1;
                 return;
@@ -4331,7 +4543,8 @@ impl Machine {
         // from, also when it is a new host that never saw that reading.
         let _ = self.synchronise(&mut conversion.typing, engine);
         let teach = teaches(&conversion.typing, self.synced);
-        self.commit_as(conversion.text(), teach, engine, out);
+        let chosen = conversion.chosen();
+        self.commit_with(conversion.text(), teach, chosen, engine, out);
     }
 
     /// Applies a pushed update to a conversion, if one has arrived for its
@@ -4493,20 +4706,38 @@ impl Machine {
     /// Makes `text` final and tells the engine; `teach` false: tells it
     /// only that the composition is over.
     fn commit_as(&mut self, text: String, teach: bool, engine: &mut dyn Engine, out: &mut Outcome) {
+        self.commit_with(text, teach, None, engine, out);
+    }
+
+    /// [`Self::commit_as`], saying whether (and how) the user chose `text`.
+    fn commit_with(
+        &mut self,
+        text: String,
+        teach: bool,
+        chosen: Option<Chosen>,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) {
         if text.is_empty() {
             self.abandon(engine);
             out.changed = true;
             return;
         }
         out.add_commit(&text);
-        self.tell_committed(&text, teach, engine);
+        self.tell_committed(&text, teach, chosen, engine);
     }
 
     /// Tells the engine that the composition ended with `text` in the
     /// document. Best effort: the text is in the document either way.
     /// With `teach` false the engine only hears that the composition is
-    /// over.
-    fn tell_committed(&mut self, text: &str, teach: bool, engine: &mut dyn Engine) {
+    /// over. `chosen`: the user chose the text, which the engine is told.
+    fn tell_committed(
+        &mut self,
+        text: &str,
+        teach: bool,
+        chosen: Option<Chosen>,
+        engine: &mut dyn Engine,
+    ) {
         let connection = engine.connection();
         // Whether the host has the reading this text was made from.
         let in_step = connection.is_some() && connection == self.synced;
@@ -4518,7 +4749,10 @@ impl Machine {
                 Policy::Disabled => false,
             };
         let told = if commit {
-            engine.commit(text)
+            match chosen {
+                Some(how) => engine.commit_chosen(text, how),
+                None => engine.commit(text),
+            }
         } else {
             // The engine only hears that the composition is over.
             engine.cancel()
@@ -4568,7 +4802,7 @@ fn pick_on_page(conversion: &mut Conversion, index: usize, out: &mut Outcome) {
         && let Some(segment) = conversion.focused()
     {
         let index = segment.selected / PAGE_SIZE * PAGE_SIZE + index;
-        if index < segment.candidates.len() {
+        if index < segment.len() {
             segment.selected = index;
             conversion.listing = None;
             conversion.focus = (conversion.focus + 1).min(last);
@@ -4639,10 +4873,11 @@ fn rewritten(action: Action, reading: &str, keys: &str, current: &str) -> String
         let index = at.map_or(0, |at| (at + 1) % spellings.len().max(1));
         spellings.get(index).cloned().unwrap_or_default()
     };
-    // The kana keys keep the digits as they were shown while typing.
-    let shown = widen_digits(reading);
+    // The kana keys keep the digits as they were shown while typing. The
+    // block at the bottom of the list writes the same (`Form::write`).
+    let shown = Form::Hiragana.write(reading, keys);
     match action {
-        Action::ToKatakana => to_katakana(&shown),
+        Action::ToKatakana => Form::Katakana.write(reading, keys),
         Action::ToHalfKatakana => to_half_width(reading),
         Action::ToFullAlphanumeric => next(
             letter_cases(keys)

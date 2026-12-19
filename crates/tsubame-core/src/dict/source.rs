@@ -70,6 +70,11 @@ pub trait DictionarySource {
 ///   class for unknown words, the kind of each class (for phrase
 ///   segmentation) and the classes that user-dictionary parts of speech map
 ///   to.
+///
+/// Words that the lexicon writes with one kanji twice and nowhere with `々`
+/// (`赤赤`) are given that spelling too (`赤々`; see
+/// [`super::repeat`]), and the dictionary's metadata says how many entries
+/// that added (`iteration_marks=`).
 #[derive(Debug, Clone)]
 pub struct MozcSource {
     dir: PathBuf,
@@ -420,19 +425,22 @@ pub fn parse_mozc_conjugations(
     Ok(lines)
 }
 
-/// What kind of word a class of Mozc's `id.def` is, from the first two
-/// fields of its name: bits of [`crate::dict::class`].
+/// What kind of word a class of Mozc's `id.def` is, from the first fields
+/// of its name: bits of [`crate::dict::class`].
 fn mozc_class_flags(name: &str) -> u8 {
-    use crate::dict::class::{DEPENDENT, FUNCTION, NUMBER, PREFIX};
+    use crate::dict::class::{DEPENDENT, FUNCTION, NUMBER, PERSON, PREFIX, PROPER};
     let mut fields = name.split(',');
     let major = fields.next().unwrap_or("");
     let minor = fields.next().unwrap_or("");
+    let third = fields.next().unwrap_or("");
     match (major, minor) {
         ("助詞" | "助動詞", _) => DEPENDENT | FUNCTION,
         ("動詞" | "形容詞" | "名詞", "非自立" | "接尾") => DEPENDENT,
         ("記号", "句点" | "読点" | "括弧閉") => DEPENDENT,
         ("接頭詞", _) | ("記号", "括弧開") => PREFIX,
         ("名詞", "数") => NUMBER,
+        ("名詞", "固有名詞") if third == "人名" => PROPER | PERSON,
+        ("名詞", "固有名詞") => PROPER,
         _ => 0,
     }
 }
@@ -514,6 +522,10 @@ impl DictionarySource for MozcSource {
         let id_text = read_text(&id_path)?;
         let (bos_id, unknown_id) = parse_mozc_id_def(&id_text, &id_path)?;
         let (class_flags, pos_lines) = parse_mozc_class_info(&id_text, &id_path, num_classes)?;
+        // `赤々` where Mozc has only `赤赤` (see `super::repeat`).
+        let marked = super::repeat::iteration_mark_spellings(&entries, &class_flags);
+        let marked_count = marked.len();
+        entries.extend(marked);
         // Optional: without it, user-dictionary verbs and adjectives are
         // converted in the form they are written in only.
         let cforms_path = self.dir.join(MOZC_CONJUGATION_FILE);
@@ -528,6 +540,7 @@ impl DictionarySource for MozcSource {
         description.push_str(&format!("classes={}\n", class_table_id(&id_text)));
         description.push_str(&pos_lines);
         description.push_str(&conjugation_lines);
+        description.push_str(&format!("iteration_marks={marked_count}\n"));
         Ok(SourceData {
             entries,
             num_classes,

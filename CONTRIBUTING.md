@@ -15,7 +15,9 @@ description. A reviewer may ask for a run that is missing.
 
 ### Automatic, on every pull request
 
-About ten minutes, bounded by the Windows end-to-end job.
+About half an hour, bounded by the Windows end-to-end job (28 minutes in
+the median from 2026-12-12 to 2026-12-17, plus any wait for a runner:
+[docs/ci.md](docs/ci.md#runners)).
 
 * `CI`: formatting, clippy, tests and docs on Linux, and the oldest supported
   Rust; the links between the Markdown files and their `#anchors`, and
@@ -29,15 +31,19 @@ About ten minutes, bounded by the Windows end-to-end job.
   start-up against a reference timed on the runner, with a limit;
   cargo-deny.
 * `Windows frontend`: the COM declarations against Microsoft's bindings;
-  the package built, installed, typed through in real programs and
-  uninstalled; the installed host's start-up, with a limit (it only warned
+  the package built, every file of it checked for its imports and its
+  hardening (Control Flow Guard, shadow stack compatibility, imports from
+  System32 only), installed, typed through in real programs (one of them
+  started in strict mode) and uninstalled; the installed host's start-up,
+  with a limit (it only warned
   on pull requests for a while, when Windows Update on the runner pushed it
   over on changes that did not touch the host: docs/ci.md, "The host's
-  start-up"). It is the longest job (about ten minutes) and still runs
+  start-up"). It is the longest job (about half an hour, most of it typing
+  through the installed text service in five kinds of program) and still runs
   on every change: it is the only test of what a user installs, through the
   real text services framework.
 * `Fuzz`, only when the change touches the protocol code, the host or the
-  dictionary import: one minute per target.
+  dictionary import: one minute per target, up to four targets a job.
 
 The neural lane's measurements, the live conversion study and longer fuzzing
 do not run on pull requests. The job `neural lane through the engine host`
@@ -51,13 +57,17 @@ shows as skipped there.
 | The engine host, the IPC protocol, or the inference process (`tsubame-infer`, how the host starts and confines it) | `gh workflow run ci.yml --ref <branch> -f measure=through-host` | 35 min |
 | Both of the above, or you are not sure | `gh workflow run ci.yml --ref <branch> -f measure=both` | 35 min |
 | How the neural lane shares the processor with other work (the inference process's threads and priority, when a verification is given up, when the lane rests) | `gh workflow run ci.yml --ref <branch> -f measure=contention -f compare=main`: typing beside 0, 2, 3 and 4 busy threads with `main`'s host and the branch's, alternately on one runner, two Linux and two Windows runners ([docs/ci.md](docs/ci.md#the-lane-beside-busy-threads)) | 40 min (25 without `compare`) |
+| Where conversions go wrong, sentence by sentence (before planning accuracy work, or to read a change's fixed and broken sentences) | `gh workflow run ci.yml --ref <branch> -f measure=analysis`: the dev sets with the model, one line per sentence, then one setting changed at a time; the files are the artifact `accuracy-analysis` ([docs/accuracy-analysis.md](docs/accuracy-analysis.md)) | 75 min |
 | The display policy (live conversion) or the typing simulation | `gh workflow run live-study.yml --ref <branch>` | 25 min |
 | A decoder or parser: either IPC format, the neural lane's wire format, the host as a sandboxed application meets it, dictionary import | `gh workflow run fuzz.yml --ref <branch> -f targets="<targets>"` (the targets are in [fuzz/README.md](fuzz/README.md); ten minutes each unless `-f seconds=N`) | 13 min |
 | How the Windows text service handles a key (`crates/tsubame-tsf`: the edit sessions, the candidate window, the list of suggestions, the timers) | `gh workflow run windows.yml --ref <branch> -f compare=main`: the whole Windows job, then keys timed through `main`'s DLL and the branch's, alternately on one runner ([docs/ci.md](docs/ci.md#key-handling-in-the-windows-text-service)) | 25 min |
 | What live conversion costs a key on Windows (its default, the policy's work in the host, the DLL's live path) | `gh workflow run windows.yml --ref <branch> -f compare-live=true`: the same, through the branch's DLL with live conversion off and on | 25 min |
 
 Changes to documentation, to the site (`site/`) or to CI alone need none
-of these.
+of these. A pull request that changes only Markdown at the top or under
+`docs/`, and the site, does not even build: its automatic checks are the
+links, the site and the icon, under half a minute of work once runners
+are free ([docs/ci.md](docs/ci.md#pull-requests-that-change-only-documentation)).
 
 Start the run on the head you ask to be merged, and again after a push that
 changes what it measures. Then find its address and put it into the pull
@@ -72,6 +82,18 @@ gh run list --workflow ci.yml --branch <branch> --event workflow_dispatch \
 A run that has not finished yet may be linked as such. A dispatched `ci.yml`
 run also repeats the automatic jobs; they are not skipped there, so that a
 check never reports "skipped" for a commit on which it failed.
+
+### When to merge `main` into a pull request
+
+A pull request's checks already run on the pull request merged with
+`main` as `main` was at the push. Merging `main` in starts all of them
+again, the half-hour Windows job included, on runners every pull request
+shares. So merge `main` in only when the pull request conflicts with it,
+when something that landed touches the same files or the same numbers (a
+protocol message or version, a limit), and once just before the pull
+request is merged, so that its last green checks include the `main` it
+lands on. Not every time `main` moves: from 2026-12-12 to 2026-12-17, more
+than half of the pull requests' Windows runs were on such merges.
 
 ### On `main` and every night
 

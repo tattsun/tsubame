@@ -37,6 +37,14 @@ are in English.
 - [windows-frontend.md](windows-frontend.md): the Windows text service:
   keys and documents, the candidate window, input modes, kana input, the
   settings program, sandboxed applications, ARM64, what has been verified.
+- [candidate-list.md](candidate-list.md): what a list of candidates
+  holds: the host's candidates, then the block of forms with labels (all
+  hiragana, all katakana, full-width and half-width letters, capitalised,
+  lowercase); ↑ to it, duplicates, kana input, learning, how each frontend
+  shows the labels.
+- [romaji.md](romaji.md): romaji input: the table, and how the composer
+  decides a run of one key (`www` is laughter, `ｗｗｗ`, not `っっw`), with
+  a user's own table too.
 - [live-conversion.md](live-conversion.md): live conversion: what is shown
   while the user types and when it may change; the rules, settings and
   presets, and how they were measured.
@@ -58,6 +66,9 @@ are in English.
   runs they came from and how to read them.
 - [evaluation.md](evaluation.md): the evaluation sets: sources, derivation,
   baseline, error analysis, limits of the measure.
+- [accuracy-analysis.md](accuracy-analysis.md): where conversions with
+  verification still go wrong, by cause, on the dev sets; what each cause
+  could gain; how to run the per-sentence analysis.
 
 ## Security and privacy
 
@@ -110,6 +121,10 @@ are in English.
   and sends, how a release is authenticated, how to switch it off.
 - [release.md](release.md): how a release is built, published, checked and
   (later) signed.
+- [release-ci.md](release-ci.md): the design (TSU-121, not built yet) for
+  finishing releases in CI with one approval: the jobs and what each
+  holds, Windows published before macOS, the CI key for the update
+  manifest, SignPath.
 - [msix.md](msix.md): why tsubame cannot be an MSIX package.
 - [site.md](site.md): the official site: what it promises (nothing loaded
   from anywhere else, no script), its look, how `pages.yml` publishes it,

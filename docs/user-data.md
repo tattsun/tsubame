@@ -56,7 +56,7 @@ The directory holds:
 | File | Contents |
 | --- | --- |
 | `user-dictionary.tsv` | The user dictionary, as text (format below). |
-| `learning.tsv` | The learning data, as text: one line per reading and spelling with a weight, and for a learned word its word class (as ids of the dictionary's classes, [learning.md](learning.md)). **It shows which words the user has corrected**, though not what they wrote with them. |
+| `learning.tsv` | The learning data, as text: one line per reading and spelling with a weight and how often the user chose it, and for a learned word its word class (as ids of the dictionary's classes, [learning.md](learning.md)). **It shows which words the user has corrected**, though not what they wrote with them. |
 | `learning.off` | Empty. Present while learning is switched off. |
 | `input-history.tsv` | The input history, as text: one line per reading and text with a weight, ending in a checksum. **This is what the user wrote**: whole commits and their phrases, up to 10,000 pairs. Never dates, calculated answers, addresses, or numbers of more than eight digits ([suggestions.md](suggestions.md#the-input-history)). Not there while it is empty. |
 | `settings.tsv` | The settings that are a choice or a line (live conversion's among them), one `name<TAB>value` line each, for those the user changed ([Settings](#settings)). Nothing typed. |
@@ -152,7 +152,16 @@ host each time; the settings program keeps no copy:
 
 * 「変換で覚えたこと」: the spellings the user chose in a conversion,
   marked 「よく使う」, and those they passed over for another, marked
-  「使わない」;
+  「使わない」. Only a commit that differs from what was on screen adds to
+  it: one of exactly what was shown, an Enter on live conversion
+  included, adds nothing (since TSU-94, [learning.md](learning.md#the-model)).
+  Such a commit also takes off the list a row that said the opposite (the
+  spelling just chosen marked 「使わない」, or the one replaced 「よく使う」),
+  before it adds its own. A commit of what the language model wrote
+  takes off such rows too, where it differs from the dictionary's first
+  choice, unless the user chose the row twice or more, it holds
+  against the model, or the word is one they registered (since TSU-94,
+  [learning.md](learning.md#the-model));
 * 「覚えた言葉」: the words learned from commits that are in no
   dictionary;
 * 「入力履歴」: the input history.
@@ -409,7 +418,12 @@ system dictionary.
   it aside the same way, so going back to such a build loses what was
   learned (the set-aside file still has it, until learning is cleared).
   A file with nothing to keep a
-  class for stays version 1.
+  class for stays version 1. Since TSU-94 a file also counts, for each
+  pair, how often the user chose it ([learning.md](learning.md#how-sure-a-lesson-is)):
+  that is version 3, which builds from before set aside in the same way.
+  A file of version 1 or 2 is read as it is, each of its pairs counted as
+  never chosen (as a plain commit's), and stays in its version until
+  something learned after it needs the count.
 * `input-history.tsv` is handled the same way: it is moved aside to
   `input-history.tsv.damaged` and the history starts empty.
 * `user-dictionary.tsv` is read line by line, and lines that are not an
@@ -509,7 +523,11 @@ used, because a capital starts a Latin word in tsubame before the table is
 asked; `import` warns about such rules. (Google Japanese Input gives up its
 own Shift switching for a table with capitals.) Kana typed with kana input
 pass through the table unless it has rules for kana, and the sound marks
-join the kana before them whatever it says.
+join the kana before them whatever it says. A run of one key that the
+table doubles (`kk<TAB>っ<TAB>k`) and that no kana follows is letters, as
+with the built-in table (`www` is laughter, `ｗｗｗ`, not `っっw`); a key the table
+does not double that way is left to its rules
+([romaji.md](romaji.md#a-users-own-table)).
 
 A program takes a new table at the next word typed in it: the host gives
 each connection the new table at its next key with nothing composed, never

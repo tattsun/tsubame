@@ -153,8 +153,9 @@ fn digits_pick_from_the_open_window() {
     rig.key(Key::Enter);
     assert_eq!(rig.document, format!("{third}肴を"));
 
-    // A digit with no candidate behind it does nothing.
-    rig.type_keys("neko");
+    // A digit with no candidate behind it does nothing. (The dictionary
+    // has one way to write xyz; the block of its forms comes after it.)
+    rig.type_keys("xyz");
     rig.key(Key::Space);
     rig.key(Key::Space);
     let shown = rig.page().items.len();

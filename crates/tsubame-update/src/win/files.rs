@@ -418,6 +418,19 @@ fn fetch(session: &Session, installer: &Installer, updates: &Path) -> Result<Hel
     hold(path, installer.size, &installer.sha256)
 }
 
+/// Opens an installer that is already there and holds it, as a downloaded
+/// one is held, if its size and SHA-256 are the manifest's
+/// (`verify-release`).
+pub fn open_checked(path: &Path, installer: &Installer) -> Result<Held, String> {
+    hold(path.to_path_buf(), installer.size, &installer.sha256).map_err(|(refused, why)| {
+        if refused {
+            "not a plain file with the manifest's size and SHA-256".to_string()
+        } else {
+            why
+        }
+    })
+}
+
 /// Opens a checked installer again and holds it, from here until msiexec
 /// has finished: readable, not writable, not deletable. Hashed again
 /// through that handle.

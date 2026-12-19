@@ -10,7 +10,7 @@
 //!   composition state machine ([`machine`]), the keys it understands
 //!   ([`key`]) and what they do ([`keymap`]), the input modes ([`mode`]),
 //!   what it shows ([`view`]) and how it talks to the engine host
-//!   ([`engine`]). It is pure, safe Rust with no operating-system calls,
+//!   ([`engine`]), whose version it compares with its own ([`version`]). It is pure, safe Rust with no operating-system calls,
 //!   and its tests type through a real engine host on any platform;
 //! * the platform layer (`tsubame-tsf` on Windows) only translates: key
 //!   messages into [`key::KeyEvent`]s, [`machine::Outcome`]s into edits of
@@ -31,6 +31,7 @@ pub mod keymap;
 pub mod machine;
 pub mod mode;
 pub mod user_keys;
+pub mod version;
 pub mod view;
 
 pub use engine::{Engine, EngineError, Failure, HostEngine};

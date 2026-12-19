@@ -1,0 +1,31 @@
+[package]
+name = "tsubame-settings-macos"
+description = "The core of tsubame's macOS settings app: the settings window's model behind a small C interface for the SwiftUI layer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io; linked into the settings app only.
+publish = false
+
+[lib]
+# A static library for the settings app's Swift program (swift/), and a
+# Rust library for the tests, which run on every platform.
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+tsubame-ipc = { path = "../tsubame-ipc" }
+# What the pages hold, what each item does and every text: the Windows
+# program's model, with the Mac's pages and texts (`System::MacOs`).
+tsubame-settings = { path = "../tsubame-settings" }
+# The entries of a dictionary file being imported (`UserEntry`).
+tsubame-core = { path = "../tsubame-core" }
+
+[dev-dependencies]
+# The tests change settings through a real engine host running inside the
+# test process.
+tsubame-host = { path = "../tsubame-host" }
+
+[lints]
+workspace = true

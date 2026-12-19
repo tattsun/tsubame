@@ -265,6 +265,20 @@ fn neural_options_are_checked() {
         ),
         (
             &[
+                "convert",
+                "--dict",
+                &ws.dict,
+                "--neural",
+                "--model",
+                &missing,
+                "--proper-margin",
+                "always",
+                "ねこ",
+            ],
+            "`--proper-margin` expects a number >= 0, `never` or `off`",
+        ),
+        (
+            &[
                 "convert", "--dict", &ws.dict, "--neural", "--prefix", "猫", "ねこ",
             ],
             // Either the lane is not compiled in, or there is no model, or

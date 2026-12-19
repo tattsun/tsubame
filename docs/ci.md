@@ -9,12 +9,12 @@ from, and what they cannot see.
 
 | Workflow | Pull request | Push to `main` | Every night (UTC) | By hand |
 | --- | --- | --- | --- | --- |
-| `CI` (`ci.yml`) | checks every change needs (below) | everything, with the held-out half of the evaluation set | 17:41, everything except the held-out half | `-f measure=in-process`, `through-host` or `both`; `-f measure=contention`, optionally with `-f compare=<ref>`: only typing beside busy threads ([below](#the-lane-beside-busy-threads)) |
+| `CI` (`ci.yml`) | checks every change needs (below) | everything, with the held-out half of the evaluation set | 17:41, everything except the held-out half | `-f measure=in-process`, `through-host` or `both`; `-f measure=contention`, optionally with `-f compare=<ref>`: only typing beside busy threads ([below](#the-lane-beside-busy-threads)); `-f measure=analysis`: the dev sets sentence by sentence, with one setting changed at a time, kept as an artifact, no limits ([accuracy-analysis.md](accuracy-analysis.md#how-it-is-measured)) |
 | `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)); `-f compare-live=true`: the same through this one with live conversion off and on; `-f repeat-delete=N`: everything, then the Delete key in the settings' list of spellings N times with tsubame and N times with the US keyboard ([below](#a-program-that-stops-answering)); `-f read-dump=<artifact number>`: instead of everything, the dumps in an earlier run's evidence read with Microsoft's debugger (same place) |
 | `Live conversion study` (`live-study.yml`) | | when the display policy, the verifier or the simulation changes | 17:53 | yes |
-| `Fuzz` (`fuzz.yml`) | 60 s per target, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
-| `macOS` (`macos.yml`) | | | 17:17 | yes; `-f only=frontend`: only the macOS frontend's job ([macos-frontend.md](macos-frontend.md#what-ci-checks)) |
-| `Release (Windows)` (`release.yml`) | | | | yes, and on a tag `v*`; a commit on `main` only ([release.md](release.md)) |
+| `Fuzz` (`fuzz.yml`) | 60 s per target, up to four targets a job, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
+| `macOS` (`macos.yml`) | | | 17:17 | yes; `-f only=frontend`: only the macOS frontend's jobs ([macos-frontend.md](macos-frontend.md#what-ci-checks)) |
+| `Release` (`release.yml`) | | | | only: on `main` or a tag `v*` a trial or a release, signed after the owner's approval; on another branch a rehearsal with stand-in credentials ([release.md](release.md)) |
 | `MSIX experiment` (`msix-experiment.yml`) | | | | yes, only ([msix.md](msix.md)) |
 | `Pages` (`pages.yml`) | | when `site/` or the workflow changes: publishes the official site ([site.md](site.md)) | | yes, from `main` only |
 
@@ -37,8 +37,10 @@ requests are, in one process: accuracy with verification on AJIMEE-Bench and
 KNB dev, the oracle (what the lattice allows), the held-out half (on `main`
 only) and the typing simulation; through the host: typing (start-up, memory,
 key to verified result, contention, one and four inference threads),
-accuracy and special conversions against one process, and learning with
-verification. They are run, unchanged, on the other events.
+accuracy and special conversions against one process, learning with
+verification, and recovery from wrong commits
+([learning.md](learning.md#wrong-commits)). They are run, unchanged, on the
+other events.
 
 The Linux job `fmt, clippy, tests (Linux)` also checks the links between
 the Markdown files on every event ([`scripts/check-links.py`](../scripts/check-links.py),
@@ -56,6 +58,61 @@ Windows icon, `packaging/windows/icon/tsubame.ico`, is what
 `scripts/make-icon.py` draws from the site's mark and holds nothing else
 (`--check`, under a second;
 [windows-frontend.md](windows-frontend.md#the-icon)).
+
+### Pull requests that change only documentation
+
+A pull request that changes nothing but Markdown at the top of the
+repository or under `docs/`, and the site (`site/`), has no code to build
+or test. A first job in `ci.yml` and in `windows.yml`, `what the pull
+request changes`, finds that out
+([`scripts/ci-docs-only.py`](../scripts/ci-docs-only.py)): it compares the
+merge GitHub makes of the pull request into its base with the base. For
+such a pull request the Windows package's build, its tests and their last
+check ([below](#the-windows-jobs)), `build + tests (windows-latest)`, the
+neural crates' jobs, the dictionary benchmarks and cargo-deny are
+skipped, and `fmt, clippy, tests (Linux)` runs only the workflow rules,
+the links between the documents and the site, and the icon. GitHub counts
+a skipped job as passed for the checks a merge requires, so the pull
+request is ready once its few short jobs have had a runner. In the test
+pull request (#140) they ran 20 seconds in all; on a full queue the run
+took 10 minutes, the rest waiting for runners.
+
+Anything else changed, a file deleted (the Windows package copies two
+pages of `docs/` into itself), or an answer the script cannot give, and
+everything runs. The job runs on pull requests only, so a push to `main`,
+a nightly run, a run by hand and a release's call of `windows.yml` run
+everything as before. `scripts/check-workflows.py` keeps it that way: the
+answer is only ever read so that an empty one runs everything, and every
+job that waits for it still runs when it is skipped. Since the merge into
+`main` runs everything, a page that broke something the skipped jobs
+would have seen shows there.
+
+The ruleset `Default Branch` requires four checks of a merge into `main`:
+`fmt, clippy, tests (Linux)`, `build + tests (windows-latest)`, `build,
+install, type through it (Windows)` and `licenses + advisories
+(cargo-deny)`. Each is a job's `name:` written without an expression. A
+job that its `if:` skips reports its name as written: when it was `build
++ tests (${{ matrix.os }})`, the skipped job of a test pull request (#140)
+reported that, and the check the ruleset waits for would never have
+come. `scripts/check-workflows.py` fails CI if a required check is not a
+job's `name:` as written; renaming one means changing the ruleset and the
+list in that script together.
+
+## Runners
+
+Every run of every workflow here, from every pull request, branch and
+`main`, shares the runners GitHub gives this repository: 20 Linux and
+Windows jobs at a time, and five macOS jobs among them. A job beyond that
+waits until one ends. From 2026-12-10 to 2026-12-17 all 20 were busy for
+about seven hours in all, jobs were waiting during about fourteen hours, and
+the longest wait for a runner was 104 minutes (the job data of the
+repository's Actions runs; the busiest hours were when several pull
+requests were pushed and merged one after another). So a workflow that
+starts many jobs at once makes every other pull request wait for its
+checks. The fuzzing of a pull request therefore runs its targets in jobs
+of up to four, one after the other in each job, instead of one job per
+target: eleven targets had started eleven jobs at once, more than half
+of the runners, for a minute of fuzzing each.
 
 ## Limits
 
@@ -87,6 +144,7 @@ Only the latency figures vary.
 | KNB corpus held-out, top-1 (`main` only) | at least 48% | 49.9% at the set's first run ([benchmarks.md](benchmarks.md#accuracy-on-the-larger-evaluation-set)) | 1.9 points (36 of 1,901) |
 | Learning from commits, KNB dev: gain of learning + class | at least +2.5 points | +3.14 | 0.64 points (14 sentences) |
 | Reverse lookup, KNB dev: readings exactly right | at least 82% | 85.3% | 3.3 points |
+| KNB corpus dev, right up to spelling ([benchmarks.md](benchmarks.md#right-up-to-spelling)) | at least 71.5% | 72.4% (1,569; 1,567 before TSU-124) | 0.9 points (19 of 2,167) |
 | Host start-up: the fastest of five starts until the host converts, divided by a reference timed on the runner just before each start (three threads at once) | at most 1.3 | 1.00 to 1.02 | 0.28 (27% over the highest) |
 | User dictionary of made-up words: the expected output among the first ten | 100% | 100% (33 of 33) | none |
 | The same: a registered word meant, top-1 | at least 61% | 61.5% (8 of 13) | none: one sentence fails it |
@@ -96,7 +154,7 @@ Only the latency figures vary.
 | The same, as the window asks: ordinary sentences, top-1 | at least 85% | 85.0% (17 of 20) | none: one sentence fails it |
 | KNB corpus dev: sentences whose first candidate changes when the made-up user dictionary is loaded | exactly 0 | 0 | none |
 
-The first five and the last seven are deterministic: a change either moves
+The first six and the last seven are deterministic: a change either moves
 them or it does not. Four of them (the made-up set asked for the
 whole-reading list, and the KNB check) were set on a development machine
 when the set was added (TSU-48), from the figures of that change; `main`
@@ -121,19 +179,31 @@ were not looked at (see [evaluation.md](evaluation.md)). The start-up limit
 is a ratio of two times taken on the same runner; it is explained below.
 Latency of the dictionary lane has no limit.
 
+The floors on "right up to spelling" (TSU-116) hold the figures of the
+change that added the score ([run
+50122389940](https://github.com/tattsun/tsubame/actions/runs/50122389940),
+`-f measure=both`; the same in one process and through the host). The one on the dictionary lane has
+0.8 points of room, more than top-1's 0.5, because the rule reads the
+lattice too: a change of costs can move the path it compares a reference
+on as well as the output. The ones with verification have about the room
+top-1 has there. AJIMEE-Bench has no such floor: its items list several
+spellings already, and its top-1 is the figure to compare. The held-out
+half prints the score on `main` and has no floor on it.
+
 ### Neural lane in one process (`neural lane (ubuntu-latest)`)
 
 | Measurement | Limit | Recorded | Margin |
 | --- | --- | --- | --- |
-| AJIMEE-Bench with verification, top-1 | at least 78% | 86.5% | 8.5 points (17 sentences) |
-| KNB dev with verification, top-1 | at least 53% | 57.4% (1,244) | 4.4 points (95 sentences) |
+| AJIMEE-Bench with verification, top-1 | at least 78% | 87.0% (174; 173 before TSU-124) | 9 points (18 sentences) |
+| KNB dev with verification, top-1 | at least 53% | 57.8% (1,252; 1,250 before TSU-124, 1,244 before TSU-117) | 4.8 points (103 sentences) |
 | KNB held-out with verification, top-1 (`main` only) | at least 57% | 61.1% at its first run ([benchmarks.md](benchmarks.md#accuracy-with-the-neural-lane)) | 4.1 points (78 sentences) |
-| AJIMEE-Bench, oracle for a model, top-1 | at least 98% | 99.0% | 1 point (2 sentences) |
-| KNB dev, oracle for a model, top-1 | at least 98.5% | 99.1% (2,148) | 0.6 points (13 sentences) |
+| AJIMEE-Bench, oracle for a model, top-1 | at least 98% | 99.5% (199; 198 before TSU-124) | 1.5 points (3 sentences) |
+| KNB dev, oracle for a model, top-1 | at least 98.5% | 99.4% (2,153; 2,148 before TSU-124) | 0.9 points (18 sentences) |
 | Typing, key to verified result, p95 of all 1,682 keys | at most 120 ms | 41.8 to 83.4 ms | 44% over the slowest run |
 | Typing at one key every 120 ms: results that arrived while current | at least 95% | 98.1 to 100% | 3 points |
 | KNB dev, unsure phrases as shipped: marks per 100 sentences | at most 12 | 8.4 ([live-conversion.md](live-conversion.md#unsure-phrases)) | 3.6 marks per 100 sentences (about 78 marks) |
 | KNB dev, unsure phrases as shipped: marked phrases that are wrong | at least 35% | 43.6% (79 of 181) | 8.6 points (about 16 of 181 marks) |
+| KNB dev with verification, right up to spelling ([benchmarks.md](benchmarks.md#right-up-to-spelling)) | at least 81% | 85.4% (1,851; 1,849 before TSU-124, 1,845 before TSU-117) | 4.4 points (95 sentences) |
 
 ### Neural lane through the engine host (`neural lane through the engine host`)
 
@@ -144,13 +214,74 @@ Latency of the dictionary lane has no limit.
 | One key every 120 ms, nothing else running: verified while current | at least 95% | 99.7 to 100% | 4.7 points |
 | One key every 120 ms, three busy threads (one core free): verified while current | at least 50% | 78.3 to 98.0% (before TSU-32: 4.7 to 11.5%) | 28.3 points |
 | The same: the busy threads' work beside the lane, against beside a connection without it | at least 97% | 99.3 to 99.9% (before TSU-32: 96.1 to 97.6%) | 2.3 points |
-| AJIMEE-Bench through the host, top-1 | at least 78% | 86.5% | as in one process |
-| KNB dev through the host, top-1 | at least 53% | 57.4% | as in one process |
+| AJIMEE-Bench through the host, top-1 | at least 78% | 87.0% | as in one process |
+| KNB dev through the host, top-1 | at least 53% | 57.8% | as in one process |
+| KNB dev through the host, right up to spelling | at least 81% | 85.4% | as in one process |
 | Sentences whose first candidate differs from one process (AJIMEE-Bench; KNB dev) | exactly 0 | 0 | none |
 | Special conversions: readings whose list differs from one process | exactly 0 | 0 | none |
 | Special conversions: the expected candidate among the first ten | 100% | 100% | none |
 | Learning with verification, KNB dev: gain of learning added to verification | at least +0.5 points | +1.25 (82 fixed, 55 broken) | 0.75 points (16 sentences) |
 | Learning, lane off: the host's answers that differ from one process (without; with learning) | exactly 0 | 0 | none |
+| Recovery from wrong commits, IT sentences: the reading chosen in hiragana, right again after one correction | at least 89% | 100% (28 of 28) | 11 points (3 sentences) |
+| The same, AJIMEE-Bench | at least 84% | 92.1% (35 of 38) | 8.1 points (3 sentences) |
+| Recovery from wrong commits, IT sentences: another candidate chosen, right again after one correction | at least 91% | 100% (37 of 37) | 9 points (3 sentences) |
+| The same, AJIMEE-Bench | at least 89% | 95.8% (46 of 48) | 6.8 points (3 sentences) |
+| Recovery from wrong commits, AJIMEE-Bench: a wrong display corrected at once, right within one correction | at least 80% | 80 to 100% (8 of 10 to 8 of 8) | none on 8 of 10; 1 sentence on 8 or 9 |
+| The same, KNB dev | at least 50% | 60.7% (17 of 28) | 10.7 points (3 sentences) |
+| Recovery from wrong commits, AJIMEE-Bench: a wrong display committed as shown, right within one correction | at least 80% | 90% (9 of 10) | 10 points (1 sentence) |
+| The same, KNB dev | at least 48% | 62.1% (18 of 29) | 14.1 points (4 sentences) |
+| The same, KNB dev: pairs learned from the commit as shown (mean) | exactly 0 | 0 | none |
+
+The limits on [recovery from wrong commits](learning.md#wrong-commits)
+were set from the runs of the changes of TSU-94 that moved them: a wrong
+display corrected at once from the first run of the benchmark (EPYC 7763);
+one committed as shown from the change that it teaches nothing (Xeon
+6973P-C); both choices from the change that stops the carry before a word
+kept from the model (EPYC 9V74), which made one correction enough after a
+choice in hiragana. The two on KNB dev were lowered when a lesson began to
+hold against the model only after the user chose it (TSU-94): they hold
+the figures of that change ([run
+49975633701](https://github.com/tattsun/tsubame/actions/runs/49975633701),
+17 of 28 and 18 of 29 on a Xeon 6975P-C) and those of the same rule under
+the next change ([run
+49975637730](https://github.com/tattsun/tsubame/actions/runs/49975637730),
+15 of 27 and 15 of 28 on an EPYC 7763; that change alone left these
+figures as they were). Each has room for about three sentences; the sets of
+eight to ten wrong displays on AJIMEE-Bench (their number moves with what
+is displayed wrong) have room for one, and two of ten for the one
+corrected at once. They say whether a correction is still learned after a
+choice the user changed their mind about.
+
+The one on a wrong display corrected at once on AJIMEE-Bench was lowered
+from 87% to 80% after four red runs on `main` in a row, each 8 of 10: [run
+50018749293](https://github.com/tattsun/tsubame/actions/runs/50018749293),
+[50039644208](https://github.com/tattsun/tsubame/actions/runs/50039644208)
+and [50050801286](https://github.com/tattsun/tsubame/actions/runs/50050801286)
+on an EPYC 9V45, [50051057413](https://github.com/tattsun/tsubame/actions/runs/50051057413)
+on a Xeon 6975P-C. Two sentences took the room:
+
+* Sentence 437 (「最新の上開放を勝ち取った」) was displayed wrong in all
+  14 runs of TSU-94 and `main` looked at, and needed two corrections in
+  12 of them.
+* Sentence 1129 (「…を「夜駆け」という」) is displayed wrong with nothing
+  learned in some runs and right in others. Displayed wrong, it was right
+  after one correction in [run
+  49988691603](https://github.com/tattsun/tsubame/actions/runs/49988691603)
+  (EPYC 9V45) and [run
+  50063922917](https://github.com/tattsun/tsubame/actions/runs/50063922917)
+  (Xeon 6975P-C), and not after three in the four red runs, on the same
+  processors. The dictionary cannot write `駆け` for `がけ`, so the
+  correction leaves no lesson (0 in every run) and only the model writes
+  the sentence right. Since TSU-124 the lane also admits `駆け` after `夜`
+  where the draft has `ヨガ` for `よが`
+  ([gaps in the lattice](accuracy-analysis.md#gaps-in-the-lattice)), and
+  the check was 9 of 10 in that pull request's run 50199326062 (EPYC
+  9V45).
+
+At 80% a set of ten has room for both; a third sentence that is not
+right after one correction still turns it red. The one committed as shown
+was 8 of 10 against its limit of 80% in the three red runs on the EPYC
+9V45, with the same two sentences against it.
 
 The two limits on the marks of [unsure
 phrases](live-conversion.md#unsure-phrases) keep them rare and worth
@@ -473,23 +604,86 @@ It has no limits and does not run on `main` or at night. Two figures from
 it are checked on every run of the job through the engine host
 ([above](#neural-lane-through-the-engine-host-neural-lane-through-the-engine-host)).
 
-### The Windows job's evidence and summary
+### The Windows jobs
 
-The `Windows frontend` job keeps what its steps print under `evidence/` (the
-artifact `windows-probe-evidence`) and copies parts of it into the job's
-summary:
+`Windows frontend` builds the package once and tests it in three parts at
+the same time, each on a runner of its own made to look like a fresh
+Windows (no Visual C++ runtime):
+
+| Job | What it does |
+|---|---|
+| `build the package (Windows)` | Clippy, the builds (x64, x86, ARM64, the inference program), the dictionary, the package and its import check, the installer. Uploads the package, its symbols, the installer, and what the tests take besides them (`windows-test-inputs`, kept for a day). |
+| `type through it: ordinary and sandboxed programs, settings (Windows)` | Installs the package. The probe as an ordinary program, in an AppContainer, at low integrity and in strict mode (Control Flow Guard and shadow stacks, TSU-100); the diagnostics script; the settings program; the host's start-up. |
+| `type through it: elevated programs, failed installations (Windows)` | The installations that must fail, then installs the package. The probe elevated, 64-bit and 32-bit; on request, keys timed against another version or with live conversion off and on. |
+| `the model, then the installer (Windows)` | Installs the package. The probe at low integrity, which starts the ordinary programs' engine host, and the elevated programs' host started as the text service starts it: the model steps use both, as they used the hosts the probe runs before them left when this was one job. The note of an application that runs an older version of the text service (TSU-96); the model; then uninstalling, then the installer's tests. As in the one job, install.ps1's installation is uninstalled while its files are in use, with the model installed and its inference process running, which the uninstallation must remove and stop. |
+| `build, install, type through it (Windows)` | Passes only if all of the above passed (`scripts/ci-all-passed.py`). This is the check pull requests wait for. Skipped with them for a pull request that changes only documentation ([above](#pull-requests-that-change-only-documentation)). |
+
+Each part runs the steps it is named in, in the order they had in the one
+job, on the package exactly as uploaded. A part that fails does not stop
+the others. "Re-run failed jobs" runs only the failed part and the last
+check again, on the package of the earlier attempt.
+
+The last check runs even when a part failed (`!cancelled()`): a check that
+is skipped counts as passed, and a pull request could then be merged with
+a failed part. `scripts/check-workflows.py` fails CI if it would be
+skipped, or if a job needs a job it stands for and it does not need that
+job too. It needs `changes` to see a documentation-only pull request, and
+`changes` is skipped on every other event, so the script may find that
+one job skipped (`--may-be-skipped changes`) and no other.
+
+This was one job until it was split, 30.1 minutes in run 49981591959
+(`main`, 2026-12-17): 6.2 for the build, 23.7 for the tests one after the
+other. Split (run 49995141459, a pull request on 2026-12-17), the build
+ran 5.2 minutes and the parts 6.3 (ordinary), 7.9 (elevated) and 12.3
+(the model and the installer), each with 13 to 16 seconds before its
+first test for the checkout and the downloads; the last check, a few
+seconds. So 17.6 minutes of running from the start of the build to the
+last check, against 30. The tests of TSU-96, added afterwards, take about
+a minute more in the installer part and 20 seconds in the build. The
+four jobs ran 31.8 runner minutes, against 30.1 for the one.
+
+When every runner is busy, the parts wait for runners again after the
+build ([Runners](#runners)). In that run the build waited 9.4 minutes
+and the parts 7.0 to 11.4 minutes more, so push to done took 38.5
+minutes, about what the one job would have taken after the same first
+wait. The split saves time when runners are free, and on every re-run:
+"Re-run failed jobs" on one part ran that part again for 6.2 minutes and
+the last check for 9 seconds, on the package the first attempt had
+uploaded, instead of the whole job's 30 minutes.
+
+A release runs the same jobs: `release.yml` calls the whole workflow.
+
+### The Windows evidence and summary
+
+Each part of the Windows tests keeps what its steps print under
+`evidence/` (the artifact `windows-probe-evidence-ordinary`, `-elevated` or
+`-installer`) and copies parts of it into its job's summary:
 - the time spent in the text service per key, from the probe's runs;
 - the settings program's checks;
 - the neural lane through the installed host.
 
-The artifact also has the probe's photographs of the mark under a phrase
-the model was unsure of and of the line under one it changed, in the
-probe's own controls, Edge and Notepad, and of the changed phrase's list
-with the model's star in light, dark and high contrast (`marks-*.png`,
-with what the probe found in `probe-marks.txt`; see
+The installer part's artifact also has the probe's photographs of the
+mark under a phrase the model was unsure of and of the line under one it
+changed, in the probe's own controls, Edge and Notepad, and of the changed
+phrase's list with the model's star in light, dark and high contrast
+(`marks-*.png`, with what the probe found in `probe-marks.txt`; see
 [live-conversion.md](live-conversion.md#unsure-phrases) and
 [#changed-phrases](live-conversion.md#changed-phrases)). They are not in
 the summary.
+
+It also has the note of an application that runs an older version of the
+text service than the host (TSU-96, [windows-frontend.md](windows-frontend.md#candidate-window)):
+the step "An application that runs an older version says so under its
+first list" installs a text service built to say it is 0.1.0 (the
+variable `TSUBAME_TSF_TEST_VERSION`, read only by
+`crates/tsubame-tsf/src/notice.rs`) in place of the real one, and the
+probe's `older` checks the note's text, its help text and the
+notification a screen reader hears, that it stays while light and dark
+are switched and that the next list has none (`older-*.png`,
+`probe-older.txt`, `probe-older-high-contrast.txt`). The real file is put
+back after. The settings program's 更新 page with the applications it
+names is photographed in the installer's upgrade
+([installer.md](installer.md#what-ci-checks)).
 
 These files are UTF-8 without a byte-order mark. The step "Text under
 evidence is UTF-8" fails on one that is not, and the top of `windows.yml`
@@ -517,7 +711,7 @@ the run itself and with Windows' own functions only:
   debugger. It holds each thread's registers and stack, the modules
   loaded, the handles and the threads' times, and nothing else of the
   program's memory: not its heap, and not its environment block. It stays
-  in the run's evidence (`windows-probe-evidence`), kept for 30 days like
+  in the run's evidence (`windows-probe-evidence-ordinary`), kept for 30 days like
   the rest, which anyone can download.
 
 The first of these with a dump (run 49710932753, attempt 1, read with
@@ -576,8 +770,10 @@ attempt without a question are in `evidence/repeat-tsubame/` or
 `evidence/repeat-us/`, with a dump for the first two of each.
 
 `-f read-dump=<artifact number>` (`windows.yml`, by hand only) runs nothing
-else. It reads the dumps in that `windows-probe-evidence` artifact of an
-earlier run of the same workflow, from a branch of this repository, with
+else. It reads the dumps in that evidence artifact
+(`windows-probe-evidence-<part>`, or `windows-probe-evidence` from before
+the tests were split) of an earlier run of the same workflow, from a
+branch of this repository, with
 Microsoft's debugger (`cdb` of the Windows SDK on the runner) and symbol
 server (`scripts/read-dump.ps1`). tsubame's own frames are named with the
 symbols of the same build: every Windows run uploads the PDBs of its x64
@@ -593,6 +789,65 @@ stack, the window thread's registers, stack memory and code around each
 frame, the handles, Windows' own analysis of a hang, and the checker's
 stack of the window thread named with the symbols. The dumps and the
 symbols themselves stay on the runner.
+
+### UI Automation's handlers on the desktop
+
+Four times from 2026-12-15 to 17, `richedit/access` failed with "the
+handlers were not registered in time" (TSU-87): the release run
+49654880654 attempt 2, run 49785359819 attempt 1 (#119), run 49808966730
+attempt 1 (#107) and run 50075911745 attempt 1 (#149). Three were in the
+32-bit elevated pass and one in the 64-bit ordinary pass. Each came right
+after the display's scale change (`candidate-window-scale-change`), 10.8
+to 32 s after it, and each re-run passed. The check's own UI Automation
+client (`crates/tsubame-tsf/src/bin/probe/uia.rs`) registers three
+handlers on the desktop, as a screen reader does, on a thread of its own,
+and had 10 s for it. The log could not say which call was slow or what
+it waited for.
+
+What was found, measured by an AI agent on a Windows test machine:
+- Registering a handler on the desktop waits until every visible
+  top-level window has answered UI Automation, other programs' windows
+  too. A visible window of another program whose thread had stopped
+  handling messages held the first `AddAutomationEventHandler` for 82 s,
+  until that program ended. A hidden one held nothing, and
+  `GetRootElement` waited for neither.
+- With a window of another program that, again and again, stopped
+  answering for 6 to 25 s and then answered for 2 to 8 s, 8 of 30 runs
+  (a new 32-bit elevated probe each) failed as on CI, the watcher's
+  thread ending 10.6 to 19.4 s after it started.
+- The first watcher of a 32-bit probe also loads the 32-bit
+  UIAutomationCore.dll, which was not in memory. In run
+  50086704212 (an experiment branch that changed the scale and then
+  registered, 20 times in one 32-bit elevated probe), making the client
+  and finding the desktop took 1.0 s the first time and under 1 ms after
+  it, and the first registration 0.41 s against 0.04 s. No window failed
+  to answer after any of the 20 scale changes.
+
+What held up the four failing runs is not known. A window of another
+program, or the first use of the 32-bit DLL on a busy disk (as the first
+task dialog [above](#a-program-that-stops-answering)), would look the
+same in their logs. The next slow registration will say which.
+
+The watcher now has 10 s for the registration calls, counted from when
+the desktop's element exists, and the time in which a visible window of
+another program does not answer `WM_NULL` within 250 ms is not counted;
+60 s in all, however long it is kept waiting. Making the client and
+finding the desktop run none of tsubame's code, so they count only
+against the 60 s. The probe's own windows and tsubame's (window classes
+`Tsubame…`, programs `tsubame…`) never excuse a wait, and nothing is
+excused while one of them does not answer either. A message that the
+probe's thread took long over, which would hold the registration up as
+well, is judged after it returns. Every pass notes `richedit/access-watcher`:
+how long each call took, the windows that did not answer and for how
+long, and the longest message on the probe's thread meanwhile; a
+failure says the same. On the test machine, under the same neighbour,
+30 of 30 runs passed, 26 of them after waiting for it (6.2 s in the
+median, at most 16.3 s). With the file cache emptied before each run
+and no neighbour, 20 of 20 passed before and after (the registration
+took 0.39 s in the median before and 0.38 s after, at most 2.0 and
+1.9 s). With the probe's thread held for 15 s by one message, the check
+still failed and named the probe's window, also while a window of
+another program was silent at the same time.
 
 ### Without limits
 

@@ -9,7 +9,20 @@
 #[path = "../../packaging/windows/icon/resource.rs"]
 mod resource;
 
+// Refuses a Windows build without Control Flow Guard, /CETCOMPAT and
+// /DEPENDENTLOADFLAG (see .cargo/config.toml).
+#[path = "../../packaging/windows/hardening.rs"]
+mod hardening;
+
 fn main() {
+    hardening::require();
     println!("cargo:rerun-if-changed=build.rs");
-    resource::embed("rustc-link-arg-bin=tsubame-host");
+    resource::embed(
+        "rustc-link-arg-bin=tsubame-host",
+        &resource::Program {
+            file: "tsubame-host.exe",
+            description: "tsubame の変換エンジン",
+            dll: false,
+        },
+    );
 }

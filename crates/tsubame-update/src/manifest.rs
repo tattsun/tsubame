@@ -1,8 +1,10 @@
-//! The manifest, `tsubame-update.json`: what the latest release offers.
+//! The manifest, `tsubame-update-2.json` (and for the updaters before the
+//! bridge release `tsubame-update.json`, in the same form): what the
+//! latest release offers.
 //!
 //! Made by the release workflow (scripts/release-manifest.py), signed by
-//! the owner by hand (docs/release.md), read here only after that
-//! signature has been checked. Its form (format 1):
+//! the owner by hand or by the CI key (docs/release.md), read here only
+//! after that signature has been checked. Its form (format 1):
 //!
 //! ```json
 //! {
@@ -33,6 +35,14 @@
 //! and `publisher` is the name that signature must have when the updater
 //! was built without one (empty while releases are unsigned). Members not
 //! named here are ignored (a later format may add some).
+//!
+//! A trial or a rehearsal of the release workflow writes `"product":
+//! "tsubame-trial"` ([`TRIAL_PRODUCT`]). Every updater refuses that (each
+//! version since the first requires `tsubame`), so a trial's manifest,
+//! even signed by the CI key, can never be put in a release for updaters
+//! to install from. Only `verify-release --trial` reads one
+//! ([`parse_trial`]), to check the trial's signatures as the updaters
+//! would.
 
 #![forbid(unsafe_code)]
 
@@ -136,8 +146,24 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The product of a release's manifest.
+pub const PRODUCT: &str = "tsubame";
+/// The product of a trial's or a rehearsal's manifest, which updaters
+/// refuse.
+pub const TRIAL_PRODUCT: &str = "tsubame-trial";
+
 /// Reads a manifest whose signature has been checked.
 pub fn parse(bytes: &[u8]) -> Result<Manifest, Invalid> {
+    parse_as(bytes, PRODUCT)
+}
+
+/// Reads a trial's manifest ([`TRIAL_PRODUCT`]), for `verify-release
+/// --trial` only; a release's is refused here.
+pub fn parse_trial(bytes: &[u8]) -> Result<Manifest, Invalid> {
+    parse_as(bytes, TRIAL_PRODUCT)
+}
+
+fn parse_as(bytes: &[u8], product: &str) -> Result<Manifest, Invalid> {
     let value = json::parse(bytes).map_err(Invalid::Json)?;
     if !matches!(value, Value::Object(_)) {
         return Err(Invalid::Field("top level"));
@@ -145,7 +171,7 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, Invalid> {
     if integer(&value, "format")? != 1 {
         return Err(Invalid::Field("format"));
     }
-    if string(&value, "product")? != "tsubame" {
+    if string(&value, "product")? != product {
         return Err(Invalid::Field("product"));
     }
     let sequence = integer(&value, "sequence")?;
@@ -313,6 +339,20 @@ pub(crate) mod tests {
         let text = render(&manifest);
         assert!(text.contains(r#""publisher": "Example \"Ltd\" \\ 株式会社","#));
         assert_eq!(parse(text.as_bytes()), Ok(manifest));
+    }
+
+    #[test]
+    fn a_trials_manifest_is_refused_but_by_parse_trial() {
+        let real = render(&example());
+        let trial = real.replacen(
+            "\"product\": \"tsubame\"",
+            "\"product\": \"tsubame-trial\"",
+            1,
+        );
+        assert_ne!(real, trial);
+        assert_eq!(parse(trial.as_bytes()), Err(Invalid::Field("product")));
+        assert_eq!(parse_trial(trial.as_bytes()), Ok(example()));
+        assert_eq!(parse_trial(real.as_bytes()), Err(Invalid::Field("product")));
     }
 
     #[test]

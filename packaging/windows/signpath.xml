@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath's artifact configuration for tsubame's Windows release
+  (docs/release-ci.md, "Authenticode through SignPath"). Kept here to be
+  reviewed like the workflow; the owner pastes it into the SignPath
+  project, and a change to it is pasted again.
+
+  What SignPath gets: the GitHub artifact `windows-msi` of a release run,
+  a zip file that holds the unsigned MSI alone (release.yml's
+  windows-package, with SIGNING = "signpath"). What it signs, with
+  Authenticode: every program and DLL in the MSI's files, all of them
+  tsubame's own and built in that run (the import check, check-pe-imports.py,
+  lists them), then the MSI, re-packed around the signed files.
+
+  Not covered, the question for SignPath when applying (docs/release.md,
+  the owner's one-time steps): the installer's custom actions,
+  tsubame_setup.dll, are in the MSI's Binary table, not its files. If
+  SignPath cannot sign them there, the DLL is signed in a request of its
+  own before the MSI is built (two approvals).
+
+  Paths: `*` does not cross a directory, `**` stands for any directories;
+  a pattern must match exactly one file unless max-matches says otherwise
+  (SignPath's "Artifact configuration syntax", read 2026-12-18).
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <msi-file path="tsubame-*-x64.msi">
+      <pe-file-set>
+        <include path="**/*.exe" max-matches="unbounded" />
+        <include path="**/*.dll" max-matches="unbounded" />
+        <for-each>
+          <authenticode-sign />
+        </for-each>
+      </pe-file-set>
+      <authenticode-sign />
+    </msi-file>
+  </zip-file>
+</artifact-configuration>

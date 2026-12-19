@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, versions 1 to 11
+# The tsubame IPC protocol, versions 1 to 13
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -71,7 +71,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 to 11. A later version may add message
+This document describes versions 1 to 13. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -192,6 +192,31 @@ before, and a frontend of version 11 that meets an older host gets no
 such marks. `live.unsure` does not switch these marks off, and no setting
 does.
 
+**Version 12** adds one request, `COMMIT_CHOSEN`, marked (12) below: a
+`COMMIT` that says the user chose the text, from the candidates or with a
+conversion key. The host learns from it as from `COMMIT`, and counts the
+choice: a spelling the user replaced with a choice is not brought back by
+the language model, and the one written in its place is held against the
+model once it was chosen twice ([learning.md](learning.md#how-sure-a-lesson-is)).
+A spelling learned from plain commits only is put first.
+A frontend sends it only on a connection that agreed on version 12 or
+later, and `COMMIT` otherwise; an older host has only `COMMIT`, and no
+lesson is then held against the model. Nothing existing was renumbered
+or changed.
+
+**Version 13** adds to `STATUS` what the engine host took away from
+itself as it started, marked (13) below: on Windows its privileges and the
+mitigation policies it takes ([ipc-security.md](ipc-security.md#the-hosts-own-confinement)),
+as it found them in force when it checked from inside. No request is new.
+On a connection that agreed on version 13 or later the host answers
+`STATUS` with a reply of a new type, `STATUS_PROTECTIONS`: the body of
+`STATUS`, then the protections. A decoder refuses bytes after a message's
+last field, so on an older connection the reply stays `STATUS`, byte for
+byte as before; a frontend of version 13 that meets an older host gets
+`STATUS` and knows nothing of the host's protections. A sandboxed
+connection always gets `STATUS`. Nothing existing was renumbered or
+changed.
+
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
 the host knows or not, is answered with `ERROR HandshakeRequired` and the
@@ -238,6 +263,7 @@ just typing.
 | 0x19 | `PHRASES` (2) | `fixed` | `PHRASE_LIST` |
 | 0x1a | `PHRASE_CANDIDATES` (2) | `count`: u8, 0 to 64; `fixed` | `TEXT_LIST` |
 | 0x1b | `PHRASE_PAGE` (8) | `start`: u16, 0 to 1023; `count`: u8, 1 to 64; `fixed` | `TEXT_PAGE` |
+| 0x1c | `COMMIT_CHOSEN` (12) | `how`: u8, 1 or 2; `text`: string, up to 16384 bytes | `ACK` |
 | 0x20 | `USER_DATA` (2) | none | `USER_DATA_STATUS` |
 | 0x21 | `SET_LEARNING` (2) | `on`: u8, 0 or 1 | `ACK` |
 | 0x22 | `CLEAR_LEARNING` (2) | none | `ACK` |
@@ -298,6 +324,20 @@ What they do:
   it keeps that for as long as the left context ends with what was
   committed. Nothing is learned if learning is off, the connection is in
   secure input, or `text` is not a conversion of the reading.
+* **`COMMIT_CHOSEN`** (12) is a `COMMIT` of a text the user chose: `how`
+  1, from the candidates (a phrase's list included); 2, with a conversion
+  key (F6 to F10), a phrase or the whole reading written out by one, or
+  by the same form from the block at the end of the list
+  ([candidate-list.md](candidate-list.md)). A
+  frontend sends it when some phrase of the text is not the one the host
+  put first; a text the user accepted as converted or as displayed is a
+  `COMMIT`. The host does everything it does for `COMMIT`, and counts the
+  choice into what it learns: a spelling the user replaced with a choice
+  is not brought back by the language model; the one written in its place
+  is held against the model once the user chose it twice, without a plain
+  commit turning it around in between; one learned only from plain commits
+  is only put first ([learning.md](learning.md#how-sure-a-lesson-is)).
+  The host does not tell the two values apart yet.
 * **`UNDO_COMMIT`** (2) takes the last `COMMIT` of this connection back:
   what it taught is unlearned and the left context is what it was before.
   A frontend sends it when the user deletes what they have just committed
@@ -576,7 +616,8 @@ it, whatever the settings. A frontend commits or cancels it before sending
 with its reading, as typed.
 
 **Commit.** In a live composition the frontend commits with `COMMIT` as
-before, with the text the user accepted. If that is exactly what was
+before, with the text the user accepted, or `COMMIT_CHOSEN` (12) with a
+text the user chose. If that is exactly what was
 displayed while part of it was still kana waiting to be converted, the host
 does not take it as a correction to learn from ([learning.md](learning.md)).
 
@@ -586,6 +627,8 @@ does not take it as a correction to learn from ([learning.md](learning.md)).
 STATUS          0x82   state:u8 protocol_version:u16 dictionary_entries:u32
                        connections:u16 late_updates_available:u8
                        host_version:string(32)
+STATUS_PROTECTIONS 0x83 the body of STATUS, then wanted:u16 held:u16           (13)
+                       privileges:u8
 COMPOSITION     0x90   revision:u32 flags:u8 kana:string pending:string
                        reading:string candidates
 CANDIDATE_LIST  0x91   revision:u32 flags:u8 candidates
@@ -767,6 +810,22 @@ suggestion  = text:string reading:string source:u8
   (it is starting, restarting its process, or resting). It is 0 if the host
   converts with the dictionary alone, for whatever reason. On a sandboxed
   connection `connections` and `late_updates_available` are always 0.
+* `STATUS_PROTECTIONS` (13): the reply to `STATUS` on a connection of
+  version 13 or later, other than a sandboxed one. `wanted` is what the
+  host asked for as it started and `held` what it found in force when it
+  checked afterwards, from inside, both as bits: 1 no privileges but the
+  one to pass through directories (`SeChangeNotifyPrivilege`), 2 no
+  dynamic code, 4 no legacy extension points, 8 no images from remote
+  shares, 16 no images labelled low integrity, 32 the system directory
+  searched first for DLLs, 64 strict handle checks, 128 only images signed
+  by Microsoft. A bit of `wanted` missing from `held` did not take; a bit
+  of `held` not in `wanted` was put in force by something else. Bits a
+  frontend does not know are to be kept, not refused: they name what a
+  newer host takes away. `privileges` is how many privileges the host's
+  token has left (on Windows 1: the one kept), 255 if more or unknown. A
+  Windows host asks for all eight; a host on macOS or Linux takes nothing
+  away yet and sends zeros. What each means:
+  [ipc-security.md](ipc-security.md#the-hosts-own-confinement).
 * `NEURAL_STATUS`: numbers and names of things the host was started with;
   nothing about what was typed.
 
@@ -1010,13 +1069,15 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` and `InlineClient` speak versions 1 to 11. `InlineClient` has the
+`Client` and `InlineClient` speak versions 1 to 13. `InlineClient` has the
 requests the Windows text service needs: the version 1 requests; of
 version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the
 user data status and pushed updates; `RECONVERT` of version 4;
 `GET_SETTING` of version 5; of version 6 the suggestions setting and
 `FORGET_SUGGESTION`; of version 7 `EDIT`, `DECIDE`, `CONVERTING` and
-the pushed `DISPLAY`; and `PHRASE_PAGE` of version 8 (the user dictionary, the learning switches, changing
+the pushed `DISPLAY`; `PHRASE_PAGE` of version 8; `COMMIT_CHOSEN`
+of version 12; and the host's protections in `STATUS` of version 13,
+which the text service does not ask for and the test probe does (the user dictionary, the learning switches, changing
 a setting, the input history as a whole and `LIVE_STATUS` are the
 command-line tool's business and stay with `Client`, and so do
 `NEURAL_STATUS` of version 3, which a frontend does not need, and the lists
@@ -1029,7 +1090,10 @@ appears; without version 7, the text stays kana until Space whatever the
 settings; without version 8, a phrase's list ends at 64 candidates;
 without version 9, the settings program shows how much was learned but not
 what; without version 10, nothing is marked as unsure; without version
-11, nothing is marked as changed by the model).
+11, nothing is marked as changed by the model; without version 12, a
+choice is sent as a plain `COMMIT`, and the model is not held back by
+it; without version 13, `tsubame-host status` and the probe cannot tell
+what the host took away from itself).
 
 A host that does not answer in time is treated differently from one that is
 absent. `Link` then tries nothing for a second, then for twice as long, up
@@ -1073,7 +1137,8 @@ is the same, every version included; what differs is what the host does:
   `SET_LEFT_CONTEXT`, `UNDO_COMMIT`, `RECONVERT` (version 4),
   `GET_SETTING` (version 5) for `keys.preset`, `keys.table` and
   `input.method` only (its `generation` then counts changes of these
-  three alone), `PHRASE_PAGE` (version 8), and
+  three alone), `PHRASE_PAGE` (version 8), `COMMIT_CHOSEN` (version 12),
+  and
   `CONFIGURE` with late updates or secure input. Any other request,
   including any added in a later version (live conversion's, version 7,
   among them), and `GET_SETTING` for any other name, including a setting
@@ -1112,7 +1177,9 @@ is the same, every version included; what differs is what the host does:
   `CONVERTING` are refused, the live settings cannot be read, and nothing
   is pushed. A text service there converts on Space, as with live
   conversion off. Why: [ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection).
-* **`STATUS`** says 0 connections and no late updates.
+* **`STATUS`** says 0 connections and no late updates, and is `STATUS`
+  whatever the version: a sandboxed client is not told what the host took
+  away from itself (13).
 * **Limits**, in addition to those of every connection: a reading of at
   most 1,536 bytes (`LimitExceeded` beyond, and for a `RECONVERT` whose
   text reads longer); at most 4 sandboxed

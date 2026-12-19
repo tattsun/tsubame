@@ -66,9 +66,27 @@ TSUBAME_TEAM_ID=$team "$here/build-bundle.sh" "$folder/bundle" --dict "$data/tsu
   --model "${models[0]}"
 app="$folder/bundle/tsubame.app"
 
-# Built for the team: the host says so first.
-first=$("$app/Contents/MacOS/tsubame-host" signing | head -n 1)
+# Built for the team: the host says so first. All it says is read (sed,
+# not head, which leaves after the line and closes the pipe on the host).
+first=$("$app/Contents/MacOS/tsubame-host" signing | sed -n 1p)
 [ "$first" = "team      $team" ] || fail "the host was not built for the team (it says: $first)"
+
+# Then check-release.sh, as far as it can go before anything is signed. It
+# refuses this bundle, which has no signature yet, and must refuse it for
+# that alone: none of its programs may be found built for another team or
+# for none. Signing adds signatures and changes nothing those checks read,
+# so a bundle that passes here passes them again once it is signed
+# (scripts/release-sign-macos.sh runs check-release.sh in full then).
+status=0
+"$here/check-release.sh" "$app" "$team" > "$folder/check-release.txt" 2>&1 || status=$?
+[ "$status" -eq 1 ] || {
+  cat "$folder/check-release.txt" >&2
+  fail "check-release.sh ended with $status on the unsigned bundle; 1, not a release, was expected"
+}
+if grep -F "not built for team" "$folder/check-release.txt" >&2; then
+  fail "check-release.sh would refuse this bundle even once it is signed (all it said: $folder/check-release.txt)"
+fi
+echo "build-release: check-release.sh finds every program built for team $team; the rest waits for the signatures"
 
 # What it is made from travels with it, as in the Windows installer.
 resources="$app/Contents/Resources"

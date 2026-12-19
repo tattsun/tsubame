@@ -17,6 +17,10 @@
 //! runners) and again from a copy of itself that runs as an ordinary
 //! program does (medium integrity, the Administrators group for deny only,
 //! no privileges), which is how the engine host runs on a user's machine.
+//! Both are run once more from a copy that first confines itself as the
+//! engine host does as it starts (`tsubame_ipc::confine`: no privileges,
+//! mitigation policies), since that is the process workers are really
+//! started from.
 //!
 //! The TCP and UDP sockets are on the loopback interface and exist only to
 //! have something to be refused. On Windows there is also a named pipe that
@@ -64,6 +68,12 @@ const AS_ORDINARY: &str = "--as-ordinary-program";
 #[cfg(windows)]
 const TRY_OPEN: &str = "--try-open";
 
+/// Given to a copy of this test that first takes away from itself what the
+/// engine host takes away as it starts (`tsubame_ipc::confine`), and then
+/// starts workers as the host does.
+#[cfg(windows)]
+const CONFINED: &str = "--confined";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--probe") {
@@ -73,6 +83,11 @@ fn main() {
     #[cfg(windows)]
     if args.first().is_some_and(|arg| arg == TRY_OPEN) {
         std::process::exit(lower::try_open(&args[1..]));
+    }
+    // The host confines itself before it serves anything.
+    #[cfg(windows)]
+    if args.iter().any(|arg| arg == CONFINED) {
+        confined::confine_this_process();
     }
     // An ordinary host serves the endpoint for sandboxed applications, and
     // lets every AppContainer identify it for that (it changes the access
@@ -102,6 +117,16 @@ fn main() {
         (
             "an_ordinary_program_starts_a_worker_that_has_only_what_it_was_given",
             ordinary::an_ordinary_program_starts_a_worker_that_has_only_what_it_was_given,
+        ),
+        #[cfg(windows)]
+        (
+            "a_confined_host_starts_a_worker_that_has_only_what_it_was_given",
+            confined::a_confined_host_starts_a_worker_that_has_only_what_it_was_given,
+        ),
+        #[cfg(windows)]
+        (
+            "an_ordinary_confined_host_starts_a_worker_that_has_only_what_it_was_given",
+            confined::an_ordinary_confined_host_starts_a_worker_that_has_only_what_it_was_given,
         ),
         #[cfg(unix)]
         (
@@ -1356,7 +1381,7 @@ mod ordinary {
     /// filters it (`LUA_TOKEN`), the administrator groups are for deny only,
     /// every privilege but the one to traverse directories is removed, and
     /// the integrity level is medium. Returns its exit code.
-    fn run_as_ordinary_program(args: &[&str]) -> u32 {
+    pub(super) fn run_as_ordinary_program(args: &[&str]) -> u32 {
         let args: Vec<&str> = [AS_ORDINARY]
             .into_iter()
             .chain(args.iter().copied())
@@ -1635,6 +1660,62 @@ mod ordinary {
             "a_less_trusted_process_cannot_open_the_worker",
         ]);
         assert_eq!(code, 0, "the copy that runs as an ordinary program failed");
+    }
+}
+
+/// The engine host gives up its privileges and takes mitigation policies as
+/// it starts, before it starts any worker (`tsubame_ipc::confine`). A
+/// process that did all that must still start a worker that has everything
+/// it should have, and nothing more: the worker is a program Microsoft did
+/// not sign, started by a process that loads only images Microsoft signed.
+/// Run in copies of this test, since what a process takes away from itself
+/// lasts as long as it does.
+#[cfg(windows)]
+mod confined {
+    use tsubame_ipc::confine::{self, protection};
+    use tsubame_ipc::transport::{IntegrityClass, integrity_class};
+
+    use super::CONFINED;
+
+    /// What the copies run: the worker test, whose worker is this program.
+    const TEST: &str = "a_locked_down_worker_has_only_what_it_was_given";
+
+    /// In the copy: confines this process as `tsubame-host` does, and fails
+    /// unless all of it took.
+    pub fn confine_this_process() {
+        let protections = confine::confine();
+        let missing = protections.wanted & !protections.held;
+        println!(
+            "confined as the engine host is: {}; privileges left: {}",
+            protection::describe(protections.held),
+            protections.privileges
+        );
+        if protections.wanted != protection::ALL || missing != 0 || protections.privileges > 1 {
+            println!("did not take: {}", protection::describe(missing));
+            std::process::exit(1);
+        }
+    }
+
+    pub fn a_confined_host_starts_a_worker_that_has_only_what_it_was_given() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([CONFINED, TEST])
+            .status()
+            .unwrap();
+        assert!(status.success(), "the confined copy failed: {status}");
+    }
+
+    pub fn an_ordinary_confined_host_starts_a_worker_that_has_only_what_it_was_given() {
+        if integrity_class().unwrap() != IntegrityClass::Elevated {
+            eprintln!(
+                "this test is not elevated: the test above already confined an ordinary program"
+            );
+            return;
+        }
+        let code = super::ordinary::run_as_ordinary_program(&[CONFINED, TEST]);
+        assert_eq!(
+            code, 0,
+            "the confined copy that runs as an ordinary program failed"
+        );
     }
 }
 

@@ -26,6 +26,11 @@
 //! Except automatic updates (Windows, docs/updater.md): the machine's, not
 //! the host's. The window reads and writes them itself ([`Updates`]); the
 //! updater is a program of its own, and nothing here goes on the network.
+//!
+//! The macOS settings app (`crates/tsubame-settings-macos`) uses this
+//! model without its windows: it shows [`MAC_PAGES`], the items of
+//! [`PAGES`] the Mac has, with the Mac's texts where they differ
+//! ([`System`]).
 
 use std::collections::BTreeMap;
 
@@ -340,6 +345,157 @@ pub const PAGES: &[Page] = &[
     },
 ];
 
+/// The system whose settings window shows the pages. Most items and texts
+/// are the same on both; a few are one system's only, and some texts say
+/// what only one system does ([`pages`], and the `_on` functions of
+/// `text.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum System {
+    /// The Win32 settings program, `tsubame-settings.exe`: [`PAGES`].
+    #[default]
+    Windows,
+    /// The macOS settings app (`crates/tsubame-settings-macos`):
+    /// [`MAC_PAGES`].
+    MacOs,
+}
+
+/// The pages of a system's settings window.
+pub fn pages(system: System) -> &'static [Page] {
+    match system {
+        System::Windows => PAGES,
+        System::MacOs => MAC_PAGES,
+    }
+}
+
+/// Every item of a system's pages, in their order.
+pub fn items_on(system: System) -> impl Iterator<Item = Item> {
+    pages(system)
+        .iter()
+        .flat_map(|page| page.groups)
+        .flat_map(|group| group.items.iter().copied())
+}
+
+/// The pages of the macOS settings app: those of Windows, in the same
+/// order and with the same titles, without what the Mac does not have yet
+/// (docs/parity.md lists each):
+///
+/// * private mode, and clearing the input history and what was learned:
+///   the privacy controls come with the input menu (TSU-89);
+/// * the windows of the romaji table and of the user's own key table;
+/// * the marks under phrases the model was unsure of: the macOS input
+///   method does not draw them yet;
+/// * the folder of the user's data opened in Finder: no program of tsubame
+///   on macOS may name NSWorkspace, which opens web addresses as well
+///   (`scripts/check-macho-imports.py`);
+/// * automatic updates, which macOS does not have yet: the 更新 page says
+///   how to update by hand ([`Item::UpdateStatus`]).
+///
+/// The line on Store apps ([`Safety::Sandboxed`]) is true on Windows
+/// only: on macOS, applications in App Sandbox learn like any other
+/// (docs/macos-frontend.md, "Applications in App Sandbox").
+pub const MAC_PAGES: &[Page] = &[
+    Page {
+        title: T::PageGeneral,
+        groups: &[Group {
+            title: T::GroupInputMethod,
+            items: &[Item::Choice(Choice::InputMethod)],
+        }],
+    },
+    Page {
+        title: T::PageKeys,
+        groups: &[Group {
+            title: T::GroupKeys,
+            items: &[Item::Choice(Choice::KeyPreset)],
+        }],
+    },
+    Page {
+        title: T::PageInput,
+        groups: &[Group {
+            title: T::GroupLive,
+            items: &[
+                Item::Toggle(Toggle::LiveConversion),
+                Item::Choice(Choice::LivePreset),
+                Item::Choice(Choice::LiveEnter),
+            ],
+        }],
+    },
+    Page {
+        title: T::PageSuggest,
+        groups: &[Group {
+            title: T::GroupSuggest,
+            items: &[
+                Item::Toggle(Toggle::Suggest),
+                Item::Choice(Choice::SuggestCount),
+                Item::Choice(Choice::SuggestMinChars),
+                Item::Toggle(Toggle::SuggestHistory),
+                Item::Toggle(Toggle::SuggestDictionary),
+                Item::Count(Count::History),
+            ],
+        }],
+    },
+    Page {
+        title: T::PageDictionary,
+        groups: &[
+            Group {
+                title: T::GroupDictionary,
+                items: &[
+                    Item::Count(Count::Entries),
+                    Item::Action(Action::AddWord),
+                    Item::Action(Action::OpenDictionary),
+                    Item::Action(Action::ImportDictionary),
+                ],
+            },
+            Group {
+                title: T::GroupLearning,
+                items: &[Item::Toggle(Toggle::Learning), Item::Count(Count::Lessons)],
+            },
+        ],
+    },
+    Page {
+        title: T::PageLearned,
+        groups: &[
+            Group {
+                title: T::GroupLearnedLists,
+                items: &[
+                    Item::Learned,
+                    Item::Action(Action::ShowLearned(List::Spellings)),
+                    Item::Action(Action::ShowLearned(List::Words)),
+                    Item::Action(Action::ShowLearned(List::History)),
+                ],
+            },
+            Group {
+                title: T::GroupStorage,
+                items: &[Item::Safety(Safety::Storage)],
+            },
+        ],
+    },
+    Page {
+        title: T::PageSafety,
+        groups: &[Group {
+            title: T::GroupSafety,
+            items: &[
+                Item::Safety(Safety::Model),
+                Item::Safety(Safety::Network),
+                Item::Safety(Safety::Private),
+            ],
+        }],
+    },
+    Page {
+        title: T::PageNeural,
+        groups: &[Group {
+            title: T::GroupNeural,
+            items: &[Item::NeuralLane],
+        }],
+    },
+    Page {
+        title: T::PageUpdates,
+        groups: &[Group {
+            title: T::GroupVersion,
+            items: &[Item::UpdateStatus],
+        }],
+    },
+];
+
 /// Automatic updates as the window finds them on the machine
 /// (docs/updater.md): the answer, which any user may change; an
 /// organisation's policy, which decides instead; and what the updater
@@ -356,6 +512,10 @@ pub struct Updates {
     pub installed: bool,
     /// The updater's last check.
     pub last: Option<LastCheck>,
+    /// The programs that still run an older version of the text service
+    /// than the one installed, by name, each once: they had it loaded
+    /// when tsubame was updated (docs/updater.md).
+    pub older: Vec<String>,
 }
 
 impl Updates {
@@ -838,6 +998,43 @@ mod tests {
     }
 
     #[test]
+    fn the_mac_pages_are_the_windows_pages_without_what_the_mac_lacks() {
+        let mac: Vec<Item> = items_on(System::MacOs).collect();
+        for (index, item) in mac.iter().enumerate() {
+            assert!(!mac[..index].contains(item), "{item:?} twice");
+        }
+        // The same pages, in the same order.
+        let titles = |system| pages(system).iter().map(|p| p.title).collect::<Vec<_>>();
+        assert_eq!(titles(System::MacOs), titles(System::Windows));
+        // Each item is one of Windows', except the 更新 page's group.
+        for item in &mac {
+            assert!(items().any(|i| i == *item), "{item:?} is not on Windows");
+        }
+        // Not on the Mac yet, or not true there.
+        for item in [
+            Item::Toggle(Toggle::PrivateMode),
+            Item::Toggle(Toggle::LiveUnsure),
+            Item::Action(Action::ClearLearning),
+            Item::Action(Action::ClearHistory),
+            Item::Action(Action::RomajiTable),
+            Item::Action(Action::KeyTable),
+            Item::Action(Action::OpenDataFolder),
+            Item::Action(Action::CheckForUpdates),
+            Item::Updates,
+            Item::Safety(Safety::Sandboxed),
+        ] {
+            assert!(!mac.contains(&item), "{item:?} is on the Mac's pages");
+        }
+        for page in MAC_PAGES {
+            assert!(!page.groups.is_empty(), "{:?} is empty", page.title);
+            for group in page.groups {
+                assert!(!group.items.is_empty(), "{:?} is empty", group.title);
+            }
+        }
+        assert_eq!(items_on(System::Windows).count(), items().count());
+    }
+
+    #[test]
     fn reads_what_the_updater_last_found() {
         let text = "sequence 3\nfailures 0\nchecked 2026-12-12T10:00:00Z\noutcome up-to-date\n\
                     version 0.2.0\nresult up to date (0.2.0; the latest is 0.2.0)\n";
@@ -857,6 +1054,7 @@ mod tests {
             policy: None,
             installed: true,
             last: None,
+            older: Vec::new(),
         };
         assert!(!updates.on() && updates.changeable());
         updates.answer = Some(true);

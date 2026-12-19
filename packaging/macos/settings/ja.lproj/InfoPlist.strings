@@ -1,0 +1,3 @@
+/* The settings app's name in the menu bar, the Dock and the Finder. */
+CFBundleName = "tsubame の設定";
+CFBundleDisplayName = "tsubame の設定";

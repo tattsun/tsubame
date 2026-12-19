@@ -15,7 +15,8 @@ use tsubame_host::late::StubLateSource;
 use tsubame_ipc::proto::codec::{decode_reply, encode_request};
 use tsubame_ipc::proto::frame::FrameBuffer;
 use tsubame_ipc::proto::{
-    ErrorCode, MAX_FRAME_LEN, MAX_READING_BYTES, PROTOCOL_VERSION, Reply, Request, Setting, Want,
+    ErrorCode, MAX_FRAME_LEN, MAX_READING_BYTES, PROTECTIONS_VERSION, PROTOCOL_VERSION, Reply,
+    Request, Setting, Want,
 };
 use tsubame_ipc::transport::Connection;
 
@@ -368,6 +369,14 @@ fn answers(raw: &mut Raw, version: u16) -> Vec<Reply> {
             assert_eq!(status.protocol_version, version);
             status.protocol_version = 0;
             status.connections = 0;
+            // What the host took away from itself is told from version 13
+            // on, in a reply of its own type; older versions get STATUS as
+            // it always was.
+            assert_eq!(
+                status.protections.take().is_some(),
+                version >= PROTECTIONS_VERSION,
+                "version {version}"
+            );
         }
         replies.push(reply);
     }

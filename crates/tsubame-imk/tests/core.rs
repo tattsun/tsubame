@@ -13,6 +13,7 @@ use tsubame_imk::core::Core;
 use tsubame_imk::keys::{Keyboard, code, flags};
 use tsubame_imk::modes;
 use tsubame_imk::reply::Reply;
+use tsubame_ipc::client::LinkState;
 use tsubame_ipc::inline::LinkOptions;
 use tsubame_ipc::proto::EngineState;
 use tsubame_ipc::transport::Endpoint;
@@ -33,8 +34,11 @@ fn socket_base() -> PathBuf {
 /// A host, a core connected to it, and what the client shows.
 struct Rig {
     dir: PathBuf,
+    endpoint: Endpoint,
     _host: Option<Host>,
     core: Core,
+    /// The reply to the activation the rig started with.
+    activated: Reply,
     /// What the client holds: everything committed, and every character
     /// of a key that was not eaten.
     document: String,
@@ -58,6 +62,22 @@ impl Rig {
     }
 
     fn with_host(host: bool) -> Rig {
+        Rig::made(host, false)
+    }
+
+    /// A core whose host is on its way: none listens yet, and the link
+    /// counts one as coming, as the input method's does (looking its Mach
+    /// service up has launchd start it). [`Rig::host_comes`] starts it.
+    fn host_on_its_way() -> Rig {
+        Rig::made(false, true)
+    }
+
+    /// Starts the host of [`Rig::host_on_its_way`].
+    fn host_comes(&mut self) {
+        self._host = Some(start_host(&self.dir, &self.endpoint));
+    }
+
+    fn made(host: bool, coming: bool) -> Rig {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let pid = std::process::id();
         let dir = socket_base().join(format!("tsk{pid}x{n}"));
@@ -68,29 +88,24 @@ impl Rig {
             .with_instance(&format!("k{pid}x{n}"))
             .unwrap()
             .with_base_dir(&dir);
-        let host = host.then(|| {
-            let dictionary = dir.join("mini.dic");
-            build_dictionary(&dictionary);
-            let mut options = HostOptions::new(endpoint.clone(), &dictionary);
-            options.events = None;
-            options.user_data.dir = Some(dir.join("user"));
-            let host = Host::start(options).expect("the host starts");
-            assert_eq!(
-                host.wait_until_warm(Duration::from_secs(30)),
-                EngineState::Ready
-            );
-            host
-        });
-        let mut options = LinkOptions::new(endpoint);
+        // Built first: a host that comes later must not lose its time to it.
+        build_dictionary(&dir.join("mini.dic"));
+        let host = host.then(|| start_host(&dir, &endpoint));
+        let mut options = LinkOptions::new(endpoint.clone());
         // As the input method asks (`ffi::link_options`).
         options.settings = vec![
             HostEngine::update_setting(),
             HostEngine::suggestion_setting(),
         ];
+        if coming {
+            options.start_host = Some(Box::new(|| true));
+        }
         let mut rig = Rig {
             dir,
+            endpoint,
             _host: host,
             core: Core::new(HostEngine::new(options)),
+            activated: Reply::default(),
             document: String::new(),
             marked: String::new(),
             mode: modes::DIRECT,
@@ -100,6 +115,7 @@ impl Rig {
             .core
             .activate(Some(modes::HIRAGANA), false, Instant::now());
         rig.apply(&reply, None);
+        rig.activated = reply;
         rig
     }
 
@@ -178,6 +194,20 @@ fn letter_code(c: char) -> u16 {
         '-' => 0x1B,
         other => panic!("no key for {other:?}"),
     }
+}
+
+/// A host for `endpoint`, with the fixture dictionary in `dir`, once it
+/// can convert.
+fn start_host(dir: &Path, endpoint: &Endpoint) -> Host {
+    let mut options = HostOptions::new(endpoint.clone(), dir.join("mini.dic"));
+    options.events = None;
+    options.user_data.dir = Some(dir.join("user"));
+    let host = Host::start(options).expect("the host starts");
+    assert_eq!(
+        host.wait_until_warm(Duration::from_secs(30)),
+        EngineState::Ready
+    );
+    host
 }
 
 fn build_dictionary(path: &Path) {
@@ -391,6 +421,54 @@ fn without_a_host_keys_go_to_the_application() {
     assert_eq!(rig.marked, "");
 }
 
+/// The host's Mach service can answer after the input method stopped
+/// waiting, and the host closes a connection that has not greeted it
+/// within two seconds (core.rs). With a host on its way and nothing typed,
+/// the core asks to be polled, and the polls connect: the first key then
+/// finds the host, however long after the answer it comes.
+#[test]
+fn a_host_on_its_way_is_connected_to_by_polling_with_nothing_typed() {
+    let mut rig = Rig::host_on_its_way();
+    assert_eq!(
+        rig.activated.poll,
+        Some(tsubame_imk::core::CONNECT_POLL_MS),
+        "with a host on its way, the activation asks to be polled"
+    );
+    let reply = rig.core.poll(Instant::now());
+    assert_eq!(reply.poll, Some(tsubame_imk::core::CONNECT_POLL_MS));
+    assert!(!reply.changed && reply.commit.is_none());
+    rig.host_comes();
+    // As the Swift layer's timer calls it.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut reply = reply;
+    while rig.core.engine_mut().link().state() != LinkState::Connected {
+        assert!(
+            reply.poll.is_some(),
+            "polling stopped before it connected: {reply:?}"
+        );
+        assert!(Instant::now() < deadline, "the polls did not connect");
+        std::thread::sleep(Duration::from_millis(
+            u64::from(tsubame_imk::core::CONNECT_POLL_MS) / 4,
+        ));
+        reply = rig.core.poll(Instant::now());
+    }
+    // Connected, it stops by itself.
+    let reply = rig.core.poll(Instant::now());
+    assert_eq!(reply.poll, None);
+    assert_eq!(rig.document, "");
+    rig.type_keys("nihongo");
+    assert_eq!(rig.document, "", "every key was eaten");
+    assert_eq!(rig.marked, "にほんご");
+}
+
+#[test]
+fn with_no_host_coming_nothing_is_polled() {
+    let mut rig = Rig::with_host(false);
+    assert_eq!(rig.activated.poll, None);
+    let reply = rig.core.poll(Instant::now());
+    assert_eq!(reply.poll, None);
+}
+
 #[test]
 fn a_reply_says_when_to_look_again_and_polling_stops_by_itself() {
     let mut rig = Rig::new();
@@ -427,4 +505,42 @@ fn the_json_of_a_conversion_reads_back() {
         json.contains("\"mode\":\"com.apple.inputmethod.Japanese\""),
         "{json}"
     );
+}
+
+/// Up from the first candidate goes round to the end of the list: the
+/// block of character forms (TSU-123), whose labels the reply carries for
+/// the window to show beside its entries.
+#[test]
+fn up_from_the_first_candidate_shows_the_block_with_its_labels() {
+    let mut rig = Rig::new();
+    rig.type_keys("neko");
+    rig.space();
+    assert_eq!(rig.marked, "猫");
+    let up = |rig: &mut Rig| rig.press(code::UP, flags::FUNCTION | flags::NUMERIC_PAD, "\u{F700}");
+    let reply = up(&mut rig);
+    assert!(reply.eaten);
+    let page = reply
+        .candidates
+        .clone()
+        .expect("the candidate window opens");
+    assert_eq!(page.position, page.total);
+    assert_eq!(page.items[page.selected], "neko");
+    assert_eq!(page.label(page.selected), Some("すべて小文字"));
+    assert_eq!(rig.marked, "neko");
+    let json = reply.to_json();
+    assert!(
+        json.contains("\"全角英字\",\"半角英字\",\"先頭だけ大文字\",\"すべて小文字\"]}"),
+        "{json}"
+    );
+    up(&mut rig);
+    assert_eq!(rig.marked, "Neko");
+    rig.enter();
+    assert_eq!(rig.document, "Neko");
+
+    // The candidates above the block have no label.
+    rig.type_keys("neko");
+    rig.space();
+    let reply = rig.space();
+    let json = reply.to_json();
+    assert!(json.contains("\"labels\":[null,null"), "{json}");
 }

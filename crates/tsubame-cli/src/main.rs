@@ -176,7 +176,8 @@ settings, keys, romaji: the user's settings, also kept by the host and read
   romaji reset        Back to the built-in table
         --instance, --runtime-dir as above
 
-bench accuracy: top-1 accuracy and character error rate, with 95% intervals
+bench accuracy: top-1 accuracy, right up to spelling (docs/benchmarks.md) and
+                character error rate, with 95% intervals
         --data <FILE>     AJIMEE-Bench evaluation_items.json, or a file written
                           by `bench derive`
     -n, --count <N>       Also report top-N accuracy [default: 10]
@@ -184,6 +185,10 @@ bench accuracy: top-1 accuracy and character error rate, with 95% intervals
         --no-context      Do not pass the items' left context to the converter
         --failures        List the items that were converted wrongly
         --dump <FILE>     Write one tab-separated line per item to FILE
+        --explain <FILE>  With --neural or --oracle: one tab-separated line per
+                          item with what the model thinks of the result, the
+                          draft and the reference, and a rerank of the
+                          candidates by the model (docs/accuracy-analysis.md)
         --baseline <FILE> Compare item by item with an earlier --dump
         --fail-under <P>  Exit with an error if top-1 accuracy is below P percent
         --now <WHEN>      Convert as if it were this date and time (as for
@@ -208,13 +213,15 @@ bench learning: what learning from commits recovers. Each author's items are
         --data <FILE>     A file written by `bench derive` (it says who wrote
                           each item)
         --as-one-user     Treat all items as one user's, in file order
-        --dump <FILE>     Write one tab-separated line per item to FILE
+        --dump <FILE>     Write one tab-separated line per item to FILE (with
+                          --through-host: each arm's result, and the draft and
+                          verified text of verification + learning)
         --fail-under-gain <P>
                           Exit with an error if learning gains fewer than P
                           points of top-1 accuracy
         --margin <N>, --max-steps <N>, --max-step <N>, --max-weight <N>,
         --half-life <N>, --learned-word-cost <N>, --no-penalize,
-        --no-identity, --function-words
+        --no-identity, --function-words, --keep-contrary
                           Parameters of the model, for experiments
                           (docs/learning.md)
         --through-host    Learning and neural verification together, through
@@ -222,6 +229,21 @@ bench learning: what learning from commits recovers. Each author's items are
                           and on, and with and without the rule that the model
                           does not undo what the user taught (see below)
         --jobs <N>        With --through-host: hosts to run at a time [default: 1]
+        --recover         With --through-host: recovery from wrong commits
+                          instead. A user of its own for every sentence and
+                          case types it with live conversion on, in real time,
+                          and commits something wrong once: another spelling
+                          chosen over a right display, then changed back; or a
+                          wrong display committed as shown, then corrected
+                          (docs/learning.md, wrong commits). Needs no
+                          authors in --data
+        --cases <LIST>    With --recover: hiragana (the reading chosen over a
+                          right display), candidate (the dictionary's best
+                          wrong candidate chosen), accepted (a wrong display
+                          committed as shown) [default: all three]
+        --items <N>       With --recover: the first N items [default: all]
+        --pace <MS>       With --recover: milliseconds per key [default: 120]
+        --corrections <N> With --recover: corrections made at most [default: 3]
 
 bench context: what remembering the class of the last committed word does.
     Each item is cut in two at a word boundary; the first part is committed
@@ -638,6 +660,12 @@ fn dict_build(raw: &[String]) -> Result<(), String> {
         .lines()
         .filter(|line| line.starts_with("conj."))
         .count();
+    let iteration_marks = data
+        .description
+        .lines()
+        .find_map(|line| line.strip_prefix("iteration_marks="))
+        .unwrap_or("0")
+        .to_string();
     // Symbols, 顔文字 and emoji, if their files are next to the dictionary's.
     let mut extras = if args.flag("no-special") {
         Extras::default()
@@ -707,6 +735,7 @@ fn dict_build(raw: &[String]) -> Result<(), String> {
         stats.postal_rows,
         stats.postal_bytes as f64 / (1024.0 * 1024.0)
     );
+    println!("  {iteration_marks} entries spelled with 々 where the source writes a kanji twice");
     if conjugations > 0 {
         println!(
             "  {conjugations} conjugation types for the user dictionary's verbs and adjectives"
@@ -857,6 +886,7 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         flag("no-context"),
         flag("failures"),
         value("dump", None),
+        value("explain", None),
         value("baseline", None),
         value("fail-under", None),
         value("now", None),
@@ -909,10 +939,22 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         n_best: args.number("count", 10)?,
         use_context: !args.flag("no-context"),
         // Needed by everything except the bare totals.
-        classify: !summary || args.flag("failures") || args.get("dump").is_some(),
+        classify: !summary
+            || args.flag("failures")
+            || args.get("dump").is_some()
+            || args.get("explain").is_some(),
     };
     let through_host = args.flag("through-host");
     let window = args.flag("window");
+    let explain = args.get("explain");
+    if explain.is_some()
+        && (through_host
+            || window
+            || args.flag("model-alone")
+            || !(args.flag("neural") || args.flag("oracle")))
+    {
+        return Err("`--explain` goes with `--neural` or `--oracle`, in one process".to_string());
+    }
     if window
         && (through_host
             || args.flag("neural")
@@ -935,10 +977,22 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
     } else {
         neural::Config::from_args(&args)?
     };
+    let user = match user_dict {
+        None => None,
+        Some(path) => Some(load_user_dict(&dict, path)?),
+    };
+    // Judges results up to spelling on the lattice they were made from.
+    let judge = |report: &mut bench::accuracy::Report| {
+        let mut session = match &user {
+            Some(user) => tsubame_core::Session::with_user_data(Arc::clone(user)),
+            None => tsubame_core::Session::new(Arc::clone(&dict)),
+        };
+        report.judge_spelling(&mut session, &items);
+    };
     let mut failures = String::new();
     let report = if window {
         let host = bench::ipc::find_host(args.get("host"))?;
-        let (report, run) = bench::ipc::window(
+        let (mut report, run) = bench::ipc::window(
             &dict_path,
             &host,
             user_dict,
@@ -965,6 +1019,7 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
             items.len(),
             run.later
         );
+        judge(&mut report);
         print!("{}", report.render(&items, !summary));
         report
     } else if through_host {
@@ -977,6 +1032,7 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
              through the engine host"
         );
         let mut run = bench::hosted::accuracy(&launch, &items, options)?;
+        judge(&mut run.verified);
         print!("{}", run.verified.render(&items, false));
         print!("{}", run.render());
         run.verified
@@ -991,6 +1047,8 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         verify.inference_limit = args.number("inference-limit", usize::MAX)?.max(1);
         let mut verifier = tsubame_neural::Verifier::new(Arc::clone(&dict), oracle, verify);
         let mut run = bench::neural::evaluate(&dict, &mut verifier, &items, options);
+        judge(&mut run.draft);
+        judge(&mut run.verified);
         println!("tsubame accuracy benchmark: {data}, verification by an oracle");
         println!(
             "(the \"model\" always prefers an accepted output: what the lattice allows at best)"
@@ -999,6 +1057,10 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         print!("{}", run.render(false));
         if args.flag("failures") {
             failures = run.render_failures(&items);
+        }
+        if let Some(path) = explain {
+            let lines = bench::neural::explain(&dict, &mut verifier, &items, &run, options);
+            std::fs::write(path, lines).map_err(|e| format!("writing {path}: {e}"))?;
         }
         run.verified
     } else if let Some(mut config) = config {
@@ -1017,6 +1079,8 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
             report
         } else {
             let mut run = bench::neural::evaluate(&dict, &mut verifier, &items, options);
+            judge(&mut run.draft);
+            judge(&mut run.verified);
             println!("tsubame accuracy benchmark: {data}, dictionary lane + neural verification");
             println!("model                 {}", config.describe());
             println!("backend               {}", neural::describe_backend());
@@ -1025,14 +1089,15 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
             if args.flag("failures") {
                 failures = run.render_failures(&items);
             }
+            if let Some(path) = explain {
+                let lines = bench::neural::explain(&dict, &mut verifier, &items, &run, options);
+                std::fs::write(path, lines).map_err(|e| format!("writing {path}: {e}"))?;
+            }
             run.verified
         }
     } else {
-        let user = match user_dict {
-            None => None,
-            Some(path) => Some(load_user_dict(&dict, path)?),
-        };
-        let report = bench::accuracy::evaluate(&dict, user.as_ref(), &items, options);
+        let mut report = bench::accuracy::evaluate(&dict, user.as_ref(), &items, options);
+        judge(&mut report);
         match user_dict {
             None => println!("tsubame accuracy benchmark: {data}, dictionary lane only"),
             Some(path) => println!(
@@ -1104,6 +1169,9 @@ fn learning_params(args: &Args) -> Result<tsubame_core::LearningParams, String> 
     if args.flag("function-words") {
         params.function_words = true;
     }
+    if args.flag("keep-contrary") {
+        params.cancel_contrary = false;
+    }
     Ok(params)
 }
 
@@ -1125,6 +1193,7 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
             flag("no-penalize"),
             flag("no-identity"),
             flag("function-words"),
+            flag("keep-contrary"),
             flag("through-host"),
             value("host", None),
             value("infer", None),
@@ -1132,11 +1201,24 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
             value("model", Some('m')),
             value("threads", None),
             value("jobs", None),
+            flag("recover"),
+            value("cases", None),
+            value("items", None),
+            value("pace", None),
+            value("corrections", None),
         ],
     )?;
     let Some(data) = args.get("data") else {
         return Err("`bench learning` needs --data <file written by `bench derive`>".to_string());
     };
+    if args.flag("recover") {
+        return bench_recover(&args, data);
+    }
+    for only in ["cases", "items", "pace", "corrections"] {
+        if args.get(only).is_some() {
+            return Err(format!("`--{only}` is an option of `--recover`"));
+        }
+    }
     let floor = match args.get("fail-under-gain") {
         None => None,
         Some(text) => Some(
@@ -1155,10 +1237,9 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
     let params = learning_params(&args)?;
     let (_, dict) = open_dict(&args)?;
     if args.flag("through-host") {
-        if params != tsubame_core::LearningParams::default() || args.get("dump").is_some() {
+        if params != tsubame_core::LearningParams::default() {
             return Err(
-                "`--through-host` measures the host as it is: no learning parameters, no --dump"
-                    .to_string(),
+                "`--through-host` measures the host as it is: no learning parameters".to_string(),
             );
         }
         let launch = hosted_launch(&args, Some(0))?;
@@ -1176,6 +1257,10 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
             args.number("jobs", 1)?,
         )?;
         print!("{}", report.render(&items));
+        if let Some(path) = args.get("dump") {
+            std::fs::write(path, report.render_dump(&items))
+                .map_err(|e| format!("writing {path}: {e}"))?;
+        }
         return match floor {
             Some(floor) if report.learning_gain_points() < floor => Err(format!(
                 "with verification on, learning gains {:+.2} points of top-1 accuracy, below \
@@ -1200,6 +1285,73 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
         )),
         _ => Ok(()),
     }
+}
+
+/// `bench learning --recover`.
+fn bench_recover(args: &Args, data: &str) -> Result<(), String> {
+    if !args.flag("through-host") {
+        return Err(
+            "`--recover` is measured through the engine host: add --through-host".to_string(),
+        );
+    }
+    let params = learning_params(args)?;
+    if params != tsubame_core::LearningParams::default()
+        || args.get("dump").is_some()
+        || args.get("fail-under-gain").is_some()
+        || args.flag("as-one-user")
+    {
+        return Err(
+            "`--recover` measures the host as it is: no learning parameters, --dump, \
+             --fail-under-gain or --as-one-user"
+                .to_string(),
+        );
+    }
+    let cases = match args.get("cases") {
+        Some(text) => bench::recovery::Case::parse_list(text)?,
+        None => bench::recovery::Case::ALL.to_vec(),
+    };
+    let pace = match args.get("pace") {
+        Some(text) => match bench::live::Pace::parse(text)? {
+            pace @ bench::live::Pace::Even(_) => pace,
+            bench::live::Pace::Bursty => {
+                return Err("`--pace` with --recover: milliseconds per key".to_string());
+            }
+        },
+        None => bench::live::Pace::Even(std::time::Duration::from_millis(120)),
+    };
+    let corrections = args.number("corrections", 3)?;
+    if corrections == 0 {
+        return Err("`--corrections` must be at least 1".to_string());
+    }
+    let mut items = bench::load_items(data)?;
+    items.retain(|item| !item.expected.is_empty() && !item.reading.is_empty());
+    items.truncate(args.number("items", items.len())?);
+    // Every verification runs to its end unless --budget-ms says otherwise:
+    // the question is what the model does with what was learned, not how
+    // fast this machine is.
+    let launch = hosted_launch(args, Some(0))?;
+    println!(
+        "tsubame learning benchmark: recovery from wrong commits, {data}, through the engine host"
+    );
+    println!(
+        "{} sentences, live conversion typed in real time ({}, an exact typist), Enter once, \
+         then what is displayed when nothing more changes",
+        items.len(),
+        pace.label()
+    );
+    println!(
+        "a user of its own for every sentence and case; machine {}",
+        bench::machine::describe()
+    );
+    let options = bench::recovery::RecoverOptions {
+        cases,
+        pace,
+        corrections,
+        jobs: args.number("jobs", 1)?,
+    };
+    let report = bench::recovery::recover(&launch, &items, &options)?;
+    print!("{}", report.render(&items));
+    Ok(())
 }
 
 fn bench_context(raw: &[String]) -> Result<(), String> {

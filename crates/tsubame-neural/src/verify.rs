@@ -36,12 +36,18 @@
 //!   never);
 //! * a constraint whose word the user has corrected away from is not
 //!   applied ([`VerifyOptions::refuse_corrected`]).
+//!
+//! A word kept that way is not carried to the next keystroke
+//! ([`VerifyOptions::carry_stop`]): the user's word for a short reading
+//! must not stop the dictionary from writing a longer word over it once
+//! more is typed.
 
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tsubame_core::dict::class;
 use tsubame_core::live::Verification;
 use tsubame_core::{Candidate, Dictionary, Entry, Rewriter, Session};
 
@@ -79,6 +85,19 @@ pub struct VerifyOptions {
     /// Start from the confirmed part of the previous result when the new
     /// reading continues the previous one.
     pub carry: bool,
+    /// What is carried ends before the first word that the model objected
+    /// to by at least this much and that stayed as it was: a word the user
+    /// taught (see `taught_margin`), or one the lattice could not change
+    /// the way the model wanted. Such a word may fit only the reading so
+    /// far; once more is typed, the dictionary may write that stretch as
+    /// one longer word (`りぽじ` read as `リポ時` before `とり` comes). Carried,
+    /// the word would stay however the reading grew. The next keystroke
+    /// starts there from the dictionary's conversion instead, and the dead
+    /// ends found so far are still not walked into again. Infinite: all
+    /// that was confirmed is carried, as before TSU-94. 1, the default, is
+    /// `min_margin`'s default: every objection that was strong enough to
+    /// act on.
+    pub carry_stop: f32,
     /// When no path spells what the model wants directly after constraints
     /// it was just granted, take those constraints back as well (see
     /// "Dead ends" in docs/architecture.md). Off, only the constraint that
@@ -101,6 +120,19 @@ pub struct VerifyOptions {
     /// Do not apply a constraint that brings in a word the user has
     /// corrected away from.
     pub refuse_corrected: bool,
+    /// The margin an objection needs when it is against a name of the
+    /// system dictionary, instead of `min_margin`: a word that the
+    /// dictionary has only as the name of a place, an organisation or a
+    /// thing ([`tsubame_core::dict::class::PROPER`]; people's names and
+    /// common words that are names too do not count). The model knows few
+    /// of the names the dictionary has, and reads one it does not know as
+    /// common words that sound alike (`先斗町` as `ポンと朝`). Equal to `min_margin`: no special treatment;
+    /// infinite: such a word is never changed. 3, the default, was chosen
+    /// on KNB dev and AJIMEE-Bench together: 6 KNB sentences fixed and none
+    /// broken, where a larger margin breaks one (docs/accuracy-analysis.md,
+    /// "Names the dictionary has"). What the user taught or registered
+    /// follows `taught_margin` and `refuse_corrected` instead.
+    pub proper_margin: f32,
     /// Which of the model's hesitations the result reports
     /// ([`Verified::doubts`]).
     pub doubts: DoubtOptions,
@@ -113,11 +145,13 @@ impl Default for VerifyOptions {
             time_budget: None,
             min_margin: 1.0,
             carry: true,
+            carry_stop: 1.0,
             rollback: true,
             settled_kana: 12,
             admission: Admission::default(),
             taught_margin: f32::INFINITY,
             refuse_corrected: true,
+            proper_margin: 3.0,
             doubts: DoubtOptions::default(),
         }
     }
@@ -240,8 +274,9 @@ pub enum Status {
     /// The model agrees with the whole result.
     Agreed,
     /// The model agrees with the result except where it wanted something the
-    /// lattice cannot produce (and that was not admitted), or something the
-    /// user has taught otherwise.
+    /// lattice cannot produce (and that was not admitted), something the
+    /// user has taught otherwise, or another word for a name of the
+    /// dictionary by less than [`VerifyOptions::proper_margin`].
     Unresolved,
     /// The allowance of forward passes or of time ran out; the result is
     /// confirmed only up to [`Verified::confirmed`].
@@ -295,6 +330,10 @@ pub struct Verified {
     /// Objections of the model that were not followed because the user has
     /// taught otherwise.
     pub kept: u32,
+    /// Objections of the model that were not followed because they were
+    /// against a proper noun of the dictionary and not sure enough
+    /// ([`VerifyOptions::proper_margin`]).
+    pub names_kept: u32,
     pub usage: Usage,
     /// Where the model hesitated in the result, in order and not
     /// overlapping, if the request asked ([`VerifyRequest::doubts`]) and as
@@ -466,6 +505,49 @@ impl Lattice for Session {
             None => 0,
         }
     }
+}
+
+/// True if the system dictionary has `word` only as a name: of a place,
+/// an organisation or a thing ([`tsubame_core::dict::class::PROPER`]), and
+/// not as an ordinary word.
+///
+/// Mozc lists many common words as names too (`団` and `方` as family
+/// names, `ボタン` as a given name, `モカ` and `十六日` as places), and the
+/// model's choice between such a word and another is an ordinary one: a
+/// spelling that the dictionary has as any other kind of word as well (a
+/// common noun, a number, a suffix) does not count. Nor does one whose
+/// cheapest entry as a name is a person's: many places share their name
+/// with a family (`鴨川`, `四条`), but a word the dictionary knows mostly as
+/// a given or family name is often a homophone that the lattice picked
+/// wrongly (`麻衣子` for `舞妓`), and the model is right to change it. A
+/// word that writes a number (`十六`, a place in Mozc as well) is a number,
+/// which the model may write in digits. What the user taught about the
+/// word, either way, follows its own rules.
+pub(crate) fn is_dictionary_name<L: Lattice + ?Sized>(
+    lattice: &mut L,
+    word: &tsubame_core::Segment,
+) -> bool {
+    if !word.known || tsubame_core::rewrite::number::written(&word.surface).is_some() {
+        return false;
+    }
+    let dictionary = lattice.dictionary();
+    // The cheapest of the word's entries as a name, and whether it is a
+    // person's.
+    let mut name: Option<(i16, bool)> = None;
+    for id in dictionary.lookup(&word.reading) {
+        if dictionary.surface(id) != word.surface {
+            continue;
+        }
+        let entry = dictionary.entry(id);
+        let flags = dictionary.class_flags(entry.left_id);
+        if flags & class::PROPER == 0 {
+            return false;
+        }
+        if name.is_none_or(|(cost, _)| entry.cost < cost) {
+            name = Some((entry.cost, flags & class::PERSON != 0));
+        }
+    }
+    matches!(name, Some((_, false))) && lattice.taught(&word.reading, &word.surface) == 0
 }
 
 /// The word of `candidate` that byte `at` of its text lies in.
@@ -694,6 +776,7 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
         admitted: Vec::new(),
         passes: 0,
         kept: 0,
+        names_kept: 0,
         usage: Usage::default(),
         doubts: Vec::new(),
         marks: Vec::new(),
@@ -847,6 +930,17 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
                     .is_some_and(|word| lattice.taught(&word.reading, &word.surface) < 0)
             {
                 result.kept += 1;
+                unresolved = true;
+                continue;
+            }
+            // A name the dictionary has: the model is to be surer than
+            // usual before it rewrites one.
+            if disagreement.margin < options.proper_margin
+                && !in_number
+                && word_at(&draft, disagreement.at)
+                    .is_some_and(|word| is_dictionary_name(&mut *lattice, word))
+            {
+                result.names_kept += 1;
                 unresolved = true;
                 continue;
             }
@@ -1024,8 +1118,8 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
         Status::Agreed | Status::Unresolved | Status::LimitReached => Some(Carry {
             left_context: request.left_context.clone(),
             reading: request.reading.chars().collect(),
+            confirmed: carried_end(&draft, &known, locked, confirmed, options.carry_stop),
             candidate: draft.clone(),
-            confirmed,
             rejected: settled,
         }),
         // Keep what an interrupted request had to start from.
@@ -1037,6 +1131,41 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
     result.confirmed = confirmed;
     result.admitted = admitted;
     result
+}
+
+/// How much of the final `draft` the next keystroke may start from: the
+/// `confirmed` text, up to the start of the first word in it that one of
+/// the objections `known` to hold for the draft is about, if that
+/// objection's margin is at least `stop` ([`VerifyOptions::carry_stop`]).
+/// An objection that holds for the final draft is one that was not
+/// followed. Objections to locked text do not count: it cannot move.
+fn carried_end(
+    draft: &Candidate,
+    known: &[Disagreement],
+    locked: usize,
+    confirmed: usize,
+    stop: f32,
+) -> usize {
+    known
+        .iter()
+        .filter(|objection| {
+            objection.margin >= stop && objection.at >= locked && objection.at < confirmed
+        })
+        .filter_map(|objection| word_start(draft, objection.at))
+        .fold(confirmed, usize::min)
+}
+
+/// The byte at which the word of `candidate` that byte `at` lies in
+/// begins.
+fn word_start(candidate: &Candidate, at: usize) -> Option<usize> {
+    let mut start = 0;
+    for segment in &candidate.segments {
+        if start + segment.surface.len() > at {
+            return Some(start);
+        }
+        start += segment.surface.len();
+    }
+    None
 }
 
 /// The objections in `known`, made to a draft with text `old`, that still

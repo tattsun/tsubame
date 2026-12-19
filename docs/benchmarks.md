@@ -73,7 +73,9 @@ length, topic and content, sorts failures into kinds, and compares two runs
 item by item (`--dump`, `--baseline`), which is how a one-point change is
 told from noise. About a third of the failures are homophones that need the
 sentence to decide; more than half differ from what the author wrote only in
-spelling (`色々` for `いろいろ`), which no engine can fully match.
+spelling (`色々` for `いろいろ`), which no engine can fully match. The
+second score, [right up to spelling](#right-up-to-spelling), counts most of
+those as right: 72.4% on dev.
 [`docs/evaluation.md`](evaluation.md) has the sources that were
 considered, the derivation rules, the error analysis and the limits of the
 measure. CI fails if dev accuracy drops below 46%.
@@ -95,7 +97,11 @@ the run on `main` after that pull request was merged.
 "Fixed / broken" counts sentences that were wrong and became right, and the
 reverse, against the dictionary lane on the same items (`--dump`, then
 `--baseline`); all three differences are far outside chance (exact sign
-test).
+test). Later changes are listed below; since the latest of them (TSU-124),
+KNB dev is 57.8% (1,252; 288 fixed, 43 broken against the dictionary lane)
+and 85.4% [right up to spelling](#right-up-to-spelling) (1,851), and
+AJIMEE-Bench 87.0% (174; 68 fixed, 2 broken) and 87.5% right up to spelling
+(175), in the CI runs of its pull request.
 
 ```sh
 target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --dump before.tsv
@@ -126,7 +132,8 @@ How to read this:
   tends towards `時`, `綺麗`, `全て` where these authors wrote kana), so it
   moves the output towards a consistent style rather than towards each
   author's. Exact match against one reference cannot go much higher than
-  this without knowing the writer.
+  this without knowing the writer; [right up to
+  spelling](#right-up-to-spelling) is the score that does not count it.
 * **The dictionary is not the limit.** Replacing the model by a stand-in that
   always prefers a reference answer (`--oracle`) reaches 99.0% on AJIMEE-Bench
   and 98.9% on KNB dev: for all but 2 and 23 sentences, the reference is a
@@ -138,12 +145,29 @@ How to read this:
   objected to by less than the margin. (Since the core's prefix search
   writes the numbers a reading spells, the stand-in reaches 99.1% on KNB
   dev, 19 sentences without a path, in the CI run of the pull request that
-  added [special conversions](special-conversions.md).)
+  added [special conversions](special-conversions.md). Since TSU-124 it is
+  99.4% on KNB dev and 99.5% on AJIMEE-Bench, 14 and 1 sentences without a
+  path: [gaps in the lattice](accuracy-analysis.md#gaps-in-the-lattice).)
 * **Near-ties are left alone** (see [The neural lane](architecture.md#the-neural-lane)). With
   every disagreement acted on, as in Zenzai, KNB dev was 56.0% with 328 fixed
   and 121 broken in an earlier CI run of the same pull request: the same
   accuracy within noise, but two and a half times as many drafts that were
   right and became wrong.
+* **The names of the dictionary need a surer objection** (TSU-117; see
+  [The neural lane](architecture.md#the-neural-lane)). An objection against
+  a word that the dictionary has only as the name of a place, an
+  organisation or a thing is acted on from a margin of 3: KNB dev 57.7%
+  (1,250, against 1,244 without the rule; 6 fixed, none broken), and 85.3%
+  right up to spelling (1,849 against 1,845; the same 6 fixed, 2 broken),
+  AJIMEE-Bench and the IT loanwords unchanged
+  ([the sweep](accuracy-analysis.md#names-the-dictionary-has)).
+* **Six sentences that no path could write** (TSU-124): the dictionary has
+  `々` where Mozc writes a kanji twice (`赤々`), and the lane admits a voiced
+  word after a word the model wants (`夜駆け`) and a kanji with `々`. With
+  the model, KNB dev 57.8% (1,252 against 1,250; the two `赤々`) and 85.4%
+  right up to spelling (1,851 against 1,849), AJIMEE-Bench 87.0% (174
+  against 173: `夜駆け`) and 87.5% (175), nothing broken
+  ([gaps in the lattice](accuracy-analysis.md#gaps-in-the-lattice)).
 * **The near-ties left alone are where the marks of live conversion come
   from** ([live-conversion.md](live-conversion.md#unsure-phrases)). The
   report ends with a section "unsure phrases": for each threshold of the
@@ -166,6 +190,129 @@ How to read this:
   53% on KNB dev (in the runs that measure the lane: on `main`, every night
   and on demand; [`docs/ci.md`](ci.md) has every limit).
 
+## Right up to spelling
+
+Each KNB sentence has one reference: the text its author wrote. Where the
+author wrote `おいしい` and the engine `美味しい`, top-1 accuracy counts the
+sentence wrong, though a reader would not call it a mistake. With
+verification, about four in five of the KNB dev failures are of this kind
+([accuracy-analysis.md](accuracy-analysis.md#what-is-wrong-by-cause)). So
+`bench accuracy` reports a second score under top-1: the share of sentences
+whose first candidate is an accepted output, or writes the same words as one
+in another acceptable spelling.
+
+```text
+top-1 accuracy         57.4%  (1244/2167)  95% CI 55.3-59.5
+                                           95% CI 52.2-61.1  (resampling the 39 authors/documents)
+right up to spelling   85.1%  (1845/2167)  95% CI 83.6-86.6
+                                           95% CI 83.3-86.8  (resampling the 39 authors/documents)
+```
+
+Top-1 stays the headline and keeps its limits. AJIMEE-Bench lists several
+accepted spellings per item already, so it is still compared by top-1; the
+second line is printed for it too, but CI sets no limit on it.
+
+| Set | Dictionary lane: top-1 | right up to spelling | With verification: top-1 | right up to spelling |
+| --- | --- | --- | --- | --- |
+| KNB dev (2,167) | 46.5% | **72.3%** (1,567) | 57.4% | **85.1%** (1,845) |
+| AJIMEE-Bench (200) | 54.0% | 59.0% (118) | 86.5% | 87.0% (174) |
+| IT loanwords (38) | 97.4% | 97.4% (37) | 100% | 100% (38) |
+| Special readings (25) | 28.0% | 44.0% (11) | 40.0% | 48.0% (12) |
+
+From the CI runs of the pull request that added the score:
+[50122389940](https://github.com/tattsun/tsubame/actions/runs/50122389940)
+(`-f measure=both`, an AMD EPYC 7763 for the model) and
+[50122407988](https://github.com/tattsun/tsubame/actions/runs/50122407988)
+(`-f measure=analysis`, every dev set), which agree wherever both measured. The
+held-out half is reported on `main` only, as top-1 is. The special readings
+are there for the candidate list, not the first place; their gains are
+number forms (`100円` for `１００円`, `二千二十六年` for `2026年`).
+
+### The rule
+
+The rule is mechanical (no list of words that may be written either way)
+and errs towards calling a sentence wrong. For a sentence that is not exactly
+right, it takes the cheapest path through the dictionary's lattice of the
+sentence's reading that spells the output, and the same for each accepted
+output. A text that no path spells is wrong. The two paths are compared
+stretch by stretch, cut where both have reached the same point of the
+reading, so each stretch stands for the same sounds on both sides. Every
+stretch where the two differ must pass one of these:
+
+1. **Width and kana script.** The same once full-width letters, digits and
+   symbols are made half-width, katakana is made hiragana and `ヶ`, `ヵ` are
+   read as `か`: `ＣＭ`/`CM`, `ユリ`/`ゆり`, `ヶ月`/`か月`.
+2. **Numbers.** Both are a number and nothing else, of the same value, in
+   digits of either width or in kanji numerals: `2`/`二`, `２０２６`/`二千二十六`.
+3. **A number and a counter.** The same number, in digits on at least one
+   side, followed by the same text, which starts with one of 52 counters
+   (`年`, `月`, `日`, `時間`, `分`, `回`, `人`, `個`, `つ`, `本`, `円`, `倍`, …):
+   `2時間`/`二時間`, `3回`/`三回`. `分` counts only where the side in digits
+   reads it `ふん` or `ぷん` (`十分` read `じゅうぶん` is another word). `時`,
+   `番` and `杯` alone are not counters, because `一時`, `一番` and `一杯`
+   are also words.
+4. **Kana for the kanji of one word.** One side is a single word of the
+   dictionary that contains kanji, and the other writes its kanji, wholly or
+   in part, in hiragana: `美味しい`/`おいしい`, `最も`/`もっとも`,
+   `子供`/`子ども`, `取れ`/`とれ`. Where the hiragana side is several words,
+   each place between them must fall where the kanji word can be cut without
+   splitting a run of kanji, with both halves spelling their part of the
+   reading: `お煎餅`/`お|せんべい` and `次に`/`つぎ|に` pass, `使用`/`し|よう`
+   and `東京都`/`東京|と` do not. Kana written out on one side and left out on
+   the other next to kanji they share passes too (`行う`/`行なう`,
+   `取扱い`/`取り扱い`).
+
+Never accepted: kanji against other kanji, even for the same word
+(`町`/`街`, `聞く`/`聴く`); katakana against kanji (`ダメ`/`駄目`);
+hiragana for two or more words written with kanji (`なんか`/`何か`,
+`ほんの`/`本の`); digits inside a word (`1緒`); other symbols and letters.
+The code is in `crates/tsubame-cli/src/bench/spelling.rs`, with a test for
+each case above. The dump (`--dump`) has a column `spelling` (1 or 0), and
+`--baseline` counts the sentences fixed and broken up to spelling as well.
+
+### How often it is wrong
+
+The rule was written while reading KNB dev's failures, and frozen before
+anything below was drawn. Of the sentences it accepts but top-1 does not, a
+systematic sample was read and each sentence labelled: the same words in a
+spelling a reader would accept, or not. **This was done by an AI model in
+two independent passes, not by a human annotator**; the ranges are the two
+passes. The samples were drawn from a run of the same build outside CI. In
+CI's run 50122407988, all 140 of the dictionary lane's have the same output,
+and 194 of the 200 with verification, among them every one either pass
+found not acceptable; the other six were acceptable in both passes and
+changed into other acceptable spellings or into the reference.
+
+| Lane, KNB dev | Accepted beyond top-1 | Read | Not acceptable | Of the 2,167 sentences | Passes agree on |
+| --- | --- | --- | --- | --- | --- |
+| With verification | 601 | every third (200) | 7–11 (3.5–5.5%) | about 21–33 (1.0–1.5 points) | 197 of 200 (κ 0.89) |
+| Dictionary lane | 560 | every fourth (140) | 16–21 (11–15%) | about 64–84 (3.0–3.9 points) | 135 of 140 |
+
+Most false accepts are a kanji spelling of the same reading that is another
+word: the author wrote `え` and the engine `絵` or `得`, `いった` (行った) and
+`言った`, `しゅん` (旬) and `春`, `つゆ` and `梅雨`; and the reverse, kana
+for a word that is something else in that sentence (`こと` for `古都`, `は`
+for `派`). The rule sees readings, not meanings, so these look like `とき`
+and `時`. The dictionary lane makes more of them because it picks the wrong
+homophone more often. On AJIMEE-Bench, the dictionary lane's ten sentences
+accepted beyond top-1 include `聞か` for `きか` (利かない), `上げ` for
+`あげ` (挙げ) and `1人前` for `一人前`; verification's one is `50` for `５０`.
+
+The rule also misses acceptable spellings. With verification it accepts
+596 of the 697 failures whose mechanical kind is a spelling one
+([evaluation.md](evaluation.md#failure-kinds)), and none of the
+`homophone` failures, among which variant kanji such as `町`/`街` are
+acceptable. The labelled sample of
+[accuracy-analysis.md](accuracy-analysis.md#what-is-wrong-by-cause) (read
+the same way, by an AI model) put KNB dev with verification at about
+91–92% right for a reader, and counting every failure of a spelling kind
+as right gives 89.6% (1,941 sentences). The rule's 85.1% is below both,
+by design. Among what it misses, seen while it was written: katakana for
+kanji (about a third of those were real mistakes, so they stay out), hiragana for two words, compounds with one part in kana
+(`なべ料理`/`鍋料理`) and `ヶ所`/`箇所`. Read the score as a floor with
+about a point of false accepts in it (three or four in the dictionary
+lane), and compare two runs with `--baseline`, as for top-1.
+
 ## Learning from commits
 
 There is no log of anyone's typing to test learning with. The larger
@@ -186,15 +333,15 @@ half was not used for any of this):
 | | Top-1 | Fixed | Broken | Net |
 | --- | --- | --- | --- | --- |
 | No learning | 46.5% (1007) | | | |
-| Learning | 49.8% (1080) | 107 | 34 | **+3.4 points** |
-| Learning, and the class of the last committed word as context (what the host does) | 49.6% (1075) | 107 | 39 | +3.1 points |
+| Learning | 49.8% (1080) | 105 | 32 | **+3.4 points** |
+| Learning, and the class of the last committed word as context (what the host does) | 49.6% (1075) | 105 | 37 | +3.1 points |
 
 | Sentences the author had committed before | Sentences | Authors | No learning | With learning | Net |
 | --- | --- | --- | --- | --- | --- |
 | 0–9 | 388 | 39 | 44.8% | 46.4% | +1.5 points |
-| 10–49 | 1,021 | 38 | 43.7% | 46.7% | +3.0 points |
+| 10–49 | 1,021 | 38 | 43.7% | 46.8% | +3.1 points |
 | 50–199 | 398 | 7 | 49.0% | 53.8% | +4.8 points |
-| 200 and more | 360 | 1 | 53.3% | 56.7% | +3.3 points |
+| 200 and more | 360 | 1 | 53.3% | 56.4% | +3.1 points |
 
 How to read it:
 
@@ -898,3 +1045,30 @@ correction of it. That is fixed, and
 [`docs/learning.md`](learning.md#with-the-neural-lane) has the
 details. The host's answers without the lane were compared with the
 in-process simulation of the same commits: 0 of 2,167 differ.
+
+**Recovery from wrong commits** (`bench learning --recover
+--through-host`): a user of its own for every sentence and case types it
+with live conversion on, in real time, commits something wrong once
+(another spelling chosen over a right display, or a wrong display
+committed as shown) and then what they meant. In the first run (CI, EPYC
+7763), the reading committed once in hiragana over a right display was not
+right again after three corrections in 27 of the 31 IT sentences whose
+display followed it (30 of 41 on AJIMEE-Bench); another candidate was
+undone by one correction in 30 of 36 (43 of 47). A wrong display committed
+as shown was right after one correction in 16 of 29 KNB dev sentences,
+against 19 of 28 corrected at once; since a commit of what was shown
+teaches nothing (TSU-94), in 19 of 29. Since the carry of the neural lane
+stops before a word kept from the model (TSU-94), one correction undoes
+the hiragana in 28 of 28 IT sentences and 35 of 38 on AJIMEE-Bench, and
+another candidate in 37 of 37 and 46 of 48. Since a lesson holds against
+the model only once the user chose it (TSU-94: a spelling the user
+replaced after one choice, the one written in its place after two), a
+wrong display corrected at once is right after one correction in 8 of 9
+on AJIMEE-Bench and 17 of 28 on KNB dev, committed as shown first in 8 of
+9 and 18 of 29 (CI, Xeon 6975P-C); with both after two choices it was 4
+of 10 and 2 of 27. Learning a reading of one kana only from a choice, and
+renewing only the pairs used (TSU-94), change none of these figures, and
+nor does a commit of what the model wrote cancelling the lessons it
+contradicts (TSU-94): these users start with nothing learned. The
+tables and what they say are in
+[`docs/learning.md`](learning.md#what-it-found).

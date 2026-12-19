@@ -26,6 +26,17 @@ fn no_fading() -> LearningParams {
     }
 }
 
+/// Parameters under which every lesson holds against another lane, as
+/// before TSU-94, for tests that read lessons through
+/// [`UserData::taught`].
+fn every_lesson_holds() -> LearningParams {
+    LearningParams {
+        protect_after: 0,
+        refuse_after: 0,
+        ..LearningParams::default()
+    }
+}
+
 /// The lessons of a learning file: (reading, surface, weight, is a word).
 fn lessons(user: &UserData) -> Vec<(String, String, i32, bool)> {
     user.learning_file()
@@ -41,6 +52,14 @@ fn lessons(user: &UserData) -> Vec<(String, String, i32, bool)> {
             )
         })
         .collect()
+}
+
+/// The weight of a lesson, from the learning file; 0 if there is none.
+fn weight(user: &UserData, reading: &str, surface: &str) -> i32 {
+    lessons(user)
+        .iter()
+        .find(|l| l.0 == reading && l.1 == surface)
+        .map_or(0, |l| l.2)
 }
 
 /// What `user` means for conversion, from its files alone.
@@ -237,6 +256,78 @@ fn committing_another_candidate_puts_it_first() {
 }
 
 #[test]
+fn one_correction_turns_a_strong_lesson_around() {
+    let dict = mini_dict();
+    // A strong preference for 箸, with nothing against 橋, such as a
+    // learning file from before TSU-94 can hold (one commit of what was
+    // shown could teach a stretch of preferred kana that way): made here by
+    // one commit under a wide margin that changes only the committed word.
+    let wide = UserData::with_params(
+        Arc::clone(&dict),
+        LearningParams {
+            margin: 6000,
+            penalize: false,
+            ..no_fading()
+        },
+    );
+    let mut session = Session::with_user_data(Arc::clone(&wide));
+    session.set_reading("はし");
+    session.commit("箸");
+    let file = wide.learning_file();
+    let corrected = |params: LearningParams| {
+        let user = UserData::with_params(Arc::clone(&dict), params);
+        user.load_learning(&file).unwrap();
+        assert!(user.taught("はし", "箸") < -2000);
+        assert_eq!(user.taught("はし", "橋"), 0);
+        let mut session = Session::with_user_data(Arc::clone(&user));
+        assert_eq!(best(&mut session, "はし"), "箸");
+        // The user corrects it once: 箸 was on screen, 橋 is committed.
+        session.commit_shown("橋", Some("箸"));
+        assert_eq!(best(&mut session, "はし"), "橋");
+        (user.taught("はし", "箸"), user.taught("はし", "橋"))
+    };
+    // The lesson is turned around: 箸 is now the spelling passed over.
+    let (chopsticks, bridge) = corrected(LearningParams {
+        protect_after: 0,
+        refuse_after: 0,
+        ..no_fading()
+    });
+    assert!(chopsticks > 0 && bridge < 0, "{chopsticks} {bridge}");
+    // Before TSU-94 the step only put 橋 first: 箸 was still marked as
+    // preferred, to show again wherever はし meets other words.
+    let (chopsticks, bridge) = corrected(LearningParams {
+        cancel_contrary: false,
+        protect_after: 0,
+        refuse_after: 0,
+        ..no_fading()
+    });
+    assert!(chopsticks < -2000 && bridge < 0, "{chopsticks} {bridge}");
+
+    // A plain commit (the converter's first choice was on screen) cancels
+    // the contrary lessons and needs no step after: the dictionary puts 橋
+    // first by itself. Undoing it gives the strong lesson back.
+    let user = UserData::with_params(
+        Arc::clone(&dict),
+        LearningParams {
+            protect_after: 0,
+            refuse_after: 0,
+            ..no_fading()
+        },
+    );
+    user.load_learning(&file).unwrap();
+    let before = lessons(&user);
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    session.set_reading("はし");
+    session.commit("橋");
+    assert_eq!(best(&mut session, "はし"), "橋");
+    assert_eq!(user.taught("はし", "箸"), 0);
+    assert_eq!(user.lesson_count(), 0);
+    assert!(session.undo_commit());
+    assert_eq!(lessons(&user), before);
+    assert_eq!(best(&mut session, "はし"), "箸");
+}
+
+#[test]
 fn a_commit_can_be_taken_back() {
     let dict = mini_dict();
     let user = UserData::new(Arc::clone(&dict));
@@ -296,6 +387,26 @@ fn words_the_dictionary_lacks_are_learned_as_words() {
     assert!(!lessons(&user).iter().any(|l| l.0 == "すずめ"));
     session.clear();
     assert_eq!(best(&mut session, "すずめ"), "すずめ");
+}
+
+/// Laughter after a sentence (TSU-112: `www` typed is letters) teaches
+/// what the sentence without it teaches; the letters, which the
+/// conversion passes through, are no word to learn.
+#[test]
+fn laughter_teaches_what_the_words_before_it_teach() {
+    let dict = mini_dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    // The reading as typing `hasiwowataruwww` makes it.
+    assert_eq!(best(&mut session, "はしをわたるｗｗｗ"), "橋を渡るｗｗｗ");
+    let report = session.commit("端を渡るｗｗｗ");
+    assert!(report.recognized && report.learned > 0);
+    session.clear();
+    assert_eq!(best(&mut session, "はしをわたる"), "端を渡る");
+    assert_eq!(best(&mut session, "はしをわたるｗｗ"), "端を渡るｗｗ");
+    let lessons = lessons(&user);
+    assert!(lessons.iter().any(|l| l.1.contains('端')), "{lessons:?}");
+    assert!(!lessons.iter().any(|l| l.0.contains('ｗ')), "{lessons:?}");
 }
 
 #[test]
@@ -625,7 +736,9 @@ fn a_learned_choice_comes_first_where_words_can_carry_it() {
             if reads_twice || unknown {
                 continue;
             }
-            let report = session.commit(&chosen.text);
+            // Chosen, as from the candidates (a reading of one kana is
+            // learned only from a choice).
+            let report = session.commit_chosen(&chosen.text, None);
             assert!(report.recognized);
             session.set_left_context("");
             session.set_reading(reading);
@@ -844,8 +957,8 @@ fn particles_in_kana_carry_no_lesson() {
         let user = UserData::with_params(Arc::clone(&dict), params);
         let mut session = Session::with_user_data(Arc::clone(&user));
         assert_eq!(best(&mut session, "きょうは"), "今日は");
-        // The user means the tooth, this once.
-        let report = session.commit("今日歯");
+        // The user means the tooth, this once, and chooses it.
+        let report = session.commit_chosen("今日歯", None);
         assert!(report.recognized && report.learned > 0);
         assert_eq!(best(&mut session, "きょうは"), "今日歯");
         lessons(&user)
@@ -947,6 +1060,8 @@ fn a_learned_word_keeps_its_class_with_the_same_dictionary() {
     assert!(session.add_word(0, 3, "天機", noun_class(9000)));
     session.commit("天機");
     assert_eq!(learned_class(&user, "てんき", "天機"), Some((NOUN, NOUN)));
+    // A plain commit counts no choice, as a lesson of a file from before
+    // choices were counted: the file keeps that format (version 2).
     let file = user.learning_file();
     assert!(
         file.starts_with("#tsubame-learning\t2\n") && file.contains("\n#classes\ttest-classes\n"),
@@ -975,7 +1090,7 @@ fn a_learned_word_keeps_its_class_with_the_same_dictionary() {
     );
 
     // A word spelled out in kana has no class of its own: nothing to keep,
-    // and the file stays in the format every build reads.
+    // and no classes named.
     let kana = UserData::with_params(Arc::clone(&dict), no_fading());
     let mut session = Session::with_user_data(Arc::clone(&kana));
     session.set_reading("つばめ");
@@ -984,7 +1099,72 @@ fn a_learned_word_keeps_its_class_with_the_same_dictionary() {
         learned_class(&kana, "つばめ", "ツバメ"),
         Some((UNKNOWN, UNKNOWN))
     );
-    assert!(kana.learning_file().starts_with("#tsubame-learning\t1\n"));
+    let file = kana.learning_file();
+    assert!(file.starts_with("#tsubame-learning\t1\n"), "{file}");
+    assert!(!file.contains("#classes"), "{file}");
+    let again = UserData::with_params(Arc::clone(&dict), no_fading());
+    again.load_learning(&file).unwrap();
+    assert_eq!(again.learning_file(), file);
+}
+
+#[test]
+fn lessons_from_files_before_choices_were_counted_count_none() {
+    // Files of versions 1 and 2, as builds before TSU-94 wrote them: every
+    // lesson was taught by a commit nobody marked. They are read whole,
+    // each lesson as no choice, as one of a plain commit: it re-ranks, and
+    // holds against another lane only once the user chooses it.
+    let dict = mini_dict();
+    let wrote = UserData::with_params(
+        Arc::clone(&dict),
+        LearningParams {
+            protect_after: 0,
+            refuse_after: 0,
+            ..no_fading()
+        },
+    );
+    let mut session = Session::with_user_data(Arc::clone(&wrote));
+    session.set_reading("はし");
+    session.commit("箸");
+    // Written in the old format already (no lesson has a choice); made
+    // into version 1 from the lines.
+    let new = wrote.learning_file();
+    let mut old = String::from("#tsubame-learning\t1\n");
+    for line in new.lines().skip(1) {
+        if line.starts_with("#end") {
+            break;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        let fields = if line.starts_with('#') {
+            &fields[..]
+        } else {
+            &fields[..5]
+        };
+        old.push_str(&fields.join("\t"));
+        old.push('\n');
+    }
+    let checksum = crate::dict::fnv1a64(old.as_bytes());
+    let count = old.lines().filter(|line| !line.starts_with('#')).count();
+    old.push_str(&format!("#end\t{count}\t{checksum:016x}\n"));
+
+    let user = UserData::new(Arc::clone(&dict));
+    assert_eq!(user.load_learning(&old), Ok(2));
+    // Unchanged, the file stays in the format it was in.
+    assert_eq!(user.learning_file(), old);
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    assert_eq!(best(&mut session, "はし"), "箸");
+    assert_eq!(user.taught("はし", "箸"), 0);
+    assert_eq!(user.taught("はし", "橋"), 0);
+    // Chosen once, over what another lane showed: the spelling replaced
+    // holds (the other lane may not bring it back); the file says so in
+    // version 3. Chosen twice, the spelling chosen holds too.
+    session.set_reading("はし");
+    session.commit_chosen("箸", Some("橋"));
+    assert_eq!(user.taught("はし", "箸"), 0);
+    assert!(user.taught("はし", "橋") > 0);
+    assert!(user.learning_file().starts_with("#tsubame-learning\t3\n"));
+    session.set_reading("はし");
+    session.commit_chosen("箸", Some("橋"));
+    assert!(user.taught("はし", "箸") < 0);
 }
 
 #[test]
@@ -1078,11 +1258,32 @@ fn what_was_taught_about_a_spelling_can_be_asked() {
     assert_eq!(user.taught("はし", "箸"), 0);
     session.set_reading("はし");
     session.commit("箸");
-    // The chosen spelling became cheaper, the one it replaced dearer.
+    // The chosen spelling became cheaper, the one it replaced dearer: the
+    // converter puts it first. A commit the frontend did not mark as the
+    // user's choice does not hold against another lane, though.
+    assert_eq!(best(&mut session, "はし"), "箸");
+    assert!(weight(&user, "はし", "箸") < 0 && weight(&user, "はし", "橋") > 0);
+    assert_eq!(user.taught("はし", "箸"), 0);
+    assert_eq!(user.taught("はし", "橋"), 0);
+    assert!(session.undo_commit());
+
+    // Chosen once, over what another lane showed: still only re-ranked.
+    session.set_reading("はし");
+    session.commit_chosen("箸", Some("橋"));
+    assert_eq!(user.taught("はし", "箸"), 0);
+    // Chosen again (the other lane still showed 橋): it holds.
+    session.set_reading("はし");
+    session.commit_chosen("箸", Some("橋"));
     assert!(user.taught("はし", "箸") < 0);
     assert!(user.taught("はし", "橋") > 0);
     assert_eq!(user.taught("はし", "端"), 0);
     assert_eq!(user.taught("てんき", "天気"), 0);
+    // Taken back, the second choice goes with what it taught.
+    assert!(session.undo_commit());
+    assert_eq!(user.taught("はし", "箸"), 0);
+    session.set_reading("はし");
+    session.commit_chosen("箸", Some("橋"));
+    assert!(user.taught("はし", "箸") < 0);
     // Nothing learned is applied while learning is off, so nothing is
     // reported either.
     user.set_learning(false);
@@ -1097,9 +1298,47 @@ fn what_was_taught_about_a_spelling_can_be_asked() {
 }
 
 #[test]
+fn committing_what_was_shown_teaches_nothing() {
+    let dict = mini_dict();
+    let user = UserData::with_params(Arc::clone(&dict), every_lesson_holds());
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    // The dictionary lane puts 橋 first. Another lane (or live conversion)
+    // showed 箸, and the user committed it as it was: they accepted it,
+    // which says nothing about 橋.
+    assert_eq!(best(&mut session, "はし"), "橋");
+    let report = session.commit_shown("箸", Some("箸"));
+    assert!(report.recognized);
+    assert_eq!(report.learned, 0);
+    assert_eq!(user.lesson_count(), 0);
+    assert_eq!(user.taught("はし", "橋"), 0);
+    // It is still what the user wrote, for the suggestions.
+    assert_eq!(user.history_count(), 1);
+    // Nothing was learned, so there is nothing to take back but the
+    // history.
+    assert!(session.undo_commit());
+    assert_eq!(user.history_count(), 0);
+
+    // The same text committed while the session's own first choice was
+    // shown is a choice, and is learned.
+    session.set_reading("はし");
+    assert!(session.commit("箸").learned > 0);
+    assert!(user.taught("はし", "箸") < 0);
+    assert!(user.taught("はし", "橋") > 0);
+
+    // Accepted as shown later, the lessons stay as they are.
+    let before = (user.taught("はし", "箸"), user.taught("はし", "橋"));
+    session.set_reading("はし");
+    assert_eq!(session.commit_shown("箸", Some("箸")).learned, 0);
+    assert_eq!(
+        (user.taught("はし", "箸"), user.taught("はし", "橋")),
+        before
+    );
+}
+
+#[test]
 fn correcting_what_another_lane_showed_is_a_lesson() {
     let dict = mini_dict();
-    let user = UserData::new(Arc::clone(&dict));
+    let user = UserData::with_params(Arc::clone(&dict), every_lesson_holds());
     let mut session = Session::with_user_data(Arc::clone(&user));
     // The dictionary lane's first choice is what the user commits, so by
     // itself the commit teaches nothing...
@@ -1146,4 +1385,219 @@ fn correcting_what_another_lane_showed_is_a_lesson() {
     private.set_reading("はし");
     assert_eq!(private.commit_shown("橋", Some("箸")).learned, 0);
     assert_eq!(other.lesson_count(), 0);
+}
+
+#[test]
+fn a_reading_chosen_in_kana_holds_only_what_was_on_screen() {
+    let dict = mini_dict();
+    let user = UserData::with_params(Arc::clone(&dict), no_fading());
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    assert_eq!(best(&mut session, "にわとり"), "鶏");
+    session.commit_chosen("にわとり", None);
+    // No word of the dictionary is written にわ or とり in kana, so no lesson
+    // makes the hiragana cheaper: the steps go on from one first choice to
+    // the next and pass over each of them (a stretch of rows), and 鶏 is
+    // still first.
+    let mut rows: Vec<(String, String)> = lessons(&user)
+        .into_iter()
+        .map(|(reading, surface, _, _)| (reading, surface))
+        .collect();
+    rows.sort();
+    let row = |reading: &str, surface: &str| (reading.to_string(), surface.to_string());
+    assert_eq!(
+        rows,
+        [
+            row("とり", "取り"),
+            row("とり", "鳥"),
+            row("に", "二"),
+            row("にわ", "庭"),
+            row("にわとり", "鶏")
+        ]
+    );
+    assert_eq!(best(&mut session, "にわとり"), "鶏");
+    // Only 鶏 was on screen, so only it counts the choice and is refused
+    // to the neural lane. The others re-rank the dictionary's candidates
+    // and fade unless the user passes them over again.
+    assert!(user.taught("にわとり", "鶏") > 0);
+    for (reading, surface) in &rows[..4] {
+        assert_eq!(user.taught(reading, surface), 0, "{reading} {surface}");
+    }
+}
+
+#[test]
+fn a_reading_of_one_kana_is_learned_only_from_a_choice() {
+    let dict = mini_dict();
+    let user = UserData::with_params(Arc::clone(&dict), no_fading());
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    // A plain commit of another spelling of わ, over 輪 on screen (an
+    // older frontend, or Enter on what the user typed over): nothing.
+    session.set_reading("わ");
+    let report = session.commit_shown("羽", Some("輪"));
+    assert!(report.recognized);
+    assert_eq!(report.learned, 0);
+    assert_eq!(user.lesson_count(), 0);
+    // The same text chosen is learned.
+    session.set_reading("わ");
+    assert!(session.commit_chosen("羽", Some("輪")).learned > 0);
+    assert!(weight(&user, "わ", "羽") < 0 && weight(&user, "わ", "輪") > 0);
+    // A longer reading is learned from a plain commit too.
+    session.set_reading("はし");
+    assert!(session.commit_shown("箸", Some("橋")).learned > 0);
+    assert!(weight(&user, "はし", "箸") < 0);
+}
+
+#[test]
+fn a_lesson_in_use_does_not_fade_and_one_passed_over_does() {
+    let dict = mini_dict();
+    let params = LearningParams {
+        half_life: 100,
+        ..LearningParams::default()
+    };
+    let user = UserData::with_params(Arc::clone(&dict), params);
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    session.set_reading("はし");
+    session.commit("箸");
+    let learned = weight(&user, "はし", "箸");
+    assert!(learned < 0 && weight(&user, "はし", "橋") > 0);
+    // The user goes on writing 箸 as it is shown (and other things), for
+    // twenty half-lives. Until TSU-94 every renewal kept what had faded
+    // since the last one, and the lesson was gone. The lesson against 橋
+    // is not renewed (it was, with every commit of はし, until TSU-94),
+    // and fades away.
+    for _ in 0..1000 {
+        session.set_reading("はし");
+        session.commit_shown("箸", Some("箸"));
+        session.set_reading("わたしのなまえ");
+        session.commit("私の名前");
+    }
+    // Nearly all of it is kept (a commit or so of fading before the first
+    // renewal).
+    let kept = weight(&user, "はし", "箸");
+    assert!(kept.abs() * 10 >= learned.abs() * 9, "{kept} of {learned}");
+    assert_eq!(weight(&user, "はし", "橋"), 0);
+    assert_eq!(best(&mut session, "はし"), "箸");
+}
+
+/// Teaches `箸` for `はし` (the dictionary puts `橋` first): by a plain
+/// commit for 0 `choices`, else chosen that many times over `橋` as another
+/// lane showed it.
+fn taught_hashi(choices: u8) -> (Arc<UserData>, Session) {
+    let dict = mini_dict();
+    let user = UserData::with_params(Arc::clone(&dict), no_fading());
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    assert_eq!(best(&mut session, "はし"), "橋");
+    session.set_reading("はし");
+    if choices == 0 {
+        session.commit("箸");
+    }
+    for _ in 0..choices {
+        session.set_reading("はし");
+        session.commit_chosen("箸", Some("橋"));
+    }
+    assert_eq!(best(&mut session, "はし"), "箸");
+    (user, session)
+}
+
+fn sorted_lessons(user: &UserData) -> Vec<(String, String, i32, bool)> {
+    let mut all = lessons(user);
+    all.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    all
+}
+
+#[test]
+fn a_commit_of_the_models_text_cancels_the_lessons_it_contradicts() {
+    // A lesson from a plain commit: 箸 preferred, 橋 passed over. The model
+    // writes 橋 over it, and the user commits that as it was shown.
+    let (user, mut session) = taught_hashi(0);
+    assert!(weight(&user, "はし", "箸") < 0 && weight(&user, "はし", "橋") > 0);
+    session.set_reading("はし");
+    session.commit_verified("橋", &[(0, 2)]);
+    assert!(lessons(&user).is_empty(), "{:?}", lessons(&user));
+    assert_eq!(best(&mut session, "はし"), "橋");
+    // Nothing was taught: no lesson for 橋 either way.
+    assert_eq!(weight(&user, "はし", "橋"), 0);
+    // Undoing the commit puts the lessons back.
+    let (user, mut session) = taught_hashi(0);
+    let before = sorted_lessons(&user);
+    session.set_reading("はし");
+    session.commit_verified("橋", &[(0, 2)]);
+    assert!(session.undo_commit());
+    assert_eq!(sorted_lessons(&user), before);
+
+    // A commit of the dictionary's own first choice has nothing to cancel.
+    let (user, mut session) = taught_hashi(0);
+    let before = lessons(&user);
+    session.set_reading("はし");
+    session.commit_verified("箸", &[(0, 2)]);
+    assert_eq!(lessons(&user), before);
+    // Nor has a commit outside what the model wrote: here it wrote を only.
+    session.set_reading("はしをわたる");
+    let first = session.best().unwrap().text;
+    assert_eq!(first, "箸を渡る");
+    session.commit_verified("橋を渡る", &[(2, 3)]);
+    assert_eq!(lessons(&user), before);
+    // Over the stretch of はし, the lessons go.
+    session.set_reading("はしをわたる");
+    session.commit_verified("橋を渡る", &[(0, 2)]);
+    assert!(lessons(&user).is_empty(), "{:?}", lessons(&user));
+}
+
+#[test]
+fn a_commit_of_the_models_text_leaves_the_users_choices() {
+    // Chosen once: the spelling passed over (橋) holds against the model,
+    // and stays; the spelling chosen (箸) does not hold yet, and goes.
+    let (user, mut session) = taught_hashi(1);
+    assert!(user.taught("はし", "橋") > 0 && user.taught("はし", "箸") == 0);
+    session.set_reading("はし");
+    session.commit_verified("橋", &[(0, 2)]);
+    assert_eq!(weight(&user, "はし", "箸"), 0);
+    assert!(weight(&user, "はし", "橋") > 0);
+
+    // Chosen twice: both are the user's, and both stay.
+    let (user, mut session) = taught_hashi(2);
+    let before = lessons(&user);
+    session.set_reading("はし");
+    session.commit_verified("橋", &[(0, 2)]);
+    assert_eq!(lessons(&user), before);
+    assert_eq!(best(&mut session, "はし"), "箸");
+
+    // A word the user registered stays, with its lesson.
+    let (user, mut session) = taught_hashi(0);
+    user.add_entry(entry("はし", "箸", "名詞")).unwrap();
+    session.set_reading("はし");
+    session.commit_verified("橋", &[(0, 2)]);
+    assert!(weight(&user, "はし", "箸") < 0);
+    // The lesson against 橋 was not the user's choice, and goes.
+    assert_eq!(weight(&user, "はし", "橋"), 0);
+}
+
+/// What the block of character forms at the bottom of a candidate list
+/// commits (TSU-123), as the frontend's conversion keys do: the keys typed
+/// for the reading as letters (`neko`, `Neko`, `ｎｅｋｏ`), chosen. They are
+/// no way to write the reading's words, so they teach nothing: no lesson,
+/// no learned word, nothing for suggestions; the reading converts as
+/// before. (The kana forms are spellings of the reading, and teach as a
+/// choice in kana does: `a_reading_chosen_in_kana_holds_only_what_was_on_screen`.)
+#[test]
+fn letters_chosen_for_a_kana_reading_teach_nothing() {
+    let dict = mini_dict();
+    let user = UserData::with_params(Arc::clone(&dict), no_fading());
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    let first = best(&mut session, "ねこ");
+    for letters in ["neko", "Neko", "ｎｅｋｏ", "NEKO"] {
+        session.set_reading("ねこ");
+        let report = session.commit_chosen(letters, None);
+        assert_eq!(report.learned, 0, "{letters}");
+        assert!(!report.recognized, "{letters}");
+    }
+    assert_eq!(lessons(&user), []);
+    assert_eq!(user.history_count(), 0);
+    assert_eq!(best(&mut session, "ねこ"), first);
+
+    // A Latin word typed as such (its reading is the letters) written in
+    // small letters: no lesson either.
+    session.set_reading("Neko");
+    let report = session.commit_chosen("neko", None);
+    assert_eq!(report.learned, 0);
+    assert_eq!(lessons(&user), []);
 }

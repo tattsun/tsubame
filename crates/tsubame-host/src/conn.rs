@@ -42,8 +42,8 @@ use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EntryList,
     ErrorCode, FixedPhrase, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_FRAME_LEN, MAX_LISTED,
     MAX_PHRASES, MAX_READING_BYTES, MAX_SUGGESTION_BYTES, MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION,
-    MODEL_CHANGED_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList, PieceState,
-    Reconversion, Reply, Request, Segment, Setting, SettingValue, Status, Suggestion,
+    MODEL_CHANGED_VERSION, PROTECTIONS_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList,
+    PieceState, Reconversion, Reply, Request, Segment, Setting, SettingValue, Status, Suggestion,
     SuggestionSource, SuggestionStatus, TextList, TextPage, UNSURE_VERSION, Update, UpdateSource,
     UserDataStatus, UserEntry, Want,
 };
@@ -1067,6 +1067,7 @@ impl State {
                 .as_ref()
                 .is_none_or(|old| !same(old, &display));
             composing.shown = Some(display.clone());
+            composing.replaced = None;
         }
         display
     }
@@ -1081,6 +1082,11 @@ impl State {
             .is_some_and(|old| same(old, &display))
         {
             return None;
+        }
+        if let Some(old) = &composing.shown
+            && old.text() != display.text()
+        {
+            composing.replaced = Some((old.text(), Instant::now()));
         }
         composing.shown = Some(Display {
             changed: true,
@@ -1471,9 +1477,24 @@ impl State {
         if let Some(core) = &mut self.core {
             core.session.set_private(keeps_nothing);
         }
+        // A commit the user chose (12) is a commit; what it teaches counts
+        // as their choice (`Session::commit_chosen`).
+        let (request, chosen) = match request {
+            Request::CommitChosen { text, .. } => (Request::Commit { text }, true),
+            request => (request, false),
+        };
+        // A commit, learned from as `chosen` says.
+        let learn = |session: &mut tsubame_core::Session, text: &str, shown: Option<&str>| {
+            if chosen {
+                session.commit_chosen(text, shown);
+            } else {
+                session.commit_shown(text, shown);
+            }
+        };
 
         match request {
             Request::Hello { .. } => unreachable!("handled above"),
+            Request::CommitChosen { .. } => unreachable!("made a commit above"),
             Request::Status => {
                 let dictionary_entries = match &*lock(&shared.engine) {
                     Engine::Ready { dictionary, .. } => dictionary.num_entries(),
@@ -1493,6 +1514,11 @@ impl State {
                             .neural
                             .as_ref()
                             .is_some_and(|lane| lane.is_available()));
+                // What the host took away from itself is the host's, not
+                // the user's; still, a sandboxed client is not told what
+                // stands in its way.
+                let protections = (version >= PROTECTIONS_VERSION && !conn.sandboxed)
+                    .then_some(shared.protections);
                 Outcome::reply(Reply::Status(Status {
                     state: shared.engine_state(),
                     protocol_version: version,
@@ -1500,6 +1526,7 @@ impl State {
                     dictionary_entries,
                     connections,
                     late_updates_available,
+                    protections,
                 }))
             }
             Request::NeuralStatus => Outcome::reply(Reply::NeuralStatus(
@@ -1597,24 +1624,46 @@ impl State {
                     && reconverted.revision == self.revision
                     && let Some(core) = &mut self.core
                 {
-                    core.session
-                        .commit_reconversion(&text, &reconverted.original);
+                    if chosen {
+                        core.session
+                            .commit_reconversion_chosen(&text, &reconverted.original);
+                    } else {
+                        core.session
+                            .commit_reconversion(&text, &reconverted.original);
+                    }
                     self.left_context.clear();
                     self.left_context.push_str(core.session.left_context());
                     let revision = self.clear_composition(conn);
                     return Outcome::reply(Reply::Ack { revision });
                 }
                 // In a live composition, a commit of what was on screen
-                // while part of it was still kana teaches nothing: the
-                // policy held those words back, the user did not choose
-                // kana for them. A commit of something else corrects what
-                // the policy would have shown.
-                let live = self
-                    .live
-                    .as_ref()
-                    .and_then(|composing| composing.policy.as_ref())
-                    .map(|policy| (policy.text(), policy.planned_text()));
-                if let (Some(core), Some((displayed, planned))) = (&mut self.core, live) {
+                // teaches nothing: the user accepted it, which says nothing
+                // about the spellings it passed over, and while part of it
+                // was still kana, the policy held those words back. What
+                // was on screen is what the policy displays, what the
+                // frontend was given, or for a moment after a push the
+                // display it replaced (not for a text the user chose: that
+                // is never what they accepted). A commit of something else
+                // corrects what the policy would have shown. Where the
+                // model wrote the display, a commit of it cancels the
+                // lessons it contradicts that are not the user's choices
+                // (`Session::commit_verified`).
+                let live = self.live.as_ref().and_then(|composing| {
+                    let policy = composing.policy.as_ref()?;
+                    let displayed = policy.text();
+                    let accepted = text == displayed
+                        || (!chosen && composing.was_displayed(&text, Instant::now()));
+                    let model: Vec<(usize, usize)> = policy
+                        .pieces()
+                        .into_iter()
+                        .filter(|piece| piece.model_changed)
+                        .map(|piece| (piece.start, piece.end))
+                        .collect();
+                    Some((displayed, policy.planned_text(), accepted, model))
+                });
+                if let (Some(core), Some((displayed, planned, accepted, model))) =
+                    (&mut self.core, live)
+                {
                     // A suggestion it was given is taken for its whole
                     // reading, as outside live conversion.
                     let suggested = self
@@ -1626,11 +1675,15 @@ impl State {
                         .map(|(reading, _)| reading.clone());
                     if let Some(reading) = suggested {
                         core.session.set_reading(&reading);
-                        core.session.commit_shown(&text, None);
+                        learn(&mut core.session, &text, None);
                     } else if text == displayed && displayed != planned {
                         core.session.commit_unlearned(&text);
+                    } else if accepted && text == displayed && !model.is_empty() {
+                        core.session.commit_verified(&text, &model);
+                    } else if accepted {
+                        core.session.commit_shown(&text, Some(&text));
                     } else {
-                        core.session.commit_shown(&text, Some(&planned));
+                        learn(&mut core.session, &text, Some(&planned));
                     }
                     self.left_context.clear();
                     self.left_context.push_str(core.session.left_context());
@@ -1654,20 +1707,31 @@ impl State {
                             .map(|(reading, _)| reading.clone());
                         // If the frontend has had a verified conversion for
                         // long enough to have shown it, a commit of
-                        // something else is a correction of that too.
+                        // something else is a correction of that too. A
+                        // commit of the verified conversion itself, once
+                        // the frontend was told it, is a commit of what
+                        // was shown, and teaches nothing; it only cancels
+                        // the lessons it contradicts that are not the
+                        // user's choices (`Session::commit_verified`).
                         let patience = shared.neural.as_ref().map(|lane| lane.shown_after());
                         let shown = self.verified.as_ref().and_then(|verified| {
                             let told = verified.told?;
-                            if suggested.is_some() || told.elapsed() < patience? {
+                            if suggested.is_some() {
                                 return None;
                             }
-                            verified.now(&self.lane_reading, &mut core.session)
+                            let now = verified.now(&self.lane_reading, &mut core.session)?;
+                            (now.text == text || told.elapsed() >= patience?).then_some(now.text)
                         });
                         if let Some(reading) = suggested {
                             core.session.set_reading(&reading);
                         }
-                        core.session
-                            .commit_shown(&text, shown.as_ref().map(|shown| shown.text.as_str()));
+                        match shown.as_deref() {
+                            Some(shown) if shown == text => {
+                                let all = core.session.reading().chars().count();
+                                core.session.commit_verified(&text, &[(0, all)]);
+                            }
+                            shown => learn(&mut core.session, &text, shown),
+                        }
                         self.left_context.clear();
                         self.left_context.push_str(core.session.left_context());
                     }

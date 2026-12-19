@@ -3,7 +3,7 @@
 
     release-manifest.py --version <a.b.c> --minimum-version <a.b.c>
                         --authenticode on|off [--publisher <name>]
-                        [--sequence <n>] --output <file> <installer>...
+                        [--sequence <n>] [--trial] --output <file> <installer>...
 
 The release workflow writes it next to the installers, unsigned; the owner
 checks and signs it by hand (scripts/sign-update-manifest.ps1 or .sh, see
@@ -12,6 +12,10 @@ acts on it only with that signature. Its format is the one
 crates/tsubame-update/src/manifest.rs reads, which the release workflow
 runs on the result (`tsubame-update.exe read-manifest`).
 
+- `product` is `tsubame`; with --trial (a trial or a rehearsal of the
+  release workflow) `tsubame-trial`, which every updater refuses, so that
+  a trial's manifest, though the CI key signs it, is useless in a release
+  (docs/updater.md, "Trials").
 - Each installer is named tsubame-<version>-<arch>.msi and is listed with
   its size, its SHA-256, and the address the release will have it at.
 - `sequence` is when the manifest was written (default: the time now, in
@@ -94,6 +98,7 @@ def main():
     parser.add_argument("--authenticode", required=True, choices=("on", "off"))
     parser.add_argument("--publisher", default="", type=publisher)
     parser.add_argument("--sequence", type=int, default=int(time.time()))
+    parser.add_argument("--trial", action="store_true")
     parser.add_argument("--output", required=True)
     parser.add_argument("installers", nargs="+")
     args = parser.parse_args()
@@ -127,7 +132,7 @@ def main():
     signing, spare = fingerprints()
     manifest = {
         "format": 1,
-        "product": "tsubame",
+        "product": "tsubame-trial" if args.trial else "tsubame",
         "sequence": args.sequence,
         "version": args.version,
         "minimum_version": args.minimum_version,

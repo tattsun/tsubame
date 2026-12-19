@@ -55,18 +55,36 @@ privacy line. The page, top to bottom:
 2. **「tsubame のいいところ」**: seven benefits, each a short heading, a
    few sentences and a drawn icon: converting while typing; the AI
    correcting, without undoing the user's corrections or registered words;
-   dictionaries brought along (Microsoft IME, Google 日本語入力, Mozc); the
-   usual keys (Microsoft IME; ATOK and ことえり styles; on the Mac,
-   ことえり's); free and open source, with no account or monthly fee,
-   working offline; updating itself (Windows); and, across the full width, typed text never leaving the
-   computer, with the AI part kept off the network.
-3. **「Windows へのインストール」**: download and open; the SmartScreen warning,
-   drawn, with 「詳細情報」 and 「実行」 marked 1 and 2; choosing tsubame with
-   Windows key + Space. Then the Smart App Control note in plain words.
-4. **「Mac へのインストール」**: which Macs; download and open the package;
-   log out and in, with a sketch of the Apple menu and ログアウト marked;
-   add tsubame in System Settings and choose it, with the 英数 and かな keys.
-5. **「よくある質問」**: what a beta is? free? safe? the Windows warning?
+   dictionaries brought along (Microsoft IME, Google 日本語入力, Mozc; on
+   the Mac, macOS's user dictionary too); the usual keys (Microsoft IME's
+   on Windows, ことえり style on the Mac, and on both a choice of the
+   three); free and open source, with no account or monthly fee, working
+   offline; updating itself (Windows); and, across the full width, typed
+   text never leaving the computer, with the AI part kept off the network
+   (and the Mac version using no network at all).
+3. **「AI が手を入れたところがわかる」** (TSU-86): the blue line under a
+   phrase the AI changed while typing, and the ✦ beside the AI's
+   candidate in the list, in four short paragraphs and an illustration
+   (below). The heading is the owner's (2026-12-16). The line marks where
+   the AI acted, not that it was right (on KNB dev, sentences with a line
+   settled right less often than those without:
+   [live-conversion.md](live-conversion.md#changed-phrases)), so nothing
+   in the section says the AI made the text correct, and it says the AI
+   can be wrong. It went up with v0.3.0, the first release that has it.
+   Under the heading, 「この機能は Windows 版のみです。」: the macOS input
+   method draws neither mark ([parity.md](parity.md#what-the-macos-beta-lacks-next-to-the-windows-beta)).
+4. **「Windows へのインストール」** (「かんたん 3 ステップ」 until the Mac
+   section came): download and open; the SmartScreen warning, drawn, with
+   「詳細情報」 and 「実行」 marked 1 and 2; choosing tsubame with Windows
+   key + Space. Then the Smart App Control note in plain words.
+5. **「Mac へのインストール」**: which Macs; download and open the package
+   (signed and notarized, so it opens as it is; the administrator's
+   password); log out and in, with a sketch of the Apple menu and
+   ログアウト marked; add tsubame in System Settings and choose it, with
+   the 英数 and かな keys, and where the settings are (設定を開く… in the
+   input menu). The steps are those of the release notes
+   (`packaging/release-notes/0.5.1.md`).
+6. **「よくある質問」**: what a beta is? free? safe? the Windows warning?
    going back to the previous IME? removing it (both systems)? updating on
    the Mac? what it runs on? not in Windows' keyboard list? not in the
    Mac's input sources? where to ask?
@@ -141,6 +159,24 @@ inline SVG or CSS in the page, drawn for tsubame.
   without animation, it is a still picture: the reading, an arrow, the
   result. Screen readers get one sentence for it (`role="img"` with an
   `aria-label`) and a visible caption says it is an illustration.
+- **The AI's marks**: the illustration copies what tsubame shows, as the
+  CI probe photographed it in the Windows job (`marks-*.png`;
+  [windows-frontend.md](windows-frontend.md#what-has-been-verified)).
+  Above, the memo window with 「とてもきれいな字ですね」 as it is typed:
+  each phrase underlined on its own, dotted where it is kana, as Edge and
+  Notepad draw it, and 字 solid in the text service's blue (`#0078D4`,
+  the same on both pages). Below, the candidate window in its own colours
+  (`#F9F9F9`, `#F0F0F0` and the accent `#005FB8`; in dark mode `#2C2C2C`,
+  `#383838` and `#60CDFF`, from `tsubame-look`): 字ですね with the star,
+  drawn as the window draws it (an SVG of the same curve), and selected,
+  so that the list and the text above agree. The text follows the
+  selection: in the probe's photo the Space that opens the list has
+  moved it to 地ですね, and the text says 地 there, without the line; moved
+  back to 字ですね, the text says 字 and the line comes back, which is what
+  the illustration shows. With forced colours the line and the star take
+  the text's colour, on the selected row its selected text's colour, as
+  tsubame's do in high contrast. Screen readers get one sentence for it,
+  as for the typing illustration.
 - **The download button** ends in a swallow's forked tail; under it, the
   latest version, its size and date, and the file to pick, since GitHub's
   release page lists several.
@@ -226,10 +262,10 @@ except for the links to `./`.
 ## On each release
 
 Both download buttons link to `releases/latest`, so they never point at
-an old release, but the version, sizes, date and file names under the first
-one (`.get-note`) are text, and so are the file names in step 1 of both
-installation sections. After publishing a release
-([release.md](release.md#publishing-a-release)), update them in
+an old release, but the version, sizes, date and file names under the
+first one (`.get-note`) are text, and so are the file names in step 1 of
+both installation sections. After publishing a release
+([release.md](release.md#each-release)), update them in
 `site/index.html` from the release itself:
 
 ```
@@ -237,8 +273,15 @@ gh release view --repo tattsun/tsubame --json tagName,publishedAt,assets \
   --jq '.tagName, .publishedAt, (.assets[] | select(.name | endswith(".msi") or endswith("-macos-arm64.pkg")) | .name, .size)'
 ```
 
-(v0.1.0's installer is 94,101,504 bytes, written as 約 90 MB, as in the
-README; change the README's figure too if it moves).
+The sizes are written as GitHub's release page shows them (a megabyte of
+1,048,576 bytes), to the nearest 10 MB: v0.1.0's installer is 94,101,504
+bytes, written as 約 90 MB, as in the README. v0.5.1's are 94,625,792
+bytes (90.2 MB on the release page) and 96,652,137 bytes for the Mac
+package (92.2 MB), both 約 90 MB. Change the README's figure too if it
+moves. The date is the day the release was published, in Japan's time.
+If the macOS part of a release comes later than the Windows part
+([release.md](release.md#each-release)), the Mac file name changes when
+its files are on the release.
 
 The release that is no longer a beta also removes the badge beside the
 name (`.beta`), 「（ベータ版）」 from both buttons and the question

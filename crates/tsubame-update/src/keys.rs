@@ -2,9 +2,12 @@
 //! an RSA public key.
 //!
 //! Two keys, both RSA 4096 (docs/updater.md, "Authenticity"): the signing
-//! key, which signs every release's manifest, and the spare, kept apart,
-//! which signs only a change of keys. Their fingerprints are OpenSSH's
-//! (`ssh-keygen -l`), checked against these lines by the tests.
+//! key, the owner's main key, and the spare, kept apart, which signs only
+//! a change of keys. Their fingerprints are OpenSSH's (`ssh-keygen -l`),
+//! checked against these lines by the tests. A third key, the CI key that
+//! signs the manifests of routine releases in the release workflow, is
+//! not compiled in: a statement signed by one of the two names it
+//! ([`crate::statement`]).
 
 #![forbid(unsafe_code)]
 
@@ -21,11 +24,19 @@ pub const SPARE_FINGERPRINT: &str = "SHA256:2bsOnSEZBv0cKLwokN+elbFmilPMbbXwcfTI
 /// The size of every key the updater trusts, in bits.
 pub const BITS: usize = 4096;
 
-/// Which of the two keys.
+/// The lowest serial of a statement naming the CI key that this updater
+/// accepts: the serial of the statement in the repository when it was
+/// built (`packaging/update/ci-key.json`, checked by the tests), so that
+/// a new installation never takes an older one. 0 while there is none.
+pub const CI_KEY_SERIAL_FLOOR: u64 = 1;
+
+/// Which key signed: one of the two compiled in, or the CI key a
+/// statement by one of them names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Signing,
     Spare,
+    Ci,
 }
 
 /// An RSA public key: OpenSSH's encoding of it (`blob`), and its exponent

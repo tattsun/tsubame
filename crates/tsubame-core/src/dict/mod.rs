@@ -60,6 +60,7 @@
 
 pub mod builder;
 pub mod predict;
+pub mod repeat;
 pub mod source;
 pub mod special;
 pub mod special_source;
@@ -94,8 +95,8 @@ pub(crate) const TAG_SPECIAL: [u8; 4] = *b"SPCL";
 pub(crate) const TAG_POSTAL: [u8; 4] = *b"ZIPC";
 pub(crate) const TAG_REVERSE: [u8; 4] = *b"RVRS";
 
-/// What kind of word a context class is, as far as phrase segmentation needs
-/// to know. Bits of [`Dictionary::class_flags`].
+/// What kind of word a context class is, as far as phrase segmentation and
+/// the neural lane need to know. Bits of [`Dictionary::class_flags`].
 pub mod class {
     /// A word that attaches to the word before it and never starts a phrase
     /// (文節): particles, auxiliaries, suffixes, closing punctuation.
@@ -107,6 +108,13 @@ pub mod class {
     /// A word of grammar rather than of content: particles and auxiliaries.
     /// (Always [`DEPENDENT`] too.)
     pub const FUNCTION: u8 = 0x08;
+    /// A proper noun: the name of a place, an organisation, a person or a
+    /// thing (Mozc's `名詞,固有名詞`). A dictionary built before this bit
+    /// existed has it on no class.
+    pub const PROPER: u8 = 0x10;
+    /// A person's name (Mozc's `名詞,固有名詞,人名`). (Always [`PROPER`]
+    /// too.)
+    pub const PERSON: u8 = 0x20;
 }
 
 /// Id of the trie root.

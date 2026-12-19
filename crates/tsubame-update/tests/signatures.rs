@@ -9,6 +9,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use tsubame_update::keys;
 use tsubame_update::sshsig;
+use tsubame_update::statement;
 
 fn ssh_keygen(args: &[&str]) -> String {
     let output = Command::new("ssh-keygen")
@@ -104,6 +105,72 @@ fn reads_what_ssh_keygen_signs() {
     assert_eq!(
         sshsig::armor(&sshsig::encode_blob(&parsed)).replace("\r\n", "\n"),
         String::from_utf8(signature).unwrap().replace("\r\n", "\n")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reads_a_statement_ssh_keygen_signs() {
+    let dir = scratch("statement");
+    let key = new_key(&dir, "main");
+    let text = statement::render(&statement::Statement {
+        serial: 1,
+        key: keys::SPARE_FINGERPRINT.into(),
+        made: 1_797_500_000,
+    });
+    let signature = sign(&dir, "main", text.as_bytes(), statement::NAMESPACE, &[]);
+    let parsed = sshsig::parse_armored(&signature).unwrap();
+    assert_eq!(parsed.public_key, key.blob);
+    assert_eq!(parsed.namespace, b"tsubame-update-key");
+    assert_eq!(statement::parse(text.as_bytes()).unwrap().serial, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The statement in the repository, if there is one, is signed by one of
+/// the two keys compiled in, and its serial is the one built in as the
+/// lowest, so that a new installation never takes an older statement.
+#[test]
+fn the_floor_is_the_repositorys_statement() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/update");
+    let path = root.join("ci-key.json");
+    let Ok(text) = std::fs::read(&path) else {
+        assert_eq!(
+            keys::CI_KEY_SERIAL_FLOOR,
+            0,
+            "no packaging/update/ci-key.json, so the floor is 0"
+        );
+        return;
+    };
+    let read = statement::parse(&text).expect("packaging/update/ci-key.json reads");
+    assert_eq!(
+        read.serial,
+        keys::CI_KEY_SERIAL_FLOOR,
+        "CI_KEY_SERIAL_FLOOR in keys.rs is the serial of packaging/update/ci-key.json"
+    );
+    let dir = scratch("floor");
+    let signers = dir.join("allowed_signers");
+    std::fs::write(
+        &signers,
+        format!(
+            "owner namespaces=\"{0}\" {1}\nowner namespaces=\"{0}\" {2}\n",
+            statement::NAMESPACE,
+            keys::SIGNING,
+            keys::SPARE
+        ),
+    )
+    .unwrap();
+    let output = Command::new("ssh-keygen")
+        .args(["-Y", "verify", "-f"])
+        .arg(&signers)
+        .args(["-I", "owner", "-n", statement::NAMESPACE, "-s"])
+        .arg(root.join("ci-key.json.sig"))
+        .stdin(std::fs::File::open(&path).unwrap())
+        .output()
+        .expect("ssh-keygen (OpenSSH) is needed for these tests");
+    assert!(
+        output.status.success(),
+        "packaging/update/ci-key.json.sig is not by a key in keys.rs: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -206,6 +273,105 @@ mod windows {
             Err(Refused::WrongHash)
         );
         assert_ne!(other, signing);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The chain as CI and the owner make it: a statement signed by the
+    /// main key (or the spare), naming the CI key, and a manifest signed
+    /// by the CI key.
+    #[test]
+    fn verifies_the_ci_key_through_the_statement() {
+        let dir = scratch("chain");
+        let signing = new_key(&dir, "signing");
+        let spare = new_key(&dir, "spare");
+        let ci = new_key(&dir, "ci");
+        let next = new_key(&dir, "next");
+        let trusted = trusted(&signing, &spare);
+        let manifest = b"{\"format\": 1}\n";
+        let by_ci = sign(&dir, "ci", manifest, sshsig::NAMESPACE, &[]);
+        let naming = |serial, key: &keys::PublicKey| {
+            statement::render(&statement::Statement {
+                serial,
+                key: keys::fingerprint(&Cng.sha256(&key.blob)),
+                made: 1_797_500_000,
+            })
+        };
+        let first = naming(1, &ci);
+        for owner in ["signing", "spare"] {
+            let signature = sign(&dir, owner, first.as_bytes(), statement::NAMESPACE, &[]);
+            assert_eq!(
+                statement::verify_manifest(
+                    &by_ci,
+                    manifest,
+                    Some((first.as_bytes(), &signature)),
+                    &trusted,
+                    1,
+                    &Cng
+                ),
+                (Ok(Role::Ci), Some(1))
+            );
+        }
+        // Signed by the CI key itself; a manifest changed; a newer
+        // statement naming the next key revokes this one.
+        let by_itself = sign(&dir, "ci", first.as_bytes(), statement::NAMESPACE, &[]);
+        assert_eq!(
+            statement::verify_manifest(
+                &by_ci,
+                manifest,
+                Some((first.as_bytes(), &by_itself)),
+                &trusted,
+                0,
+                &Cng
+            )
+            .0,
+            Err(statement::Refused::StatementSignature(Refused::UnknownKey))
+        );
+        let signature = sign(&dir, "signing", first.as_bytes(), statement::NAMESPACE, &[]);
+        assert_eq!(
+            statement::verify_manifest(
+                &by_ci,
+                b"{\"format\": 2}\n",
+                Some((first.as_bytes(), &signature)),
+                &trusted,
+                0,
+                &Cng
+            ),
+            (
+                Err(statement::Refused::Signature(Refused::Invalid)),
+                Some(1)
+            )
+        );
+        let second = naming(2, &next);
+        let signature = sign(
+            &dir,
+            "signing",
+            second.as_bytes(),
+            statement::NAMESPACE,
+            &[],
+        );
+        assert_eq!(
+            statement::verify_manifest(
+                &by_ci,
+                manifest,
+                Some((second.as_bytes(), &signature)),
+                &trusted,
+                1,
+                &Cng
+            ),
+            (Err(statement::Refused::OtherKey), Some(2))
+        );
+        let by_next = sign(&dir, "next", manifest, sshsig::NAMESPACE, &[]);
+        assert_eq!(
+            statement::verify_manifest(
+                &by_next,
+                manifest,
+                Some((second.as_bytes(), &signature)),
+                &trusted,
+                2,
+                &Cng
+            ),
+            (Ok(Role::Ci), Some(2))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

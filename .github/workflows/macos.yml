@@ -14,9 +14,10 @@ name: macOS
 # The third job is the macOS frontend's (TSU-8, docs/macos-frontend.md):
 # the engine host as a launchd agent, the Mach service through which the
 # sandboxed input method reaches it, and what that sandbox lets a program
-# of tsubame reach. `-f only=frontend` runs it alone. After it, the
-# nightly run records the provenance of the testers' package it built
-# (`-f attest=true` asks for that by hand).
+# of tsubame reach. After it, the testers' package it built is installed
+# on fresh runners and typed through (package-typed), and the nightly run
+# records the package's provenance (`-f attest=true` asks for that by
+# hand). `-f only=frontend` runs these alone.
 #
 # The release workflow calls this whole workflow on the commit it releases,
 # with `without-caches` (docs/release.md), before it builds the macOS
@@ -28,9 +29,9 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "everything, or only the macOS frontend's job"
+        description: "everything, or only the macOS frontend's job, or only the settings app's"
         type: choice
-        options: [everything, frontend]
+        options: [everything, frontend, settings]
         default: everything
       terminal_rounds:
         description: "the frontend's typing test: rounds of typing into Terminal after the usual one (each about 6 s)"
@@ -71,7 +72,7 @@ env:
 jobs:
   build-and-test:
     name: build + tests (macos-latest)
-    if: inputs.only != 'frontend'
+    if: inputs.only != 'frontend' && inputs.only != 'settings'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -114,7 +115,7 @@ jobs:
   # secret.
   neural:
     name: neural lane (macos-latest)
-    if: inputs.only != 'frontend'
+    if: inputs.only != 'frontend' && inputs.only != 'settings'
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -219,6 +220,7 @@ jobs:
 
   frontend:
     name: frontend, host agent + sandbox (${{ matrix.runner }})
+    if: inputs.only != 'settings'
     strategy:
       fail-fast: false
       matrix:
@@ -288,13 +290,16 @@ jobs:
           target/release/tsubame dict build \
             --mozc crates/tsubame-core/tests/fixtures/mozc-mini --output target/mini.dic
       # What the input method makes of what an application says about its
-      # text (ranges, lengths, where a line is): Swift alone, without the
-      # Rust core or a window.
+      # text (ranges, lengths, where a line is), how it finds the settings
+      # app in its bundle, and how it reads the core's replies (the labels
+      # of the candidate list's block of character forms): Swift alone,
+      # without the Rust core or a window.
       - name: Tests of the values applications give the input method
         if: success() || failure()
         run: |
           swiftc -O -swift-version 5 -warnings-as-errors \
             crates/tsubame-imk/swift/ClientValues.swift crates/tsubame-imk/swift/Log.swift \
+            crates/tsubame-imk/swift/SettingsApp.swift crates/tsubame-imk/swift/Reply.swift \
             crates/tsubame-imk/swift-tests/main.swift -o target/client-values-tests
           target/client-values-tests
       - name: Tests of the Mach service
@@ -342,10 +347,19 @@ jobs:
           # signature, and proof that this development build, signed ad
           # hoc, cannot pass as a release (0000000000 stands for a team).
           target/bundle/tsubame.app/Contents/MacOS/tsubame-host signing
-          if packaging/macos/check-release.sh target/bundle/tsubame.app 0000000000; then
+          if packaging/macos/check-release.sh target/bundle/tsubame.app 0000000000 \
+            > target/check-release-dev.txt 2>&1; then
+            cat target/check-release-dev.txt
             echo "a development build passed check-release.sh"
             exit 1
           fi
+          cat target/check-release-dev.txt
+          # Among the reasons, that its programs were built for no team
+          # (build-release.sh relies on these lines being absent for a team
+          # build).
+          grep -F "the host was not built for team 0000000000" target/check-release-dev.txt
+          grep -F "the input method was not built for team 0000000000" target/check-release-dev.txt
+          grep -F "the settings app was not built for team 0000000000" target/check-release-dev.txt
           find target/bundle/tsubame.app -type f | sort
           # The contract's counterpart of the PE import check: what each
           # program links and imports, compared with otool and nm.
@@ -567,6 +581,206 @@ jobs:
           pkgutil --payload-files target/release-try/out/tsubame-*-macos-arm64-unsigned.pkg |
             grep -F 'tsubame.app/Contents/Resources/licenses/THIRD_PARTY_NOTICES'
           cat "$app/Contents/Resources/BUILD-INFO.txt"
+      # The release's signing (scripts/release-sign-macos.sh, as macos-sign
+      # runs it) on those files, with self-signed stand-ins for the team's
+      # Developer ID identities in a keychain of the job's own, as the
+      # .p12 comes to it, in both layouts release-keychain-macos.sh takes:
+      # one .p12 with both identities, the keychain alone; one .p12 for
+      # each that also brings Apple's intermediate certificate, as an
+      # openssl re-export does, the keychain alone (the script must find
+      # the intermediate in the job keychain and not import it again: an
+      # import of a certificate the keychain holds fails with "already
+      # exists", the error that stopped v0.5.0's first macOS try); then
+      # one .p12 for each (the owner's),
+      # all of which must give the same two identities, and the signing
+      # with them: the bundle signed inside out and checked, the installer
+      # package made again and compared, both packages signed. An
+      # installer .p12 without its password is refused first. Apple
+      # accepts no stand-in, so nothing is notarized here.
+      - name: The release signing, with stand-in identities
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          keys="$RUNNER_TEMP/stand-in-apple"
+          one="$RUNNER_TEMP/release-try-one.keychain-db"
+          keychain="$RUNNER_TEMP/release-try.keychain-db"
+          scripts/release-stand-in-apple.sh "$keys" 0000000000
+          trap 'scripts/release-keychain-macos.sh delete "$one"; scripts/release-keychain-macos.sh delete "$keychain"' EXIT
+          # Its ::error:: line goes to a file: in the log, GitHub would show
+          # it as an error of the run.
+          if APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/application.p12")" \
+            APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/application.password")" \
+            APPLE_DEVELOPER_ID_INSTALLER_P12="$(base64 < "$keys/installer.p12")" \
+            scripts/release-keychain-macos.sh create "$one" 0000000000 "$RUNNER_TEMP/identities-half" 2> "$RUNNER_TEMP/half.txt"; then
+            echo "release-keychain-macos.sh took an installer .p12 without its password"
+            exit 1
+          fi
+          grep -qF "only one of APPLE_DEVELOPER_ID_INSTALLER_P12 and APPLE_DEVELOPER_ID_INSTALLER_PASSWORD is set" "$RUNNER_TEMP/half.txt"
+          echo "an installer .p12 without its password: refused"
+          APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/developer-id.p12")" APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/password")" \
+            scripts/release-keychain-macos.sh create "$one" 0000000000 "$RUNNER_TEMP/identities-one"
+          scripts/release-keychain-macos.sh delete "$one"
+          APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/application-with-intermediate.p12")" \
+            APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/application-with-intermediate.password")" \
+            APPLE_DEVELOPER_ID_INSTALLER_P12="$(base64 < "$keys/installer-with-intermediate.p12")" \
+            APPLE_DEVELOPER_ID_INSTALLER_PASSWORD="$(cat "$keys/installer-with-intermediate.password")" \
+            scripts/release-keychain-macos.sh create "$one" 0000000000 "$RUNNER_TEMP/identities-intermediate" |
+            tee "$RUNNER_TEMP/intermediate.txt"
+          grep -qF "Apple's Developer ID intermediate certificate (G2) is in the job keychain" "$RUNNER_TEMP/intermediate.txt"
+          scripts/release-keychain-macos.sh delete "$one"
+          APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/application.p12")" \
+            APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/application.password")" \
+            APPLE_DEVELOPER_ID_INSTALLER_P12="$(base64 < "$keys/installer.p12")" \
+            APPLE_DEVELOPER_ID_INSTALLER_PASSWORD="$(cat "$keys/installer.password")" \
+            scripts/release-keychain-macos.sh create "$keychain" 0000000000 "$RUNNER_TEMP/identities"
+          cmp "$RUNNER_TEMP/identities-one" "$RUNNER_TEMP/identities"
+          cmp "$RUNNER_TEMP/identities-intermediate" "$RUNNER_TEMP/identities"
+          echo "one .p12 with both identities, and one for each with Apple's intermediate or without, give the same two"
+          scripts/release-sign-macos.sh --version "$version" --team 0000000000 --built target/release-try/out \
+            --out target/release-try/signed --identities "$RUNNER_TEMP/identities" --stand-in
+          pkgutil --payload-files "target/release-try/signed/tsubame-$version-macos-arm64.pkg" |
+            grep -F 'tsubame.app/Contents/MacOS/tsubame-host'
+
+  # The package for trying it by hand, whose bundle has Mozc's dictionary,
+  # put in place as a release's is and typed through on a runner where
+  # tsubame was never installed, as release.yml's macos-try does with the
+  # signed package: an installer package made around the bundle
+  # (build-pkg.sh), installed by macOS's installer as root, typed through as
+  # it was installed (ci-typing.sh with TSUBAME_INSTALLED=1) and removed by
+  # the uninstaller package. A runner of its own: on the frontend's runner,
+  # after ci-pkg.sh's uninstaller had removed the copies tsubame had been
+  # enabled with, macOS kept it enabled and selected but started no input
+  # method from the package's copy in 60 s (run 50423779355). What only
+  # the team's signatures make different is tried in ci-typing.sh's step
+  # "a host whose answer comes late". The first macOS try of a release
+  # (2026-12-19) failed in both, which the frontend's typing test, on the
+  # test dictionary, could not show.
+  package-typed:
+    name: the package for trying it by hand, installed and typed through (${{ matrix.runner }})
+    needs: frontend
+    if: ${{ !cancelled() && inputs.only != 'settings' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # As macos-try's.
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tsubame-macos
+          path: target/download
+      # For the host's counts of what was learned (ci-typing.sh), as in
+      # macos-try.
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: The command-line tool
+        run: cargo build --release --locked -p tsubame-cli
+      - name: Installed, typed through and removed
+        timeout-minutes: 20
+        env:
+          TSUBAME_CLI: ${{ github.workspace }}/target/release/tsubame
+        run: |
+          set -uo pipefail
+          . packaging/macos/ids.sh
+          work=target/package-typed
+          mkdir -p "$work"
+          tar -xzf target/download/tsubame-macos.tar.gz -C "$work"
+          packaging/macos/build-pkg.sh "$work/tsubame-macos/tsubame.app" "$work/tsubame.pkg"
+          packaging/macos/build-pkg.sh --uninstaller "$work/tsubame-uninstall.pkg"
+          sudo installer -pkg "$work/tsubame.pkg" -target /
+          installed="$TSUBAME_INPUT_METHODS/tsubame.app"
+          host="$installed/Contents/MacOS/tsubame-host"
+          for _ in $(seq 100); do
+            "$host" status --mach-service "$TSUBAME_HOST_LABEL" > /dev/null 2>&1 && break
+            sleep 0.2
+          done
+          # sed reads to the end: head would close the pipe on the host.
+          "$host" status --mach-service "$TSUBAME_HOST_LABEL" 2>&1 | sed -n 1,5p
+          status=0
+          TSUBAME_INSTALLED=1 packaging/macos/ci-typing.sh "$installed" target/evidence || status=1
+          sudo installer -pkg "$work/tsubame-uninstall.pkg" -target / || status=1
+          [ ! -e "$installed" ] || { echo "$installed is still there"; status=1; }
+          exit "$status"
+      - name: Keep what the typing showed
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-package-typed-${{ matrix.runner }}
+          path: target/evidence
+          if-no-files-found: warn
+          retention-days: 7
+
+  # The settings app (TSU-84; docs/macos-frontend.md, "The settings app"):
+  # its core's tests against a host in the test's own process, then the
+  # bundle without the neural lane, signed ad hoc and installed, and the
+  # app opened on each of its pages in the light and the dark appearance
+  # and photographed (ci-settings.sh). `-f only=settings` runs it alone.
+  settings:
+    name: settings app (${{ matrix.runner }})
+    if: inputs.only != 'frontend'
+    strategy:
+      fail-fast: false
+      matrix:
+        # As the frontend's: the oldest macOS tsubame supports, and the
+        # newest.
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: The runner
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - name: Build
+        run: |
+          cargo build --release --locked -p tsubame-cli
+          target/release/tsubame dict build \
+            --mozc crates/tsubame-core/tests/fixtures/mozc-mini --output target/mini.dic
+      - name: Tests of the settings app's core
+        run: cargo test --release --locked -p tsubame-settings -p tsubame-settings-macos
+      # What the settings app links (otool, before the check that judges
+      # it), its entitlements as signed, and the import check of the whole
+      # bundle with it.
+      - name: The bundle with the settings app
+        id: bundle
+        run: |
+          packaging/macos/build-bundle.sh target/bundle --dict target/mini.dic
+          packaging/macos/sign-bundle.sh target/bundle/tsubame.app
+          settings="target/bundle/tsubame.app/Contents/Helpers/tsubame Settings.app"
+          otool -L "$settings/Contents/MacOS/tsubame-settings"
+          ls -l "$settings/Contents/MacOS"
+          codesign --display --entitlements - "$settings"
+          python3 -I scripts/check-macho-imports.py --cross-check --minos 15.0 \
+            target/bundle/tsubame.app
+          if packaging/macos/check-release.sh target/bundle/tsubame.app 0000000000; then
+            echo "a development build passed check-release.sh"
+            exit 1
+          fi
+      - name: The settings app, page by page, in light and dark
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          TSUBAME_CLI: ${{ github.workspace }}/target/release/tsubame
+        run: packaging/macos/ci-settings.sh target/bundle/tsubame.app target/evidence
+      - name: Keep the photos and what the windows said
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-settings-${{ matrix.runner }}
+          path: target/evidence
+          retention-days: 14
 
   # Provenance of the testers' package (security review of 2026-12-16, M6):
   # which workflow, on which commit and ref, built tsubame-macos.tar.gz,

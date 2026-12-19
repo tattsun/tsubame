@@ -133,14 +133,22 @@ Studio Code, Slack, Discord, ...):
 * Press Space again after converting: the candidate window opens below
   the text. The arrow keys and Space move in it, Return chooses, and a
   click on an entry chooses it.
+* The end of the list is the same six forms each time, with a label at
+  the right: すべてひらがな, すべてカタカナ, 全角英字, 半角英字, 先頭だけ大文字
+  and すべて小文字. `neko` Space and then ↑ goes straight to the last of
+  them; are the labels easy to read, in light and dark mode, and does
+  VoiceOver read them? ([candidate-list.md](candidate-list.md))
 * The 英数 and かな keys of a JIS keyboard switch Japanese input off and
   on; the input menu in the menu bar switches between the five modes.
 * F6 to F10 convert what is typed to hiragana, katakana, half-width
   katakana, full-width and half-width letters.
+* Laughter: `kusawww` shows `くさｗｗｗ` and gives `草ｗｗｗ`, never `っっw`;
+  `ww.` gives `ｗｗ。`, `wwa` is still `っわ`, and F10 writes `www`
+  ([romaji.md](romaji.md)).
 * The keys are those of ことえり, the Japanese input method that comes
   with macOS: Control+J, K, L and ; also convert what is typed to
-  hiragana, katakana, full-width and half-width letters. This package has
-  no way to choose other keys (Microsoft IME's or ATOK's) yet.
+  hiragana, katakana, full-width and half-width letters. Microsoft IME's
+  or ATOK's keys can be chosen in the settings app (below).
 * TextEdit, Safari and applications from the App Store run in App
   Sandbox, and tsubame learns and suggests there as anywhere else: a
   phrase committed in Terminal should be offered in TextEdit when you
@@ -183,6 +191,21 @@ Studio Code, Slack, Discord, ...):
   `./install.sh` again afterwards to put it back).
 * After a day of use, in Activity Monitor: the memory of `tsubame`,
   `tsubame-host` and `tsubame-infer`.
+* The settings app, 「tsubame の設定」. Open it with 設定を開く… in the
+  input menu while tsubame is selected (nobody has chosen it there by
+  hand yet; CI does it through the Accessibility API), or with
+  `open "/Library/Input Methods/tsubame.app/Contents/Helpers/tsubame Settings.app"`.
+  Each page should show tsubame's current settings, and a change should
+  apply the next time you type (in an application that is already open
+  too). On 辞書と学習, add a word with 単語の登録 and find it in the
+  辞書ツール; on 覚えたこと, the lists should show what you typed, and
+  a row you delete there should not come back in conversions. If you
+  have words in macOS's own user dictionary, export them (input menu →
+  ユーザ辞書を編集, select the words, Control-click, 書き出す) and import
+  the file with ほかの IME の辞書を取り込む…: nobody has tried this with a
+  real export yet. Please note anything that reads wrong, looks wrong in dark mode,
+  or cannot be reached with the keyboard or VoiceOver, and whether you
+  would look for it somewhere else.
 
 When you report a problem, please say: the macOS version, the Mac, the
 application, what you typed, and what you saw (a screenshot helps).
@@ -315,11 +338,12 @@ decided after trying it.
 
 ### A release signed with the Developer ID
 
-`scripts/sign-macos.sh` signs, packages, notarizes and staples a release
-from the release workflow's unsigned files, and checks what it can
-([release.md](release.md#signing-and-notarizing-on-the-owners-mac)). What
-it cannot check, on the owner's Mac, with the signed package from the
-draft:
+The release workflow signs, notarizes and staples a release
+(`macos-sign`), and `macos-try` installs the signed package with a
+download's quarantine mark, types through it in TextEdit, Terminal,
+Safari and Chrome and its own windows, and removes it, on macOS 15 and 26
+([release.md](release.md#macos)). What it cannot check, on a Mac of the
+owner's, with the signed package from the release:
 
 1. Downloaded with a browser (so that it has the quarantine mark), the
    package opens in Installer with no warning about its developer, and no

@@ -18,16 +18,27 @@
 # Changes the user's input methods and launch agents: for CI runners only.
 # Exit status 0 only if every application ends up with the converted
 # text, the candidate window opens under the phrase in text-probe, 英数
-# and かな switch Japanese input off and on there, a window that is slow
+# and かな switch Japanese input off and on there, Up from the first
+# candidate goes to the block of character forms at the bottom of the list
+# and Return commits the one chosen there, a window that is slow
 # to say where the text is while it handles a key gets every key, one
 # that answers with values that cannot be does not end the input method,
 # one with secure input on gets every key as it was typed, with nothing
 # composed or learned, and of two that type into the input method
 # themselves, the one in App Sandbox has nothing learned or suggested and
-# the one outside it has what it typed learned.
+# the one outside it has what it typed learned, 設定を開く… in the
+# input menu opens the settings app of the bundle the input method runs
+# from, started by Launch Services (its parent is launchd), and a new
+# input method process whose host answered it late composes every key
+# typed seconds later. What the candidate window selects is checked
+# against the host's dictionary: the test one, or another (Mozc's).
 #
 # TSUBAME_CLI: the command-line tool, for the host's counts of what it
 # learned (without it they are not compared).
+# TSUBAME_INSTALLED=1: the bundle is in /Library already, put there by the
+# signed installer package (release.yml's macos-try,
+# ci-try-release.sh), and is not installed again: <tsubame.app> is the
+# installed one.
 set -uo pipefail
 
 app=$1
@@ -65,25 +76,31 @@ show() {
 }
 
 step "install"
-# A copy with the mark a browser's download gets is refused (macOS would
-# not start a build signed ad hoc with it), before anything is copied.
-marked=$(mktemp -d)/tsubame.app
-ditto "$app" "$marked"
-xattr -w com.apple.quarantine "0083;00000000;Safari;" "$marked"
-if "$here/install.sh" "$marked" > "$evidence/install-marked.txt" 2>&1; then
-  echo "install.sh took a copy with the quarantine mark"
-  cat "$evidence/install-marked.txt"
-  exit 1
+if [ "${TSUBAME_INSTALLED:-}" = 1 ]; then
+  [ "$app" = "$installed" ] || { echo "with TSUBAME_INSTALLED=1, the bundle is $installed, not $app"; exit 1; }
+  [ -d "$installed" ] || { echo "nothing is installed at $installed"; exit 1; }
+  echo "installed already, by the package"
+else
+  # A copy with the mark a browser's download gets is refused (macOS would
+  # not start a build signed ad hoc with it), before anything is copied.
+  marked=$(mktemp -d)/tsubame.app
+  ditto "$app" "$marked"
+  xattr -w com.apple.quarantine "0083;00000000;Safari;" "$marked"
+  if "$here/install.sh" "$marked" > "$evidence/install-marked.txt" 2>&1; then
+    echo "install.sh took a copy with the quarantine mark"
+    cat "$evidence/install-marked.txt"
+    exit 1
+  fi
+  grep -q "mark of a browser's download" "$evidence/install-marked.txt" || {
+    echo "install.sh refused the marked copy for another reason:"
+    cat "$evidence/install-marked.txt"
+    exit 1
+  }
+  rm -rf "$(dirname "$marked")"
+  echo "  a copy with the quarantine mark is refused"
+  # The bundle CI built was not downloaded, so it has no quarantine mark.
+  "$here/install.sh" "$app" || exit 1
 fi
-grep -q "mark of a browser's download" "$evidence/install-marked.txt" || {
-  echo "install.sh refused the marked copy for another reason:"
-  cat "$evidence/install-marked.txt"
-  exit 1
-}
-rm -rf "$(dirname "$marked")"
-echo "  a copy with the quarantine mark is refused"
-# The bundle CI built was not downloaded, so it has no quarantine mark.
-"$here/install.sh" "$app" || exit 1
 stat -f '%Su:%Sg %Sp %N' "$installed" "$TSUBAME_LAUNCH_AGENTS/$TSUBAME_HOST_LABEL.plist"
 plutil -extract TsubameHostCodeHash raw -o - "$installed/Contents/Info.plist" |
   sed 's/^/the host'"'"'s code hash the input method requires: /'
@@ -271,15 +288,53 @@ shot probe-committed
 probe_has "text=日本語" && probe_has "marked="
 in_probe=$?
 
+# What text-probe holds and has marked, and what it held when a step began:
+# each step below is checked against what it added, so that one step that
+# went wrong does not fail those after it.
+held_text() { sed -n 's/^text=//p' "$state"; }
+marked_text() { sed -n 's/^marked=//p' "$state"; }
+
 step "the candidate window: neko, Space, Space, Return"
+# The dictionary the host converts with decides which candidates come
+# after the first: the test dictionary (a few words, from
+# crates/tsubame-core/tests/fixtures/mozc-mini), in the bundle macos.yml
+# builds, has 猫 and ネコ for ねこ; Mozc's, in a release and in the package
+# for trying it by hand, has 猫, ねこ, ネコ and many more (seen in
+# release.yml's first macOS try, 2026-12-19, whose checks expected ネコ).
+entries=$("$TSUBAME_INPUT_METHODS/tsubame.app/Contents/MacOS/tsubame-host" status \
+  --mach-service "$TSUBAME_HOST_LABEL" 2> /dev/null | sed -n 's/^  dictionary entries *//p')
+if [ -n "$entries" ] && [ "$entries" -lt 1000 ]; then
+  test_dictionary=1
+  echo "    the host's dictionary: $entries entries, the test dictionary"
+else
+  test_dictionary=0
+  echo "    the host's dictionary: ${entries:-?} entries, not the test dictionary"
+fi
 # The second Space opens the candidate window with the second candidate
-# selected (猫, ネコ in the test dictionary); Return commits it.
+# selected; Return commits it. The first is 猫 in both dictionaries; the
+# second, ネコ in the test dictionary, is whatever the window selected in
+# another (ねこ in Mozc's), but not the first.
 candidate_shown() { grep -q '^candidate=[0-9-]' "$state"; }
+before=$(held_text)
 "$tools/type-keys" neko space
 wait_for 30 probe_has "marked=猫"
+first=$(marked_text)
 "$tools/type-keys" space
 wait_for 30 candidate_shown
-wait_for 30 probe_has "marked=ネコ"
+if [ "$test_dictionary" -eq 1 ]; then
+  wait_for 30 probe_has "marked=ネコ"
+else
+  second_chosen() { [ -n "$(marked_text)" ] && [ "$(marked_text)" != "$first" ]; }
+  wait_for 30 second_chosen
+fi
+second=$(marked_text)
+echo "    the first candidate: ${first:-(none)}; the second, selected by Space: ${second:-(none)}"
+chosen_right=1
+if [ "$test_dictionary" -eq 1 ]; then
+  [ "$first" = 猫 ] && [ "$second" = ネコ ] && chosen_right=0
+else
+  [ "$first" = 猫 ] && [ -n "$second" ] && [ "$second" != "$first" ] && [ "$second" != neko ] && chosen_right=0
+fi
 show
 shot candidate-window
 # Under the phrase (AppKit's coordinates: y grows upwards): the window's
@@ -300,14 +355,16 @@ else
   echo "    no window of the input method is on screen"
 fi
 "$tools/type-keys" return
-wait_for 30 probe_has "candidate="
+window_done() { [ "$(held_text)" = "$before$second" ] && probe_has "marked=" && probe_has "candidate="; }
+wait_for 30 window_done
 show
-probe_has "text=日本語ネコ" && probe_has "candidate=" && [ "$placed" -eq 0 ]
+[ "$chosen_right" -eq 0 ] && window_done && [ "$placed" -eq 0 ]
 in_window=$?
 
 step "modes: 英数, abc, かな, neko, Space, Return"
 # 英数 switches Japanese input off (the keys reach the window as they
 # are), かな on again.
+before=$(held_text)
 "$tools/type-keys" eisu
 sleep 0.3
 echo "    after 英数: $(sed -n 's/^source=//p' "$state")"
@@ -315,12 +372,41 @@ echo "    after 英数: $(sed -n 's/^source=//p' "$state")"
 sleep 0.3
 echo "    after かな: $(sed -n 's/^source=//p' "$state")"
 "$tools/type-keys" neko space return
-# 猫, or ネコ if the choice above was learned.
-modes_done() { grep -qxE 'text=日本語ネコabc(猫|ネコ)' "$state"; }
+# The first candidate, or the one chosen above if that was learned.
+modes_done() {
+  local now
+  now=$(held_text)
+  { [ "$now" = "${before}abc$first" ] || [ "$now" = "${before}abc$second" ]; } && probe_has "marked="
+}
 wait_for 30 modes_done
 show
 modes_done
 in_modes=$?
+
+step "the block of character forms: neko, Space, Up, Up, Return"
+# Up from the first candidate goes round to the end of the list: the block
+# of character forms at its bottom (docs/candidate-list.md), すべて小文字
+# last, 先頭だけ大文字 above it. Photographed with the window open on it.
+converted() { [ "$(marked_text)" = "$first" ] || [ "$(marked_text)" = "$second" ]; }
+before=$(held_text)
+"$tools/type-keys" neko space
+wait_for 30 converted
+"$tools/type-keys" up
+wait_for 30 probe_has "marked=neko"
+wait_for 30 candidate_shown
+show
+shot candidate-forms
+probe_has "marked=neko" && candidate_shown
+forms_listed=$?
+"$tools/type-keys" up
+wait_for 30 probe_has "marked=Neko"
+shot candidate-forms-capitalized
+"$tools/type-keys" return
+forms_done() { [ "$(held_text)" = "${before}Neko" ] && probe_has "marked="; }
+wait_for 30 forms_done
+show
+[ "$forms_listed" -eq 0 ] && forms_done
+in_forms=$?
 
 # Applications other than tsubame's own window: nihongo, Space, Return
 # into the field that has the focus, read back through the Accessibility
@@ -945,6 +1031,173 @@ in_fed=$?
 pkill -f "$tools/self-probe.txt" || true
 pkill -f "$tools/boxed-probe.txt" || true
 
+# The input method's item in the input menu, 設定を開く… (InputMenu.swift,
+# SettingsApp.swift): chosen through the Accessibility API while
+# text-probe is in front with tsubame selected, it must open the settings
+# app inside the bundle the input method runs from, started by Launch
+# Services as an application of its own (its parent is launchd, not the
+# input method), with a window of its pages. The input menu is
+# TextInputMenuAgent's menu extra; the menu bar's extras are listed if it
+# cannot be found.
+menu_state="$tools/menu-probe.txt"
+menu_has() { grep -qxF "$1" "$menu_state" 2> /dev/null; }
+settings_pid() { pgrep -x tsubame-settings | head -n 1; }
+settings_started() { [ -n "$(settings_pid)" ]; }
+settings_settled() {
+  local now
+  now=$("$tools/ax" texts "$TSUBAME_SETTINGS_ID" 2> /dev/null) || return 1
+  [ -n "$now" ] && ! grep -qF "エンジンに接続しています。" <<< "$now"
+}
+menu_probe() {
+  local menu="$tools/input-menu.txt" pid parent program bundle expected title number
+  pkill -x tsubame-settings 2> /dev/null
+  open -n "$probe" --args "$menu_state"
+  wait_for 100 menu_has "key=true" || echo "    text-probe's window did not become the key window"
+  "$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese"
+  sleep 1
+  echo "    the input source: $("$tools/tis" current)"
+  if ! "$tools/ax" menuextra com.apple.TextInputMenuAgent > "$menu" 2>&1; then
+    sed 's/^/    /' "$menu"
+    shot input-menu
+    echo "    the input menu did not open; the menu bar's extras:"
+    "$tools/ax" extras 2>&1 | sed 's/^/      /'
+    return 1
+  fi
+  sed 's/^/    /' "$menu"
+  if ! grep -qxF "item: 設定を開く…" "$menu"; then
+    shot input-menu
+    echo "    the input menu has no 設定を開く…"
+    "$tools/type-keys" escape
+    return 1
+  fi
+  # The item highlighted with the arrow keys, as a person might, before
+  # the photo: Up from no highlight goes to the last item, and the menu
+  # scrolls to it (on the runners it is long: each mode is listed for
+  # every time the test registered the bundle).
+  local after keys=(up)
+  after=$(awk '$0 == "item: 設定を開く…" { found = 1; next } found && !/\(disabled\)$/ { n++ } END { print n + 0 }' "$menu")
+  for ((; after > 0; after--)); do keys+=(up); done
+  "$tools/type-keys" "${keys[@]}"
+  sleep 0.5
+  shot input-menu
+  "$tools/ax" menuitem com.apple.TextInputMenuAgent "設定を開く…" 2>&1 | sed 's/^/    /'
+  if ! wait_for 150 settings_started; then
+    echo "    no settings app 15 s after 設定を開く… was chosen"
+    "$tools/type-keys" escape
+    return 1
+  fi
+  pid=$(settings_pid)
+  parent=$(ps -o ppid= -p "$pid" | tr -d ' ')
+  program=$(ps -o comm= -p "$pid")
+  bundle=$(ps -o args= -p "$(pgrep -x tsubame | head -n 1)")
+  bundle=${bundle%%/Contents/MacOS/tsubame*}
+  expected="$bundle/$TSUBAME_SETTINGS_APP/Contents/MacOS/tsubame-settings"
+  number=$("$tools/ax" window "$TSUBAME_SETTINGS_ID" 2>&1)
+  title=$("$tools/ax" title "$TSUBAME_SETTINGS_ID" 2>&1)
+  echo "    the settings app: pid $pid, parent $parent, $program; its window: $title"
+  # Once it shows the host's values (as ci-settings.sh waits).
+  wait_for 150 settings_settled || echo "    its window still says it is connecting to the host"
+  sleep 0.5
+  screencapture -x -o -l "$number" "$evidence/settings-from-menu.png" ||
+    echo "    no photo of its window ($number)"
+  shot settings-from-menu-screen
+  "$tools/ax" texts "$TSUBAME_SETTINGS_ID" > "$evidence/settings-from-menu.txt" 2>&1
+  pkill -x tsubame-settings 2> /dev/null
+  local failed=0
+  [ "$parent" = 1 ] || { echo "    its parent is $parent, not launchd"; failed=1; }
+  [ "$program" = "$expected" ] || { echo "    it is not the one in the input method's bundle, $expected"; failed=1; }
+  case "$title" in
+    全般 | キー操作 | 入力 | サジェスト | 辞書と学習 | 覚えたこと | 安全のしくみ | 言語モデル | 更新) ;;
+    *) echo "    its window does not have a page's title"; failed=1 ;;
+  esac
+  return "$failed"
+}
+step "the input menu: 設定を開く…"
+bounded 90 menu_probe
+in_menu=$?
+pkill -f "$menu_state" || true
+pkill -x tsubame-settings 2> /dev/null || true
+
+# A host whose answer comes late. The input method asks the host's Mach
+# service for a connection and waits 50 ms for the answer (ffi.rs); one
+# that comes later is kept for its next attempt. In a release, both ends
+# check the other's Developer ID signature, which the first time in a
+# process took 0.1 to 0.45 s on the runners (trustd and CodeSigningHelper,
+# in the log of release.yml's first macOS try, 2026-12-19), so the first
+# answer came late; and the host gives up on a connection that has not
+# greeted it within 2 s. The keys typed into TextEdit 5 s later found
+# that connection gone and the host no longer counted as on its way: the
+# first two went to the application as they were (ni本ご, on macOS 15).
+# Here a new input method process asks while the host is stopped
+# (SIGSTOP), and the host goes on 0.5 s after the question (SIGCONT), so
+# the answer comes as late in any build. Nothing is typed for 4 s after
+# that; then nihongo, Space, Return into a window that was opened before
+# must give 日本語, every key composed.
+late_state="$tools/late-probe.txt"
+late_log="$tools/late-log.txt"
+late_has() { grep -qxF "$1" "$late_state" 2> /dev/null; }
+late_done() { late_has "text=日本語" && late_has "marked="; }
+host_process() {
+  launchctl print "gui/$(id -u)/$TSUBAME_HOST_LABEL" 2> /dev/null | awk '$1 == "pid" { print $3; exit }'
+}
+# The input method's questions to the Mach service, as XPC logs them.
+questions() {
+  local n
+  n=$(grep -c "activating connection: mach=true .*name=$TSUBAME_HOST_LABEL" "$late_log" 2> /dev/null)
+  echo "${n:-0}"
+}
+asked() { [ "$(questions)" -gt 0 ]; }
+not_running() { ! running; }
+# late_probe <the host's process id>
+late_probe() {
+  local late_host=$1 streaming before
+  [ -n "$late_host" ] || { echo "    the host is not running"; return 1; }
+  before=$(pgrep -x tsubame)
+  log stream --style compact --predicate 'process == "tsubame"' > "$late_log" 2>&1 &
+  streaming=$!
+  sleep 2
+  kill -STOP "$late_host"
+  pkill -x tsubame
+  echo "    the host ($late_host) is stopped, and the input method (${before:-none}) was ended"
+  wait_for 50 not_running || echo "    the input method did not end"
+  open -n "$probe" --args "$late_state"
+  wait_for 100 late_has "key=true" || echo "    its window did not become the key window"
+  "$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese" > /dev/null 2>&1
+  if ! wait_for 150 asked; then
+    kill -CONT "$late_host"
+    kill "$streaming" 2> /dev/null
+    wait "$streaming" 2> /dev/null
+    echo "    no input method asked the host for a connection within 15 s (running: $(pgrep -x tsubame || echo none)): not checked"
+    return 1
+  fi
+  sleep 0.5
+  kill -CONT "$late_host"
+  echo "    a new input method ($(pgrep -x tsubame || echo none)) asked; the host went on 0.5 s later"
+  sleep 4
+  "$tools/type-keys" nihongo space return
+  wait_for 30 late_done
+  sed 's/^/      /' "$late_state"
+  shot late-host
+  # Waited for, so that the shell does not report how it ended.
+  kill "$streaming" 2> /dev/null
+  wait "$streaming" 2> /dev/null
+  cp "$late_log" "$evidence/late-host-log.txt" 2> /dev/null || true
+  echo "    the input method asked the host for a connection $(questions) times"
+  if late_done; then
+    echo "    nihongo, Space, Return 4 s later gave 日本語"
+  else
+    echo "    nihongo, Space, Return 4 s later did not give 日本語"
+    return 1
+  fi
+}
+step "a host whose answer comes late"
+late_host=$(host_process)
+bounded 60 late_probe "$late_host"
+in_late=$?
+# Never left stopped, whatever happened above.
+[ -n "$late_host" ] && kill -CONT "$late_host" 2> /dev/null
+pkill -f "$late_state" || true
+
 step "the host"
 "$here/agent.sh" status || true
 
@@ -983,10 +1236,12 @@ step "result"
   echo "TextEdit does not hold 日本語"
 [ "$in_probe" -eq 0 ] && echo "text-probe: typed nihongo, Space, Return; it holds 日本語" ||
   echo "text-probe does not hold 日本語"
-[ "$in_window" -eq 0 ] && echo "the candidate window opened under the phrase, and Return chose ネコ from it" ||
+[ "$in_window" -eq 0 ] && echo "the candidate window opened under the phrase, and Return chose the second candidate ($second) from it" ||
   echo "the candidate window was not as expected"
 [ "$in_modes" -eq 0 ] && echo "英数 and かな switched Japanese input off and on" ||
   echo "英数 and かな did not do what they should"
+[ "$in_forms" -eq 0 ] && echo "Up from the first candidate went to the block of character forms (neko, then Neko), and Return chose Neko from it" ||
+  echo "Up from the first candidate did not go to the block of character forms as it should"
 [ "$in_sandbox" -eq 0 ] && echo "the input method ran in App Sandbox" ||
   echo "the input method did not run in App Sandbox"
 [ "$in_slow" -eq 0 ] && echo "an application slow to answer while it handles a key got every key, soon" ||
@@ -997,6 +1252,10 @@ step "result"
   echo "with secure input on, something was composed or learned, or keys did not arrive as typed"
 [ "$in_fed" -eq 0 ] && echo "keys applications made themselves did not reach the input method (M2's guard); the host learned in App Sandbox and outside it, and suggested there what was typed outside" ||
   echo "keys an application made itself reached the input method (M2's guard), or the host did not learn or suggest in App Sandbox or outside it: see the step above"
+[ "$in_menu" -eq 0 ] && echo "設定を開く… in the input menu opened the settings app of the bundle, started by launchd" ||
+  echo "設定を開く… in the input menu did not open the settings app of the bundle: see the step above"
+[ "$in_late" -eq 0 ] && echo "a new input method whose host answered late, then nothing typed for 4 s: every key of nihongo was composed" ||
+  echo "a new input method whose host answered late: the keys typed 4 s later were not all composed, or the case was not reached: see the step above"
 [ "$from_library" -eq 0 ] &&
   echo "not checked: enabling the copy in /Library, for which System Settings asked nothing (the same bundle in ~/Library was allowed instead; the input method then ran from ${im_program:-nowhere})"
 if [ "$process_unchecked" -eq 1 ]; then
@@ -1011,8 +1270,8 @@ for app in terminal safari chrome; do
   [ "${!status_var}" -eq 0 ] && echo "$app: 日本語 typed and committed" || echo "$app: 日本語 not found"
 done
 [ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ] &&
-  [ "$in_modes" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
+  [ "$in_modes" -eq 0 ] && [ "$in_forms" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
   [ "$in_hostile" -eq 0 ] && [ "$in_secure" -eq 0 ] && [ "$in_fed" -eq 0 ] &&
-  [ "$in_process_name" -eq 0 ] &&
+  [ "$in_menu" -eq 0 ] && [ "$in_late" -eq 0 ] && [ "$in_process_name" -eq 0 ] &&
   [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&
   [ "$in_chrome" -eq 0 ]

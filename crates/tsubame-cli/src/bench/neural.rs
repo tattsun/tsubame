@@ -48,7 +48,12 @@ pub struct Run {
     /// Per item: why it is still wrong.
     causes: Vec<Option<Cause>>,
     statuses: Vec<Status>,
+    /// Per item: forward passes the verification used.
+    item_passes: Vec<u32>,
     with_admitted_words: usize,
+    /// Items in which an objection against a name of the dictionary was
+    /// passed over ([`tsubame_neural::Verified::names_kept`]).
+    with_names_kept: usize,
     passes: u64,
     tokens_evaluated: u64,
     tokens_reused: u64,
@@ -90,7 +95,9 @@ pub fn evaluate<S: Scorer>(
         },
         causes: Vec::with_capacity(items.len()),
         statuses: Vec::with_capacity(items.len()),
+        item_passes: Vec::with_capacity(items.len()),
         with_admitted_words: 0,
+        with_names_kept: 0,
         passes: 0,
         tokens_evaluated: 0,
         tokens_reused: 0,
@@ -115,6 +122,7 @@ pub fn evaluate<S: Scorer>(
         let verified = verifier.verify(&request);
         run.times.add(started.elapsed());
         run.with_admitted_words += usize::from(!verified.admitted.is_empty());
+        run.with_names_kept += usize::from(verified.names_kept > 0);
         run.passes += u64::from(verified.passes);
         run.tokens_evaluated += u64::from(verified.usage.evaluated);
         run.tokens_reused += u64::from(verified.usage.reused);
@@ -187,6 +195,7 @@ pub fn evaluate<S: Scorer>(
             ranked: candidates.iter().map(|c| c.text.clone()).collect(),
             kind: draft_kind,
             detail: draft_detail,
+            spelling: None,
         });
         run.verified.outcomes.push(Outcome {
             rank,
@@ -195,14 +204,194 @@ pub fn evaluate<S: Scorer>(
             ranked,
             kind,
             detail,
+            spelling: None,
         });
         if let Some(unsure) = &mut run.unsure {
             unsure.push(unsure::record(&mut session, item, &verified));
         }
         run.causes.push(cause);
         run.statuses.push(verified.status);
+        run.item_passes.push(verified.passes);
     }
     run
+}
+
+/// What the model thinks of one text: its log-probability and where it
+/// would have written something else.
+struct Opinion {
+    log_prob: f32,
+    /// Objections at least as strong as the loop's margin.
+    strong: usize,
+    /// The first objection, whatever its margin: `at|wrote|proposal|margin`,
+    /// with `at` in characters and `wrote` the text's own next characters.
+    first: String,
+    /// The strongest objection's margin; 0 if there is none.
+    max_margin: f32,
+}
+
+impl Opinion {
+    fn of<S: Scorer>(
+        scorer: &mut S,
+        context: &str,
+        reading: &str,
+        text: &str,
+        margin: f32,
+    ) -> Option<Opinion> {
+        let score = scorer
+            .score(&ScoreRequest {
+                left_context: context.to_string(),
+                reading: reading.to_string(),
+                draft: text.to_string(),
+            })
+            .ok()?;
+        let first = score.disagreements.first().map_or(String::new(), |d| {
+            let at = text[..d.at].chars().count();
+            let wrote: String = text[d.at..]
+                .chars()
+                .take(d.proposal.chars().count().max(1))
+                .collect();
+            format!("{at}|{wrote}|{}|{:.2}", d.proposal, d.margin)
+        });
+        Some(Opinion {
+            log_prob: score.log_prob,
+            strong: score
+                .disagreements
+                .iter()
+                .filter(|d| d.margin >= margin)
+                .count(),
+            first,
+            max_margin: score
+                .disagreements
+                .iter()
+                .map(|d| d.margin)
+                .fold(0.0, f32::max),
+        })
+    }
+}
+
+/// The header of [`explain`]'s file; the columns are described in
+/// docs/accuracy-analysis.md.
+pub const EXPLAIN_HEADER: &str = "#index\tcluster\tcategory\tcorrect\tdraft_correct\tkind\tdraft_kind\t\
+cause\tstatus\tpasses\tlp_output\tlp_draft\tlp_reference\treference_is_path\t\
+reference_objections\treference_first\treference_max\toutput_first\toutput_max\t\
+rerank_rank\trerank_right\trerank_pick\tcontext\treading\toutput\tdraft\texpected\n";
+
+/// One line per item of a finished [`Run`], for reading the failures by
+/// cause (`bench accuracy --neural --explain FILE`): what the model thinks of
+/// the result, of the dictionary's draft and of the reference, its first
+/// objection to each, and what choosing among the dictionary's candidates
+/// by the model's probability of the whole text would have given. Asks the
+/// model a dozen more questions per item, so it is for analysis runs, not
+/// for every measurement.
+pub fn explain<S: Scorer>(
+    dict: &Arc<Dictionary>,
+    verifier: &mut Verifier<S>,
+    items: &[Item],
+    run: &Run,
+    options: Options,
+) -> String {
+    let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+    let kind = |k: Option<ErrorKind>| k.map_or("", ErrorKind::name);
+    let lp = |o: &Option<Opinion>| {
+        o.as_ref()
+            .map_or("nan".to_string(), |o| format!("{:.3}", o.log_prob))
+    };
+    let margin = verifier.options().min_margin;
+    let mut session = Session::new(Arc::clone(dict));
+    let mut out = String::from(EXPLAIN_HEADER);
+    for (n, item) in items.iter().enumerate() {
+        let context = if options.use_context {
+            item.context.as_str()
+        } else {
+            ""
+        };
+        let (verified, draft) = (&run.verified.outcomes[n], &run.draft.outcomes[n]);
+        let scorer = verifier.scorer_mut();
+        let output = Opinion::of(scorer, context, &item.reading, &verified.output, margin);
+        let drafted = Opinion::of(scorer, context, &item.reading, &draft.output, margin);
+        // The reference the model likes best.
+        session.clear();
+        session.set_reading(&item.reading);
+        let mut reference: Option<(Opinion, bool)> = None;
+        for expected in &item.expected {
+            if let Some(opinion) = Opinion::of(scorer, context, &item.reading, expected, margin)
+                && reference
+                    .as_ref()
+                    .is_none_or(|(best, _)| opinion.log_prob > best.log_prob)
+            {
+                let path = lattice_has(&mut session, expected);
+                reference = Some((opinion, path));
+            }
+        }
+        // The result and the dictionary's candidates, ordered by the model's
+        // probability of the whole text.
+        let mut pool: Vec<(f32, &String)> = Vec::new();
+        for text in std::iter::once(&verified.output).chain(&draft.ranked) {
+            if pool.iter().any(|(_, t)| *t == text) {
+                continue;
+            }
+            let log_prob = if *text == verified.output {
+                output.as_ref().map(|o| o.log_prob)
+            } else {
+                Opinion::of(scorer, context, &item.reading, text, margin).map(|o| o.log_prob)
+            };
+            pool.push((log_prob.unwrap_or(f32::NEG_INFINITY), text));
+        }
+        pool.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let rerank_rank = pool
+            .iter()
+            .position(|(_, t)| item.expected.contains(t))
+            .map_or(0, |at| at + 1);
+        let pick = pool.first().map_or("", |(_, t)| t.as_str());
+        let tail: String = {
+            let chars: Vec<char> = context.chars().collect();
+            chars[chars.len().saturating_sub(40)..].iter().collect()
+        };
+        let (reference, reference_path) = match reference {
+            Some((opinion, path)) => (Some(opinion), path),
+            None => (None, false),
+        };
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:?}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            clean(&item.index),
+            clean(&item.cluster),
+            clean(&item.category),
+            u8::from(verified.correct()),
+            u8::from(draft.correct()),
+            kind(verified.kind),
+            kind(draft.kind),
+            run.causes[n].map_or("", |c| match c {
+                Cause::Coverage => "coverage",
+                Cause::Model => "model",
+                Cause::Search => "search",
+            }),
+            run.statuses[n],
+            run.item_passes[n],
+            lp(&output),
+            lp(&drafted),
+            lp(&reference),
+            u8::from(reference_path),
+            reference.as_ref().map_or(0, |o| o.strong),
+            clean(reference.as_ref().map_or("", |o| o.first.as_str())),
+            reference
+                .as_ref()
+                .map_or("0.00".to_string(), |o| format!("{:.2}", o.max_margin)),
+            clean(output.as_ref().map_or("", |o| o.first.as_str())),
+            output
+                .as_ref()
+                .map_or("0.00".to_string(), |o| format!("{:.2}", o.max_margin)),
+            rerank_rank,
+            u8::from(item.expected.iter().any(|e| e == pick)),
+            clean(if pick == verified.output { "" } else { pick }),
+            clean(&tail),
+            clean(&item.reading),
+            clean(&verified.output),
+            clean(&draft.output),
+            clean(&item.expected.join(" | ")),
+        );
+    }
+    out
 }
 
 /// How a failure relates to the reference, in three groups.
@@ -268,6 +457,14 @@ impl Run {
             self.draft.top1(),
             self.verified.top1()
         );
+        if let (Some(before), Some(after)) = (self.draft.spelling(), self.verified.spelling()) {
+            let _ = writeln!(
+                out,
+                "  up to spelling      {:.1}% -> {:.1}%  ({before} -> {after} of {n})",
+                percent(before, n),
+                percent(after, n)
+            );
+        }
         let _ = writeln!(
             out,
             "  mean CER            {:.2}% -> {:.2}%",
@@ -361,8 +558,8 @@ impl Run {
             |wanted: fn(&Status) -> bool| self.statuses.iter().filter(|s| wanted(s)).count();
         let _ = writeln!(
             out,
-            "how the loop ended    {} model agrees, {} model wanted what the lattice lacks, \
-             {} out of passes, {} not verified",
+            "how the loop ended    {} model agrees, {} model wanted what the lattice lacks \
+             (or a name was kept), {} out of passes, {} not verified",
             status(|s| *s == Status::Agreed),
             status(|s| *s == Status::Unresolved),
             status(|s| *s == Status::LimitReached),
@@ -373,6 +570,13 @@ impl Run {
                 out,
                 "admitted words        in {} results",
                 self.with_admitted_words
+            );
+        }
+        if self.with_names_kept > 0 {
+            let _ = writeln!(
+                out,
+                "names kept            in {} results (the model objected to a proper noun of the dictionary by less than the proper-noun margin)",
+                self.with_names_kept
             );
         }
         let wrong = n - self.verified.top1();
@@ -494,8 +698,10 @@ pub fn evaluate_model_alone<S: Scorer>(
             output,
             kind: None,
             detail: String::new(),
+            spelling: None,
         });
     }
+    report.judge_spelling(&mut session, items);
     print!("{}", report.render(items, false));
     println!(
         "not a lattice path    {off_lattice} outputs ({off_lattice_correct} of them accepted): \

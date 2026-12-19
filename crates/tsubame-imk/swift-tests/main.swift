@@ -1,8 +1,12 @@
 // Tests of ClientValues.swift, what the input method makes of the values a
-// client application gives it, built with that file alone and run on CI's
-// macOS runners:
+// client application gives it, of SettingsApp.swift, how it finds the
+// settings app in its bundle, and of Reply.swift, how it reads the core's
+// replies (the labels of the candidate list's block of character forms),
+// built with those files alone and run on CI's macOS runners:
 //
 //     swiftc -swift-version 5 crates/tsubame-imk/swift/ClientValues.swift \
+//       crates/tsubame-imk/swift/Log.swift crates/tsubame-imk/swift/SettingsApp.swift \
+//       crates/tsubame-imk/swift/Reply.swift \
 //       crates/tsubame-imk/swift-tests/main.swift -o client-values-tests
 //     ./client-values-tests
 //
@@ -135,6 +139,98 @@ let between = ClientValues.place(size, under: NSRect(x: -5000, y: 600, width: 2,
 check(finite(between) && screens[0].visible.contains(between), "a line off every screen: on the first (\(between))")
 let none = ClientValues.place(size, under: ordinary, screens: [])
 check(finite(none), "no screen at all: a frame all the same (\(none))")
+
+// MARK: The settings app in the bundle
+
+// A bundle in a folder of its own: the settings app where Info.plist says,
+// and a link to it beside it.
+let files = FileManager.default
+let folder = files.temporaryDirectory.appendingPathComponent("tsubame-tests-\(UUID().uuidString)")
+let bundle = folder.appendingPathComponent("tsubame.app")
+let helpers = bundle.appendingPathComponent("Contents/Helpers")
+let settingsID = "io.github.tattsun.tsubame.settings"
+func app(_ url: URL, identifier: String) {
+    try? files.createDirectory(at: url.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+    let plist: [String: Any] = ["CFBundleIdentifier": identifier, "CFBundlePackageType": "APPL"]
+    (plist as NSDictionary).write(to: url.appendingPathComponent("Contents/Info.plist"), atomically: true)
+}
+app(helpers.appendingPathComponent("tsubame Settings.app"), identifier: settingsID)
+app(helpers.appendingPathComponent("Other.app"), identifier: "com.example.other")
+app(folder.appendingPathComponent("Outside.app"), identifier: settingsID)
+try? files.createSymbolicLink(
+    at: helpers.appendingPathComponent("Link.app"),
+    withDestinationURL: folder.appendingPathComponent("Outside.app"))
+// A second bundle whose Contents/Helpers is a link to the first one's.
+let linked = folder.appendingPathComponent("linked.app")
+try? files.createDirectory(at: linked.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+try? files.createSymbolicLink(at: linked.appendingPathComponent("Contents/Helpers"), withDestinationURL: helpers)
+
+func settings(_ relative: String?, _ identifier: String? = settingsID, in root: URL = bundle) -> (URL?, String) {
+    var info: [String: Any] = [:]
+    if let relative { info["TsubameSettingsApp"] = relative }
+    if let identifier { info["TsubameSettingsID"] = identifier }
+    return SettingsApp.location(info: info, bundle: root)
+}
+let found = settings("Contents/Helpers/tsubame Settings.app").0
+check(
+    found?.path == bundle.resolvingSymlinksInPath().appendingPathComponent("Contents/Helpers/tsubame Settings.app").path,
+    "the settings app in Contents/Helpers is found (\(found?.path ?? "nil"))")
+for relative in [
+    nil, "", "Contents/Helpers/", "Contents/Helpers/tsubame Settings", "Contents/Helpers/.app",
+    "Contents/Helpers/../../Outside.app", "Contents/Helpers/x/../tsubame Settings.app",
+    "Contents/MacOS/tsubame Settings.app", "/Applications/Safari.app", "../Outside.app",
+    "Contents/Helpers/Missing.app", "Contents/Helpers/Other.app", "Contents/Helpers/Link.app",
+] {
+    let (url, why) = settings(relative)
+    check(url == nil && !why.isEmpty, "no settings app for TsubameSettingsApp \(relative ?? "missing") (\(url?.path ?? why))")
+}
+check(settings("Contents/Helpers/tsubame Settings.app", nil).0 == nil, "no settings app without TsubameSettingsID")
+check(settings("Contents/Helpers/tsubame Settings.app", "com.example.other").0 == nil, "no app of another identifier")
+check(settings("Contents/Helpers/tsubame Settings.app", in: linked).0 == nil, "no settings app through a linked Contents/Helpers")
+try? files.removeItem(at: folder)
+
+// MARK: The core's reply: the labels of the block of character forms
+
+func reply(_ candidates: String) -> Reply? {
+    let json = """
+        {"eaten":true,"commit":null,"changed":true,"marked":null,"candidates":\(candidates),
+         "suggestions":null,"mode":"com.apple.inputmethod.Japanese","poll":null,"retract":null,
+         "reconvert":null,"replace":null}
+        """
+    return try? JSONDecoder().decode(Reply.self, from: Data(json.utf8))
+}
+let block = reply("""
+    {"items":["井","ねこ","ネコ","ｎｅｋｏ","neko","Neko","neko"],"selected":6,"position":70,"total":70,
+     "more":true,"labels":[null,"すべてひらがな","すべてカタカナ","全角英字","半角英字","先頭だけ大文字","すべて小文字"]}
+    """)?.candidates
+check(block != nil, "a page with the block decodes")
+if let block = block {
+    check(block.label(at: 0) == nil, "a candidate above the block has no label")
+    check(block.label(at: 1) == "すべてひらがな", "the block's first label")
+    check(block.label(at: 6) == "すべて小文字", "the block's last label")
+    check(block.label(at: 7) == nil && block.label(at: -1) == nil, "no label past the items")
+    check(block.rowLabels.count == block.items.count, "a label or none for every row")
+    check(block.spoken == "neko、すべて小文字、7番目", "VoiceOver hears the form (\(block.spoken ?? "nil"))")
+    check(
+        Reply.listed(block.items, labels: block.rowLabels).hasPrefix("1 井、2 ねこ すべてひらがな、3 ネコ すべてカタカナ"),
+        "the list read whole has the labels")
+}
+// A core without labels (or fewer of them than items): rows without them.
+let plain = reply("""
+    {"items":["猫","ネコ"],"selected":1,"position":2,"total":2,"more":false}
+    """)?.candidates
+check(plain != nil, "a page without labels decodes")
+check(plain?.labels == nil && plain?.label(at: 0) == nil, "and has no labels")
+check(plain?.rowLabels.count == 2, "a row for every item still")
+check(plain?.spoken == "ネコ、2番目", "VoiceOver hears it as before (\(plain?.spoken ?? "nil"))")
+let short = reply("""
+    {"items":["猫","ネコ"],"selected":0,"position":1,"total":2,"more":false,"labels":["すべてひらがな"]}
+    """)?.candidates
+check(short?.label(at: 1) == nil && short?.rowLabels.count == 2, "fewer labels than items: the rest have none")
+let selectedPast = reply("""
+    {"items":["猫"],"selected":3,"position":4,"total":1,"more":false,"labels":[null]}
+    """)?.candidates
+check(selectedPast != nil && selectedPast?.spoken == nil, "a selection past the items is not spoken")
 
 print("\(checks - failures) of \(checks) checks passed")
 exit(failures == 0 ? 0 : 1)

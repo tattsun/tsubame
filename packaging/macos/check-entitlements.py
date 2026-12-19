@@ -23,11 +23,17 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Each program, by its place in the bundle, and its entitlements file. The
-# bundle's own signature is the input method's (its main program).
+# bundle's own signature is the input method's (its main program), and the
+# settings app's (TSUBAME_SETTINGS_APP in ids.sh) its main program's.
 PROGRAMS = [
     ("Contents/MacOS/tsubame", "tsubame.entitlements", True),
     ("Contents/MacOS/tsubame-host", "tsubame-host.entitlements", True),
     ("Contents/MacOS/tsubame-infer", "tsubame-infer.entitlements", False),
+    (
+        "Contents/Helpers/tsubame Settings.app/Contents/MacOS/tsubame-settings",
+        "tsubame-settings.entitlements",
+        True,
+    ),
 ]
 
 

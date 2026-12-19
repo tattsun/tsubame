@@ -274,6 +274,69 @@ fn a_voiced_dictionary_word_is_admitted() {
 }
 
 #[test]
+fn a_voiced_word_may_follow_a_word_the_draft_does_not_have() {
+    // The draft has アサガ over あさが; the model wants 朝 and then 駆け, which
+    // is かけ in the dictionary.
+    let result = verify(OracleScorer::new().with("あさがけ", "朝駆け"), "あさがけ");
+    assert_eq!(result.draft, "アサガ毛");
+    assert_eq!(result.text(), "朝駆け");
+    assert_eq!(result.status, Status::Agreed);
+    let word = &result.admitted[0];
+    assert_eq!((word.start, word.end), (2, 4));
+    assert_eq!(
+        (word.reading.as_str(), word.surface.as_str()),
+        ("がけ", "駆け")
+    );
+}
+
+#[test]
+fn a_voiced_word_reads_as_much_as_it_can() {
+    // 隣 is とな and となり: the word takes どなり, so that は can follow.
+    let result = verify(
+        OracleScorer::new().with("みなみどなりは", "南隣は"),
+        "みなみどなりは",
+    );
+    assert_eq!(result.draft, "南怒鳴りは");
+    assert_eq!(result.text(), "南隣は");
+    assert_eq!(result.status, Status::Agreed);
+    let word = &result.admitted[0];
+    assert_eq!((word.start, word.end, word.surface.as_str()), (3, 6, "隣"));
+}
+
+#[test]
+fn a_kanji_said_twice_is_admitted_with_the_iteration_mark() {
+    let oracle = || OracleScorer::new().with("あかあか", "赤々");
+    let result = verify(oracle(), "あかあか");
+    assert_eq!(result.draft, "あかあか");
+    assert_eq!(result.text(), "赤々");
+    assert_eq!(result.status, Status::Agreed);
+    let word = &result.admitted[0];
+    assert_eq!(
+        (word.start, word.end, word.surface.as_str()),
+        (0, 4, "赤々")
+    );
+
+    // Not without the rule, and not for a reading that is not said twice.
+    let mut strict = Verifier::new(
+        dictionary(),
+        oracle(),
+        VerifyOptions {
+            admission: Admission {
+                repeats: false,
+                ..Admission::default()
+            },
+            ..VerifyOptions::default()
+        },
+    );
+    let result = strict.verify(&request(1, "あかあか"));
+    assert!(result.admitted.is_empty());
+    assert_eq!(result.status, Status::Unresolved);
+    let result = verify(OracleScorer::new().with("あかあさ", "赤々"), "あかあさ");
+    assert!(result.admitted.is_empty());
+    assert_eq!(result.status, Status::Unresolved);
+}
+
+#[test]
 fn typing_on_starts_from_what_was_confirmed() {
     let oracle = || {
         let mut oracle = OracleScorer::new();
@@ -539,14 +602,52 @@ mod taught {
         assert_eq!(result.status, Status::Agreed);
     }
 
+    /// The user chooses `text` for `reading` from the list twice: once
+    /// over the dictionary lane's first choice, then over `model`'s word.
+    fn choose_twice(
+        user: &UserData,
+        session: &mut Session,
+        reading: &str,
+        text: &str,
+        model: &str,
+    ) {
+        session.set_reading(reading);
+        session.commit_chosen(text, None);
+        session.clear();
+        assert_eq!(user.taught(reading, text), 0, "chosen once, it is not held");
+        session.set_reading(reading);
+        session.commit_chosen(text, Some(model));
+        session.clear();
+        assert!(user.taught(reading, text) < 0);
+    }
+
+    #[test]
+    fn a_spelling_the_user_replaced_once_is_not_brought_back() {
+        let (user, mut session) = learner();
+        session.set_reading("てんき");
+        session.commit_chosen("転機", None);
+        session.clear();
+        // Chosen once over 天気: the model may not bring 天気 back. 転機
+        // itself holds against the model's other objections only once it
+        // is chosen twice.
+        assert!(user.taught("てんき", "天気") > 0);
+        assert_eq!(user.taught("てんき", "転機"), 0);
+        let result = verify_on(&mut session, VerifyOptions::default(), "てんき");
+        assert_eq!((result.draft.as_str(), result.text()), ("転機", "転機"));
+        assert_eq!(result.kept, 1);
+        // A plain commit of it (accepted as shown) does not count.
+        session.set_reading("てんき");
+        session.commit_shown("転機", Some("転機"));
+        session.clear();
+        assert_eq!(user.taught("てんき", "転機"), 0);
+    }
+
     #[test]
     fn a_spelling_the_user_chose_is_not_changed_back() {
         let (user, mut session) = learner();
         session.set_reading("てんき");
         assert_eq!(session.best().unwrap().text, "天気");
-        session.commit("転機");
-        session.clear();
-        assert!(user.taught("てんき", "転機") < 0);
+        choose_twice(&user, &mut session, "てんき", "転機", "天気");
 
         // The dictionary lane now writes 転機, and the model still wants
         // 天気. The user's choice stands.
@@ -586,10 +687,7 @@ mod taught {
     #[test]
     fn a_spelling_the_user_chose_is_not_doubted() {
         let (user, mut session) = learner();
-        session.set_reading("てんき");
-        session.commit("転機");
-        session.clear();
-        assert!(user.taught("てんき", "転機") < 0);
+        choose_twice(&user, &mut session, "てんき", "転機", "天気");
         // The model hesitates over the user's word: no mark on it.
         let scorer = Hesitant(vec![("転機", 0, "天", 0.9)]);
         let mut verifier = Verifier::new(dictionary(), scorer, VerifyOptions::default());
@@ -623,17 +721,57 @@ mod taught {
     }
 
     #[test]
+    fn a_word_kept_from_the_model_is_not_carried_to_the_next_key() {
+        // The user's word for じ is 字. Typed as far as じし, the draft
+        // reads it so, the model objects and is passed over. Once しょ is
+        // typed, the dictionary writes the whole as one word: the
+        // keystroke before must not hold it to 字.
+        let (user, mut session) = learner();
+        for (reading, word) in [("じ", "字"), ("じしょ", "辞書")] {
+            user.add_entry(UserEntry::new(reading, word, "名詞").unwrap())
+                .unwrap();
+        }
+        let mut oracle = OracleScorer::new();
+        oracle.prefer("じし", ["辞し"]);
+        oracle.prefer("じしょ", ["辞書"]);
+        let typed = |options: VerifyOptions, session: &mut Session| {
+            let mut verifier = Verifier::new(dictionary(), oracle.clone(), options);
+            session.set_reading("じし");
+            let first = verifier.verify_on(session, &request(1, "じし"));
+            assert_eq!((first.text(), first.kept), ("字し", 1));
+            let carried = verifier.carried_prefix("", "じしょ");
+            session.set_reading("じしょ");
+            let next = verifier.verify_on(session, &request(2, "じしょ"));
+            (carried, next.text().to_string())
+        };
+        assert_eq!(
+            typed(VerifyOptions::default(), &mut session),
+            (String::new(), "辞書".to_string())
+        );
+        // Carried, as before TSU-94, the word stays.
+        let carry_all = VerifyOptions {
+            carry_stop: f32::INFINITY,
+            ..VerifyOptions::default()
+        };
+        assert_eq!(
+            typed(carry_all, &mut session),
+            ("字".to_string(), "字しょ".to_string())
+        );
+    }
+
+    #[test]
     fn a_correction_of_the_models_change_is_remembered() {
         let (user, mut session) = learner();
         // The dictionary lane and the user agree on いい; the model shows
-        // 良い, and the user changes it back. Only `commit_shown` can learn
-        // from that.
+        // 良い, and the user chooses いい over it. Only a commit that says
+        // what was shown can learn from that. Chosen once, the model may
+        // not bring 良い back.
         let oracle = OracleScorer::new().with("いい", "良い");
         let mut verifier = Verifier::new(dictionary(), oracle, VerifyOptions::default());
         session.set_reading("いい");
         let shown = verifier.verify_on(&mut session, &request(1, "いい"));
         assert_eq!((shown.draft.as_str(), shown.text()), ("いい", "良い"));
-        session.commit_shown("いい", Some(shown.text()));
+        session.commit_chosen("いい", Some(shown.text()));
         session.clear();
         assert!(user.taught("いい", "良い") > 0);
 
@@ -1264,4 +1402,139 @@ fn what_the_model_changed_is_reported_word_by_word() {
     });
     assert_eq!(result.text(), "今日は良い転機");
     assert_eq!(words(&result), ["転機"]);
+}
+
+mod names {
+    //! The model against the proper nouns of the dictionary.
+
+    use std::sync::Arc;
+
+    use tsubame_core::{Session, UserData, UserEntry};
+
+    use super::*;
+
+    const READING: &str = "ぽんとちょう";
+    const NAME: &str = "先斗町";
+
+    /// A model that reads `先斗町` as `ポンと…` by `margin`, and is happy
+    /// with `ポンと町`.
+    fn doubter(margin: f32) -> Hesitant {
+        Hesitant(vec![(NAME, 0, "ポ", margin)])
+    }
+
+    fn options(proper_margin: f32) -> VerifyOptions {
+        VerifyOptions {
+            proper_margin,
+            ..VerifyOptions::default()
+        }
+    }
+
+    #[test]
+    fn a_name_of_the_dictionary_needs_a_surer_objection() {
+        let verify = |margin: f32, options: VerifyOptions| {
+            Verifier::new(dictionary(), doubter(margin), options).verify(&request(1, READING))
+        };
+        // Below the margin for names: the dictionary's name stands.
+        let result = verify(2.0, options(3.0));
+        assert_eq!((result.draft.as_str(), result.text()), (NAME, NAME));
+        assert_eq!(result.status, Status::Unresolved);
+        assert_eq!((result.names_kept, result.kept), (1, 0));
+        assert!(!result.changed());
+        // Above it, or with no margin of its own, the model is followed.
+        let result = verify(4.0, options(3.0));
+        assert_eq!((result.text(), result.names_kept), ("ポンと町", 0));
+        let off = VerifyOptions::default().min_margin;
+        assert_eq!(verify(2.0, options(off)).text(), "ポンと町");
+        // A near-tie is a near-tie, name or not.
+        let result = verify(0.5, options(3.0));
+        assert_eq!((result.text(), result.names_kept), (NAME, 0));
+        assert_eq!(result.status, Status::Agreed);
+        // Never changed.
+        let result = verify(100.0, options(f32::INFINITY));
+        assert_eq!((result.text(), result.names_kept), (NAME, 1));
+    }
+
+    #[test]
+    fn a_spelling_that_is_also_a_common_word_is_not_a_name() {
+        // 団 is in the dictionary as a name and as a common noun.
+        let scorer = Hesitant(vec![("団", 0, "段", 2.0)]);
+        let result = Verifier::new(dictionary(), scorer, options(3.0)).verify(&request(1, "だん"));
+        assert_eq!((result.draft.as_str(), result.text()), ("団", "段"));
+        assert_eq!(result.names_kept, 0);
+    }
+
+    #[test]
+    fn a_name_is_not_carried_past_the_objection() {
+        // Kept from the model, the name is not carried to the next key
+        // either, like a word the user taught.
+        let mut verifier = Verifier::new(dictionary(), doubter(2.0), options(3.0));
+        assert_eq!(verifier.verify(&request(1, READING)).text(), NAME);
+        assert_eq!(verifier.carried_prefix("", "ぽんとちょうだ"), "");
+    }
+
+    #[test]
+    fn what_the_user_taught_about_a_name_follows_its_own_rules() {
+        let user = UserData::new(dictionary());
+        let mut session = Session::with_user_data(Arc::clone(&user));
+        let verify_on = |session: &mut Session, options: VerifyOptions| {
+            let mut verifier = Verifier::new(dictionary(), doubter(2.0), options);
+            session.set_reading(READING);
+            verifier.verify_on(session, &request(1, READING))
+        };
+        // Nothing taught: kept as a name.
+        let result = verify_on(&mut session, options(3.0));
+        assert_eq!((result.text(), result.names_kept), (NAME, 1));
+
+        // Registered by the user: the user's word, kept whatever the
+        // margin for names says, as before.
+        user.add_entry(UserEntry::new(READING, NAME, "名詞").unwrap())
+            .unwrap();
+        let off = VerifyOptions::default().min_margin;
+        let result = verify_on(&mut session, options(off));
+        assert_eq!(
+            (result.text(), result.kept, result.names_kept),
+            (NAME, 1, 0)
+        );
+        assert_eq!(user.remove_entry(READING, NAME), 1);
+
+        // Corrected away from: not a name to keep from the model (and the
+        // dictionary lane no longer writes it first).
+        let word = tsubame_core::Segment {
+            reading: READING.to_string(),
+            surface: NAME.to_string(),
+            known: true,
+        };
+        assert!(crate::verify::is_dictionary_name(&mut session, &word));
+        session.set_reading(READING);
+        session.commit_chosen("ポンと町", None);
+        session.clear();
+        assert!(user.taught(READING, NAME) > 0);
+        assert!(!crate::verify::is_dictionary_name(&mut session, &word));
+        let result = verify_on(&mut session, options(f32::INFINITY));
+        assert_eq!((result.text(), result.names_kept), ("ポンと町", 0));
+    }
+
+    #[test]
+    fn only_a_word_of_the_dictionary_can_be_a_name() {
+        let mut session = Session::new(dictionary());
+        let word = |reading: &str, surface: &str, known: bool| tsubame_core::Segment {
+            reading: reading.to_string(),
+            surface: surface.to_string(),
+            known,
+        };
+        let mut name = |w| crate::verify::is_dictionary_name(&mut session, &w);
+        assert!(name(word(READING, NAME, true)));
+        assert!(!name(word(READING, NAME, false)));
+        assert!(!name(word("せんとちょう", NAME, true)));
+        assert!(!name(word(READING, "ポンと町", true)));
+        assert!(!name(word("だん", "団", true)));
+        assert!(!name(word("ちょう", "町", true)));
+        // A place that is also a family name; a family name that is also
+        // a place; a place that is also a number with a counter.
+        assert!(name(word("かもがわ", "鴨川", true)));
+        assert!(!name(word("ひが", "比嘉", true)));
+        assert!(!name(word("ひゃくまんべん", "百万遍", true)));
+        // A number, whatever the dictionary says.
+        assert!(!name(word("じゅうろく", "十六", true)));
+    }
 }

@@ -244,6 +244,8 @@ fn runs_the_benchmarks() {
     for expected in [
         // Two items say very little: the interval is nearly everything.
         "top-1 accuracy         50.0%  (1/2)        95% CI 9.5-90.5",
+        // The second item has no path for its accepted output.
+        "right up to spelling   50.0%  (1/2)",
         "top-10 accuracy        50.0%  (1/2)",
         "mean CER (top-1)",
         "  with                  0.0%  (0/1)",
@@ -285,6 +287,10 @@ fn runs_the_benchmarks() {
         summary.contains("top-1 accuracy         50.0%"),
         "{summary}"
     );
+    assert!(
+        summary.contains("right up to spelling   50.0%"),
+        "{summary}"
+    );
     assert!(!summary.contains("by left context"), "{summary}");
     let lines: Vec<String> = std::fs::read_to_string(&dump)
         .unwrap()
@@ -314,6 +320,56 @@ fn runs_the_benchmarks() {
         compared.contains("fixed 0, broken 0: +0.00 points; exact sign test p = 1.0000"),
         "{compared}"
     );
+
+    // One line per item with the model's view of it, here a stand-in model
+    // that prefers the accepted outputs. Item 2's reference is no path.
+    let explain = ws.dir.join("explain.tsv").to_string_lossy().into_owned();
+    stdout(&tsubame(&[
+        "bench",
+        "accuracy",
+        "--dict",
+        &ws.dict,
+        "--data",
+        &ws.items,
+        "--summary",
+        "--oracle",
+        "--explain",
+        &explain,
+    ]));
+    let lines: Vec<Vec<String>> = std::fs::read_to_string(&explain)
+        .unwrap()
+        .lines()
+        .map(|line| line.split('\t').map(str::to_string).collect())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0][..4], ["#index", "cluster", "category", "correct"]);
+    for line in &lines {
+        assert_eq!(line.len(), lines[0].len(), "{line:?}");
+    }
+    let column = |name: &str| lines[0].iter().position(|c| c == name).unwrap();
+    assert_eq!(lines[1][column("#index")], "1");
+    assert_eq!(lines[1][column("correct")], "1");
+    assert_eq!(lines[1][column("rerank_right")], "1");
+    assert_eq!(lines[2][column("correct")], "0");
+    assert_eq!(lines[2][column("cause")], "coverage");
+    assert_eq!(lines[2][column("reference_is_path")], "0");
+    assert_eq!(lines[2][column("rerank_rank")], "0");
+    assert_eq!(
+        lines[2][column("expected")],
+        "日本語を勉強した | 日本語を学習する"
+    );
+    // Only with a model, in one process.
+    let refused = tsubame(&[
+        "bench",
+        "accuracy",
+        "--dict",
+        &ws.dict,
+        "--data",
+        &ws.items,
+        "--explain",
+        &explain,
+    ]);
+    assert!(!refused.status.success());
 
     // The regression guard used in CI.
     let guarded = |floor: &str| {
@@ -571,10 +627,11 @@ fn asks_through_the_engine_host_as_the_candidate_window_does() {
         .collect();
     assert_eq!(lines.len(), 3, "{lines:?}");
     // The phrase's own list: its reading in kana, not the whole reading's
-    // partly katakana spellings that the whole-reading list has.
+    // partly katakana spellings that the whole-reading list has. The last
+    // field: `魚を` for `肴を` is another word, not another spelling.
     assert!(
         lines[1].starts_with("1\t0\t2\t")
-            && lines[1].ends_with("\t魚を | 肴を | さかなを | サカナヲ"),
+            && lines[1].ends_with("\t魚を | 肴を | さかなを | サカナヲ\t0"),
         "{}",
         lines[1]
     );

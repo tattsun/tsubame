@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::convert::{Request, Segment, Session, convert};
+use crate::romaji::Composer;
 use crate::testutil::mini_dict;
 
 fn ms(n: u64) -> Duration {
@@ -51,6 +52,31 @@ impl Desk {
             step = self.set();
         }
         step
+    }
+
+    /// Types romaji keys through `composer`, `pace` apart, as the engine
+    /// host does: the policy is given the kana and the keys still pending.
+    fn romaji(&mut self, composer: &mut Composer, keys: &str) -> Step {
+        let mut step = Step::default();
+        for key in keys.chars() {
+            self.now += self.pace;
+            composer.push(key);
+            self.kana = composer.kana().to_string();
+            self.revision += 1;
+            self.session.set_reading(&self.kana);
+            step = self.live.typed(
+                self.now,
+                &mut self.session,
+                self.revision,
+                composer.pending(),
+            );
+        }
+        step
+    }
+
+    /// What the frontend shows: the text, then the pending keys.
+    fn shown(&self) -> String {
+        format!("{}{}", self.live.text(), self.live.pending())
     }
 
     fn backspace(&mut self) -> Step {
@@ -592,6 +618,50 @@ fn enter_shows_what_was_held_back() {
     desk.kana("は");
     assert!(!desk.live.flush(desk.now, &mut desk.session).changed);
     assert_eq!(desk.live.planned_text(), "は");
+}
+
+/// Laughter typed in romaji (TSU-112), key by key as the engine host gives
+/// it to the policy: the run of `w` is pending, shown as typed, and never
+/// a small tsu; when it ends it is letters in the reading, which pass
+/// through the conversion.
+#[test]
+fn laughter_is_shown_as_letters_while_it_is_typed() {
+    let mut desk = Desk::with(Config::parse("held,hold=1,pause=350").unwrap(), false);
+    let mut composer = Composer::new();
+    let mut shown = Vec::new();
+    for key in "kyouhawww".chars() {
+        desk.romaji(&mut composer, &key.to_string());
+        shown.push(desk.shown());
+    }
+    assert!(shown.iter().all(|s| !s.contains('っ')), "{shown:?}");
+    assert_eq!(shown[6..], ["今日はw", "今日はｗｗ", "今日はｗｗｗ"]);
+    // The held run is letters of the reading, with nothing pending.
+    assert_eq!(desk.live.pending(), "");
+    assert_eq!(desk.session.reading(), "きょうはｗｗｗ");
+    // Enter: the policy converts what it holds, and the letters are
+    // committed as they are shown.
+    desk.live.flush(desk.now, &mut desk.session);
+    assert_eq!(desk.shown(), "今日はｗｗｗ");
+    assert_eq!(composer.reading(), "きょうはｗｗｗ");
+
+    // Punctuation ends the run: the letters stay.
+    desk.romaji(&mut composer, ".");
+    assert_eq!(desk.live.pending(), "");
+    assert_eq!(desk.session.reading(), "きょうはｗｗｗ。");
+    desk.live.flush(desk.now, &mut desk.session);
+    assert_eq!(desk.shown(), "今日はｗｗｗ。");
+
+    // Laughter before a word: the last `w` begins it.
+    let mut desk = Desk::with(Config::parse("eager").unwrap(), false);
+    let mut composer = Composer::new();
+    desk.romaji(&mut composer, "wwwwatasi");
+    assert_eq!(desk.session.reading(), "ｗｗｗわたし");
+    assert_eq!(desk.shown(), "ｗｗｗ私");
+    // A doubled consonant is as ever.
+    let mut desk = Desk::with(Config::parse("eager").unwrap(), false);
+    let mut composer = Composer::new();
+    desk.romaji(&mut composer, "kyouhawwatasi");
+    assert_eq!(desk.session.reading(), "きょうはっわたし");
 }
 
 #[test]

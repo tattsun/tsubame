@@ -115,6 +115,7 @@ fn calls_return_what_the_host_replies() {
                     dictionary_entries: 13,
                     connections: 1,
                     late_updates_available: false,
+                    protections: None,
                 }),
                 Request::Cancel => Reply::Error(ErrorCode::NotReady),
                 other => panic!("unexpected request {other:?}"),

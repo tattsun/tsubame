@@ -42,6 +42,15 @@ def accuracy(file, what, floor, recorded):
     }
 
 
+SPELLING = r"^right up to spelling\s+([\d.]+)%\s+\((\d+/\d+)\)"
+
+
+def spelling(file, what, floor, recorded):
+    """As `accuracy`, for the score that accepts other spellings of the same
+    words (docs/benchmarks.md, "Right up to spelling")."""
+    return dict(accuracy(file, what, floor, recorded), pattern=SPELLING)
+
+
 # Per job: (output file, what is measured, pattern whose first group is the
 # figure, "min" / "max" / "equal", limit, unit, what CI recorded before).
 # A new limit goes at the end of its job's group, so that two pull requests
@@ -142,16 +151,18 @@ CHECKS = {
             "unit": "",
             "recorded": "0",
         },
+        spelling("accuracy-knbc-dev.txt", "KNB corpus dev, dictionary lane, right up to spelling",
+                 71.5, "72.4%"),
     ],
     "neural": [
-        accuracy("neural-ajimee.txt", "AJIMEE-Bench, with verification", 78, "86.5%"),
-        accuracy("neural-knbc-dev.txt", "KNB corpus dev, with verification", 53, "57.4%"),
+        accuracy("neural-ajimee.txt", "AJIMEE-Bench, with verification", 78, "87.0%"),
+        accuracy("neural-knbc-dev.txt", "KNB corpus dev, with verification", 53, "57.8%"),
         accuracy("neural-knbc-heldout.txt", "KNB corpus held-out, with verification (main only)",
                  57, "61.1% (docs/benchmarks.md)"),
         accuracy("neural-oracle-ajimee.txt", "AJIMEE-Bench, oracle for a model (what the lattice allows)",
-                 98, "99.0%"),
+                 98, "99.5%"),
         accuracy("neural-oracle-knbc-dev.txt", "KNB corpus dev, oracle for a model (what the lattice allows)",
-                 98.5, "99.1%"),
+                 98.5, "99.4%"),
         {
             "file": "neural-typing.txt",
             "what": "Typing in one process: key to verified result, p95 of all keys",
@@ -188,6 +199,8 @@ CHECKS = {
             "unit": "%",
             "recorded": "43.6%",
         },
+        spelling("neural-knbc-dev.txt", "KNB corpus dev, with verification, right up to spelling",
+                 81, "85.4%"),
     ],
     "neural-host": [
         {
@@ -235,8 +248,8 @@ CHECKS = {
             "unit": "%",
             "recorded": "99.3 to 99.9% (main before TSU-32: 96.1 to 97.6%)",
         },
-        accuracy("host-accuracy-ajimee.txt", "AJIMEE-Bench, through the host", 78, "86.5%"),
-        accuracy("host-accuracy-dev.txt", "KNB corpus dev, through the host", 53, "57.4%"),
+        accuracy("host-accuracy-ajimee.txt", "AJIMEE-Bench, through the host", 78, "87.0%"),
+        accuracy("host-accuracy-dev.txt", "KNB corpus dev, through the host", 53, "57.8%"),
         {
             "file": "host-accuracy-ajimee.txt",
             "what": "AJIMEE-Bench: items whose first candidate differs, host against one process",
@@ -300,6 +313,90 @@ CHECKS = {
             "unit": "",
             "recorded": "0",
         },
+        {
+            "file": "host-recovery-it.txt",
+            "what": "Recovery from wrong commits, IT sentences: the reading chosen in hiragana, right again after one correction",
+            "pattern": r"^hiragana: [^\n]*right again after one correction in \d+ of \d+ \(([\d.]+)%\)",
+            "kind": "min",
+            "limit": 89,
+            "unit": "%",
+            "recorded": "100% (28 of 28)",
+        },
+        {
+            "file": "host-recovery-ajimee.txt",
+            "what": "Recovery from wrong commits, AJIMEE-Bench: the reading chosen in hiragana, right again after one correction",
+            "pattern": r"^hiragana: [^\n]*right again after one correction in \d+ of \d+ \(([\d.]+)%\)",
+            "kind": "min",
+            "limit": 84,
+            "unit": "%",
+            "recorded": "92.1% (35 of 38)",
+        },
+        {
+            "file": "host-recovery-it.txt",
+            "what": "Recovery from wrong commits, IT sentences: another candidate chosen, right again after one correction",
+            "pattern": r"^candidate: [^\n]*right again after one correction in \d+ of \d+ \(([\d.]+)%\)",
+            "kind": "min",
+            "limit": 91,
+            "unit": "%",
+            "recorded": "100% (37 of 37)",
+        },
+        {
+            "file": "host-recovery-ajimee.txt",
+            "what": "Recovery from wrong commits, AJIMEE-Bench: another candidate chosen, right again after one correction",
+            "pattern": r"^candidate: [^\n]*right again after one correction in \d+ of \d+ \(([\d.]+)%\)",
+            "kind": "min",
+            "limit": 89,
+            "unit": "%",
+            "recorded": "95.8% (46 of 48)",
+        },
+        {
+            "file": "host-recovery-ajimee.txt",
+            "what": "Recovery from wrong commits, AJIMEE-Bench: a wrong display corrected at once, right within one correction",
+            "pattern": r"^corrected: right within one correction in \d+ of \d+ \(([\d.]+)%\)",
+            "kind": "min",
+            # 87 until the four red main runs of docs/ci.md (8 of 10 each).
+            "limit": 80,
+            "unit": "%",
+            "recorded": "80 to 100% (8 of 10 to 8 of 8)",
+        },
+        {
+            "file": "host-recovery-dev.txt",
+            "what": "Recovery from wrong commits, KNB corpus dev: a wrong display corrected at once, right within one correction",
+            "pattern": r"^corrected: right within one correction in \d+ of \d+ \(([\d.]+)%\)",
+            "kind": "min",
+            "limit": 50,
+            "unit": "%",
+            "recorded": "60.7% (17 of 28)",
+        },
+        {
+            "file": "host-recovery-ajimee.txt",
+            "what": "Recovery from wrong commits, AJIMEE-Bench: a wrong display committed as shown, right within one correction",
+            "pattern": r"^committed as shown: right within one correction in \d+ of \d+ \(([\d.]+)%\)",
+            "kind": "min",
+            "limit": 80,
+            "unit": "%",
+            "recorded": "90% (9 of 10)",
+        },
+        {
+            "file": "host-recovery-dev.txt",
+            "what": "Recovery from wrong commits, KNB corpus dev: a wrong display committed as shown, right within one correction",
+            "pattern": r"^committed as shown: right within one correction in \d+ of \d+ \(([\d.]+)%\)",
+            "kind": "min",
+            "limit": 48,
+            "unit": "%",
+            "recorded": "62.1% (18 of 29)",
+        },
+        {
+            "file": "host-recovery-dev.txt",
+            "what": "Recovery from wrong commits, KNB corpus dev: pairs learned from a wrong display committed as shown",
+            "pattern": r"^committed as shown, then corrected\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+([\d.]+)",
+            "kind": "equal",
+            "limit": 0,
+            "unit": "",
+            "recorded": "0",
+        },
+        spelling("host-accuracy-dev.txt", "KNB corpus dev, through the host, right up to spelling",
+                 81, "85.4%"),
     ],
 }
 

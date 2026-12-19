@@ -16,7 +16,7 @@
 
 use std::fmt::Write as _;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use tsubame_frontend::{Failure, InputMode, Phase, Policy};
@@ -251,9 +251,17 @@ pub enum Counter {
     /// The candidate window showed a page with the mark of the model's
     /// candidate.
     ModelListed,
+    /// A list got the note that this application runs an older version
+    /// than the engine host (`notice`): at most once per process.
+    NotesShown,
+    /// That note was announced to UI Automation's clients.
+    NotesAnnounced,
+    /// The candidate window showed a page with entries of the block of
+    /// forms at the end of the list (all hiragana, all katakana, ...).
+    FormsListed,
 }
 
-const COUNTERS: usize = Counter::ModelListed as usize + 1;
+const COUNTERS: usize = Counter::FormsListed as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -337,6 +345,9 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "unsure_drawn",
     "model_drawn",
     "model_listed",
+    "notes_shown",
+    "notes_announced",
+    "forms_listed",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
@@ -473,6 +484,19 @@ static STAR: AtomicU8 = AtomicU8::new(0);
 pub fn star(entry: Option<usize>) {
     let value = entry.map_or(0, |entry| u8::try_from(entry + 1).unwrap_or(u8::MAX));
     STAR.store(value, Ordering::Relaxed);
+}
+
+static LABELS: AtomicU16 = AtomicU16::new(0);
+
+/// Records beside which entries of its page the candidate window last drew
+/// a label of the block of forms (none: beside none). A page has at most
+/// nine entries; later ones are not recorded.
+pub fn labels(entries: &[usize]) {
+    let bits = entries
+        .iter()
+        .filter(|&&entry| entry < 16)
+        .fold(0u16, |bits, &entry| bits | 1 << entry);
+    LABELS.store(bits, Ordering::Relaxed);
 }
 
 /// Records the theme the candidate window last drew with.
@@ -612,6 +636,10 @@ pub fn report() -> String {
         pick(&INDICATOR, &["unknown", "absent", "registered"])
     );
     let _ = writeln!(out, "host_stalls={}", STALLS.load(Ordering::Relaxed));
+    // The version this text service says it is, and where the note of an
+    // older version is (`notice`).
+    let _ = writeln!(out, "version={}", crate::notice::OWN_VERSION);
+    let _ = writeln!(out, "note={}", crate::notice::state());
     let _ = writeln!(
         out,
         "theme={}",
@@ -629,6 +657,17 @@ pub fn report() -> String {
         entry => {
             let _ = writeln!(out, "star={}", entry - 1);
         }
+    }
+    // `labels=6,7,8`: the entries of the page drawn with a label.
+    let labels = LABELS.load(Ordering::Relaxed);
+    if labels == 0 {
+        let _ = writeln!(out, "labels=none");
+    } else {
+        let entries: Vec<String> = (0..16)
+            .filter(|entry| labels & 1 << entry != 0)
+            .map(|entry| entry.to_string())
+            .collect();
+        let _ = writeln!(out, "labels={}", entries.join(","));
     }
     for (name, value) in COUNTER_NAMES.iter().zip(&COUNTS) {
         let _ = writeln!(out, "count.{name}={}", value.load(Ordering::Relaxed));
@@ -726,5 +765,13 @@ mod tests {
         assert!(report.contains("time.key_down.samples=2"));
         assert!(report.contains("time.key_down.p50_us_at_most=200"));
         assert!(report.contains("time.key_down.max_us=900000"));
+        labels(&[6, 7, 8]);
+        assert!(report_has("labels=6,7,8"));
+        labels(&[]);
+        assert!(report_has("labels=none"));
+    }
+
+    fn report_has(line: &str) -> bool {
+        report().lines().any(|l| l == line)
     }
 }

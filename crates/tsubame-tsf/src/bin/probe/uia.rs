@@ -9,7 +9,9 @@
 //! the probe's thread handles its messages ([`pumping`]): that is how UI
 //! Automation reaches the window's provider. Events are watched by a
 //! handler registered on the desktop for the whole tree ([`Watcher`]), as a
-//! screen reader's are.
+//! screen reader's are; so are notifications, the sentences an element
+//! asks a screen reader to read out (`Watcher::notices`, through
+//! `IUIAutomation5`).
 //!
 //! The interfaces are declared by hand, and `scripts/check-com-vtables.py`
 //! compares them with Microsoft's `windows` crate in CI.
@@ -19,22 +21,30 @@
 use core::ffi::c_void;
 use core::mem::ManuallyDrop;
 use core::ptr::{NonNull, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{HWND, SysFreeString, SysStringLen};
+use windows_sys::Win32::Foundation::{
+    ERROR_TIMEOUT, GetLastError, HWND, LPARAM, SysFreeString, SysStringLen,
+};
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4, VariantClear};
 use windows_sys::Win32::UI::Accessibility::{
-    CUIAutomation, TreeScope, TreeScope_Children, TreeScope_Subtree, UIA_CONTROLTYPE_ID,
-    UIA_EVENT_ID, UIA_InvokePatternId, UIA_MenuClosedEventId, UIA_MenuOpenedEventId,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PositionInSetPropertyId,
+    CUIAutomation, CUIAutomation8, NotificationKind, NotificationProcessing, TreeScope,
+    TreeScope_Children, TreeScope_Subtree, UIA_CONTROLTYPE_ID, UIA_EVENT_ID,
+    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_ItemStatusPropertyId, UIA_MenuClosedEventId,
+    UIA_MenuOpenedEventId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PositionInSetPropertyId,
     UIA_SelectionItem_ElementSelectedEventId, UIA_SelectionItemIsSelectedPropertyId,
     UIA_SizeOfSetPropertyId,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SMTO_BLOCK, SMTO_ERRORONEXIT,
+    SendMessageTimeoutW, WM_NULL,
 };
 use windows_sys::core::{BOOL, BSTR, GUID, HRESULT};
 
@@ -50,6 +60,9 @@ pub struct Element {
     /// `PositionInSet` and `SizeOfSet`, 0 where there are none.
     pub position: i32,
     pub size: i32,
+    /// `ItemStatus`, empty where there is none: what a screen reader reads
+    /// after the name (the label of a form of the block, ...).
+    pub status: String,
 }
 
 /// A list and its entries.
@@ -68,6 +81,14 @@ pub struct Event {
     pub element: Element,
 }
 
+/// A notification a [`Watcher::notices`] heard: what a screen reader is
+/// asked to read out, and the name of the kind of notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub activity: String,
+}
+
 /// Runs `body` with UI Automation, in a thread of its own in the
 /// multithreaded apartment, calling `pump` on this thread until it is done.
 pub fn pumping<T: Send + 'static>(
@@ -84,12 +105,26 @@ pub fn pumping<T: Send + 'static>(
 }
 
 fn in_apartment<T>(body: impl FnOnce(&IUIAutomation) -> Result<T, String>) -> Result<T, String> {
+    in_apartment_of(&CUIAutomation, "CUIAutomation", &Timeline::default(), body)
+}
+
+fn in_apartment_of<A: Interface, T>(
+    class: &GUID,
+    what: &str,
+    timeline: &Timeline,
+    body: impl FnOnce(&A) -> Result<T, String>,
+) -> Result<T, String> {
     // SAFETY: initialises COM for this thread; undone below.
     let hr = unsafe { CoInitializeEx(null_mut(), COINIT_MULTITHREADED as u32) };
     if hr < 0 {
         return Err(format!("CoInitializeEx failed: {hr:#010x}"));
     }
-    let result = create(&CUIAutomation, "CUIAutomation").and_then(|automation| body(&automation));
+    timeline.mark("COM");
+    let loading = !core_loaded();
+    let result = create(class, what).and_then(|automation| {
+        timeline.client_made(loading);
+        body(&automation)
+    });
     // SAFETY: balances the successful CoInitializeEx above; every COM
     // pointer of `body` has been released by now.
     unsafe { CoUninitialize() };
@@ -106,6 +141,16 @@ pub fn list(automation: &IUIAutomation, window: HWND) -> Result<List, String> {
     Ok(List {
         list: describe(&root)?,
         entries,
+    })
+}
+
+/// The help text of the element of `window` (`HelpText`), which a screen
+/// reader reads after its name.
+pub fn help_text(automation: &IUIAutomation, window: HWND) -> Result<String, String> {
+    let root = element_of(automation, window)?;
+    Ok(match property(&root, UIA_HelpTextPropertyId)? {
+        Value::Text(text) => text,
+        _ => String::new(),
     })
 }
 
@@ -200,6 +245,10 @@ fn describe(element: &IUIAutomationElement) -> Result<Element, String> {
         selected: property(element, UIA_SelectionItemIsSelectedPropertyId)? == Value::Bool(true),
         position: property(element, UIA_PositionInSetPropertyId)?.int(),
         size: property(element, UIA_SizeOfSetPropertyId)?.int(),
+        status: match property(element, UIA_ItemStatusPropertyId)? {
+            Value::Text(text) => text,
+            _ => String::new(),
+        },
     })
 }
 
@@ -271,89 +320,486 @@ fn text(get: impl FnOnce(*mut BSTR) -> HRESULT, what: &str) -> Result<String, St
 
 // -- Events ---------------------------------------------------------------------
 
-/// The events of input methods' lists (opened, closed, selected), as a
-/// screen reader registers for them: on the desktop, for every element.
+/// The events of input methods' lists (opened, closed, selected), or the
+/// notifications of any element, as a screen reader registers for them: on
+/// the desktop, for every element.
 #[derive(Debug)]
-pub struct Watcher {
+pub struct Watcher<T = Event> {
     stop: Arc<AtomicBool>,
-    seen: Arc<Mutex<Vec<Event>>>,
+    seen: Arc<Mutex<Vec<T>>>,
     thread: Option<JoinHandle<Result<(), String>>>,
+    timeline: Arc<Timeline>,
+    /// The windows that did not answer while the handlers were registered.
+    silent: Vec<Silent>,
 }
 
-const WATCHED: [(UIA_EVENT_ID, &str); 3] = [
-    (UIA_MenuOpenedEventId, "opened"),
-    (UIA_MenuClosedEventId, "closed"),
-    (UIA_SelectionItem_ElementSelectedEventId, "selected"),
-];
+/// How long a watcher's handlers may take to register, not counting the
+/// time other programs' windows kept UI Automation waiting ([`Silence`]).
+/// Counted from when the desktop's element exists: making the client and
+/// finding the desktop run none of tsubame's code (Windows loads its
+/// UIAutomationCore.dll into the probe, which took 1 s of a 32-bit pass's
+/// first watcher on a CI runner), and count only against [`LIMIT`].
+const OWN_LIMIT: Duration = Duration::from_secs(10);
 
-impl Watcher {
+/// How long they may take in all, however long they were kept waiting.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// How long a watcher's thread is given to end once it is told to.
+const END_LIMIT: Duration = Duration::from_secs(30);
+
+/// When each call of a watcher's start returned, counted from when the
+/// start was asked for: how long registering took, and, when it did not
+/// end in time, which call it was in.
+#[derive(Debug)]
+struct Timeline {
+    started: Instant,
+    marks: Mutex<Vec<(&'static str, Duration)>>,
+    /// When the desktop's element was found: the time counted against
+    /// [`OWN_LIMIT`] starts there.
+    counted_from: Mutex<Option<Duration>>,
+}
+
+impl Default for Timeline {
+    fn default() -> Timeline {
+        Timeline {
+            started: Instant::now(),
+            marks: Mutex::new(Vec::new()),
+            counted_from: Mutex::new(None),
+        }
+    }
+}
+
+impl Timeline {
+    /// `what` has just returned.
+    fn mark(&self, what: &'static str) {
+        let at = self.started.elapsed();
+        if let Ok(mut marks) = self.marks.lock() {
+            marks.push((what, at));
+        }
+    }
+
+    /// The client has just been made; `loading` if that loaded
+    /// UIAutomationCore.dll into the process.
+    fn client_made(&self, loading: bool) {
+        self.mark(if loading {
+            "the client, loading UIAutomationCore.dll"
+        } else {
+            "the client"
+        });
+    }
+
+    /// The desktop's element has just been found: the handlers are
+    /// registered from now on.
+    fn desktop_found(&self) {
+        self.mark("the desktop");
+        if let Ok(mut from) = self.counted_from.lock() {
+            *from = Some(self.started.elapsed());
+        }
+    }
+
+    /// Since the start was asked for.
+    fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// When the desktop's element was found, if it was.
+    fn counted_from(&self) -> Option<Duration> {
+        *self.counted_from.lock().ok()?
+    }
+
+    /// Each call and how long it took, in order:
+    /// `COM 0 ms, the client 12 ms, ...`.
+    fn describe(&self) -> String {
+        let marks = self.marks.lock().map(|m| m.clone()).unwrap_or_default();
+        let mut before = Duration::ZERO;
+        let mut parts = Vec::new();
+        for (what, at) in marks {
+            parts.push(format!("{what} {} ms", (at - before).as_millis()));
+            before = at;
+        }
+        if parts.is_empty() {
+            "nothing returned".into()
+        } else {
+            parts.join(", ")
+        }
+    }
+}
+
+/// Whether UIAutomationCore.dll is in this process already.
+fn core_loaded() -> bool {
+    let name: Vec<u16> = "UIAutomationCore.dll\0".encode_utf16().collect();
+    // SAFETY: the name is NUL-terminated.
+    !unsafe { GetModuleHandleW(name.as_ptr()) }.is_null()
+}
+
+/// Who kept a watcher's start waiting.
+///
+/// Registering a handler on the desktop waits for every visible top-level
+/// window to answer UI Automation. On a test machine one visible window of
+/// another program, whose thread had stopped handling messages, held the
+/// first `AddAutomationEventHandler` for 82 s, until that program ended; a
+/// hidden one held nothing. Such a wait says nothing of tsubame. So while
+/// the handlers are being registered, a thread of its own asks every
+/// visible top-level window for an answer (`WM_NULL`, [`ASK_FOR`] at most
+/// each), about ten times a second, and the time in which a window of
+/// another program did not answer, and none of the probe's or tsubame's
+/// (its window classes, its programs) failed to, is not counted against
+/// [`OWN_LIMIT`]: a wait for those is a failure.
+struct Silence {
+    stop: Arc<AtomicBool>,
+    /// Milliseconds in which a window that excuses did not answer.
+    excused: Arc<AtomicU64>,
+    thread: Option<JoinHandle<Vec<Silent>>>,
+}
+
+/// How long a window is given to answer.
+const ASK_FOR: Duration = Duration::from_millis(250);
+
+/// A window that did not answer.
+#[derive(Debug, Clone)]
+struct Silent {
+    /// Its class and program, as `super::describe_window` writes them.
+    window: String,
+    /// Not the probe's nor tsubame's.
+    excuses: bool,
+    /// How long it was seen not answering, in all.
+    silent_for: Duration,
+}
+
+impl Silence {
+    /// Asks from when the desktop's element exists, as `timeline` says.
+    fn start(timeline: Arc<Timeline>) -> Silence {
+        let stop = Arc::new(AtomicBool::new(false));
+        let excused = Arc::new(AtomicU64::new(0));
+        let thread = {
+            let (stop, excused) = (stop.clone(), excused.clone());
+            std::thread::spawn(move || {
+                let mut seen: Vec<Silent> = Vec::new();
+                while !stop.load(Ordering::Acquire) && timeline.counted_from().is_none() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let mut last = Instant::now();
+                while !stop.load(Ordering::Acquire) {
+                    let silent = silent_windows();
+                    let now = Instant::now();
+                    let span = now - last;
+                    last = now;
+                    // Not while a window of the probe's or tsubame's is
+                    // silent too: that may be what it waits for.
+                    if silent.iter().any(|(_, excuses)| *excuses)
+                        && silent.iter().all(|(_, excuses)| *excuses)
+                    {
+                        excused.fetch_add(span.as_millis() as u64, Ordering::AcqRel);
+                    }
+                    for (window, excuses) in silent {
+                        match seen.iter_mut().find(|known| known.window == window) {
+                            Some(known) => known.silent_for += span,
+                            None => seen.push(Silent {
+                                window,
+                                excuses,
+                                silent_for: span,
+                            }),
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                seen
+            })
+        };
+        Silence {
+            stop,
+            excused,
+            thread: Some(thread),
+        }
+    }
+
+    /// The time not counted so far.
+    fn excused(&self) -> Duration {
+        Duration::from_millis(self.excused.load(Ordering::Acquire))
+    }
+
+    /// Stops asking; the windows that did not answer.
+    fn end(&mut self) -> Vec<Silent> {
+        self.stop.store(true, Ordering::Release);
+        self.thread
+            .take()
+            .and_then(|thread| thread.join().ok())
+            .unwrap_or_default()
+    }
+}
+
+/// `none`, or each window that did not answer and for how long.
+fn describe_silent(silent: &[Silent]) -> String {
+    if silent.is_empty() {
+        return "none".into();
+    }
+    silent
+        .iter()
+        .map(|window| {
+            format!(
+                "{} for {} ms{}",
+                window.window,
+                window.silent_for.as_millis(),
+                if window.excuses {
+                    ""
+                } else {
+                    " (counted: the probe's or tsubame's)"
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The visible top-level windows that did not answer within [`ASK_FOR`],
+/// described, each with whether it excuses a wait: not if it is this
+/// process's or tsubame's.
+fn silent_windows() -> Vec<(String, bool)> {
+    unsafe extern "system" fn each(window: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: `list` is the vector below, alive during EnumWindows.
+        unsafe { (*(list as *mut Vec<HWND>)).push(window) };
+        1
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only adds to the vector, which outlives the
+    // call.
+    unsafe { EnumWindows(Some(each), (&raw mut windows) as LPARAM) };
+    let own = std::process::id();
+    let mut silent = Vec::new();
+    for window in windows {
+        let mut answer = 0;
+        // SAFETY: plain calls on a window that may be gone by now, which
+        // then fail; the out-pointers are valid.
+        let pid = unsafe {
+            if IsWindowVisible(window) == 0 {
+                continue;
+            }
+            let asked = SendMessageTimeoutW(
+                window,
+                WM_NULL,
+                0,
+                0,
+                SMTO_BLOCK | SMTO_ERRORONEXIT,
+                ASK_FOR.as_millis() as u32,
+                &mut answer,
+            );
+            // Not an answer (a window of a more privileged program, which
+            // UI Automation does not reach either, says "access denied").
+            if asked != 0 || GetLastError() != ERROR_TIMEOUT {
+                continue;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(window, &mut pid);
+            pid
+        };
+        let (class, program) = super::class_and_program(window);
+        let tsubame = pid == own
+            || class.starts_with("Tsubame")
+            || program.to_ascii_lowercase().starts_with("tsubame");
+        silent.push((format!("`{class}` of {program}"), !tsubame));
+    }
+    silent
+}
+
+impl Watcher<Event> {
     /// Registers, calling `pump` until it has.
     pub fn start(pump: &dyn Fn()) -> Result<Watcher, String> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let ready = Arc::new(AtomicU32::new(0));
-        let thread = {
-            let (stop, seen, ready) = (stop.clone(), seen.clone(), ready.clone());
-            std::thread::spawn(move || {
-                in_apartment(|automation| {
-                    let result = watch(automation, &seen, &stop, &ready);
-                    // Nothing more comes once this returns.
+        Watcher::listen(pump, |seen, stop, ready, timeline| {
+            in_apartment_of(&CUIAutomation, "CUIAutomation", &timeline, |automation| {
+                let result = watch(automation, &seen, &stop, &ready, &timeline);
+                // Nothing more comes once this returns.
+                // SAFETY: a live interface.
+                unsafe { automation.RemoveAllEventHandlers() };
+                result
+            })
+        })
+    }
+}
+
+impl Watcher<Notice> {
+    /// Registers for every element's notifications, calling `pump` until
+    /// it has.
+    pub fn notices(pump: &dyn Fn()) -> Result<Watcher<Notice>, String> {
+        Watcher::listen(pump, |seen, stop, ready, timeline| {
+            in_apartment_of(
+                &CUIAutomation8,
+                "CUIAutomation8",
+                &timeline,
+                |automation: &IUIAutomation5| {
+                    let result = listen(automation, &seen, &stop, &ready, &timeline);
                     // SAFETY: a live interface.
                     unsafe { automation.RemoveAllEventHandlers() };
                     result
-                })
-                .inspect_err(|_| ready.store(2, Ordering::Release))
+                },
+            )
+        })
+    }
+}
+
+impl<T: Clone + Send + 'static> Watcher<T> {
+    /// Runs `register` on a thread of its own, which says when it has
+    /// registered (1 in `ready`) and then waits for `stop`. It may take
+    /// [`OWN_LIMIT`], not counting the time [`Silence`] excuses, and
+    /// [`LIMIT`] in all.
+    fn listen(
+        pump: &dyn Fn(),
+        register: impl FnOnce(
+            Arc<Mutex<Vec<T>>>,
+            Arc<AtomicBool>,
+            Arc<AtomicU32>,
+            Arc<Timeline>,
+        ) -> Result<(), String>
+        + Send
+        + 'static,
+    ) -> Result<Watcher<T>, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let ready = Arc::new(AtomicU32::new(0));
+        let timeline = Arc::new(Timeline::default());
+        let thread = {
+            let (stop, seen, ready, timeline) =
+                (stop.clone(), seen.clone(), ready.clone(), timeline.clone());
+            std::thread::spawn(move || {
+                let failed = ready.clone();
+                register(seen, stop, ready, timeline)
+                    .inspect_err(|_| failed.store(2, Ordering::Release))
             })
         };
-        let until = Instant::now() + Duration::from_secs(10);
-        while ready.load(Ordering::Acquire) == 0 && !thread.is_finished() && Instant::now() < until
+        // Other programs' windows matter from when the handlers are
+        // registered.
+        let mut silence = Silence::start(timeline.clone());
+        let counted = |silence: &Silence| {
+            timeline.counted_from().map_or(Duration::ZERO, |from| {
+                timeline
+                    .elapsed()
+                    .saturating_sub(from)
+                    .saturating_sub(silence.excused())
+            })
+        };
+        while ready.load(Ordering::Acquire) == 0
+            && !thread.is_finished()
+            && counted(&silence) < OWN_LIMIT
+            && timeline.elapsed() < LIMIT
         {
             pump();
         }
+        // Judged here too: a message the probe's thread took long over
+        // (`pump` did not return) may have held the handlers up just as
+        // well.
+        let at_limit = (timeline.elapsed(), counted(&silence));
+        let in_time = at_limit.1 < OWN_LIMIT && at_limit.0 < LIMIT;
         let mut watcher = Watcher {
             stop,
             seen,
             thread: Some(thread),
+            timeline,
+            silent: Vec::new(),
         };
         if watcher.thread.as_ref().is_some_and(JoinHandle::is_finished)
             || ready.load(Ordering::Acquire) != 1
+            || !in_time
         {
-            return Err(watcher
-                .finish(pump)
-                .err()
-                .unwrap_or_else(|| "the handlers were not registered in time".into()));
+            let by_then = watcher.timeline.describe();
+            // Asked on while the thread ends, to see whom it waited for.
+            let ended = watcher.end(pump, END_LIMIT);
+            let silent = silence.end();
+            if let Some(Err(failed)) = ended {
+                return Err(failed);
+            }
+            return Err(format!(
+                "the handlers were not registered in time ({} s from when the desktop's \
+                 element was found, not counting the time other programs' windows did not \
+                 answer; {} s in all): after {} ms, {} ms of it counted, the calls that \
+                 returned were: {by_then}; its thread {} after {} ms: {}; windows that did not \
+                 answer meanwhile: {}",
+                OWN_LIMIT.as_secs(),
+                LIMIT.as_secs(),
+                at_limit.0.as_millis(),
+                at_limit.1.as_millis(),
+                if ended.is_some() {
+                    "ended"
+                } else {
+                    "had not ended"
+                },
+                watcher.timeline.elapsed().as_millis(),
+                watcher.timeline.describe(),
+                describe_silent(&silent)
+            ));
         }
+        watcher.silent = silence.end();
         Ok(watcher)
     }
 
+    /// How long each call of the start took (`Timeline::describe`), and
+    /// the windows that kept it waiting.
+    pub fn started(&self) -> String {
+        format!(
+            "{}; windows that did not answer meanwhile: {}",
+            self.timeline.describe(),
+            describe_silent(&self.silent)
+        )
+    }
+
     /// What was seen so far.
-    pub fn seen(&self) -> Vec<Event> {
+    pub fn seen(&self) -> Vec<T> {
         self.seen
             .lock()
             .map(|seen| seen.clone())
             .unwrap_or_default()
     }
 
-    /// Unregisters, calling `pump` until it has.
+    /// Unregisters, calling `pump` until it has (for [`END_LIMIT`] at
+    /// most).
     pub fn finish(&mut self, pump: &dyn Fn()) -> Result<(), String> {
+        self.end(pump, END_LIMIT).unwrap_or_else(|| {
+            Err(format!(
+                "the UI Automation thread had not ended {} s after it was told to",
+                END_LIMIT.as_secs()
+            ))
+        })
+    }
+
+    /// Tells the thread to end and calls `pump` until it has, for `limit`
+    /// at most: what it returned, or `None` if it had not ended by then
+    /// (it is left to end by itself).
+    fn end(&mut self, pump: &dyn Fn(), limit: Duration) -> Option<Result<(), String>> {
         self.stop.store(true, Ordering::Release);
         let Some(thread) = self.thread.take() else {
-            return Ok(());
+            return Some(Ok(()));
         };
-        while !thread.is_finished() {
+        let until = Instant::now() + limit;
+        while !thread.is_finished() && Instant::now() < until {
             pump();
         }
-        thread
-            .join()
-            .map_err(|_| "the UI Automation thread panicked".to_string())?
+        if !thread.is_finished() {
+            return None;
+        }
+        Some(
+            thread
+                .join()
+                .map_err(|_| "the UI Automation thread panicked".to_string())
+                .and_then(|result| result),
+        )
     }
 }
+
+/// Each event, its kind in [`Event`], and its name in [`Timeline`].
+const WATCHED: [(UIA_EVENT_ID, &str, &str); 3] = [
+    (UIA_MenuOpenedEventId, "opened", "MenuOpened"),
+    (UIA_MenuClosedEventId, "closed", "MenuClosed"),
+    (
+        UIA_SelectionItem_ElementSelectedEventId,
+        "selected",
+        "ElementSelected",
+    ),
+];
 
 fn watch(
     automation: &IUIAutomation,
     seen: &Arc<Mutex<Vec<Event>>>,
     stop: &AtomicBool,
     ready: &AtomicU32,
+    timeline: &Timeline,
 ) -> Result<(), String> {
     let mut raw = null_mut();
     // SAFETY: a live interface; the out-pointer is valid.
@@ -361,9 +807,10 @@ fn watch(
         unsafe { automation.GetRootElement(&mut raw) },
         "GetRootElement",
     )?;
+    timeline.desktop_found();
     // SAFETY: on success, an element with a reference for us.
     let desktop = unsafe { IUIAutomationElement::from_raw(raw) }.ok_or("no desktop")?;
-    for (event, kind) in WATCHED {
+    for (event, kind, name) in WATCHED {
         let handler = Handler::create(seen.clone(), kind);
         // SAFETY: live interfaces; UI Automation takes a reference to the
         // handler, and the one made here is given up after the call.
@@ -375,11 +822,50 @@ fn watch(
                 null_mut(),
                 handler.cast(),
             );
-            handler_release(handler.cast());
+            release::<Handler>(handler.cast());
             hr
         };
         check(hr, "AddAutomationEventHandler")?;
+        timeline.mark(name);
     }
+    ready.store(1, Ordering::Release);
+    while !stop.load(Ordering::Acquire) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+fn listen(
+    automation: &IUIAutomation5,
+    seen: &Arc<Mutex<Vec<Notice>>>,
+    stop: &AtomicBool,
+    ready: &AtomicU32,
+    timeline: &Timeline,
+) -> Result<(), String> {
+    let mut raw = null_mut();
+    // SAFETY: a live interface; the out-pointer is valid.
+    check(
+        unsafe { automation.GetRootElement(&mut raw) },
+        "GetRootElement",
+    )?;
+    timeline.desktop_found();
+    // SAFETY: on success, an element with a reference for us.
+    let desktop = unsafe { IUIAutomationElement::from_raw(raw) }.ok_or("no desktop")?;
+    let listener = Listener::create(seen.clone());
+    // SAFETY: live interfaces; UI Automation takes a reference to the
+    // listener, and the one made here is given up after the call.
+    let hr = unsafe {
+        let hr = automation.AddNotificationEventHandler(
+            desktop.as_raw(),
+            TreeScope_Subtree,
+            null_mut(),
+            listener.cast(),
+        );
+        release::<Listener>(listener.cast());
+        hr
+    };
+    check(hr, "AddNotificationEventHandler")?;
+    timeline.mark("Notification");
     ready.store(1, Ordering::Release);
     while !stop.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(20));
@@ -399,9 +885,9 @@ struct Handler {
 
 static HANDLER: IUIAutomationEventHandlerVtbl = IUIAutomationEventHandlerVtbl {
     base: IUnknownVtbl {
-        QueryInterface: handler_query,
-        AddRef: handler_add_ref,
-        Release: handler_release,
+        QueryInterface: query::<Handler>,
+        AddRef: add_ref::<Handler>,
+        Release: release::<Handler>,
     },
     HandleAutomationEvent: handle_event,
 };
@@ -418,13 +904,64 @@ impl Handler {
     }
 }
 
+/// `IUIAutomationNotificationEventHandler`: notes each notification in
+/// `seen`.
+#[repr(C)]
+struct Listener {
+    vtbl: &'static IUIAutomationNotificationEventHandlerVtbl,
+    references: AtomicU32,
+    seen: Arc<Mutex<Vec<Notice>>>,
+}
+
+static LISTENER: IUIAutomationNotificationEventHandlerVtbl =
+    IUIAutomationNotificationEventHandlerVtbl {
+        base: IUnknownVtbl {
+            QueryInterface: query::<Listener>,
+            AddRef: add_ref::<Listener>,
+            Release: release::<Listener>,
+        },
+        HandleNotificationEvent: handle_notification,
+    };
+
+impl Listener {
+    /// With one reference, for the caller.
+    fn create(seen: Arc<Mutex<Vec<Notice>>>) -> *mut Listener {
+        Box::into_raw(Box::new(Listener {
+            vtbl: &LISTENER,
+            references: AtomicU32::new(1),
+            seen,
+        }))
+    }
+}
+
+/// A COM object of this file: the interface it implements besides
+/// `IUnknown`, and its count of references.
+trait Object {
+    const IID: GUID;
+    fn references(&self) -> &AtomicU32;
+}
+
+impl Object for Handler {
+    const IID: GUID = IUIAutomationEventHandler::IID;
+    fn references(&self) -> &AtomicU32 {
+        &self.references
+    }
+}
+
+impl Object for Listener {
+    const IID: GUID = IUIAutomationNotificationEventHandler::IID;
+    fn references(&self) -> &AtomicU32 {
+        &self.references
+    }
+}
+
 const IID_IUNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
 
 fn same(a: &GUID, b: &GUID) -> bool {
     a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
 }
 
-unsafe extern "system" fn handler_query(
+unsafe extern "system" fn query<O: Object>(
     this: *mut c_void,
     iid: *const GUID,
     out: *mut *mut c_void,
@@ -437,8 +974,8 @@ unsafe extern "system" fn handler_query(
     // SAFETY: COM's contract: `iid` points to an identifier, `out` is
     // valid for writes, `this` is a live handler.
     unsafe {
-        if same(&*iid, &IID_IUNKNOWN) || same(&*iid, &IUIAutomationEventHandler::IID) {
-            handler_add_ref(this);
+        if same(&*iid, &IID_IUNKNOWN) || same(&*iid, &O::IID) {
+            add_ref::<O>(this);
             *out = this;
             0
         } else {
@@ -448,19 +985,20 @@ unsafe extern "system" fn handler_query(
     }
 }
 
-unsafe extern "system" fn handler_add_ref(this: *mut c_void) -> u32 {
+unsafe extern "system" fn add_ref<O: Object>(this: *mut c_void) -> u32 {
     // SAFETY: COM's contract for `this`.
-    let handler = unsafe { &*this.cast::<Handler>() };
-    handler.references.fetch_add(1, Ordering::Relaxed) + 1
+    let object = unsafe { &*this.cast::<O>() };
+    object.references().fetch_add(1, Ordering::Relaxed) + 1
 }
 
-unsafe extern "system" fn handler_release(this: *mut c_void) -> u32 {
+unsafe extern "system" fn release<O: Object>(this: *mut c_void) -> u32 {
     // SAFETY: COM's contract for `this`.
-    let handler = unsafe { &*this.cast::<Handler>() };
-    let remaining = handler.references.fetch_sub(1, Ordering::AcqRel) - 1;
+    let object = unsafe { &*this.cast::<O>() };
+    let remaining = object.references().fetch_sub(1, Ordering::AcqRel) - 1;
     if remaining == 0 {
-        // SAFETY: the last reference is gone; made by `Handler::create`.
-        drop(unsafe { Box::from_raw(this.cast::<Handler>()) });
+        // SAFETY: the last reference is gone; made by `Box::into_raw` in
+        // the object's `create`.
+        drop(unsafe { Box::from_raw(this.cast::<O>()) });
     }
     remaining
 }
@@ -489,6 +1027,46 @@ unsafe extern "system" fn handle_event(
         });
     }
     0
+}
+
+unsafe extern "system" fn handle_notification(
+    this: *mut c_void,
+    _sender: *mut c_void,
+    _kind: NotificationKind,
+    _processing: NotificationProcessing,
+    display: BSTR,
+    activity: BSTR,
+) -> HRESULT {
+    // SAFETY: COM's contract for `this`; the strings are the caller's,
+    // valid for the call (or null), and only read.
+    let (listener, text, activity) = unsafe {
+        (
+            &*this.cast::<Listener>(),
+            borrowed(display),
+            borrowed(activity),
+        )
+    };
+    if let Ok(mut seen) = listener.seen.lock() {
+        seen.push(Notice { text, activity });
+    }
+    0
+}
+
+/// A copy of a BSTR someone else owns.
+///
+/// # Safety
+/// `text` must be null or a live BSTR.
+unsafe fn borrowed(text: BSTR) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    // SAFETY: the caller's; a BSTR's length precedes it.
+    unsafe {
+        String::from_utf16_lossy(core::slice::from_raw_parts(
+            text,
+            SysStringLen(text) as usize,
+        ))
+    }
 }
 
 fn check(hr: HRESULT, what: &str) -> Result<(), String> {
@@ -779,4 +1357,82 @@ interface!(IUIAutomationInvokePattern, IUIAutomationInvokePatternVtbl, 0xfb377fb
 
 interface!(IUIAutomationEventHandler, IUIAutomationEventHandlerVtbl, 0x146c3c17_f12e_4e22_8c27_f894b9b79c69;
     fn HandleAutomationEvent(sender: *mut c_void, eventid: UIA_EVENT_ID) -> HRESULT;
+);
+
+// IUIAutomation and the interfaces after it, up to the one that registers
+// for notifications (Windows 10 1709): their methods in one vtable, as each
+// extends the one before (IUIAutomation's, then from AutoSetFocus on
+// IUIAutomation2's, 3's, 4's and 5's).
+interface!(IUIAutomation5, IUIAutomation5Vtbl, 0x25f700c8_d816_4057_a9dc_3cbdee77e256;
+    skip CompareElements;
+    skip CompareRuntimeIds;
+    fn GetRootElement(root: *mut *mut c_void) -> HRESULT;
+    skip ElementFromHandle;
+    skip ElementFromPoint;
+    skip GetFocusedElement;
+    skip GetRootElementBuildCache;
+    skip ElementFromHandleBuildCache;
+    skip ElementFromPointBuildCache;
+    skip GetFocusedElementBuildCache;
+    skip CreateTreeWalker;
+    skip ControlViewWalker;
+    skip ContentViewWalker;
+    skip RawViewWalker;
+    skip RawViewCondition;
+    skip ControlViewCondition;
+    skip ContentViewCondition;
+    skip CreateCacheRequest;
+    skip CreateTrueCondition;
+    skip CreateFalseCondition;
+    skip CreatePropertyCondition;
+    skip CreatePropertyConditionEx;
+    skip CreateAndCondition;
+    skip CreateAndConditionFromArray;
+    skip CreateAndConditionFromNativeArray;
+    skip CreateOrCondition;
+    skip CreateOrConditionFromArray;
+    skip CreateOrConditionFromNativeArray;
+    skip CreateNotCondition;
+    skip AddAutomationEventHandler;
+    skip RemoveAutomationEventHandler;
+    skip AddPropertyChangedEventHandlerNativeArray;
+    skip AddPropertyChangedEventHandler;
+    skip RemovePropertyChangedEventHandler;
+    skip AddStructureChangedEventHandler;
+    skip RemoveStructureChangedEventHandler;
+    skip AddFocusChangedEventHandler;
+    skip RemoveFocusChangedEventHandler;
+    fn RemoveAllEventHandlers() -> HRESULT;
+    skip IntNativeArrayToSafeArray;
+    skip IntSafeArrayToNativeArray;
+    skip RectToVariant;
+    skip VariantToRect;
+    skip SafeArrayToRectNativeArray;
+    skip CreateProxyFactoryEntry;
+    skip ProxyFactoryMapping;
+    skip GetPropertyProgrammaticName;
+    skip GetPatternProgrammaticName;
+    skip PollForPotentialSupportedPatterns;
+    skip PollForPotentialSupportedProperties;
+    skip CheckNotSupported;
+    skip ReservedNotSupportedValue;
+    skip ReservedMixedAttributeValue;
+    skip ElementFromIAccessible;
+    skip ElementFromIAccessibleBuildCache;
+    skip AutoSetFocus;
+    skip SetAutoSetFocus;
+    skip ConnectionTimeout;
+    skip SetConnectionTimeout;
+    skip TransactionTimeout;
+    skip SetTransactionTimeout;
+    skip AddTextEditTextChangedEventHandler;
+    skip RemoveTextEditTextChangedEventHandler;
+    skip AddChangesEventHandler;
+    skip RemoveChangesEventHandler;
+    fn AddNotificationEventHandler(element: *mut c_void, scope: TreeScope, cacherequest: *mut c_void, handler: *mut c_void) -> HRESULT;
+    skip RemoveNotificationEventHandler;
+);
+
+interface!(IUIAutomationNotificationEventHandler, IUIAutomationNotificationEventHandlerVtbl, 0xc7cb2637_e6c2_4d0c_85de_4948c02175c7;
+    fn HandleNotificationEvent(sender: *mut c_void, kind: NotificationKind, processing: NotificationProcessing, display: BSTR, activity: BSTR) -> HRESULT;
 );

@@ -16,7 +16,9 @@ use tsubame_host::userdata::{
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
-use tsubame_ipc::proto::{ErrorCode, FixedPhrase, LessonKind, ListedLesson, UserEntry, Want};
+use tsubame_ipc::proto::{
+    Chosen, ErrorCode, FixedPhrase, LessonKind, ListedLesson, UserEntry, Want,
+};
 use tsubame_ipc::settings::PRIVATE;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -44,10 +46,12 @@ fn best(client: &Client, reading: &str) -> String {
     composition.candidates[0].text.clone()
 }
 
-/// Types `reading` and commits `text` for it.
+/// Types `reading` and commits `text` for it, chosen from the candidates
+/// as a frontend marks it (a reading of one kana is learned only from a
+/// choice).
 fn commit(client: &Client, reading: &str, text: &str) {
     client.set_reading(reading, Want::BEST).unwrap();
-    client.commit(text).unwrap();
+    client.commit_chosen(text, Chosen::List).unwrap();
 }
 
 fn entry(reading: &str, word: &str, pos: &str) -> UserEntry {
@@ -162,8 +166,8 @@ fn special_candidates_are_committed_and_learned_as_in_one_process() {
         let got: Vec<String> = composition.candidates.into_iter().map(|c| c.text).collect();
         assert_eq!(got, core, "{reading} before committing {text}");
         assert!(core.iter().any(|c| c == text), "{reading}: no {text}");
-        client.commit(text).unwrap();
-        session.commit(text);
+        client.commit_chosen(text, Chosen::List).unwrap();
+        session.commit_chosen(text, None);
         core
     };
 
@@ -188,6 +192,34 @@ fn special_candidates_are_committed_and_learned_as_in_one_process() {
     // What was learned shows in a sentence too, the same on both sides.
     step("ねこがご", "猫が５");
 
+    drop(client);
+    host.shutdown();
+}
+
+/// The block of character forms at the bottom of a candidate list
+/// (TSU-123) commits the typed keys as letters, marked as chosen with a key
+/// as F9 and F10 are: no lesson, no learned word, no input history, and
+/// the reading converts as before. Its katakana teaches what F7's does.
+#[test]
+fn letters_chosen_with_a_key_teach_nothing() {
+    let fixture = Fixture::new();
+    let host = host(&fixture);
+    let client = fixture.client();
+    let first = best(&client, "ねこ");
+    let before = client.user_data().unwrap();
+    let history = client.suggestion_status().unwrap().history;
+    for letters in ["neko", "Neko", "ｎｅｋｏ"] {
+        client.set_reading("ねこ", Want::BEST).unwrap();
+        client.commit_chosen(letters, Chosen::Key).unwrap();
+    }
+    let after = client.user_data().unwrap();
+    assert_eq!(after.lessons, before.lessons);
+    assert_eq!(client.suggestion_status().unwrap().history, history);
+    assert_eq!(best(&client, "ねこ"), first);
+
+    client.set_reading("ねこ", Want::BEST).unwrap();
+    client.commit_chosen("ネコ", Chosen::Key).unwrap();
+    assert!(client.user_data().unwrap().lessons > before.lessons);
     drop(client);
     host.shutdown();
 }
@@ -259,7 +291,8 @@ fn what_was_learned_is_saved_privately_and_survives_a_restart() {
         && exists(&fixture, DICTIONARY_FILE)
         && exists(&fixture, HISTORY_FILE)));
     let learned = file(&fixture, LEARNING_FILE).unwrap();
-    assert!(learned.starts_with("#tsubame-learning\t1\n"), "{learned}");
+    // Chosen once: the file counts the choice, in version 3.
+    assert!(learned.starts_with("#tsubame-learning\t3\n"), "{learned}");
     assert!(learned.contains("ねこ\tネコ\t"), "{learned}");
     assert_eq!(saved_entries(&fixture).unwrap(), "つばめ\t燕\t名詞\t\n");
     #[cfg(unix)]
