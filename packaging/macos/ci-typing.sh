@@ -163,12 +163,7 @@ ask_to_enable() {
   wait_for 100 allow && wait_for 100 enabled
 }
 from_library=1
-# Enabled already when the script runs a second time on a runner (macos.yml
-# types through the package for trying it by hand after its own bundle):
-# then macOS asks nothing.
-if enabled; then
-  echo "enabled already"
-elif ! ask_to_enable 1; then
+if ! ask_to_enable 1; then
   echo "try 1: no question to allow, or no Allow button in it"
   killall "System Settings" 2> /dev/null
   sleep 2

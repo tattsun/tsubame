@@ -827,9 +827,26 @@ and on demand (`-f only=frontend`):
 | [`check-inference.sh`](../packaging/macos/check-inference.sh) | after the typing test, the installed bundle's inference process: started by the host from the bundle, in a sandbox of its own, and denied every operation in the table [above](#the-inference-process) by the kernel, where the host and the input method get the answers their own confinement gives; its memory and processor time |
 | `tsubame bench typing --through-host` with the bundle's programs | what the neural lane costs: start-up, memory, key to verified result, and the keystroke path with the lane idle and verifying ([above](#the-inference-process)) |
 | [`ci-pkg.sh`](../packaging/macos/ci-pkg.sh), at the end | the installer package and the uninstaller package, made from the bundle typed through and installed by macOS's `installer`: over `install.sh`'s copy and a per-user one, then where only a per-user copy is, each time removed again; the bundle lands in `/Library/Input Methods` and nowhere else, owned by root, the agent runs the installed host and the host answers, and the uninstaller leaves nothing ([macos-installer.md](macos-installer.md#what-ci-checks)) |
-| The package for trying it by hand, installed by an installer package and typed through, on macOS 26 | the bundle of the package for trying it by hand ([macos-testing.md](macos-testing.md)), which has Mozc's dictionary, put in place as a release's is: an installer package made around it (`build-pkg.sh`) and installed by `installer` as root, then `ci-typing.sh` with `TSUBAME_INSTALLED=1` (as `macos-try` runs it through the signed package), then the uninstaller package. What only the team's signatures make different is the late first answer, which the step above makes late in any build. Release.yml's first macOS try failed in both: its checks expected the test dictionary's candidates, and the late answer lost the first keys |
 | [`build-release.sh`](../packaging/macos/build-release.sh) with a stand-in Team ID, last, on macOS 26 | what the release workflow builds ([release.md](release.md#macos)): the bundle built for a team (`0000000000`), with the real dictionary, the model and the licences, through the import check, as a tar file and in both packages, unsigned; `check-release.sh` finds every program built for the team (it refuses the bundle only for what signing adds); `sign-bundle.sh` refuses to sign it ad hoc |
 | The release's signing ([`release-sign-macos.sh`](../scripts/release-sign-macos.sh) `--stand-in`), after it, on macOS 26 | the release workflow's signing on those files, with self-signed stand-ins for the team's two Developer ID identities ([`release-stand-in-apple.sh`](../scripts/release-stand-in-apple.sh)) in a keychain made as the release's is ([`release-keychain-macos.sh`](../scripts/release-keychain-macos.sh)), from a `.p12` with both and its password, from one `.p12` for each that also brings Apple's Developer ID intermediate certificate (G2), as an `openssl pkcs12` re-export does (the keychain script must find the intermediate in the job keychain and not import it again), and again from one `.p12` for each with their own passwords (the owner's layout), which must all give the same two identities; an installer `.p12` without its password is refused. With the last keychain: the bundle signed inside out without running any of its programs, `check-release.sh --stand-in` finds it a release (a self-signed identity gives no program a team, so `TeamIdentifier=not set` is expected instead of the Team ID), the installer package made again around it is the unsigned one's but for the signatures, and both packages are signed with the installer identity. Apple notarizes no stand-in, so notarizing, stapling and Gatekeeper wait for the owner's identities ([release-ci.md](release-ci.md#macos)) |
+
+After it, the `package-typed` job, on macOS 15 and macOS 26, each on a
+runner of its own, where tsubame was never installed: the package for
+trying it by hand ([macos-testing.md](macos-testing.md)), whose bundle
+has Mozc's dictionary, put in place as a release's is, as release.yml's
+`macos-try` does with the signed package. An installer package made
+around the bundle (`build-pkg.sh`) is installed by `installer` as root,
+`ci-typing.sh` types through it with `TSUBAME_INSTALLED=1`, and the
+uninstaller package removes it. What only the team's signatures make
+different is the late first answer, which `ci-typing.sh`'s step "a host
+whose answer comes late" brings about in any build. Release.yml's first
+macOS try failed in both: its checks expected the test dictionary's
+candidates, and the late answer lost the first keys. It has a runner of
+its own because on the frontend's, once `ci-pkg.sh`'s uninstaller had
+removed the copies tsubame had been enabled with, macOS kept tsubame
+enabled and selected but started no input method from the package's
+copy (run
+[50423779355](https://github.com/tattsun/tsubame/actions/runs/50423779355)).
 
 The `settings` job of `macos.yml`, on macOS 15 and macOS 26, every night
 and on demand (`-f only=settings`):

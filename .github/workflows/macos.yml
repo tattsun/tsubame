@@ -14,9 +14,10 @@ name: macOS
 # The third job is the macOS frontend's (TSU-8, docs/macos-frontend.md):
 # the engine host as a launchd agent, the Mach service through which the
 # sandboxed input method reaches it, and what that sandbox lets a program
-# of tsubame reach. `-f only=frontend` runs it alone. After it, the
-# nightly run records the provenance of the testers' package it built
-# (`-f attest=true` asks for that by hand).
+# of tsubame reach. After it, the testers' package it built is installed
+# on fresh runners and typed through (package-typed), and the nightly run
+# records the package's provenance (`-f attest=true` asks for that by
+# hand). `-f only=frontend` runs these alone.
 #
 # The release workflow calls this whole workflow on the commit it releases,
 # with `without-caches` (docs/release.md), before it builds the macOS
@@ -562,47 +563,6 @@ jobs:
           path: target/package/tsubame-macos.tar.gz
           if-no-files-found: error
           retention-days: 30
-      # That package's bundle, with Mozc's dictionary, put in place as a
-      # release's is: by an installer package made around it (build-pkg.sh),
-      # installed by macOS's installer as root, then typed through as it was
-      # installed (TSUBAME_INSTALLED=1, as release.yml's macos-try types
-      # through the signed package) and removed by the uninstaller package.
-      # What only the team's signatures make different is tried in
-      # ci-typing.sh's step "a host whose answer comes late". The first
-      # macOS try of a release (2026-12-19) failed in both, which the
-      # typing test above, on the test dictionary, could not show.
-      - name: The package for trying it by hand, installed by an installer package and typed through
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        timeout-minutes: 15
-        env:
-          TSUBAME_CLI: ${{ github.workspace }}/target/release/tsubame
-        run: |
-          set -uo pipefail
-          work=target/package-typed
-          rm -rf "$work"
-          mkdir -p "$work"
-          packaging/macos/build-pkg.sh target/package/tsubame-macos/tsubame.app "$work/tsubame.pkg"
-          packaging/macos/build-pkg.sh --uninstaller "$work/tsubame-uninstall.pkg"
-          sudo installer -pkg "$work/tsubame.pkg" -target /
-          host="/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame-host"
-          for _ in $(seq 100); do
-            "$host" status --mach-service io.github.tattsun.tsubame.host > /dev/null 2>&1 && break
-            sleep 0.2
-          done
-          "$host" status --mach-service io.github.tattsun.tsubame.host | sed -n 1,5p
-          status=0
-          TSUBAME_INSTALLED=1 packaging/macos/ci-typing.sh "/Library/Input Methods/tsubame.app" \
-            target/evidence-package || status=1
-          sudo installer -pkg "$work/tsubame-uninstall.pkg" -target / || status=1
-          exit "$status"
-      - name: Keep what typing through the package showed
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos-package-typed-${{ matrix.runner }}
-          path: target/evidence-package
-          if-no-files-found: warn
-          retention-days: 7
       # What the release workflow builds (build-release.sh, docs/release.md),
       # with a stand-in Team ID: the bundle built for a team, with the
       # licences, unsigned, as a tar file and in both packages. Kept
@@ -681,6 +641,80 @@ jobs:
             --out target/release-try/signed --identities "$RUNNER_TEMP/identities" --stand-in
           pkgutil --payload-files "target/release-try/signed/tsubame-$version-macos-arm64.pkg" |
             grep -F 'tsubame.app/Contents/MacOS/tsubame-host'
+
+  # The package for trying it by hand, whose bundle has Mozc's dictionary,
+  # put in place as a release's is and typed through on a runner where
+  # tsubame was never installed, as release.yml's macos-try does with the
+  # signed package: an installer package made around the bundle
+  # (build-pkg.sh), installed by macOS's installer as root, typed through as
+  # it was installed (ci-typing.sh with TSUBAME_INSTALLED=1) and removed by
+  # the uninstaller package. A runner of its own: on the frontend's runner,
+  # after ci-pkg.sh's uninstaller had removed the copies tsubame had been
+  # enabled with, macOS kept it enabled and selected but started no input
+  # method from the package's copy in 60 s (run 50423779355). What only
+  # the team's signatures make different is tried in ci-typing.sh's step
+  # "a host whose answer comes late". The first macOS try of a release
+  # (2026-12-19) failed in both, which the frontend's typing test, on the
+  # test dictionary, could not show.
+  package-typed:
+    name: the package for trying it by hand, installed and typed through (${{ matrix.runner }})
+    needs: frontend
+    if: ${{ !cancelled() && inputs.only != 'settings' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # As macos-try's.
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tsubame-macos
+          path: target/download
+      # For the host's counts of what was learned (ci-typing.sh), as in
+      # macos-try.
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: The command-line tool
+        run: cargo build --release --locked -p tsubame-cli
+      - name: Installed, typed through and removed
+        timeout-minutes: 20
+        env:
+          TSUBAME_CLI: ${{ github.workspace }}/target/release/tsubame
+        run: |
+          set -uo pipefail
+          . packaging/macos/ids.sh
+          work=target/package-typed
+          mkdir -p "$work"
+          tar -xzf target/download/tsubame-macos.tar.gz -C "$work"
+          packaging/macos/build-pkg.sh "$work/tsubame-macos/tsubame.app" "$work/tsubame.pkg"
+          packaging/macos/build-pkg.sh --uninstaller "$work/tsubame-uninstall.pkg"
+          sudo installer -pkg "$work/tsubame.pkg" -target /
+          installed="$TSUBAME_INPUT_METHODS/tsubame.app"
+          host="$installed/Contents/MacOS/tsubame-host"
+          for _ in $(seq 100); do
+            "$host" status --mach-service "$TSUBAME_HOST_LABEL" > /dev/null 2>&1 && break
+            sleep 0.2
+          done
+          # sed reads to the end: head would close the pipe on the host.
+          "$host" status --mach-service "$TSUBAME_HOST_LABEL" 2>&1 | sed -n 1,5p
+          status=0
+          TSUBAME_INSTALLED=1 packaging/macos/ci-typing.sh "$installed" target/evidence || status=1
+          sudo installer -pkg "$work/tsubame-uninstall.pkg" -target / || status=1
+          [ ! -e "$installed" ] || { echo "$installed is still there"; status=1; }
+          exit "$status"
+      - name: Keep what the typing showed
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-package-typed-${{ matrix.runner }}
+          path: target/evidence
+          if-no-files-found: warn
+          retention-days: 7
 
   # The settings app (TSU-84; docs/macos-frontend.md, "The settings app"):
   # its core's tests against a host in the test's own process, then the
