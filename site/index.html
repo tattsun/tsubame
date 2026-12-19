@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- Nothing from anywhere else, and no script: docs/site.md. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<!-- Nothing from anywhere else; one script of the site's own, which
+     sends nothing: docs/site.md. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>tsubame（つばめ）: 無料の日本語入力 for Windows・Mac</title>
 <meta name="description" content="tsubame（つばめ）は、Windows と Mac で使える無料の日本語入力です。打ったそばから漢字に変わり、パソコンの中の AI が変換のまちがいを直します。入力した文字はパソコンの外に出ません。">
@@ -14,6 +15,7 @@
 <link rel="icon" href="mark.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="style.css">
+<script src="download.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">本文へ移動</a>
@@ -35,11 +37,19 @@
       <div class="hero-text">
         <h1 id="hero-title">打ったそばから、<br>かしこく漢字に。</h1>
         <p class="lede">tsubame（つばめ）は Windows と Mac で使える日本語入力です。パソコンの中の AI が文の流れを見て、変換のまちがいを直します。入力した文字は、パソコンの外に出ません。</p>
-        <a class="download" href="https://github.com/tattsun/tsubame/releases/latest">
-          <span class="download-label">無料でダウンロード</span>
-          <span class="download-sub">Windows 11・Mac 用（ベータ版）</span>
-        </a>
-        <p class="get-note">最新版は v0.5.1（2026 年 12 月 19 日）。GitHub（ソフトの置き場所）のページが開くので、Windows では <span class="file">tsubame-0.5.1-x64.msi</span>（約&nbsp;90&nbsp;MB）、Mac では <span class="file">tsubame-0.5.1-macos-arm64.pkg</span>（約&nbsp;90&nbsp;MB）を選んでください。</p>
+        <div class="get">
+          <a class="download" href="https://github.com/tattsun/tsubame/releases/tag/v0.5.1">
+            <span class="download-label">無料でダウンロード</span>
+            <span class="download-sub" data-windows="Windows 11 用（ベータ版）" data-mac="Mac 用（ベータ版）">Windows 11・Mac 用（ベータ版）</span>
+          </a>
+          <p class="get-chosen" hidden></p>
+          <p class="get-note">最新版は v0.5.1（2026 年 12 月 19 日）です。<span class="get-any">ボタンを押すと GitHub（ソフトの置き場所）のページが開きます。下のリンクから直接ダウンロードすることもできます。</span></p>
+          <ul class="get-links">
+            <li data-system="windows"><a href="https://github.com/tattsun/tsubame/releases/download/v0.5.1/tsubame-0.5.1-x64.msi">Windows 用をダウンロード</a> <span class="get-file"><span class="file">tsubame-0.5.1-x64.msi</span>（約&nbsp;90&nbsp;MB）</span></li>
+            <li data-system="mac"><a href="https://github.com/tattsun/tsubame/releases/download/v0.5.1/tsubame-0.5.1-macos-arm64.pkg">Mac 用をダウンロード</a> <span class="get-needs">Apple シリコン（M1 以降）・macOS 15 以降</span> <span class="get-file"><span class="file">tsubame-0.5.1-macos-arm64.pkg</span>（約&nbsp;90&nbsp;MB）</span></li>
+            <li><a href="https://github.com/tattsun/tsubame/releases/tag/v0.5.1">GitHub のページ</a>（すべてのファイル）</li>
+          </ul>
+        </div>
       </div>
 
       <div class="hero-art">
@@ -136,7 +146,7 @@
             <svg viewBox="0 0 120 90" focusable="false"><rect class="i-paper i-line" x="34" y="8" width="52" height="66" rx="7"/><path class="i-line i-none" d="M44 22h32M44 31h22"/><rect class="i-sun i-line" x="42" y="44" width="36" height="18" rx="5"/><text class="i-text i-small" x="60" y="57" text-anchor="middle">MSI</text><circle class="i-coral i-line" cx="88" cy="66" r="15"/><path class="i-line i-none i-white-line i-thick" d="M88 58v15m-6-6 6 6 6-6"/></svg>
           </div>
           <h3>ダウンロードして開く</h3>
-          <p>「無料でダウンロード」を押すと GitHub のページが開きます。<span class="file">tsubame-0.5.1-x64.msi</span> を保存して、開きます。</p>
+          <p>「無料でダウンロード」から <span class="file">tsubame-0.5.1-x64.msi</span> をダウンロードして、開きます。</p>
         </li>
         <li class="step">
           <div class="step-art smartscreen" aria-hidden="true">
@@ -175,7 +185,7 @@
             <svg viewBox="0 0 120 90" focusable="false"><rect class="i-paper i-line" x="34" y="8" width="52" height="66" rx="7"/><path class="i-line i-none" d="M44 22h32M44 31h22"/><rect class="i-sun i-line" x="42" y="44" width="36" height="18" rx="5"/><text class="i-text i-small" x="60" y="57" text-anchor="middle">PKG</text><circle class="i-coral i-line" cx="88" cy="66" r="15"/><path class="i-line i-none i-white-line i-thick" d="M88 58v15m-6-6 6 6 6-6"/></svg>
           </div>
           <h3>ダウンロードして開く</h3>
-          <p>「無料でダウンロード」を押すと GitHub のページが開きます。<span class="file">tsubame-0.5.1-macos-arm64.pkg</span> を保存して開き、案内に沿ってインストールします。Apple の確認を受けたインストーラーなので、そのまま開けます。途中で Mac の管理者のパスワードを入力します。</p>
+          <p>「無料でダウンロード」から <span class="file">tsubame-0.5.1-macos-arm64.pkg</span> をダウンロードして開き、案内に沿ってインストールします。Apple の確認を受けたインストーラーなので、そのまま開けます。途中で Mac の管理者のパスワードを入力します。</p>
         </li>
         <li class="step">
           <div class="step-art menu-art" aria-hidden="true">
@@ -218,7 +228,7 @@
         </details>
         <details>
           <summary>Windows でインストールのとき警告が出ますが、大丈夫ですか？</summary>
-          <p>tsubame のインストーラーには発行元の署名がないため、Windows が「WindowsによってPCが保護されました」と注意を出します。このページのボタン（GitHub の tsubame のページ）から入手したものなら、「詳細情報」→「実行」で進めてください。</p>
+          <p>tsubame のインストーラーには発行元の署名がないため、Windows が「WindowsによってPCが保護されました」と注意を出します。このページや GitHub の tsubame のページから入手したものなら、「詳細情報」→「実行」で進めてください。</p>
         </details>
         <details>
           <summary>前の IME に戻せますか？</summary>
@@ -227,11 +237,11 @@
         <details>
           <summary>消したいときは？</summary>
           <p>「設定」→「アプリ」→「インストールされているアプリ」で tsubame の「…」を押し、「アンインストール」を選びます。登録した単語と設定（<span class="file">%LOCALAPPDATA%\tsubame</span> のフォルダー）は残るので、要らなければそのフォルダーも消してください。</p>
-          <p>Mac では、GitHub のページにある <span class="file">tsubame-uninstall.pkg</span> を開きます。管理者のパスワードが必要です。tsubame で入力している途中の文字は消えるので、先にほかの入力ソースに切り替えておいてください。登録した単語と設定（<span class="file">~/Library/Application Support/tsubame</span> のフォルダー）は残るので、要らなければそのフォルダーも消してください。入力メニューに tsubame が残っていたら、「システム設定」の「キーボード」→「入力ソース」の「編集…」で tsubame を選んで「−」を押し、ログアウトしてもう一度ログインします。</p>
+          <p>Mac では、「無料でダウンロード」の下の「GitHub のページ」から <span class="file">tsubame-uninstall.pkg</span> をダウンロードして開きます。管理者のパスワードが必要です。tsubame で入力している途中の文字は消えるので、先にほかの入力ソースに切り替えておいてください。登録した単語と設定（<span class="file">~/Library/Application Support/tsubame</span> のフォルダー）は残るので、要らなければそのフォルダーも消してください。入力メニューに tsubame が残っていたら、「システム設定」の「キーボード」→「入力ソース」の「編集…」で tsubame を選んで「−」を押し、ログアウトしてもう一度ログインします。</p>
         </details>
         <details>
           <summary>Mac で新しい版に入れかえるには？</summary>
-          <p>Mac 版には自動の更新がありません。新しい版が出たら、GitHub のページから新しい版の <span class="file">.pkg</span> をダウンロードして開き、終わったらログアウトしてもう一度ログインします。登録した単語や覚えた変換は、そのまま使えます。新しい版が出たことは、このページの「最新版」の欄でわかります。GitHub のアカウントがあれば、tsubame のページの「Watch」から「Custom」→「Releases」を選ぶと、新しい版が出たときに知らせが届きます。</p>
+          <p>Mac 版には自動の更新がありません。新しい版が出たら、このページから新しい版の <span class="file">.pkg</span> をダウンロードして開き、終わったらログアウトしてもう一度ログインします。登録した単語や覚えた変換は、そのまま使えます。新しい版が出たことは、このページの「最新版」の欄でわかります。GitHub のアカウントがあれば、tsubame のページの「Watch」から「Custom」→「Releases」を選ぶと、新しい版が出たときに知らせが届きます。</p>
         </details>
         <details>
           <summary>動作環境は？</summary>
@@ -258,17 +268,25 @@
     <div class="wrap cta-inner">
       <img class="mascot mascot-cta" src="mascot.svg" alt="" width="190" height="187">
       <h2 id="cta-title">さっそく使ってみませんか</h2>
-      <a class="download" href="https://github.com/tattsun/tsubame/releases/latest">
-        <span class="download-label">無料でダウンロード</span>
-        <span class="download-sub">Windows 11・Mac 用（ベータ版）</span>
-      </a>
+      <div class="get">
+        <a class="download" href="https://github.com/tattsun/tsubame/releases/tag/v0.5.1">
+          <span class="download-label">無料でダウンロード</span>
+          <span class="download-sub" data-windows="Windows 11 用（ベータ版）" data-mac="Mac 用（ベータ版）">Windows 11・Mac 用（ベータ版）</span>
+        </a>
+        <p class="get-chosen" hidden></p>
+        <ul class="get-links">
+          <li data-system="windows"><a href="https://github.com/tattsun/tsubame/releases/download/v0.5.1/tsubame-0.5.1-x64.msi">Windows 用をダウンロード</a> <span class="get-file"><span class="file">tsubame-0.5.1-x64.msi</span>（約&nbsp;90&nbsp;MB）</span></li>
+          <li data-system="mac"><a href="https://github.com/tattsun/tsubame/releases/download/v0.5.1/tsubame-0.5.1-macos-arm64.pkg">Mac 用をダウンロード</a> <span class="get-needs">Apple シリコン（M1 以降）・macOS 15 以降</span> <span class="get-file"><span class="file">tsubame-0.5.1-macos-arm64.pkg</span>（約&nbsp;90&nbsp;MB）</span></li>
+          <li><a href="https://github.com/tattsun/tsubame/releases/tag/v0.5.1">GitHub のページ</a>（すべてのファイル）</li>
+        </ul>
+      </div>
     </div>
   </section>
 </main>
 
 <footer class="site-footer">
   <div class="wrap foot">
-    <p class="foot-privacy">このサイトは Cookie、アクセス解析、JavaScript を使わず、ほかのサイトから何も読み込みません（置き場所の GitHub Pages は、見に来た方の IP アドレスを記録します）。</p>
+    <p class="foot-privacy">このサイトは Cookie やアクセス解析を使わず、ほかのサイトから何も読み込みません（置き場所の GitHub Pages は、見に来た方の IP アドレスを記録します）。JavaScript は、ダウンロードのボタンをお使いのパソコンに合わせるためだけに使い、どこにも何も送りません。</p>
     <p>tsubame は <a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-MIT">MIT</a> と <a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-APACHE">Apache-2.0</a> のオープンソースです。同梱の AI モデル <a href="https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf">zenz-v3.2-small</a>（作者 Miwa-Keita）は <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.ja">CC BY-SA 4.0</a>、辞書は Mozc の辞書データと日本郵便の郵便番号データから作っています（<a href="https://github.com/tattsun/tsubame/blob/main/THIRD_PARTY_NOTICES">ライセンス表示</a>）。</p>
     <p class="foot-dev"><a href="https://github.com/tattsun/tsubame">開発者の方へ（GitHub）</a></p>
   </div>

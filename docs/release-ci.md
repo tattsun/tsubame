@@ -369,9 +369,10 @@ A release must stay open to new files after it is published, so the
 repository's *release immutability* setting (Settings → General →
 Releases) stays off. Home's token cannot read that setting; the owner
 checks it once ([below](#the-owners-one-time-steps-in-order)). The site
-links to `releases/latest`, so it needs nothing while the Mac files are
-missing. Its version, date and size are updated by a pull request after
-publishing, as today.
+links to a release's files by their versioned addresses and is updated by
+a pull request after publishing, as today; while the Mac files are
+missing, its Mac links stay on the previous release's package
+([site.md](site.md#on-each-release)).
 
 ## The CI key for the update manifest
 

@@ -458,13 +458,16 @@ to try them.
    know the sequence number the task remembered, so it cannot show a
    refusal of an older manifest, and it installs nothing.)
 5. Home updates the official site from the published release: the
-   version, date, file names and sizes under its first download button,
-   and the file names in the first step of both installation sections
-   (Windows and Mac), in `site/index.html`
-   ([site.md](site.md#on-each-release)). This goes in a pull request like
-   any other; `pages.yml` publishes it when it merges. If the macOS part
-   comes later (step 6), the Mac lines change when its files are on the
-   release.
+   versioned download links under both download buttons (the `.msi`, the
+   `.pkg`, the release page), the version, date, file names and sizes
+   beside them, and the file names in the first step of both installation
+   sections (Windows and Mac), in `site/index.html`
+   ([site.md](site.md#on-each-release): one replacement of the version,
+   then the date and sizes; `scripts/check-links.py` fails if they
+   disagree). This goes in a pull request like any other; `pages.yml`
+   publishes it when it merges. If the macOS part comes later (step 6),
+   the Mac lines stay on the previous release's package and change when
+   its files are on the release.
 6. If the macOS part did not make it, Home starts it again later on the
    tag: `gh workflow run release.yml --ref v<version> -f version=<version>
    -f commit=<the same commit> -f part=macos -f publish=true`. If CI

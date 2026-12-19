@@ -30,7 +30,13 @@ The site is published alone, at an address that is not the server's root
   page loads by itself (a style sheet, an icon, an image, a script, a
   font) must come from site/;
 * every page carries the Content-Security-Policy with `default-src
-  'none'`, which makes a browser refuse the rest;
+  'none'`, which makes a browser refuse the rest, and names no source
+  but `'self'` and `'none'` (no other site, no inline script);
+* a page's download links agree: a release's file is linked from that
+  release, each kind of file (its name without the version) from one
+  release, a file name the text shows is one the page links, and the
+  release page it links and every `v1.2.3` in its text are the newest
+  release it links files from (docs/site.md, "On each release");
 * no file is a symbolic link (the upload to GitHub Pages follows them).
 
 External links (`https:`, `mailto:` and any other scheme) are not
@@ -75,6 +81,16 @@ TAG = re.compile(r"<([A-Za-z][A-Za-z0-9-]*)\b((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>"
 ATTRIBUTE = re.compile(r"""([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
 CSS_TARGET = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)|@import\s+(?:"([^"]*)"|'([^']*)')""")
 CSP = re.compile(r"""<meta\b[^>]*http-equiv\s*=\s*["']Content-Security-Policy["'][^>]*content\s*=\s*["'][^"']*default-src\s+'none'""", re.IGNORECASE)
+CSP_CONTENT = re.compile(r"""<meta\b[^>]*http-equiv\s*=\s*["']Content-Security-Policy["'][^>]*content\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
+# The only sources the site's policy names: its own files, or nothing.
+CSP_SOURCES = ("'self'", "'none'")
+
+# The download links: a release's files and its page on GitHub, and the
+# file names and versions the page's text shows.
+RELEASE_FILE = re.compile(r"^https://github\.com/[^/]+/[^/]+/releases/download/([^/?#]+)/([^/?#]+)$")
+RELEASE_PAGE = re.compile(r"^https://github\.com/[^/]+/[^/]+/releases/tag/([^/?#]+)$")
+VERSIONED_FILE = re.compile(r"(?<![\w.-])([A-Za-z]\w*)-(\d+\.\d+\.\d+)-([\w-]+\.(?:msi|pkg))(?![\w.-])")
+VERSION_TEXT = re.compile(r"(?<![\w.])v\d+\.\d+\.\d+(?![\w.])")
 
 
 def blank(text):
@@ -248,6 +264,7 @@ class Checker:
         if suffix == ".html":
             if not CSP.search(HTML_COMMENT.sub("", text)):
                 errors.append((1, "a page of the site without the Content-Security-Policy `default-src 'none'`"))
+            errors += csp_errors(text) + release_errors(text)
             targets = html_targets(text)
         elif suffix == ".svg":
             # Links, and the style sheet's `url()`s: in a <style> or in an
@@ -321,6 +338,91 @@ def html_targets(text):
                 target = next(g for g in attribute.groups()[1:] if g is not None)
                 found.append((plain.count("\n", 0, tag.start()) + 1, tag.group(1).lower(), target))
     return found
+
+
+def csp_errors(text):
+    """(line, message) for every source in a page's Content-Security-Policy
+    other than 'self' and 'none': no other site, no inline script or
+    style, no `data:`."""
+    plain = HTML_COMMENT.sub(lambda m: blank(m.group(0)), text)
+    errors = []
+    for m in CSP_CONTENT.finditer(plain):
+        policy = m.group(1) if m.group(1) is not None else m.group(2)
+        for directive in policy.split(";"):
+            words = directive.split()
+            for source in words[1:]:
+                if source not in CSP_SOURCES:
+                    errors.append((plain.count("\n", 0, m.start()) + 1,
+                                   "the Content-Security-Policy allows %s for %s: the site's policy names only 'self' and 'none'"
+                                   % (source, words[0])))
+    return errors
+
+
+def release_errors(text):
+    """(line, message) for download links of a page that disagree, so that
+    a release changed in one place but not in another is caught
+    (docs/site.md, "On each release"):
+
+    * a file's name holds the version of the release it is linked from;
+    * every link to one kind of file (its name without the version)
+      names the same release;
+    * a versioned file name the text shows is one the page links;
+    * every link to a release's page names the same release, the newest
+      one the page links files from, and so does every `v1.2.3` in the
+      text.
+
+    Different kinds of file may come from different releases: the Mac
+    file stays on the previous release until a later Mac part is
+    published."""
+    plain = HTML_COMMENT.sub(lambda m: blank(m.group(0)), text)
+    errors = []
+
+    def line(offset):
+        return plain.count("\n", 0, offset) + 1
+
+    files = {}      # file name -> release
+    kinds = {}      # kind of file -> {release: first line}
+    pages = []      # (line, release)
+    for tag in TAG.finditer(plain):
+        for attribute in ATTRIBUTE.finditer(tag.group(2)):
+            if attribute.group(1).lower() != "href":
+                continue
+            target = next(g for g in attribute.groups()[1:] if g is not None)
+            m = RELEASE_FILE.match(target)
+            if m:
+                release, name = m.groups()
+                versioned = VERSIONED_FILE.fullmatch(name)
+                if versioned and release != "v" + versioned.group(2):
+                    errors.append((line(tag.start()), "%s: a file of %s linked from release %s"
+                                   % (target, "v" + versioned.group(2), release)))
+                kind = "%s-*-%s" % (versioned.group(1), versioned.group(3)) if versioned else name
+                kinds.setdefault(kind, {}).setdefault(release, line(tag.start()))
+                files[name] = release
+            m = RELEASE_PAGE.match(target)
+            if m:
+                pages.append((line(tag.start()), m.group(1)))
+    for kind, releases in sorted(kinds.items()):
+        if len(releases) > 1:
+            errors.append((max(releases.values()), "%s linked from %d releases (%s): one release for each file"
+                           % (kind, len(releases), ", ".join(sorted(releases)))))
+
+    def newer(release):
+        return tuple(int(n) for n in re.findall(r"\d+", release))
+
+    if not files:
+        # Nothing to agree with: a page without download links.
+        return errors
+    newest = max(files.values(), key=newer)
+    words = TAG.sub(lambda m: blank(m.group(0)), plain)
+    for m in VERSIONED_FILE.finditer(words):
+        if m.group(0) not in files:
+            errors.append((line(m.start()), "%s named, but the page links no such file" % m.group(0)))
+    shown = pages + [(line(m.start()), m.group(0)) for m in VERSION_TEXT.finditer(words)]
+    for n, release in shown:
+        if release != newest:
+            errors.append((n, "%s named, but the newest release the page links files from is %s"
+                           % (release, newest)))
+    return sorted(errors)
 
 
 def css_targets(text):
@@ -492,6 +594,37 @@ def self_test():
         assert lines == [2, 3, 4, 5, 6, 7, 8, 9, 10], Checker(root).check_file(site / "bad.html")
         (site / "nocsp.html").write_text('<a href="./">x</a>', encoding="utf-8")
         assert [n for n, _ in Checker(root).check_file(site / "nocsp.html")] == [1]
+        # The policy names nothing but 'self' and 'none'.
+        for policy in ("default-src 'none'; script-src 'self' 'unsafe-inline'",
+                       "default-src 'none'; img-src 'self' https://example.com"):
+            (site / "loose.html").write_text(
+                '\n<meta http-equiv="Content-Security-Policy" content="%s">' % policy, encoding="utf-8")
+            errors = Checker(root).check_file(site / "loose.html")
+            assert [n for n, _ in errors] == [2], (policy, errors)
+        # Download links that agree, the Mac file still on the release
+        # before, and each way they can disagree.
+        release = "https://github.com/o/r/releases/"
+        (site / "release.html").write_text("\n".join([
+            csp,
+            '<a href="%sdownload/v1.10.0/app-1.10.0-x64.msi">w</a> <span>app-1.10.0-x64.msi</span>' % release,
+            '<a href="%sdownload/v1.9.0/app-1.9.0-macos-arm64.pkg">m</a> app-1.9.0-macos-arm64.pkg' % release,
+            '<a href="%sdownload/v1.10.0/app-uninstall.pkg">u</a> <a href="%slatest">latest</a>' % (release, release),
+            '<a href="%stag/v1.10.0">page</a> <p>最新版は v1.10.0 です</p>' % release,
+            '<a href="%sdownload/v1.10.0/app-1.10.0-x64.msi">again</a>' % release,
+        ]), encoding="utf-8")
+        errors = Checker(root).check_file(site / "release.html")
+        assert errors == [], errors
+        (site / "release.html").write_text("\n".join([
+            csp,
+            '<a href="%sdownload/v1.2.0/app-1.2.0-x64.msi">w</a>' % release,
+            '<a href="%sdownload/v1.2.0/app-1.1.0-macos-arm64.pkg">a file of another release</a>' % release,
+            '<a href="%sdownload/v1.1.0/app-1.1.0-x64.msi">one kind from two releases</a>' % release,
+            "<span>app-1.3.0-x64.msi</span>, a file not linked",
+            '<a href="%stag/v1.1.0">not the newest</a>' % release,
+            "<p>最新版は v1.1.0 です</p>",
+        ]), encoding="utf-8")
+        errors = Checker(root).check_file(site / "release.html")
+        assert [n for n, _ in errors] == [3, 4, 5, 6, 7], errors
         (site / "bad.css").write_text(
             "@import 'https://example.com/x.css';\nb { src: url(https://fonts.example.com/x.woff2); }\n"
             "i { background: url(\"none.png\"); }\n", encoding="utf-8")
