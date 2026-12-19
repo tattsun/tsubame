@@ -4,13 +4,14 @@
 one page, in Japanese only (tsubame is an input method for Japanese; the
 owner's decision, 2026-12-15), for people who might use tsubame: anyone
 who types Japanese on Windows or a Mac, not engineers, who go to GitHub anyway (the
-owner, 2026-12-15). Plain HTML and CSS, written by hand: there is no build
-step, no generator and no dependency.
+owner, 2026-12-15). Plain HTML and CSS, with one small script, written by
+hand: there is no build step, no generator and no dependency.
 
 | File | What it is |
 | --- | --- |
 | `site/index.html` | The page |
 | `site/style.css` | Its style sheet, light and dark |
+| `site/download.js` | Points the two download buttons at the installer for the visitor's system ([the download buttons](#the-download-buttons)) |
 | `site/mark.svg` | tsubame's mark, a swallow (tsubame means swallow): in the header and as the page's icon. In dark mode it draws itself on a pale badge. [Where it comes from](#the-mark-and-the-mascot). |
 | `site/mascot.svg` | The mascot, a cheerful swallow: in the first view and above the last download button. [Where it comes from](#the-mark-and-the-mascot). |
 | `site/apple-touch-icon.png` | The mark at 180 × 180 pixels on the sky blue, for iPhone and iPad home screens and bookmarks, which do not take an SVG icon |
@@ -50,7 +51,8 @@ the licence line with the credit the AI model's licence asks for, and the
 privacy line. The page, top to bottom:
 
 1. **First view**: what tsubame is in one headline and three sentences,
-   the download button, the latest version under it, and the typing
+   the download button ([below](#the-download-buttons)) with the latest
+   version and the links to both installers under it, and the typing
    illustration (below).
 2. **「tsubame のいいところ」**: seven benefits, each a short heading, a
    few sentences and a drawn icon: converting while typing; the AI
@@ -99,15 +101,23 @@ Privacy is the product's promise, so the site keeps it too:
   own: on Windows BIZ UDPGothic and BIZ UDGothic (part of Windows since
   Windows 10 version 1809), Hiragino (Maru Gothic for the headings) on
   macOS and iOS, Noto CJK elsewhere.
-- **No JavaScript.** Nothing on the page needs it: the typing illustration
-  is CSS animation, and the questions open with `<details>`.
+- **One small script, the site's own** (`site/download.js`, since
+  2026-12-19, the owner's request): it points the download buttons at the
+  installer for the visitor's system ([the download
+  buttons](#the-download-buttons)). It reads only what the browser says
+  about its system, keeps nothing (no cookie, no storage) and sends
+  nothing. Nothing else on the page needs a script: the typing
+  illustration is CSS animation, and the questions open with `<details>`.
+  With scripts off the page works as it is.
 - Every page carries a Content-Security-Policy in a `<meta>`:
-  `default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none';
-  form-action 'none'`. A browser then refuses anything else, so a mistake
-  shows at once instead of quietly loading a font from a CDN. It also sets
+  `default-src 'none'; script-src 'self'; style-src 'self'; img-src
+  'self'; base-uri 'none'; form-action 'none'`. A browser then refuses
+  anything else (an inline script, a script or font from elsewhere, any
+  request a script makes with `fetch()` or the like), so a mistake shows at
+  once instead of quietly loading a font from a CDN. It also sets
   `referrer` to `no-referrer`.
-- The footer says so in one line, and says that GitHub Pages records
-  visitors' IP addresses: GitHub's
+- The footer says so in one line, with what the script is for, and says
+  that GitHub Pages records visitors' IP addresses: GitHub's
   [About GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/about-github-pages)
   says a visitor's IP address "is logged and stored for security purposes".
 
@@ -118,7 +128,10 @@ relative link in a page, SVG or style sheet names a file in `site/` (and a
 is served under `/tsubame/`, not at the server's root; only a link one
 follows (`<a href>`) may point elsewhere, never a style sheet, icon, image,
 script or font; every page has the policy above; no file is a symbolic
-link (the upload follows them). Run it before pushing:
+link (the upload follows them). The policy may name no source but
+`'self'` and `'none'`, so an inline script, `data:` or another site fails
+the check. And the download links have to agree with each other
+([on each release](#on-each-release)). Run it before pushing:
 `python3 -I -B scripts/check-links.py`.
 
 ## The look
@@ -178,8 +191,9 @@ inline SVG or CSS in the page, drawn for tsubame.
   tsubame's do in high contrast. Screen readers get one sentence for it,
   as for the typing illustration.
 - **The download button** ends in a swallow's forked tail; under it, the
-  latest version, its size and date, and the file to pick, since GitHub's
-  release page lists several.
+  file it downloads and the latest version, then small links to both
+  installers and to the release on GitHub
+  ([the download buttons](#the-download-buttons)).
 - **The SmartScreen step** draws the blue warning as Windows shows it, with
   「詳細情報」 and 「実行」 ringed in yellow and numbered; keys are drawn as
   keys (`<kbd>`); the installation steps are numbered because they are a
@@ -259,34 +273,125 @@ python3 -m http.server --directory site 8000
 then <http://localhost:8000/>. Opening `site/index.html` as a file works too,
 except for the links to `./`.
 
+## The download buttons
+
+Both 「無料でダウンロード」 buttons, the first and the last, download the
+installer for the visitor's system at once (the owner, 2026-12-19). The
+page as written is for a visitor whose system is not known, and works so
+with scripts off; `download.js` changes it when it can tell:
+
+| The visitor's system | The button downloads | Under it |
+| --- | --- | --- |
+| Windows | the `.msi` (「Windows 11 用（ベータ版）」) | its file name and size; then links to the Mac package, with which Macs it is for, and to the release page |
+| A Mac | the `.pkg` (「Mac 用（ベータ版）」) | 「Apple シリコン（M1 以降）・macOS 15 以降」 first, then its file name and size; then links to the Windows installer and to the release page |
+| Anything else (a phone, a tablet, Linux, ChromeOS), not known, or scripts off | nothing: it opens the release page on GitHub (「Windows 11・Mac 用（ベータ版）」) | the latest version and that the button opens GitHub's page; links to both installers, with their names and sizes, and to the release page |
+
+Every button keeps the links under it, so a wrong guess costs one more
+tap: the other system's installer, and the release page (「GitHub のページ」,
+for the other files: the checksums, the SBOMs, the Mac uninstaller that
+the FAQ sends people to). All of them are versioned addresses on
+`github.com` (`releases/download/v<version>/<file>` and
+`releases/tag/v<version>`), the release the page names as the latest;
+GitHub answers a file's address by sending the file as a download, so the
+visitor stays on the page.
+
+How it tells: `navigator.userAgentData.platform` where the browser has it
+(Chromium browsers: `Windows` or `macOS`; any other value is "not known");
+otherwise the user agent: a phone, tablet or console first (`iPhone`,
+`iPad`, `iPod`, `Android`, `Mobile`, `Xbox`), then `Windows NT`, then
+`Macintosh`. An iPad asks for pages with a Mac's user agent, but a Mac has
+no touch screen: `Macintosh` with more than one touch point
+(`navigator.maxTouchPoints`, 5 on an iPad) is taken for an iPad.
+
+It does not guess what the browser does not say. Whether a Mac has Apple
+silicon or an Intel processor, and which macOS it runs, is not in the
+user agent (Safari says "Intel Mac OS X 10_15_7" on every Mac), so the
+Mac button's first line says which Macs the package is for. Chromium could
+tell the processor from its high-entropy hints, which the page does not
+ask for. A Windows on Arm computer looks like any other Windows one too
+and gets the x64 installer, as it did from the release page before; the
+site does not say that ARM64 is not supported (TSU-74, [parity.md](parity.md)).
+
+The script holds no address, file name or version. A button takes the
+`href` of its system's line in the list under it (`li[data-system]`) and
+its words from its own `data-windows` or `data-mac`; that line then moves
+under the button without its link, and the sentence for the not-known
+case (`.get-any`) is hidden. So everything a release changes stays in
+`index.html`.
+
+Checked in Chromium through Playwright on 2026-12-19 (by an AI agent,
+against the page served locally, the downloads intercepted): Edge on
+Windows; Firefox on Windows and Safari on a Mac with their own user
+agents and no `userAgentData`, as those browsers have; Chrome on a Mac;
+an iPhone; an iPad asking for the desktop page; Android; Firefox on
+Linux; scripts off; and the page opened as a file. In each, a click on
+the first button asked for the right address, no download left the page,
+and the browser reported no policy violation. Playwright's touch
+emulation reports one touch point, so the iPad case sets
+`maxTouchPoints` to 5 itself.
+
 ## On each release
 
-Both download buttons link to `releases/latest`, so they never point at
-an old release, but the version, sizes, date and file names under the
-first one (`.get-note`) are text, and so are the file names in step 1 of
-both installation sections. After publishing a release
-([release.md](release.md#each-release)), update them in
-`site/index.html` from the release itself:
+What a release changes is written in `site/index.html` only, never in
+`download.js`: the version, in the links of both download blocks (the
+`.msi`, the `.pkg` and the release page, `releases/tag/v<version>`), in
+「最新版は v<version>」 and in the file names under both buttons and in step 1
+of both installation sections; the date in 「最新版は」; and the sizes
+beside the file names under both buttons. The page has no build step that
+could write them from one value, and the script cannot either, because
+the links must work without it. So they are written out, and
+`scripts/check-links.py` keeps them together: a file must be linked from
+its own release, each file (`.msi`, `.pkg`) from one release across the
+page, a file name the text shows must be one the page links, and the
+release page link and 「最新版は v…」 must name the newest release the page
+links files from. A change made in one place but not another fails CI.
+
+After publishing a release ([release.md](release.md#each-release)), read
+the release:
 
 ```
 gh release view --repo tattsun/tsubame --json tagName,publishedAt,assets \
   --jq '.tagName, .publishedAt, (.assets[] | select(.name | endswith(".msi") or endswith("-macos-arm64.pkg")) | .name, .size)'
 ```
 
-The sizes are written as GitHub's release page shows them (a megabyte of
-1,048,576 bytes), to the nearest 10 MB: v0.1.0's installer is 94,101,504
-bytes, written as 約 90 MB, as in the README. v0.5.1's are 94,625,792
-bytes (90.2 MB on the release page) and 96,652,137 bytes for the Mac
-package (92.2 MB), both 約 90 MB, written `約&nbsp;90&nbsp;MB` in the
-page so that it is not broken across lines. Change the README's figure
-too if it moves. The date is the day the release was published, in Japan's time.
+The old version is written nowhere else on the page, so one replacement
+changes all of its places (here from 0.5.1 to 0.5.2); then check, and
+read the diff:
+
+```
+sed -i 's/0\.5\.1/0.5.2/g' site/index.html
+python3 -I -B scripts/check-links.py
+git diff site/index.html
+```
+
+Then change the date and, if they moved, the sizes by hand. The sizes are
+written as GitHub's release page shows them (a megabyte of 1,048,576
+bytes), to the nearest 10 MB: v0.1.0's installer is 94,101,504 bytes,
+written as 約 90 MB, as in the README. v0.5.1's are 94,625,792 bytes
+(90.2 MB on the release page) and 96,652,137 bytes for the Mac package
+(92.2 MB), both 約 90 MB, written `約&nbsp;90&nbsp;MB` in the page so that
+it is not broken across lines. Change the README's figure too if it
+moves. The date is the day the release was published, in Japan's time.
+
 If the macOS part of a release comes later than the Windows part
-([release.md](release.md#each-release)), the Mac file name changes when
-its files are on the release.
+([release.md](release.md#each-release)), the Mac lines stay on the
+previous release's package until its files are on the release, so that
+the Mac button never points at a file that is not there yet. Each line
+that names the package has `macos-arm64` in it, so the replacement can
+leave them out, and the check allows the package to come from an older
+release than the rest:
+
+```
+sed -i '/macos-arm64/!s/0\.5\.1/0.5.2/g' site/index.html
+```
+
+and the Mac lines change with a second pull request once the package is
+there.
 
 The release that is no longer a beta also removes the badge beside the
-name (`.beta`), 「（ベータ版）」 from both buttons and the question
-「ベータ版とは？」, with the README's 「ベータ版です」.
+name (`.beta`), 「（ベータ版）」 from both buttons (their text and their
+`data-windows` and `data-mac`) and the question 「ベータ版とは？」, with the
+README's 「ベータ版です」.
 
 ## Publishing
 

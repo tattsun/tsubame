@@ -1,6 +1,7 @@
 /* tsubame's site: for people who will use it. One page, system fonts,
-   no script, light and dark. The colours are a cheerful swallow's: a navy
-   back, a red throat, a yellow beak, a sky to fly in. */
+   one small script for the download buttons, light and dark. The
+   colours are a cheerful swallow's: a navy back, a red throat, a yellow
+   beak, a sky to fly in. */
 
 :root {
   color-scheme: light dark;
@@ -366,6 +367,65 @@ kbd {
   color: var(--ink-soft);
   font-size: 0.875rem;
   line-height: 1.75;
+  word-break: auto-phrase;
+}
+
+/* Under each button: what it downloads, when download.js has chosen a
+   system, and the links to both installers and to the release. */
+.get-chosen {
+  margin-top: 0.9rem;
+  font-size: 0.875rem;
+  line-height: 1.75;
+}
+
+.get-chosen .get-needs {
+  display: block;
+  font-weight: 700;
+}
+
+.get-chosen:not([hidden]) + .get-note {
+  margin-top: 0.15rem;
+}
+
+.get-links {
+  max-width: 30em;
+  margin-top: 0.6rem;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+  line-height: 1.75;
+  word-break: auto-phrase;
+}
+
+.get-links li + li {
+  margin-top: 0.35rem;
+}
+
+.get-links a {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.get-links .get-needs,
+.get-links .get-file {
+  display: block;
+}
+
+/* Once the button downloads one system's file, the other's name and
+   size would only crowd the line that leads to it. */
+.get[data-system] .get-links .get-file {
+  display: none;
+}
+
+.cta .get {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.cta .get-links {
+  margin-top: 0.9rem;
 }
 
 /* The mascot flies above the window and overlaps only its title bar

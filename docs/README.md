@@ -127,7 +127,9 @@ are in English.
   manifest, SignPath.
 - [msix.md](msix.md): why tsubame cannot be an MSIX package.
 - [site.md](site.md): the official site: what it promises (nothing loaded
-  from anywhere else, no script), its look, how `pages.yml` publishes it,
-  what to change on a release, and how GitHub Pages is switched on.
+  from anywhere else, one small script of its own that sends nothing), its
+  look, the download buttons that pick the visitor's installer, how
+  `pages.yml` publishes it, what to change on a release, and how GitHub
+  Pages is switched on.
 - [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES): the licences and notices of
   the data and code tsubame uses.
