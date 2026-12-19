@@ -277,8 +277,9 @@ The sizes are written as GitHub's release page shows them (a megabyte of
 1,048,576 bytes), to the nearest 10 MB: v0.1.0's installer is 94,101,504
 bytes, written as 約 90 MB, as in the README. v0.5.1's are 94,625,792
 bytes (90.2 MB on the release page) and 96,652,137 bytes for the Mac
-package (92.2 MB), both 約 90 MB. Change the README's figure too if it
-moves. The date is the day the release was published, in Japan's time.
+package (92.2 MB), both 約 90 MB, written `約&nbsp;90&nbsp;MB` in the
+page so that it is not broken across lines. Change the README's figure
+too if it moves. The date is the day the release was published, in Japan's time.
 If the macOS part of a release comes later than the Windows part
 ([release.md](release.md#each-release)), the Mac file name changes when
 its files are on the release.
