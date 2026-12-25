@@ -430,6 +430,10 @@ public static extern int CreateProfile(string sid, string user, System.Text.Stri
 public static extern int WerAddExcludedApplication(string exeName, bool allUsers);
 [DllImport("wer.dll", CharSet = CharSet.Unicode)]
 public static extern int WerRemoveExcludedApplication(string exeName, bool allUsers);
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern IntPtr CreateRemoteThread(IntPtr process, IntPtr security, UIntPtr stack, IntPtr start, IntPtr parameter, uint flags, IntPtr id);
+[DllImport("kernel32.dll")]
+public static extern bool CloseHandle(IntPtr handle);
 '@
 # HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)
 $AlreadyExists = -2147024713
@@ -465,6 +469,30 @@ $Excluded = @('tsubame-host.exe', 'tsubame-infer.exe', 'tsubame-settings.exe', '
 # first installation: the installer must leave it alone, and its own values
 # must look like it.
 $WerCanary = 'tsubame-ci-canary.exe'
+
+# Makes a program crash (a thread that starts where no code is) and returns
+# what Windows Error Reporting made of it: the reports it wrote, and the
+# events that name the program's file. Nothing for one it leaves out.
+function Get-CrashReports($Process, [string]$What) {
+    $started = Get-Date
+    $path = $Process.Path
+    $places = @((Join-Path $env:ProgramData 'Microsoft\Windows\WER'), (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\WER'))
+    $thread = [TsubameInstaller.Native]::CreateRemoteThread($Process.Handle, [IntPtr]::Zero, [UIntPtr]::Zero, [IntPtr]16, [IntPtr]::Zero, 0, [IntPtr]::Zero)
+    Check ($thread -ne [IntPtr]::Zero) "${What}: made to crash"
+    [void][TsubameInstaller.Native]::CloseHandle($thread)
+    Check ($Process.WaitForExit(60000)) "${What}: ended by it"
+    Start-Sleep -Seconds 10
+    $found = @()
+    foreach ($place in $places) {
+        $found += @(Get-ChildItem -LiteralPath $place -Recurse -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.CreationTime -ge $started -and $_.Name -like '*_*_*' } | ForEach-Object { "report $($_.Name)" })
+    }
+    $found += @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $started; Id = 1000, 1001 } -ErrorAction SilentlyContinue |
+        ForEach-Object { "event $($_.Id) of $($_.ProviderName): $((("$($_.Message)" -split "`n") | Select-Object -First 3) -join ' ')" })
+    Write-Host "${What}: exit code $('0x{0:x8}' -f $Process.ExitCode), $path"
+    $found | ForEach-Object { Write-Host "  $(Get-Plain $_)" }
+    return , @($found | Where-Object { $_ -like 'report *' })
+}
 
 # Every value on that list, as "kind:data" by name.
 function Get-Exclusions {
@@ -2244,10 +2272,14 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
         Check ($newHash -ne $oldHash) 'the installed settings program is of an older version'
         $left = @()
         $process = $null
+        $doomed = $null
         try {
             New-Item -ItemType Directory -Force -Path $folder, $asked | Out-Null
             Copy-Item -LiteralPath $Broken -Destination (Join-Path $folder 'broken.msi') -Force
             Copy-Item -LiteralPath $Msi -Destination (Join-Path $folder 'good.msi') -Force
+            # For the crash reports, below: one that is to be set aside.
+            $doomed = Start-Process -FilePath $settings -ArgumentList 'word' -PassThru
+            [void]$doomed.Handle
             $process = Start-Process -FilePath $checker -PassThru -NoNewWindow -RedirectStandardOutput $output -ArgumentList @(
                 '--integrity', 'medium', '--program', ('"' + $settings + '"'), '--out', ('"' + $Evidence + '"'),
                 '--across-update', ('"' + $asked + '"'))
@@ -2298,6 +2330,17 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
                         Check ($products.Count -eq 1 -and $products[0] -eq $newerCode) "the newer build replaced the earlier ($($products -join ', '))"
                         Check ($hash -eq $newHash) 'the settings program in its place is the new one, with the windows still open'
                         Check (@($aside | Where-Object { $_.Name -like 'tsubame-settings.exe.old-*' }).Count -eq 1) 'the one that runs was set aside'
+                        # Windows Error Reporting leaves the settings program
+                        # out by its file's name, which the one set aside
+                        # does not have any more; a copy with another name
+                        # shows that it reports here at all.
+                        $copy = Join-Path $folder 'reported.exe'
+                        Copy-Item -LiteralPath $OlderSettings -Destination $copy -Force
+                        $control = Start-Process -FilePath $copy -ArgumentList 'word' -PassThru
+                        [void]$control.Handle
+                        Start-Sleep -Seconds 3
+                        Check ((Get-CrashReports $control 'a copy with another name').Count -gt 0) 'a crash of a program that is not left out is reported'
+                        Check ((Get-CrashReports $doomed 'the settings program set aside').Count -eq 0) 'a crash of the settings program that was set aside is not reported'
                         Check (@($aside | Where-Object { $_.Name -like 'tsubame-host.exe.old-*' }).Count -eq 0) 'nothing is left of the engine host before'
                         Check (@($aside | Where-Object { $pending -notcontains $_.FullName }).Count -eq 0) 'what is left is deleted when Windows next starts'
                         Test-KeptAtRestart 'after the update'
@@ -2321,7 +2364,9 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
                 })
             Check (@($rest | Where-Object { $pending -notcontains $_.FullName }).Count -eq 0) 'no file stays after Windows next starts'
         } finally {
-            if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+            foreach ($one in $process, $doomed) {
+                if ($one -and -not $one.HasExited) { Stop-Process -Id $one.Id -Force -ErrorAction SilentlyContinue }
+            }
             $said = @(Get-Content -LiteralPath $output -Encoding UTF8 -ErrorAction SilentlyContinue)
             foreach ($line in $said) { Write-Host "  $line" }
             Write-Evidence 'stay-open.txt' $said

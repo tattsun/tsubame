@@ -218,7 +218,7 @@ user may not.
 | Action | Runs as | Touches |
 |---|---|---|
 | `SetAsideFiles`, `PutBackFiles` | system | files in the installation directory (renamed) |
-| `StopPrograms` | system | tsubame's programs whose image is in the installation directory |
+| `StopPrograms` | system | tsubame's programs whose image is in the installation directory; in an upgrade, not the settings program |
 | `regsvr32` (register, unregister) | system | the installed text service; its `DllRegisterServer` writes the class and the input profile under `HKLM` |
 | `schtasks.exe` | system | the task `tsubame-update` |
 | `RemoveLeftovers` | system | the firewall rules of older versions; uninstalling, the text service's keys under `HKLM` that `regsvr32 /u` left |
