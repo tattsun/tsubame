@@ -37,6 +37,11 @@ pub struct State {
     pub outcome: Option<Outcome>,
     /// The version the outcome is about (the latest, or the one installed).
     pub version: Option<String>,
+    /// The Mac's updater: when the first ended of the checks in a row that
+    /// did not come to what they are for ([`Outcome::settled`]), in the form
+    /// of `checked`; `None` after one that did. The Windows updater writes no
+    /// such line.
+    pub failing_since: Option<String>,
     /// What it found, in a sentence.
     pub result: Option<String>,
 }
@@ -77,10 +82,14 @@ pub enum Outcome {
     /// The Mac's updater: what it remembered cannot be read, and it stops
     /// until tsubame is installed again.
     StateUnreadable,
+    /// The Mac's updater: the release is checked, and this version may not
+    /// be updated to it (other keys than this version trusts, or too far
+    /// ahead of it): a person installs it by hand.
+    InstallByHand,
 }
 
 impl Outcome {
-    pub const ALL: [Outcome; 14] = [
+    pub const ALL: [Outcome; 15] = [
         Outcome::UpToDate,
         Outcome::Updated,
         Outcome::Available,
@@ -95,6 +104,7 @@ impl Outcome {
         Outcome::Broken,
         Outcome::CannotCheck,
         Outcome::StateUnreadable,
+        Outcome::InstallByHand,
     ];
 
     pub fn word(self) -> &'static str {
@@ -113,7 +123,21 @@ impl Outcome {
             Outcome::Broken => "broken",
             Outcome::CannotCheck => "cannot-check",
             Outcome::StateUnreadable => "state-unreadable",
+            Outcome::InstallByHand => "install-by-hand",
         }
+    }
+
+    /// Whether the check came to what it is for: the latest release is
+    /// known and checked, and the user has it or is told how to get it.
+    pub fn settled(self) -> bool {
+        matches!(
+            self,
+            Outcome::UpToDate
+                | Outcome::Updated
+                | Outcome::Available
+                | Outcome::Offered
+                | Outcome::InstallByHand
+        )
     }
 
     pub fn from_word(word: &str) -> Option<Outcome> {
@@ -155,6 +179,7 @@ impl State {
                 "checked" => state.checked = Some(value.to_string()),
                 "outcome" => state.outcome = Outcome::from_word(value),
                 "version" => state.version = Some(value.to_string()),
+                "failing-since" => state.failing_since = Some(value.to_string()),
                 "result" => state.result = Some(value.to_string()),
                 _ => {}
             }
@@ -187,6 +212,9 @@ impl State {
         }
         if let Some(version) = &self.version {
             text.push_str(&format!("version {version}\n"));
+        }
+        if let Some(since) = &self.failing_since {
+            text.push_str(&format!("failing-since {since}\n"));
         }
         if let Some(result) = &self.result {
             // One line, whatever the sentence holds.
@@ -235,6 +263,7 @@ mod tests {
             checked: Some(utc(0)),
             outcome: Some(Outcome::InstallFailed),
             version: Some("0.2.0".into()),
+            failing_since: Some(utc(0)),
             result: Some("failed:\nline".into()),
         };
         let back = State::parse(&state.render()).unwrap();
@@ -245,6 +274,7 @@ mod tests {
         assert_eq!(back.result.as_deref(), Some("failed: line"));
         assert_eq!(back.outcome, Some(Outcome::InstallFailed));
         assert_eq!(back.version.as_deref(), Some("0.2.0"));
+        assert_eq!(back.failing_since, Some(utc(0)));
         for outcome in Outcome::ALL {
             assert_eq!(Outcome::from_word(outcome.word()), Some(outcome));
         }
@@ -276,6 +306,7 @@ mod tests {
                 checked: Some("2026-12-20T10:00:00Z".into()),
                 outcome: Some(outcome),
                 version: version.map(str::to_string),
+                failing_since: None,
                 result: Some(result.into()),
             };
         for (text, read) in [

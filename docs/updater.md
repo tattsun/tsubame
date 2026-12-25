@@ -546,7 +546,9 @@ three ways:
   counts. After three refusals of the same manifest, the daily check still
   reads the statement and the manifest but downloads nothing until the
   manifest changes, or until someone runs `scheduled --now`. Trouble with
-  the connection does not count.
+  the download does not count: no connection, a package that is not in the
+  release, or one longer than the manifest says, where the download stops.
+  The next day's check tries again.
 - **Could not be checked** (`cannot-check`): an answer from `pkgutil` or
   Gatekeeper, or a package, that this version cannot read. It is never taken
   as passed. The package is kept, unopened, and checked again at the next
@@ -567,6 +569,12 @@ as `offered`; the settings app says so and says how to install it by hand.
 After the installation the user logs out and in, and the next check deletes
 the package.
 
+When a newer version comes while one waits, it is opened too, and the package
+of the one before stays until a version is installed or a third one comes: its
+Installer window may still be open. A release that goes back to an earlier
+version takes the package away. If the user then installs the older of the
+two, or installs it last, the next check opens the newer one again, once.
+
 The updater has no privileged helper, no root process and no service that
 another program could call.
 
@@ -578,13 +586,17 @@ In its container:
   `state.txt`, its copy `state.copy.txt`, `update.log` (as on Windows) and
   `lock`. The state has the lines of the Windows updater's `state.txt`, with
   `checked-at` (seconds since 1970), `failed-sequence` (the manifest whose
-  packages were refused) and `offered` (the version opened in Installer).
+  packages were refused), `offered` (the version opened in Installer) and
+  `offered-to` (the version installed then). An updater ignores lines it does
+  not know, as 0.5.2 does `offered-to`.
 - `Library/Caches/io.github.tattsun.tsubame.updater`: the package, until it
-  is installed.
+  is installed, and the one that waited before it.
 
 In `~/Library/Preferences`, the domain `io.github.tattsun.tsubame.update`:
 `AutomaticChecks`, the switch, and `LastCheck`, the lines of `status.txt`
-for the settings app. The updater decides nothing by `LastCheck`.
+and `failing-since` for the settings app. The updater decides nothing by
+`LastCheck`. `failing-since`, which the state has too, is when the first
+ended of the checks in a row that came to nothing; 0.5.2 skips the line.
 
 The state is each user's own. A user who has not logged in for long checks
 with the numbers their account last saw.
@@ -635,6 +647,19 @@ The page shows what the last check found in the settings app's own words.
 The preferences can be written by any program of the user, so it shows a
 time and a version only in their exact forms, and nothing else from there.
 
+**When updates have stopped.** While updates are on, the page says so and
+points to the site when
+
+- the last check ended two weeks ago or longer: the updater is not started,
+  for example because its agent is switched off; or
+- the checks still end, but for two weeks none came to anything
+  (`failing-since`), whatever the reason. The outcomes that count as
+  something are `up-to-date`, `available`, `offered` and `install-by-hand`.
+
+Two weeks is longer than most Macs rest while their user is away. A Mac that
+rested longer says it until its next check, a few hours after it wakes.
+A Mac whose updater never ended a check says that there was none yet.
+
 ### The macOS manifest
 
 `tsubame-update-macos.json` and `.sig` have the form of
@@ -655,7 +680,14 @@ SHA-256 ([release-ci.md](release-ci.md)). A release that is signed by
 hand has no macOS manifest. The Mac's updaters read its statement and offer
 nothing from it. If it changed the keys, they also refuse the releases that
 the CI key signs afterwards, and Mac users have to install a new version by
-hand once.
+hand once. The settings app tells them:
+
+- where the new statement is signed by the key that stayed, main or spare,
+  from the next release that the CI key signs: the updater can check that
+  release, and that it may not take it (`install-by-hand`);
+- where a new key signed it, only after two weeks, as for any
+  [updates that have stopped](#switching-the-macs-updater-off): the older
+  updaters cannot tell that statement from a forged one (`refused`).
 
 ### What CI tests of it
 
@@ -720,9 +752,10 @@ The word in `status.txt` and `LastCheck`:
 | `not-signed` | it has a manifest without a signature |
 | `check-failed` | GitHub could not be reached, or answered with an error |
 | `refused` | the signature or the statement was refused, or the manifest could not be read as a release's |
-| `not-installed` | what the manifest offers was not installed: an older manifest than one seen, a change of keys its signer may not make, too old an installation, no installer for this computer, a refused or interrupted download, a refused check, a state that could not be kept (macOS), Installer that did not open |
+| `not-installed` | what the manifest offers was not installed: an older manifest than one seen, a change of keys its signer may not make or too old an installation (Windows), no installer for this computer, a refused or interrupted download, a refused check, a state that could not be kept (macOS), Installer that did not open |
 | `install-failed` | `msiexec` failed (Windows) |
 | `cannot-check` | the package could not be checked; it is kept and checked again (macOS) |
 | `waiting` | three failures in a row |
 | `broken` | the updater's directory, lock or state cannot be used |
 | `state-unreadable` | both state files are unreadable; install tsubame again (macOS) |
+| `install-by-hand` | a release that this version may not be updated to: it changes the keys, or this version is older than its `minimum_version` (macOS; `not-installed` on Windows) |

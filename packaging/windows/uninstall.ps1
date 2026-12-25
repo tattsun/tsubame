@@ -9,7 +9,7 @@
 # program, removes tsubame from the keyboard list of the user
 # running the script, and deletes the files, a downloaded model included.
 # Files that running programs still have loaded are deleted when Windows
-# restarts.
+# restarts; the script names them. It never asks anything.
 #
 # Each user's own data stays: the user dictionary and what was learned
 # (docs/user-data.md says where they are and how to delete them), and the
@@ -144,44 +144,92 @@ if ($removedProfiles -gt 0) {
     Write-Host "Removed $removedProfiles AppContainer profile(s) of the inference process that an engine host had left behind"
 }
 
+# What is in a directory, everything in a directory before the directory,
+# and the directory itself last. A link or a junction is one entry, as a file
+# is: nothing behind it is listed, so nothing behind it is deleted.
+# (Get-ChildItem -Recurse of Windows PowerShell goes through junctions.)
+function Get-Entries([string]$Directory) {
+    try {
+        foreach ($entry in [IO.Directory]::GetFileSystemEntries($Directory)) {
+            $attributes = [IO.File]::GetAttributes($entry)
+            if (($attributes -band [IO.FileAttributes]::Directory) -and
+                    -not ($attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                Get-Entries $entry
+            } else {
+                $entry
+            }
+        }
+    } catch {
+        # Cannot be listed: it then cannot be deleted either, and is named
+        # below.
+    }
+    $Directory
+}
+
+# Deletes a file, a link (not what it leads to) or an empty directory, or
+# throws. Not with Remove-Item: that asks before it deletes a directory with
+# something left in it, also with -Force, and waits for the answer.
+function Remove-Entry([string]$Path) {
+    $attributes = [IO.File]::GetAttributes($Path)
+    if (($attributes -band [IO.FileAttributes]::ReadOnly) -and
+            -not ($attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        [IO.File]::SetAttributes($Path, $attributes -bxor [IO.FileAttributes]::ReadOnly)
+    }
+    if ($attributes -band [IO.FileAttributes]::Directory) {
+        [IO.Directory]::Delete($Path, $false)
+    } else {
+        [IO.File]::Delete($Path)
+    }
+}
+
 if (Test-Path -LiteralPath $Dest) {
     $DelayUntilReboot = 4
     $stamp = Get-Date -Format 'yyyyMMddHHmmss'
-    $leftOver = $false
-    # Files first, deepest first, then the directories.
-    $items = @(Get-ChildItem -LiteralPath $Dest -Recurse -Force | Sort-Object { $_.FullName.Length } -Descending)
-    $items += Get-Item -LiteralPath $Dest
-    foreach ($item in $items) {
+    $later = @()
+    $stuck = @()
+    foreach ($entry in @(Get-Entries $Dest)) {
         try {
-            Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop
-        } catch {
-            # Still loaded into a running program (or a directory that
-            # still has such a file in it). Windows lets a loaded file be
-            # renamed: set it aside first, as install.ps1 and the MSI
-            # package do, so that the deletion at the next start of Windows
-            # cannot hit a file that a later installation puts at the same
-            # path. A directory is deleted then only if it is empty.
-            $path = $item.FullName
-            if (-not $item.PSIsContainer -and $item.Name -notlike '*.old-*') {
-                $aside = "$path.old-$stamp"
-                try {
-                    Rename-Item -LiteralPath $path -NewName (Split-Path -Leaf $aside) -ErrorAction Stop
-                    $path = $aside
-                } catch {
-                    # Neither deleted nor renamed: left as it is.
-                    $path = $null
-                }
+            Remove-Entry $entry
+            continue
+        } catch { }
+        $isFile = [IO.File]::Exists($entry)
+        if (-not $isFile -and -not [IO.Directory]::Exists($entry)) { continue }
+        $path = $entry
+        if ($isFile -and (Split-Path -Leaf $entry) -notlike '*.old-*') {
+            # Still loaded into a running program. Windows lets a loaded
+            # file be renamed: set it aside first, as install.ps1 and the
+            # MSI package do, so that the deletion at the next start of
+            # Windows cannot hit a file that a later installation puts at
+            # the same path.
+            $path = "$entry.old-$stamp"
+            try {
+                [IO.File]::Move($entry, $path)
+            } catch {
+                # A program has it open and lets nobody rename it: left as
+                # it is, for that same reason.
+                $stuck += $entry
+                continue
             }
-            if ($path) {
-                # [NullString]::Value: $null would reach the function as an
-                # empty string, and Windows would schedule nothing.
-                [void][Tsubame.Native]::MoveFileEx($path, [NullString]::Value, $DelayUntilReboot)
-            }
-            $leftOver = $true
         }
+        # A directory is deleted then only if it is empty.
+        # [NullString]::Value: $null would reach the function as an empty
+        # string, and Windows would schedule nothing.
+        $scheduled = [Tsubame.Native]::MoveFileEx($path, [NullString]::Value, $DelayUntilReboot)
+        # A directory that stays for what is in it is not named again.
+        if (-not $isFile -and @($later + $stuck | Where-Object {
+                    $_.StartsWith("$entry\", [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0) {
+            continue
+        }
+        if ($scheduled) { $later += $entry } else { $stuck += $entry }
     }
-    if ($leftOver) {
-        Write-Host 'Some files are still in use by running programs; they will be deleted when Windows restarts.'
+    if ($later.Count -gt 0) {
+        Write-Host 'Still in use, deleted when Windows restarts:'
+        $later | ForEach-Object { Write-Host "  $_" }
+    }
+    if ($stuck.Count -gt 0) {
+        Write-Host 'Not deleted, also not when Windows restarts, because a program has it open:'
+        $stuck | ForEach-Object { Write-Host "  $_" }
+        Write-Host 'Close that program and run uninstall.ps1 again.'
     }
 }
 
