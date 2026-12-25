@@ -86,6 +86,9 @@ ssh-keygen -q -t rsa -b 4096 -N "" -C "stand-in other" -f "$work/keys/private/ot
 fingerprint() { ssh-keygen -l -E sha256 -f "$1" | awk '{ print $2 }'; }
 owner_fp=$(fingerprint "$work/keys/private/owner.pub")
 spare_fp=$(fingerprint "$work/keys/private/spare.pub")
+# The good statement's serial: the lowest the program accepts.
+serial=$(sed -n 's/^  "serial": \([0-9][0-9]*\),$/\1/p' "$work/keys/public/ci-key.json")
+[ -n "$serial" ] || { echo "ci-update: the statement made here has no serial" >&2; exit 1; }
 
 # The package, and a manifest for it naming the test's keys.
 make_package() { # <identifier> <version> <out>
@@ -117,7 +120,7 @@ statement() { # <serial> <fingerprint named, or empty>
 the_release() { # the good one
   write_manifest
   publish
-  statement 1 "$(fingerprint "$work/keys/private/ci.pub")"
+  statement "$serial" "$(fingerprint "$work/keys/private/ci.pub")"
   cp "$work/$package" "$release/$package"
   rm -f "$www/.redirects"
 }
@@ -188,7 +191,7 @@ run unsigned-package scheduled --now
 expect not-installed "pkgutil: the package's signature does not check (no signature)"
 asked "/tattsun/tsubame/releases/download/v$version/$package" || problem "$name: the package was not downloaded"
 [ -z "$(downloads)" ] || problem "$name: the refused package was kept: $(downloads)"
-state | grep -qx "key-serial 1" || problem "$name: the statement's serial was not remembered"
+state | grep -qx "key-serial $serial" || problem "$name: the statement's serial was not remembered"
 cp "$work/requests.log" "$evidence/requests-headers.txt"
 requests=$(grep -c '^GET ' "$work/requests.log")
 for header in "User-Agent: tsubame-update/" "Accept: \*/\*" "Accept-Language: en$" "Accept-Encoding: identity$" "Cookie: (none)"; do
@@ -433,32 +436,32 @@ rm "$latest/tsubame-update-key.json" "$latest/tsubame-update-key.json.sig"
 run no-statement scheduled --now
 expect refused "no statement naming a CI key"
 the_release
-statement 1 "$(fingerprint "$work/keys/private/other.pub")"
+statement "$serial" "$(fingerprint "$work/keys/private/other.pub")"
 run other-key scheduled --now
 expect refused "not the CI key the statement names"
 the_release
-statement 2 ""
+statement $((serial + 1)) ""
 run revoked scheduled --now
 expect refused "names no CI key"
-state | grep -qx "key-serial 2" || problem "$name: the revoking statement was not remembered"
+state | grep -qx "key-serial $((serial + 1))" || problem "$name: the revoking statement was not remembered"
 the_release
 run older-statement scheduled --now
-expect refused "older (number 1) than one seen before (2)"
+expect refused "older (number $serial) than one seen before ($((serial + 1)))"
 fresh
 the_release
 rm "$latest/$manifest.sig"
-statement 2 "$(fingerprint "$work/keys/private/ci.pub")"
+statement $((serial + 1)) "$(fingerprint "$work/keys/private/ci.pub")"
 run not-signed scheduled --now
 expect not-signed "not signed"
-state | grep -qx "key-serial 2" || problem "$name: the statement was not remembered"
+state | grep -qx "key-serial $((serial + 1))" || problem "$name: the statement was not remembered"
 rm "$latest/$manifest"
-statement 3 ""
+statement $((serial + 2)) ""
 run no-manifest scheduled --now
 expect no-release "no macOS manifest"
-state | grep -qx "key-serial 3" || problem "$name: the statement was not remembered"
+state | grep -qx "key-serial $((serial + 2))" || problem "$name: the statement was not remembered"
 the_release
 run older-than-both scheduled --now
-expect refused "older (number 1) than one seen before (3)"
+expect refused "older (number $serial) than one seen before ($((serial + 2)))"
 
 # 7. Check 2: the version, the sequence number.
 configure on "$version"
@@ -546,14 +549,14 @@ skipped && problem "$name: the package was opened"
 # 8c. The state: cut short, it is read from its copy; with both cut short
 # nothing is checked, until Installer installed the program again.
 the_release
-statement 5 "$(fingerprint "$work/keys/private/ci.pub")"
+statement $((serial + 4)) "$(fingerprint "$work/keys/private/ci.pub")"
 fresh
 run state-kept scheduled --now
 expect offered "open in Installer"
 "$updater" test-set-state 'format 2\nsequence 1' > /dev/null
 the_release
 run state-from-its-copy scheduled --now
-expect refused "older (number 1) than one seen before (5)"
+expect refused "older (number $serial) than one seen before ($((serial + 4)))"
 state | grep -qx "end [0-9]*" || problem "$name: the state was not written whole again"
 lose_state() {
   "$updater" test-set-state 'format 2\nsequence 1' > /dev/null
@@ -615,7 +618,7 @@ if sudo -n true 2> /dev/null; then
   [ "$(stat -f %i "$placed")" != "$first" ] || problem "installing the same version again kept the program's file"
   run installed-again scheduled --now
   expect offered "open in Installer"
-  state | grep -qx "key-serial 1" || problem "$name: the state did not start afresh"
+  state | grep -qx "key-serial $serial" || problem "$name: the state did not start afresh"
   lose_state
   stopped installed-lost-again state-unreadable
   updater=$built
@@ -688,7 +691,7 @@ stream "${files[@]}" | "$updater" verify-release - 0.1.0 > "$evidence/$number-$n
 echo "--- $number $name: verify-release - 0.1.0 (exit $?)"
 sed 's/^/    /' "$evidence/$number-$name.txt"
 grep -q "refused: $package: pkgutil:" "$evidence/$number-$name.txt" || problem "$name: pkgutil did not refuse the unsigned package"
-grep -q "signed by the CI key, which statement 1 names" "$evidence/$number-$name.txt" || problem "$name: the chain was not checked"
+grep -q "signed by the CI key, which statement $serial names" "$evidence/$number-$name.txt" || problem "$name: the chain was not checked"
 configure off
 number=$((number + 1))
 name=verify-release-unchecked

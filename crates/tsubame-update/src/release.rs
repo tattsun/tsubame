@@ -214,6 +214,7 @@ pub fn verify_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::CI_KEY_SERIAL_FLOOR;
     use crate::manifest::tests::example;
     use crate::sshsig::{self, tests::Fake};
     use crate::statement::tests::{ci_key, fingerprint, sign, statement};
@@ -235,7 +236,7 @@ mod tests {
         let manifest = manifest.as_bytes();
         let ci = ci_key(0x33);
         let by_ci = sign(manifest, &ci, sshsig::NAMESPACE);
-        let text = render(&statement(1, &fingerprint(&ci)));
+        let text = render(&statement(CI_KEY_SERIAL_FLOOR, &fingerprint(&ci)));
         let by_main = sign(text.as_bytes(), &trusted.signing, NAMESPACE);
         let release = Release {
             manifest: (manifest, &by_ci),
@@ -248,7 +249,9 @@ mod tests {
         assert!(!verified.installs[0].authenticode);
         let said = verified.lines.join("\n");
         assert!(
-            said.contains("signed by the CI key, which statement 1 names"),
+            said.contains(&format!(
+                "signed by the CI key, which statement {CI_KEY_SERIAL_FLOOR} names"
+            )),
             "{said}"
         );
         assert!(
@@ -297,7 +300,7 @@ mod tests {
             1,
         );
         let ci = ci_key(0x55);
-        let text = render(&statement(1, &fingerprint(&ci)));
+        let text = render(&statement(CI_KEY_SERIAL_FLOOR, &fingerprint(&ci)));
         let by_main = sign(text.as_bytes(), &trusted.signing, NAMESPACE);
         let trial_signed = sign(trial.as_bytes(), &ci, sshsig::NAMESPACE);
         let real_signed = sign(real.as_bytes(), &ci, sshsig::NAMESPACE);
@@ -364,7 +367,7 @@ mod tests {
         let trusted = Trusted::compiled();
         let mac = manifest::render(&crate::manifest::tests::example_macos());
         let ci = ci_key(0x66);
-        let text = render(&statement(1, &fingerprint(&ci)));
+        let text = render(&statement(CI_KEY_SERIAL_FLOOR, &fingerprint(&ci)));
         let by_main = sign(text.as_bytes(), &trusted.signing, NAMESPACE);
         let old = version("0.1.0");
         let check = |manifest: &str, signature: &[u8], trial| {
@@ -380,9 +383,9 @@ mod tests {
         assert_eq!(verified.signed_by, Role::Ci);
         let said = verified.lines.join("\n");
         assert!(
-            said.contains(
-                "tsubame-update-macos.json: signed by the CI key, which statement 1 names"
-            ),
+            said.contains(&format!(
+                "tsubame-update-macos.json: signed by the CI key, which statement {CI_KEY_SERIAL_FLOOR} names"
+            )),
             "{said}"
         );
         assert!(

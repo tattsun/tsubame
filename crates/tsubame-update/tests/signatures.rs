@@ -176,6 +176,24 @@ fn the_floor_is_the_repositorys_statement() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The repository's statement, as an updater that remembers the one before
+/// it checks it: with the keys compiled in and the platform's cryptography.
+#[cfg(any(windows, target_os = "macos"))]
+fn takes_the_repositorys_statement(crypto: &dyn sshsig::Crypto) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/update");
+    let text = std::fs::read(root.join("ci-key.json")).unwrap();
+    let signature = std::fs::read(root.join("ci-key.json.sig")).unwrap();
+    let read = statement::verify_statement(
+        &text,
+        &signature,
+        &keys::Trusted::compiled(),
+        keys::CI_KEY_SERIAL_FLOOR - 1,
+        crypto,
+    )
+    .expect("the updater takes packaging/update/ci-key.json");
+    assert_eq!(read.serial, keys::CI_KEY_SERIAL_FLOOR);
+}
+
 /// The encoding of an RSA public key that Apple's Security framework
 /// takes (the Mac's updater) is PKCS #1's, as `ssh-keygen -e -m PEM`
 /// writes it.
@@ -227,6 +245,11 @@ mod macos {
             keys::fingerprint(&Apple.sha256(&compiled.spare.blob)),
             keys::SPARE_FINGERPRINT
         );
+    }
+
+    #[test]
+    fn takes_the_repositorys_statement_with_apples_cryptography() {
+        takes_the_repositorys_statement(&Apple);
     }
 
     #[test]
@@ -457,6 +480,11 @@ mod windows {
             keys::fingerprint(&Cng.sha256(&compiled.spare.blob)),
             keys::SPARE_FINGERPRINT
         );
+    }
+
+    #[test]
+    fn takes_the_repositorys_statement_with_windows_cryptography() {
+        takes_the_repositorys_statement(&Cng);
     }
 
     #[test]
