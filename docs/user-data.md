@@ -700,7 +700,7 @@ found by name when the dictionary is built (`MOZC_POS_CLASSES` in
 | `副詞`, `連体詞`, `接続詞`, `感動詞`, `接頭語`, `終助詞`, `句読点` | The class of that name |
 | `助数詞`, `接尾一般`, `接尾人名`, `接尾地名` | The matching suffix class |
 | `動詞ワ行五段` and the other `動詞…五段`, `動詞ハ行四段`, `動詞一段`, `動詞カ変`, `動詞サ変`, `動詞ザ変`, `動詞ラ変`, `形容詞`; also `動詞カ行促音便`, `動詞ワ行ウ音便` | **Conjugated**: every form converts ([below](#verbs-and-adjectives)) |
-| `抑制単語` | Takes a word away: conversions no longer offer the system dictionary's words with this reading and spelling. Suggestions while typing still can |
+| `抑制単語` | Takes a word away: conversions and suggestions no longer offer the system dictionary's words with this reading and spelling. The input history is not touched ([suggestions.md](suggestions.md#limits)) |
 | `サジェストのみ` | Offered as a suggestion while typing its reading, never as a conversion |
 | Anything else | Kept under its name, converted as a noun; `import` lists such names |
 

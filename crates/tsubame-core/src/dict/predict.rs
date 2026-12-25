@@ -138,6 +138,19 @@ impl Dictionary {
     /// classes that never start a phrase are left out; the same reading and
     /// spelling is returned once.
     pub fn predict(&self, prefix: &str, next: Option<&[char]>, n: usize) -> Vec<Prediction> {
+        self.predict_if(prefix, next, n, |_, _| true)
+    }
+
+    /// [`Dictionary::predict`], of the words that `wanted` takes: it is
+    /// given the reading and the spelling. What it refuses does not count
+    /// towards `n`; the next best word comes instead.
+    pub fn predict_if(
+        &self,
+        prefix: &str,
+        next: Option<&[char]>,
+        n: usize,
+        wanted: impl Fn(&str, &str) -> bool,
+    ) -> Vec<Prediction> {
         if n == 0 || prefix.is_empty() {
             return Vec::new();
         }
@@ -214,7 +227,7 @@ impl Dictionary {
                     let seen = out
                         .iter()
                         .any(|p| p.reading == reading && self.surface_bytes(p.id) == surface);
-                    if !seen {
+                    if !seen && wanted(&reading, self.surface(id)) {
                         out.push(Prediction { id, reading, score });
                         if out.len() == n {
                             break;
@@ -297,6 +310,13 @@ mod tests {
             words(&dict, "きょう", None),
             ["きょうと/京都", "きょうは/教派"]
         );
+        // A refused word leaves its place to the next one, and only that
+        // spelling for that reading is refused.
+        let found = dict.predict_if("と", None, 3, |reading, surface| {
+            (reading, surface) != ("とり", "鳥")
+        });
+        let found: Vec<&str> = found.iter().map(|p| dict.surface(p.id)).collect();
+        assert_eq!(found, ["東京", "東京都", "十"]);
         // Readings outside the Basic Multilingual Plane.
         assert_eq!(words(&dict, "\u{1b001}", None), ["\u{1b001}き/駅"]);
         assert!(dict.predict("", None, 3).is_empty());
