@@ -117,8 +117,10 @@ what tsubame learned.
   administrator, cannot read them: in
   `%LOCALAPPDATA%\tsubame` on Windows, and on the Mac in the folder in
   `~/Library/Group Containers` whose name ends in
-  `io.github.tattsun.tsubame`. On Windows, other programs that you run can
-  read them. On the Mac, macOS asks you before another program opens that
+  `io.github.tattsun.tsubame`. On Windows the input history is also
+  encrypted: it cannot be read from a copy of the folder, nor from the disk
+  once it is taken out, unless somebody knows your Windows password. Other
+  programs that you run can still read all of them, the input history too. On the Mac, macOS asks you before another program opens that
   folder (except programs you gave Full Disk Access).
 - **In password fields tsubame converts nothing and learns nothing.** A field
   that its program does not mark as one looks like any other, and is treated

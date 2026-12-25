@@ -63,6 +63,8 @@ ALIASES = {
     "InputScope": "i32",
     "TF_CONTEXT_EDIT_CONTEXT_FLAGS": "u32",
     "INSERT_TEXT_AT_SELECTION_FLAGS": "u32",
+    "TEXT_STORE_LOCK_FLAGS": "u32",
+    "TEXT_STORE_TEXT_CHANGE_FLAGS": "u32",
     "TfClientId": "u32",
     "TfEditCookie": "u32",
     "TfGuidAtom": "u32",

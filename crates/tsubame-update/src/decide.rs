@@ -67,6 +67,19 @@ pub enum Refusal {
     NoPublisher,
 }
 
+impl Refusal {
+    /// Whether no later release changes it for this version: its user
+    /// installs a new one by hand.
+    pub fn by_hand(&self) -> bool {
+        match self {
+            Refusal::SpareChangedWithoutSpare
+            | Refusal::KeysChangedByCiKey
+            | Refusal::TooOld { .. } => true,
+            Refusal::OlderSequence { .. } | Refusal::NoInstaller | Refusal::NoPublisher => false,
+        }
+    }
+}
+
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

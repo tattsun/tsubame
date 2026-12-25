@@ -89,6 +89,7 @@ pub fn read(install_dir: Option<&Path>) -> Updates {
         installed,
         last,
         older,
+        now: None,
     }
 }
 

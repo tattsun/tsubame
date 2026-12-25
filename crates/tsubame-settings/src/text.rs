@@ -885,11 +885,7 @@ pub fn mac_updates(lang: Lang, installed: &str, updates: Option<&Updates>) -> St
             Some(false) => lines.push("組織の設定でオフになっています。".to_string()),
             None => {}
         }
-        lines.extend(mac_last_check(
-            "最後の確認",
-            updates.last.as_ref(),
-            installed,
-        ));
+        lines.extend(mac_last_check("最後の確認", updates, installed));
     }
     lines.push(
         "新しいバージョンは、tsubame のサイト(https://tattsun.github.io/tsubame/)から\
@@ -977,8 +973,13 @@ fn checked_at(last: &LastCheck) -> String {
 /// have their forms, and anything else reads as a result that cannot be
 /// read. A version not newer than `installed` was installed after the
 /// check, so it reads as up to date.
-fn mac_last_check(label: &str, last: Option<&LastCheck>, installed: &str) -> Vec<String> {
-    let Some(last) = last else {
+///
+/// While updates are on, a last line says that it has been like this for
+/// long ([`LONG`]): no check has ended since (the updater is not started),
+/// or each of them came to nothing. For whatever reason: the ones that no
+/// later check mends are among them, as when tsubame's keys were replaced.
+fn mac_last_check(label: &str, updates: &Updates, installed: &str) -> Vec<String> {
+    let Some(last) = &updates.last else {
         return vec![format!("{label}: まだありません")];
     };
     let unreadable = "最後の確認の結果を読み取れませんでした。".to_string();
@@ -993,7 +994,7 @@ fn mac_last_check(label: &str, last: Option<&LastCheck>, installed: &str) -> Vec
         .filter(|_| version.is_some())
         .unwrap_or("");
     let found = match last.outcome.as_str() {
-        "up-to-date" => "最新です。".to_string(),
+        "up-to-date" => LATEST.to_string(),
         "no-release" => "更新を配布しているリリースはまだありません。".to_string(),
         "not-signed" => {
             "最新のリリースには更新の署名がまだないため、何もしませんでした。".to_string()
@@ -1010,12 +1011,16 @@ fn mac_last_check(label: &str, last: Option<&LastCheck>, installed: &str) -> Vec
                      Mac の空き容量を確かめてください。あとで、もう一度試します。"
             .to_string(),
         "offered" | "available" | "not-installed" | "cannot-check" | "waiting"
+        | "install-by-hand"
             if version.is_none() =>
         {
             unreadable
         }
-        "offered" | "available" | "not-installed" | "cannot-check" | "waiting" if !newer => {
-            "最新です。".to_string()
+        "offered" | "available" | "not-installed" | "cannot-check" | "waiting"
+        | "install-by-hand"
+            if !newer =>
+        {
+            LATEST.to_string()
         }
         "offered" => {
             format!(
@@ -1033,9 +1038,65 @@ fn mac_last_check(label: &str, last: Option<&LastCheck>, installed: &str) -> Vec
         "waiting" => format!(
             "{named} のパッケージが 3 回続けて確かめられなかったため、次のリリースが出るまでダウンロードしません。"
         ),
+        "install-by-hand" => format!(
+            "{named} が出ています。いまのバージョンからは自動で更新できないため、\
+             tsubame のサイトからダウンロードして入れてください。"
+        ),
         _ => unreadable,
     };
-    vec![format!("{label}: {checked}"), found]
+    let long = |since: Option<&str>| {
+        updates.on()
+            && updates
+                .now
+                .zip(since.and_then(mac_seconds))
+                .is_some_and(|(now, since)| now >= since + LONG)
+    };
+    let mut lines = vec![format!("{label}: {checked}")];
+    let not_checked = "2 週間以上、更新を確認できていません。\
+                       新しいバージョンが出ていないか、tsubame のサイトで確かめてください。";
+    let still = match last.outcome.as_str() {
+        // It says what to do already.
+        "state-unreadable" => None,
+        _ if long(Some(&last.checked)) => Some(not_checked),
+        _ if !long(last.failing_since.as_deref()) => None,
+        "no-release" | "not-signed" | "check-failed" | "refused" => Some(not_checked),
+        "not-installed" | "cannot-check" | "waiting" if newer => Some(
+            "この状態が 2 週間以上続いています。\
+             tsubame のサイトで新しいバージョンを確かめてください。",
+        ),
+        _ => None,
+    };
+    // What was the latest then may not be now.
+    if still.is_none() || found != LATEST {
+        lines.push(found);
+    }
+    lines.extend(still.map(str::to_string));
+    lines
+}
+
+/// What the 更新 page of the Mac says of a version that is the latest.
+const LATEST: &str = "最新です。";
+
+/// How long the Mac's updater may come to nothing before the 更新 page says
+/// so: two weeks, longer than a Mac usually rests while its user is away.
+const LONG: u64 = 14 * 24 * 60 * 60;
+
+/// `YYYY-MM-DDTHH:MM:SSZ` in seconds since 1970; `None` for anything else.
+fn mac_seconds(text: &str) -> Option<u64> {
+    mac_checked_at(text)?;
+    let number = |at: std::ops::Range<usize>| text[at].parse::<u64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Howard Hinnant's days from civil, the year beginning in March.
+    let (year, month) = match month {
+        1 | 2 => (year - 1, month + 9),
+        _ => (year, month - 3),
+    };
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1;
+    Some((days - 719_468) * 86_400 + hour * 3600 + minute * 60 + second)
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ`, as the updater writes it, shown as
@@ -1485,6 +1546,9 @@ const DATA_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The one of them that is encrypted on Windows.
+const ENCRYPTED_FILE: &str = "input-history.tsv";
+
 /// What a card of [`Safety`] says now, under its title: a few lines, each
 /// what the host or the machine reports.
 pub fn safety(lang: Lang, safety: Safety, settings: &Settings) -> String {
@@ -1564,6 +1628,27 @@ fn storage_state(system: System, settings: &Settings) -> Vec<String> {
         Some(dir) => dir.to_string(),
         None => "保存場所がわかりません。".to_string(),
     }];
+    // The history is encrypted only on Windows, and only there can that
+    // fail. Right after the folder: a card keeps the height it had when the
+    // window opened, and what no longer fits is cut off at its end.
+    if system == System::Windows {
+        let notices = settings.history_notices();
+        if notices.unsaved {
+            lines.push(
+                "いまは入力履歴を保存できていません。保存は自動でやり直しています。変換には\
+                 影響しませんが、このままパソコンを終了すると、保存できていない分は残りません。"
+                    .to_string(),
+            );
+        }
+        if notices.began_anew {
+            lines.push(
+                "前の入力履歴を開けなかったので、新しく始めました。Windows のパスワードを\
+                 リセットしたときなどに起こります。前の履歴は、「サジェスト」のページの\
+                 「入力履歴を消去」でいっしょに消えます。"
+                    .to_string(),
+            );
+        }
+    }
     // The host keeps no user data in a folder that fails its checks, so
     // this is said only while it keeps some.
     if settings.error().is_none() {
@@ -1576,11 +1661,15 @@ fn storage_state(system: System, settings: &Settings) -> Vec<String> {
         }
         lines.push(said);
     }
-    lines.extend(
-        DATA_FILES
-            .iter()
-            .map(|(name, holds)| format!("{name}: {holds}")),
-    );
+    lines.extend(DATA_FILES.iter().map(|&(name, holds)| {
+        let encrypted = system == System::Windows && name == ENCRYPTED_FILE;
+        let how = if encrypted {
+            "(暗号化して保存)"
+        } else {
+            ""
+        };
+        format!("{name}: {holds}{how}")
+    }));
     lines
 }
 
@@ -1618,9 +1707,9 @@ fn network_state_on(system: System, updates: &Updates) -> Vec<String> {
             .to_string(),
         ];
         match &updates.last {
-            Some(last) => lines.extend(mac_last_check(
+            Some(_) => lines.extend(mac_last_check(
                 "最後に確認した日時",
-                Some(last),
+                updates,
                 env!("CARGO_PKG_VERSION"),
             )),
             None => lines.push("まだ一度も確認していません。".to_string()),
@@ -2108,6 +2197,7 @@ mod tests {
             installed: true,
             last: LastCheck::parse("checked 2026-12-12T10:00:00Z\noutcome up-to-date\n"),
             older: Vec::new(),
+            now: None,
         });
         let said = safety(Lang::Ja, Safety::Network, &settings);
         assert!(said.starts_with(first));
@@ -2154,6 +2244,59 @@ mod tests {
             assert!(said.contains(suffix), "{name}");
         }
         assert!(said.lines().count() <= safety_lines(Safety::Storage));
+        // The one that is encrypted, where it is.
+        let encrypted = format!("{HISTORY_FILE}: 入力履歴(暗号化して保存)");
+        assert!(said.lines().any(|line| line == encrypted), "{said}");
+        assert_eq!(said.matches("暗号化").count(), 1);
+        let mac = safety_on(Lang::Ja, System::MacOs, Safety::Storage, &settings);
+        assert!(!mac.contains("暗号化"), "{mac}");
+    }
+
+    /// The files by which the host says that the history was begun anew, or
+    /// is not being saved, are said on Windows, right after the folder and
+    /// without their names. Not on the Mac, where neither can happen the
+    /// same way.
+    #[test]
+    fn the_storage_card_says_when_the_history_is_lost_or_not_saved() {
+        use tsubame_host::userdata::{DAMAGED_HISTORY_FILE, HISTORY_UNSAVED_FILE};
+        let host = Reporting::new();
+        let dir = std::env::temp_dir().join(format!("tsubame-notices-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let says = |system| {
+            let mut settings = Settings::new();
+            settings.refresh(&host);
+            settings.look_at_data_dir(Some(&dir));
+            safety_on(Lang::Ja, system, Safety::Storage, &settings)
+        };
+        // No folder yet, then one in which nothing is wrong.
+        assert!(says(System::Windows).starts_with("保存場所がわかりません。\nこの"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (usual, mac) = (says(System::Windows), says(System::MacOs));
+        let folder = dir.display().to_string();
+        assert!(usual.starts_with(&format!("{folder}\nこの")), "{usual}");
+
+        let anew = "前の入力履歴を開けなかったので、新しく始めました。Windows のパスワードを\
+                    リセットしたときなどに起こります。前の履歴は、「サジェスト」のページの\
+                    「入力履歴を消去」でいっしょに消えます。";
+        let unsaved = "いまは入力履歴を保存できていません。保存は自動でやり直しています。変換には\
+                       影響しませんが、このままパソコンを終了すると、保存できていない分は残りません。";
+        // The button is on that page, by that name.
+        assert_eq!(T::PageSuggest.get(Lang::Ja), "サジェスト");
+        assert!(T::ClearHistory.get(Lang::Ja).starts_with("入力履歴を消去"));
+        let rest = usual.strip_prefix(&folder).unwrap();
+        std::fs::write(dir.join(DAMAGED_HISTORY_FILE), b"x").unwrap();
+        assert_eq!(says(System::Windows), format!("{folder}\n{anew}{rest}"));
+        std::fs::write(dir.join(HISTORY_UNSAVED_FILE), b"").unwrap();
+        assert_eq!(
+            says(System::Windows),
+            format!("{folder}\n{unsaved}\n{anew}{rest}")
+        );
+        std::fs::remove_file(dir.join(DAMAGED_HISTORY_FILE)).unwrap();
+        assert_eq!(says(System::Windows), format!("{folder}\n{unsaved}{rest}"));
+        assert_eq!(says(System::MacOs), mac);
+        std::fs::remove_file(dir.join(HISTORY_UNSAVED_FILE)).unwrap();
+        assert_eq!(says(System::Windows), usual);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The texts of the 覚えたこと and 安全のしくみ pages, and the state the
@@ -2238,6 +2381,7 @@ mod tests {
                     "checked 2026-12-12T10:00:00Z\noutcome {outcome}\nversion 0.1.1\n"
                 )),
                 older: vec!["Microsoft Edge".to_string(), "メモ帳".to_string()],
+                now: None,
             };
             said.push(updates_state(Lang::Ja, Some(&updates), "0.1.0"));
         }
@@ -2574,6 +2718,7 @@ mod tests {
             "waiting",
             "broken",
             "state-unreadable",
+            "install-by-hand",
         ] {
             for (on, policy) in [
                 (true, None),
@@ -2586,9 +2731,10 @@ mod tests {
                     policy,
                     installed: true,
                     last: LastCheck::parse(&format!(
-                        "checked 2026-12-22T10:00:00Z\noutcome {outcome}\nversion 0.6.0\nresult the result\n"
+                        "checked 2026-12-22T10:00:00Z\noutcome {outcome}\nversion 0.6.0\nfailing-since 2026-12-01T10:00:00Z\nresult the result\n"
                     )),
                     older: Vec::new(),
+                    now: Some(1_797_937_200),
                 };
                 said.push(mac_updates(Lang::Ja, "0.5.2", Some(&updates)));
                 let mut settings = Settings::new();
@@ -2687,6 +2833,7 @@ mod tests {
                 "checked 2026-12-22T10:00:00Z\noutcome offered\nversion 0.6.0\nresult opened\n",
             ),
             older: Vec::new(),
+            now: None,
         };
         let page = mac_updates(Lang::Ja, "0.5.2", Some(&offered));
         assert!(
@@ -2721,6 +2868,7 @@ mod tests {
                 installed: true,
                 last: LastCheck::parse(text),
                 older: Vec::new(),
+                now: None,
             };
             let mut settings = Settings::new();
             settings.set_updates(updates.clone());
@@ -2741,6 +2889,7 @@ mod tests {
             "waiting",
             "broken",
             "state-unreadable",
+            "install-by-hand",
             "something-new",
         ] {
             let (shown, card) = page(&format!(
@@ -2843,6 +2992,111 @@ mod tests {
         );
     }
 
+    /// The Mac's 更新 page says what no later check mends, and when the
+    /// updater has come to nothing for two weeks, whatever the reason, while
+    /// updates are on.
+    #[test]
+    fn the_mac_says_when_updates_have_stopped() {
+        const DAY: u64 = 24 * 60 * 60;
+        // 2026-12-22T10:00:00Z.
+        let checked = 1_797_933_600;
+        assert_eq!(mac_seconds("2026-12-22T10:00:00Z"), Some(checked));
+        assert_eq!(mac_seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(mac_seconds("2000-02-29T00:00:00Z"), Some(951_782_400));
+        for wrong in [
+            "2026-13-01T00:00:00Z",
+            "2026-00-01T00:00:00Z",
+            "1969-12-31T00:00:00Z",
+            "",
+            "x",
+        ] {
+            assert_eq!(mac_seconds(wrong), None, "{wrong}");
+        }
+        let updates = |lines: &str, on, now| Updates {
+            answer: Some(on),
+            installed: true,
+            last: LastCheck::parse(&format!("checked 2026-12-22T10:00:00Z\n{lines}")),
+            now: Some(now),
+            ..Updates::default()
+        };
+        // What the page says under the time of the last check.
+        let said = |lines: &str, on, now| {
+            let page = mac_updates(Lang::Ja, "0.5.2", Some(&updates(lines, on, now)));
+            let from = page.find("(UTC)\n").unwrap() + "(UTC)\n".len();
+            let to = page.find("新しいバージョンは、tsubame のサイト(").unwrap();
+            page[from..to].trim_end().to_string()
+        };
+        let not_checked = "2 週間以上、更新を確認できていません。新しいバージョンが出ていないか、tsubame のサイトで確かめてください。";
+        let lasts = "この状態が 2 週間以上続いています。tsubame のサイトで新しいバージョンを確かめてください。";
+
+        // No check has ended for two weeks: not "the latest" any more.
+        let latest = "outcome up-to-date\nversion 0.5.2\n";
+        assert_eq!(said(latest, true, checked + 14 * DAY - 1), "最新です。");
+        assert_eq!(said(latest, true, checked + 14 * DAY), not_checked);
+        let offered = "outcome offered\nversion 0.6.0\n";
+        let waits = said(offered, true, checked);
+        assert!(waits.ends_with("インストールを待っています。"), "{waits}");
+        assert_eq!(
+            said(offered, true, checked + 14 * DAY),
+            format!("{waits}\n{not_checked}")
+        );
+        // Switched off, or a clock that was set back.
+        assert_eq!(said(latest, false, checked + 99 * DAY), "最新です。");
+        assert_eq!(said(latest, true, 0), "最新です。");
+
+        // Checks that end, each of them for nothing.
+        for (outcome, notice) in [
+            ("no-release", not_checked),
+            ("not-signed", not_checked),
+            ("check-failed", not_checked),
+            ("refused", not_checked),
+            ("not-installed", lasts),
+            ("cannot-check", lasts),
+            ("waiting", lasts),
+        ] {
+            let lines =
+                format!("outcome {outcome}\nversion 0.6.0\nfailing-since 2026-12-08T10:00:00Z\n");
+            let first = said(&lines, true, checked - 1);
+            assert!(!first.contains("2 週間以上"), "{outcome}: {first}");
+            assert_eq!(said(&lines, true, checked), format!("{first}\n{notice}"));
+            assert_eq!(said(&lines, false, checked), first, "{outcome}");
+            // A time that is none.
+            let wrong = lines.replace("2026-12-08T10:00:00Z", "long ago");
+            assert_eq!(said(&wrong, true, checked), first, "{outcome}");
+        }
+        // The version it could not install is installed by now.
+        let done = "outcome waiting\nversion 0.5.2\nfailing-since 2026-12-08T10:00:00Z\n";
+        assert_eq!(said(done, true, checked), "最新です。");
+        // What says already what to do.
+        let again = said("outcome state-unreadable\n", true, checked + 99 * DAY);
+        assert!(
+            again.contains("入れ直すと") && !again.contains("2 週間以上"),
+            "{again}"
+        );
+        let by_hand = "outcome install-by-hand\nversion 0.6.0\n";
+        assert_eq!(
+            said(by_hand, true, checked),
+            "0.6.0 が出ています。いまのバージョンからは自動で更新できないため、tsubame のサイトからダウンロードして入れてください。"
+        );
+        assert_eq!(
+            said(&by_hand.replace("0.6.0", "0.5.2"), true, checked),
+            "最新です。"
+        );
+        let none = said("outcome install-by-hand\n", true, checked);
+        assert_eq!(none, "最後の確認の結果を読み取れませんでした。");
+
+        // The card on the network has room for the longest.
+        let mut settings = Settings::new();
+        settings.refresh(&Reporting::new());
+        settings.set_updates(updates(offered, true, checked + 14 * DAY));
+        let card = safety_on(Lang::Ja, System::MacOs, Safety::Network, &settings);
+        assert!(card.ends_with(not_checked), "{card}");
+        assert!(
+            card.lines().count() <= safety_lines(Safety::Network),
+            "{card}"
+        );
+    }
+
     #[test]
     fn a_macos_export_is_summed_up_in_items() {
         let text = "<plist><array>\
@@ -2910,6 +3164,7 @@ mod tests {
                 "checked 2026-12-12T10:00:00Z\noutcome updated\nversion 0.4.0\n",
             ),
             older: Vec::new(),
+            now: None,
         };
         let none = updates_state(Lang::Ja, Some(&updates), "0.4.0");
         assert!(!none.contains("前のバージョン"), "{none}");

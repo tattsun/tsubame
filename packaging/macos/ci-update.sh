@@ -478,7 +478,7 @@ fresh
 write_manifest 9.0.0
 publish
 run too-old scheduled --now
-expect not-installed "install it by hand"
+expect install-by-hand "install it by hand"
 
 # 8. Check 3: a package that is not the manifest's.
 configure off

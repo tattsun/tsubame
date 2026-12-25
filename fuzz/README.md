@@ -11,6 +11,7 @@ host as the least trusted of its clients meets it:
 | `frames` | The frame splitter of the protocol between frontends and the host, fed a stream in arbitrary pieces, with both decoders behind it |
 | `import_file` | Reading a dictionary file exported by another input method (`tsubame_core::user::import`, with macOS's property list in `user::plist`): encodings, formats, limits |
 | `sandboxed_session` | A whole engine host, run in-process, fed request sequences through the endpoint for sandboxed applications (Unix) |
+| `sealed_file` | The form of an encrypted file (`tsubame_ipc::store::sealed`), which the host reads the input history as on Windows, up to where the system's cryptography takes over |
 | `update_address` | The updater's reading of the addresses GitHub redirects it to (`tsubame_update::url`): only `https` to GitHub's two hosts |
 | `update_manifest` | The update manifest and the strict JSON reader under it (`tsubame_update::manifest`, `tsubame_update::json`) |
 | `update_package` | The macOS updater reading what an installer package is (`tsubame_update::package`): the archive's table of contents and `PackageInfo`, decompressed and read as XML (Unix) |

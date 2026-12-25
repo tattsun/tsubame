@@ -106,6 +106,7 @@ use crate::guids::{
 };
 use crate::modebar::{self, Action, ModeButton};
 use crate::notice;
+use crate::refusals::Refusals;
 use crate::ticker::{Alarm, Ticker};
 use crate::tools::{self, Tool};
 use crate::trace::{self, Counter, Gauges, Timer};
@@ -134,10 +135,6 @@ enum Pending {
     /// composition again (Ctrl+Backspace).
     Retract(Vec<u16>),
 }
-
-/// How many edits in a row an application may refuse before tsubame stops
-/// composing in that place.
-const MAX_REFUSALS: u32 = 3;
 
 /// How often a conversion on screen looks for a better one pushed by the
 /// host.
@@ -620,8 +617,8 @@ struct State {
     /// An edit session of ours is running.
     syncing: bool,
     tested: Option<Tested>,
-    /// Edits the application refused in a row.
-    refusals: u32,
+    /// What the application of `focus` refused in a row.
+    refusals: Refusals,
     /// Whether this thread has the keyboard.
     foreground: bool,
 }
@@ -983,6 +980,30 @@ impl State {
             .is_some_and(|focus| same_context(focus, context))
     }
 
+    /// Drops what waits for an edit session on `context`, and the
+    /// composition that is open there.
+    fn drop_edits(&mut self, context: &ITfContext) {
+        self.commits
+            .retain(|(home, _)| !same_context(home, context));
+        if self
+            .doc
+            .as_ref()
+            .is_some_and(|doc| same_context(&doc.context, context))
+        {
+            self.doc = None;
+        }
+    }
+
+    /// Composes nothing more in the focused place: keys pass through as
+    /// direct input until the focus moves.
+    fn stop_composing(&mut self) {
+        self.policy_known = true;
+        self.closed = false;
+        let _ = self.machine.enter(Policy::Disabled, &mut self.engine);
+        self.hide_window();
+        self.publish();
+    }
+
     /// Hides the candidate window, whatever it lists, and drops a list of
     /// suggestions that waits to be drawn.
     fn hide_window(&mut self) {
@@ -1144,7 +1165,7 @@ impl Core {
                 awaiting_layout: false,
                 syncing: false,
                 tested: None,
-                refusals: 0,
+                refusals: Refusals::default(),
                 foreground: true,
             }),
         })
@@ -1583,7 +1604,7 @@ impl Core {
                 state.awaiting_layout = false;
                 state.tested = None;
                 state.passed = None;
-                state.refusals = 0;
+                state.refusals = Refusals::default();
                 state.hide_window();
             }
             // Until the new place has been looked at, nothing is composed
@@ -1748,6 +1769,9 @@ impl Core {
             ),
             None => return,
         };
+        if matches && let Some(focus) = &focus {
+            self.ask_once_more(focus);
+        }
         if !matches {
             // SAFETY: the framework passes null or a live context that it
             // keeps alive for the duration of the call.
@@ -2431,34 +2455,80 @@ impl Core {
         granted
     }
 
-    /// The application would not let us edit `context`. After a few
-    /// refusals in a row tsubame stops composing there: keys pass through
-    /// as direct input until the focus moves.
+    /// The application would not let us edit `context`. In the focused
+    /// place what waits is kept until the next key, before which the
+    /// application is asked once more ([`Core::ask_once_more`]).
     fn refused(&self, context: &ITfContext) {
-        let Some(mut guard) = self.active() else {
+        let Some(mut state) = self.active() else {
             return;
         };
-        let state = &mut *guard;
-        state.refusals += 1;
-        if state.refusals < MAX_REFUSALS {
+        state.refusals.session_refused();
+        if state.refusals.sessions_refused() && !state.is_focus(context) {
+            state.drop_edits(context);
+        }
+    }
+
+    /// Before a key in the focused place `focus`, if its application has
+    /// refused the last few edits: asks for one more. If it is granted,
+    /// everything typed meanwhile is in the document, and the key goes on
+    /// from there. If not, tsubame stops composing there. What was typed is
+    /// then lost: it cannot be put into the document now, and this key
+    /// reaches the application, so that later it would stand in the wrong
+    /// place.
+    fn ask_once_more(self: &Rc<Self>, focus: &ITfContext) {
+        let refusing = self.active().is_some_and(|state| {
+            state.refusals.sessions_refused() && state.machine.policy() != Policy::Disabled
+        });
+        if !refusing || self.request(focus, Purpose::Sync) {
             return;
         }
-        state
-            .commits
-            .retain(|(home, _)| !same_context(home, context));
-        if state
-            .doc
-            .as_ref()
-            .is_some_and(|doc| same_context(&doc.context, context))
+        if let Some(mut state) = self.active()
+            && state.is_focus(focus)
         {
-            state.doc = None;
+            state.drop_edits(focus);
+            state.stop_composing();
         }
-        if state.is_focus(context) {
-            state.policy_known = true;
-            state.closed = false;
-            let _ = state.machine.enter(Policy::Disabled, &mut state.engine);
-            state.hide_window();
-            state.publish();
+    }
+
+    /// The application let the session `ec` run and would not show the
+    /// composition in `context`; `doc` is one that could be started and not
+    /// written. After a few in a row tsubame stops composing there. What has
+    /// been typed goes in as final text, which such an application takes,
+    /// as when the focus leaves a composition.
+    fn not_shown(self: &Rc<Self>, ec: u32, context: &ITfContext, doc: Option<Doc>) {
+        let text = {
+            let Some(mut guard) = self.active() else {
+                return;
+            };
+            let state = &mut *guard;
+            if !state.refusals.composition_refused() || !state.is_focus(context) {
+                return;
+            }
+            let out = state.machine.finish(&mut state.engine);
+            state.stop_composing();
+            out.commit.unwrap_or_default()
+        };
+        if doc.is_some() || !text.is_empty() {
+            self.commit(ec, context, doc, &utf16(&text));
+        }
+    }
+
+    /// Puts final text into `context`, inside the session `ec`: in place of
+    /// the composition it came from, if that is still open, otherwise at
+    /// the cursor.
+    fn commit(&self, ec: u32, context: &ITfContext, doc: Option<Doc>, text: &[u16]) {
+        trace::count(Counter::Commits);
+        let placed = match doc {
+            Some(open) => {
+                self.forget(&open);
+                edit::finish(ec, &open, Some(text))
+                    .or_else(|_| edit::insert_text(ec, context, text))
+            }
+            None => edit::insert_text(ec, context, text),
+        };
+        if let Err(hr) = placed {
+            trace::count(Counter::EditFailures);
+            trace::note("committed text could not be inserted", i64::from(hr));
         }
     }
 
@@ -2790,7 +2860,7 @@ impl Core {
                 return;
             };
             let state = &mut *guard;
-            state.refusals = 0;
+            state.refusals.session_ran();
             state.syncing = true;
             let (mine, others): (Vec<_>, Vec<_>) = core::mem::take(&mut state.commits)
                 .into_iter()
@@ -2844,21 +2914,7 @@ impl Core {
                     continue;
                 }
             };
-            trace::count(Counter::Commits);
-            // Final text replaces the composition it came from, if that is
-            // still open; otherwise it goes in at the cursor.
-            let placed = match doc.take() {
-                Some(open) => {
-                    self.forget(&open);
-                    edit::finish(ec, &open, Some(text))
-                        .or_else(|_| edit::insert_text(ec, context, text))
-                }
-                None => edit::insert_text(ec, context, text),
-            };
-            if let Err(hr) = placed {
-                trace::count(Counter::EditFailures);
-                trace::note("committed text could not be inserted", i64::from(hr));
-            }
+            self.commit(ec, context, doc.take(), text);
         }
         let preedit = if stranded {
             // The state machine shows the commit as a composition again,
@@ -2920,13 +2976,13 @@ impl Core {
         self.place_window(ec, context, doc.as_ref(), focused, true);
         if let Some(mut state) = self.borrow() {
             state.syncing = false;
+            if focused && preedit.is_some() && !failed {
+                state.refusals.composition_shown();
+            }
         }
         if failed {
             trace::count(Counter::EditFailures);
-            // Counted like a refused edit. The count starts again with every
-            // session that runs, so failures of this kind alone do not add
-            // up to direct input.
-            self.refused(context);
+            self.not_shown(ec, context, doc);
         }
     }
 

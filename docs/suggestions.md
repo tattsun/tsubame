@@ -243,7 +243,8 @@ data shows which words were corrected, the history shows sentences. So the
 history has its own file (`input-history.tsv`) and its own ways to delete,
 and otherwise follows the rules of the learning data: the same directory and
 permissions, a checksum, an atomic replacement when it is written, a damaged
-file set aside ([user-data.md](user-data.md)).
+file set aside ([user-data.md](user-data.md)). On Windows it is also encrypted
+([user-data.md](user-data.md#encryption)).
 
 ## Speed: does it slow a key press?
 
@@ -357,5 +358,6 @@ since the longest simulated user wrote a few hundred sentences.
   list. Space offers them ([special-conversions.md](special-conversions.md)).
 * A spelling the user suppressed (`抑制単語` in the user dictionary) is
   kept out of conversions, not out of the system dictionary's suggestions.
-* The history is not encrypted by tsubame. What it is protected from, and
-  what not: [user-data.md](user-data.md#who-can-read-it).
+* The history is encrypted on Windows, and a text file on macOS and Linux.
+  What it is protected from, and what not:
+  [user-data.md](user-data.md#encryption).

@@ -8,8 +8,8 @@
 //! during a request), or turns a field into a password edit control in
 //! place. The cheap signs of that (`edit::is_closed_to_input`) are checked
 //! at every key. A place disabled for another reason (secure mode, a
-//! password or PIN input scope, an application that kept refusing edit
-//! sessions) stays disabled until the focus moves.
+//! password or PIN input scope, an application that kept refusing edits
+//! or compositions, `refusals.rs`) stays disabled until the focus moves.
 
 /// What to do at a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

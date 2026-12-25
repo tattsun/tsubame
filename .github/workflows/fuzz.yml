@@ -2,11 +2,12 @@ name: Fuzz
 
 # Fuzzes the decoders of both IPC formats, the engine host as a sandboxed
 # application meets it, the import of dictionary files from other input
-# methods, and what the updaters read (see fuzz/README.md): every night, on
-# demand for a chosen time and targets (`gh workflow run fuzz.yml --ref
-# <branch> -f seconds=600 -f targets="decode_request frames"`), and briefly
-# (60 seconds a target, up to four targets a job) on pull requests that
-# touch the protocol code, the host, the import or the updaters.
+# methods, the form of an encrypted file, and what the updaters read (see
+# fuzz/README.md): every night, on demand for a chosen time and targets (`gh
+# workflow run fuzz.yml --ref <branch> -f seconds=600 -f
+# targets="decode_request frames"`), and briefly (60 seconds a target, up to
+# four targets a job) on pull requests that touch the protocol code, the
+# user's files, the host, the import or the updaters.
 on:
   schedule:
     # Every night at 18:07 UTC, ten minutes a target.
@@ -22,6 +23,7 @@ on:
   pull_request:
     paths:
       - crates/tsubame-ipc/src/proto/**
+      - crates/tsubame-ipc/src/store/**
       - crates/tsubame-neural/src/wire.rs
       - crates/tsubame-host/src/**
       - crates/tsubame-core/src/user/**

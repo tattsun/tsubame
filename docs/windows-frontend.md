@@ -210,8 +210,16 @@ answer, so the two must agree. The document may only be changed inside an
   display attributes, then the candidate window. A session that is granted
   late, or after the application ended the composition on its own, therefore
   cannot write stale text.
-* If the application refuses edits three times in a row, tsubame stops
-  composing in that place and passes keys through until the focus moves.
+* If the application refuses three times in a row, tsubame stops composing
+  in that place: keys pass through as direct input until the focus moves. A
+  refusal now and then changes nothing. Two things can be refused, and they
+  are counted apart (`refusals.rs`):
+  * *The composition*: the edit session runs, but no composition starts, and
+    only final text gets in. At the third refusal what has been typed goes in
+    as final text, as when the focus moves.
+  * *The edit session*: nothing gets in. What was typed is kept, and the
+    application is asked once more before the next key. If the session is
+    granted then, nothing is lost and typing goes on in Japanese.
 * What a key does is decided by the state machine alone
   (`tsubame-frontend/src/machine.rs`); the DLL maps virtual-key codes to its
   `Key` type and nothing more. Keys that Windows treats specially are
@@ -1141,7 +1149,8 @@ that is not on an explicit list of DLLs of Windows itself:
 | | |
 |---|---|
 | Any file | `advapi32`, `api-ms-win-core-synch-l1-2-0`, `bcryptprimitives`, `combase`, `comctl32`, `comdlg32`, `dwmapi`, `gdi32`, `kernel32`, `ntdll`, `ole32`, `oleaut32`, `user32`, `userenv`, `uxtheme` |
-| `tsubame-update.exe` only | `bcrypt`, `crypt32`, `winhttp`, `wintrust` |
+| `tsubame-update.exe` only | `winhttp`, `wintrust` |
+| `tsubame-update.exe` and `tsubame-host.exe` only | `bcrypt`, `crypt32` (the host: only the two functions that encrypt and decrypt a key for the user, `CryptProtectData` and `CryptUnprotectData`; [user-data.md](user-data.md#encryption)) |
 | `tsubame-settings.exe` only | `rstrtmgr`, `version` |
 | `tsubame_setup.dll` only | `msi` |
 
@@ -1287,6 +1296,8 @@ MSI installed:
   tables, taking a commit back; password, read-only and private fields; a
   host that dies in the middle of a composition: in a rich edit control, much
   of it in a plain edit control too, and typing and converting in Edge;
+* a text field of the probe's own, with a text engine of its own, that
+  refuses compositions or edits, now and then or always;
 * the candidate window's place, look and mouse, its UI Automation events as a
   screen reader's client sees them, and UI-less mode, with the probe in the
   game's part;
@@ -1333,8 +1344,9 @@ No automatic check covers:
   menu stays learned.
 * **Keys can be lost where an application will not be read or edited.** If it
   refuses the synchronous read of a new field, the first key there passes as
-  direct input; if it refuses three edits in a row, what was typed into those
-  three is gone.
+  direct input; if it lets no edit in for three keys and refuses the next one
+  too, what was typed into the three is gone: tsubame cannot reach the
+  document, and later the text would stand behind the keys that did.
 * **After a host has hung**, conversion comes back up to a minute after the
   host does. If a host takes longer than three seconds to appear, what was
   typed by then can end up in the document unconverted, in Latin letters.
