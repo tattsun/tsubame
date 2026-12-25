@@ -39,7 +39,7 @@ tsubame（つばめ）は、Windows と Mac で使える日本語入力システ
 
 ### Mac
 
-1. GitHub の[最新のリリース](https://github.com/tattsun/tsubame/releases/latest)から `tsubame-<バージョン>-macos-arm64.pkg`（約 90 MB）をダウンロードして開きます。インストーラーには署名があり、Apple の公証も受けているので、そのまま開けます。
+1. GitHub の[最新のリリース](https://github.com/tattsun/tsubame/releases/latest)から `tsubame-<バージョン>-macos-arm64.pkg`（約 100 MB）をダウンロードして開きます。インストーラーには署名があり、Apple の公証も受けているので、そのまま開けます。
 2. 画面の案内に沿ってインストールします。この Mac のすべてのユーザーに入るので、管理者のパスワードを入力します。
 3. アップルメニューの「ログアウト」でログアウトし、もう一度ログインします。
 4. 「システム設定」の「キーボード」を開き、「テキスト入力」の「入力ソース」にある「編集…」を押します。左下の「+」を押し、「日本語」の中から「tsubame」を選んで「追加」を押します。

@@ -76,7 +76,7 @@ from a right click on あ / A in the taskbar, or from the Start menu's
 
 ### Mac
 
-1. Download `tsubame-<version>-macos-arm64.pkg` (about 90 MB) from
+1. Download `tsubame-<version>-macos-arm64.pkg` (about 100 MB) from
    the [latest release](https://github.com/tattsun/tsubame/releases/latest)
    and open it. The package is signed and has been notarized by Apple, so
    it opens as it is.
