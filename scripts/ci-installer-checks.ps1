@@ -484,14 +484,20 @@ $WerSettings = @('HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting', 'HK
 # runner's programs otherwise. Returns what Disable-CrashReports puts back.
 function Enable-CrashReports([string]$Dumps) {
     $before = @{ Mode = [TsubameInstaller.Native]::SetErrorMode(0); Entries = @() }
+    # (Consent 4 is what makes a report without asking; the server is this
+    # computer, on which none listens.)
     $wanted = @(@($WerSettings[0], 'Disabled', 0), @($WerSettings[0], 'DontShowUI', 1), @($WerSettings[0], 'ForceQueue', 1),
-        @($WerSettings[1], 'Disabled', 0), @("$($WerSettings[0])\LocalDumps", 'DumpFolder', $Dumps), @("$($WerSettings[0])\LocalDumps", 'DumpType', 1))
+        @($WerSettings[0], 'CorporateWERServer', '127.0.0.1'), @("$($WerSettings[0])\Consent", 'DefaultConsent', 4), @($WerSettings[1], 'Disabled', 0), @("$($WerSettings[0])\LocalDumps", 'DumpFolder', $Dumps), @("$($WerSettings[0])\LocalDumps", 'DumpType', 1))
     foreach ($place in $WerSettings) {
         $said = @(Get-ItemProperty -LiteralPath $place -ErrorAction SilentlyContinue | ForEach-Object { $_.PSObject.Properties } |
             Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Name)=$($_.Value)" })
         Write-Host "  ${place}: $($said -join ', ')"
     }
     Write-Host "  WerSvc: $((Get-Service -Name WerSvc -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Status), $($_.StartType)" })); error mode: $($before.Mode)"
+    if (Get-Command Get-WindowsErrorReporting -ErrorAction SilentlyContinue) {
+        Write-Host "  Get-WindowsErrorReporting: $(Get-WindowsErrorReporting -ErrorAction SilentlyContinue)"
+        [void](Enable-WindowsErrorReporting -ErrorAction SilentlyContinue)
+    }
     New-Item -ItemType Directory -Force -Path $Dumps | Out-Null
     foreach ($one in $wanted) {
         $path, $name, $value = $one
@@ -2403,9 +2409,10 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
                         Check (@($aside | Where-Object { $_.Name -like 'tsubame-settings.exe.old-*' }).Count -eq 1) 'the one that runs was set aside'
                         # Windows Error Reporting leaves the settings program
                         # out by its file's name, which the one set aside
-                        # does not have any more; a copy with another name
-                        # and a program of Windows' show that it reports
-                        # here at all.
+                        # does not have any more. A copy with another name
+                        # and a program of Windows' show that it records
+                        # crashes here at all; the new settings program, in
+                        # its place, shows which records it leaves out.
                         $copy = Join-Path $folder 'reported.exe'
                         Copy-Item -LiteralPath $OlderSettings -Destination $copy -Force
                         $other = Join-Path $folder 'reported-too.exe'
@@ -2413,14 +2420,24 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
                         $programs = [ordered]@{
                             'a copy with another name' = Start-Process -FilePath $copy -ArgumentList 'word' -PassThru
                             'a program of Windows' = Start-Process -FilePath $other -ArgumentList '/k' -PassThru
+                            'the settings program in its place' = Start-Process -FilePath $settings -ArgumentList 'word' -PassThru
                             'the settings program set aside' = $doomed
                         }
                         foreach ($one in $programs.Values) { [void]$one.Handle }
                         Start-Sleep -Seconds 3
                         $found = @(Get-CrashReports $programs 'reported' $dumps)
-                        Check (@($found | Where-Object { Test-Reported $_ 'reported' }).Count -gt 0) 'a crash of a program that is not left out is reported'
                         # (A report's name may have only the start of a long one.)
-                        Check (@($found | Where-Object { Test-Reported $_ 'tsubame-se' }).Count -eq 0) 'a crash of the settings program that was set aside is not reported'
+                        $reports = @($found | Where-Object { Test-Reported $_ 'reported' }).Count
+                        $named = @($found | Where-Object { Test-Reported $_ 'tsubame-se' }).Count
+                        $dumped = @{}
+                        foreach ($what in $programs.Keys) {
+                            $dumped[$what] = @($found | Where-Object { $_ -like "dump *.$($programs[$what].Id).dmp" }).Count
+                            Write-Host "  ${what}: $($dumped[$what]) dump(s)"
+                        }
+                        $byDump = $dumped['a copy with another name'] -gt 0 -and $dumped['the settings program in its place'] -eq 0
+                        Check ($reports -gt 0 -or $byDump) "this can tell what is left out: $reports report(s) of the programs that are not; dumps tell it: $byDump"
+                        Check ($named -eq 0) "no crash of a settings program is reported ($named)"
+                        Check (-not $byDump -or $dumped['the settings program set aside'] -eq 0) 'the settings program set aside is left out as the one in its place is'
                         Check (@($aside | Where-Object { $_.Name -like 'tsubame-host.exe.old-*' }).Count -eq 0) 'nothing is left of the engine host before'
                         Check (@($aside | Where-Object { $pending -notcontains $_.FullName }).Count -eq 0) 'what is left is deleted when Windows next starts'
                         Test-KeptAtRestart 'after the update'

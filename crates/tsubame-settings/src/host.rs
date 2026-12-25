@@ -10,7 +10,7 @@
 //! ([`Client`]); tests can put anything behind it.
 
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tsubame_core::UserEntry;
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
@@ -323,5 +323,85 @@ impl UserDataHost for Client {
             Some(_) => self.forget_lesson(reading, text)?,
             None => self.forget_suggestion(reading, text)?,
         })
+    }
+}
+
+/// When a window starts the engine host itself, if none is running: each
+/// program file once, so that one that cannot run is not started again and
+/// again. The same file again only if it answered since, and not within
+/// [`Starts::PAUSE`]: an installation that failed has stopped it and put it
+/// back.
+#[derive(Debug)]
+pub struct Starts<F> {
+    /// The file started last, and when.
+    last: Option<(F, Instant)>,
+    answered: bool,
+}
+
+impl<F> Default for Starts<F> {
+    fn default() -> Self {
+        Starts {
+            last: None,
+            answered: false,
+        }
+    }
+}
+
+impl<F: PartialEq> Starts<F> {
+    pub const PAUSE: Duration = Duration::from_secs(10);
+
+    /// A host answered.
+    pub fn answered(&mut self) {
+        self.answered = true;
+    }
+
+    /// Whether to start `file` now. If so, it counts as started.
+    pub fn may(&mut self, file: F, now: Instant) -> bool {
+        let again = |at: Instant| self.answered && now.duration_since(at) >= Self::PAUSE;
+        if let Some((last, at)) = &self.last
+            && *last == file
+            && !again(*at)
+        {
+            return false;
+        }
+        *self = Starts {
+            last: Some((file, now)),
+            answered: false,
+        };
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_starts_a_host_once_and_again_after_it_answered() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut starts = Starts::default();
+        assert!(starts.may("host", at(0)));
+        // It cannot run.
+        assert!(!starts.may("host", at(1)) && !starts.may("host", at(100)));
+        // An update brings another, which answers and is stopped by an
+        // installation that puts it back a few seconds after its start.
+        assert!(starts.may("new host", at(101)));
+        starts.answered();
+        assert!(!starts.may("new host", at(105)));
+        assert!(starts.may("new host", at(111)), "asked before, too early");
+        assert!(!starts.may("new host", at(200)), "no answer since");
+        starts.answered();
+        assert!(starts.may("new host", at(201)));
+    }
+
+    /// A host that was running already when the window opened.
+    #[test]
+    fn a_host_started_by_others_is_started_when_it_is_gone() {
+        let now = Instant::now();
+        let mut starts = Starts::default();
+        starts.answered();
+        assert!(starts.may("host", now));
+        assert!(!starts.may("host", now));
     }
 }

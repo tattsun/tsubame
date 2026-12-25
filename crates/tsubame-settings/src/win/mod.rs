@@ -30,7 +30,7 @@ mod welcome;
 mod word;
 
 use core::ptr::{null, null_mut};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 
 use tsubame_ipc::client::Client;
 use tsubame_ipc::transport::{Endpoint, spawn_host};
-use tsubame_settings::host::{HostError, connect};
+use tsubame_settings::host::{HostError, Starts, connect};
 use tsubame_settings::learned::List;
 use tsubame_settings::table::Table;
 use tsubame_settings::text::{self, Lang, T};
@@ -196,17 +196,9 @@ pub struct Ui {
     /// This program's file, which an update can replace meanwhile.
     pub own: Option<Own>,
     host: RefCell<Option<Rc<Client>>>,
-    /// The engine host's file this window has started, once: an update
-    /// brings another.
-    started_host: Cell<Option<FileId>>,
-    /// When the last connection was made.
-    connected: Cell<Option<Instant>>,
+    /// The starts of the engine host from here.
+    starts: RefCell<Starts<FileId>>,
 }
-
-/// How long the engine host must have answered for a window to start it
-/// once more: one that ends right after its start is not started again and
-/// again.
-const HOST_LASTED: Duration = Duration::from_secs(10);
 
 impl std::fmt::Debug for Ui {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -229,8 +221,7 @@ impl Ui {
             install_dir,
             own: Own::now(),
             host: RefCell::new(None),
-            started_host: Cell::new(None),
-            connected: Cell::new(None),
+            starts: RefCell::default(),
         }
     }
 
@@ -240,8 +231,8 @@ impl Ui {
 
     /// The connection to the engine host, made if there is none (or the
     /// last one broke). If no host is running, the installed one is started
-    /// once and given a few seconds; not while it is being replaced, when
-    /// one started now would be in the installer's way.
+    /// ([`Starts`]) and given a few seconds; not while it is being replaced,
+    /// when one started now would be in the installer's way.
     pub fn host(&self) -> Result<Rc<Client>, HostError> {
         if let Some(client) = self.host.borrow().as_ref()
             && client.is_connected()
@@ -272,7 +263,7 @@ impl Ui {
         };
         let client = Rc::new(client);
         *self.host.borrow_mut() = Some(Rc::clone(&client));
-        self.connected.set(Some(Instant::now()));
+        self.starts.borrow_mut().answered();
         Ok(client)
     }
 
@@ -284,21 +275,13 @@ impl Ui {
         }
     }
 
-    /// Whether the engine host that is installed now has not been started
-    /// from here yet; from then on it has. One that answered for a while may
-    /// be started again: an installer that failed has stopped it and put
-    /// the same one back.
+    /// Whether the engine host that is installed now is to be started from
+    /// here; from then on it has been.
     fn may_start_host(&self) -> bool {
-        let Some(dir) = &self.install_dir else {
-            return false;
-        };
-        if let Some(connected) = self.connected.take()
-            && connected.elapsed() >= HOST_LASTED
-        {
-            self.started_host.set(None);
-        }
-        let host = FileId::of(&dir.join(replaced::HOST));
-        host.is_some() && self.started_host.replace(host) != host
+        self.install_dir
+            .as_ref()
+            .and_then(|dir| FileId::of(&dir.join(replaced::HOST)))
+            .is_some_and(|host| self.starts.borrow_mut().may(host, Instant::now()))
     }
 
     /// Starts the engine host of this installation, as the text service
