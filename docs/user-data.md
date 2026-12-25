@@ -472,7 +472,8 @@ A host that is killed loses at most the last two seconds, and more of the
 input history while Windows [cannot encrypt it](#when-it-cannot-be-opened-or-saved).
 Clearing and changes of settings are written without waiting for them.
 `private.session` is written before the host answers, once without waiting
-for the disk and then again by that thread, flushed.
+for the disk and then again by that thread, flushed. A request to switch
+private mode never waits for that second write.
 
 ## Damaged files
 

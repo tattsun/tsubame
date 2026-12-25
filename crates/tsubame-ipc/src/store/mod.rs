@@ -104,6 +104,29 @@ pub struct PrivateDir {
     path: PathBuf,
 }
 
+/// New contents of a file, on the disk under another name
+/// ([`PrivateDir::prepare`]). Deleted if they are not put in place.
+#[derive(Debug)]
+pub struct Prepared {
+    temporary: PathBuf,
+    target: PathBuf,
+}
+
+impl Prepared {
+    /// Makes them the file's contents, atomically and without writing
+    /// anything more.
+    pub fn put_in_place(self) -> Result<(), StoreError> {
+        Ok(sys::replace(&self.temporary, &self.target)?)
+    }
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        // Gone already if they were put in place.
+        let _ = std::fs::remove_file(&self.temporary);
+    }
+}
+
 /// File names are chosen by the host, never by a frontend: plain names only.
 fn check_name(name: &str) -> Result<(), StoreError> {
     let plain = !name.is_empty()
@@ -305,7 +328,7 @@ impl PrivateDir {
     /// change that a request waits for. A process that is killed right
     /// after this has written the file all the same: the system has it. A
     /// machine that stops then may not have, so the caller writes it again
-    /// with [`PrivateDir::write`] once nobody waits.
+    /// ([`PrivateDir::write`], [`PrivateDir::prepare`]) once nobody waits.
     pub fn write_soon(&self, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
         check_name(name)?;
         let temporary = self.temporary(name);
@@ -316,6 +339,25 @@ impl PrivateDir {
             let _ = std::fs::remove_file(&temporary);
         }
         result
+    }
+
+    /// The first half of [`PrivateDir::write`], the one that takes as long
+    /// as the disk does: `bytes` are on it when this returns, and the file
+    /// `name` is as before until [`Prepared::put_in_place`]. For a file that
+    /// [`PrivateDir::write_soon`] writes too: the caller decides in between
+    /// whether these are still the bytes to have there. One at a time.
+    pub fn prepare(&self, name: &str, bytes: &[u8]) -> Result<Prepared, StoreError> {
+        check_name(name)?;
+        let next = format!("{name}.next");
+        check_name(&next)?;
+        let prepared = Prepared {
+            // Not the name that `write_soon` may be using meanwhile.
+            temporary: self.temporary(&next),
+            target: self.path.join(name),
+        };
+        let _ = std::fs::remove_file(&prepared.temporary);
+        sys::write_file(&prepared.temporary, bytes, false)?;
+        Ok(prepared)
     }
 
     /// Where a file is written before it takes the place of `name`.
@@ -607,6 +649,35 @@ mod tests {
         dir.write("learning.tsv", b"x").unwrap();
         assert!(!names(&dir).contains(&".user-dictionary.tsv.99.tmp".to_string()));
         assert!(names(&dir).contains(&".input-history.tsv.17.tmp".to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What was prepared is there once it is put in place and not before,
+    /// another write in between is not touched by it, and nothing is left
+    /// behind either way.
+    #[test]
+    fn prepared_contents_wait_to_be_put_in_place() {
+        let root = scratch("prepared");
+        let dir = PrivateDir::open(root.join("data")).unwrap();
+        let there = || dir.read("private.session", 100).unwrap();
+        dir.prepare("private.session", b"first")
+            .unwrap()
+            .put_in_place()
+            .unwrap();
+        assert_eq!(there().unwrap(), b"first");
+
+        let prepared = dir.prepare("private.session", b"second").unwrap();
+        assert_eq!(there().unwrap(), b"first");
+        dir.write_soon("private.session", b"third").unwrap();
+        assert_eq!(there().unwrap(), b"third");
+        drop(prepared);
+        assert_eq!(there().unwrap(), b"third");
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files, 1);
+
+        // One that a killed process left is taken for what it is.
+        let left = dir.temporary("private.session.next");
+        assert!(is_leftover(left.file_name().unwrap().to_str().unwrap()));
         let _ = std::fs::remove_dir_all(&root);
     }
 

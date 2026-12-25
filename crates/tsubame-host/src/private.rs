@@ -243,9 +243,13 @@ impl State {
 pub(crate) struct Keeper {
     /// The sign-in this host runs in; `None`: no record.
     logon: Option<Logon>,
-    /// Held while the file is written, so that the file has the last of two
-    /// changes made at once.
+    /// Held while the file is replaced, so that it has the last of two
+    /// changes made at once, and not while the disk writes: requests wait
+    /// for it.
     state: Mutex<State>,
+    /// Tests: called once while the disk writes the record.
+    #[cfg(test)]
+    while_writing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Keeper {
@@ -268,6 +272,8 @@ impl Keeper {
         Keeper {
             logon,
             state: Mutex::new(state),
+            #[cfg(test)]
+            while_writing: Mutex::new(None),
         }
     }
 
@@ -317,20 +323,33 @@ impl Keeper {
     }
 
     /// Writes what the file is still to become, so that the disk has it.
-    /// For the saving thread.
+    /// For the saving thread. If private mode changes meanwhile, the file
+    /// has that already, and this is for the next turn to do.
     pub(crate) fn save(&self, dir: &PrivateDir) -> Result<(), StoreError> {
         let Some(logon) = self.logon else {
             return Ok(());
         };
-        let mut state = lock(&self.state);
-        match (state.owed, state.word()) {
+        let before = *lock(&self.state);
+        // The disk may take long, and a request that switches private mode
+        // waits for the state: it is not held while the disk writes.
+        let record = match (before.owed, before.word()) {
             (Owed::Record, Some(word)) => {
-                dir.write(RECORD_FILE, write(word, logon).as_bytes())?;
+                Some(dir.prepare(RECORD_FILE, write(word, logon).as_bytes())?)
             }
-            (Owed::Removal, _) => {
-                dir.remove(RECORD_FILE)?;
-            }
-            (Owed::Record, None) | (Owed::Nothing, _) => {}
+            _ => None,
+        };
+        #[cfg(test)]
+        if let Some(meanwhile) = lock(&self.while_writing).take() {
+            meanwhile();
+        }
+        let mut state = lock(&self.state);
+        if *state != before {
+            return Ok(());
+        }
+        if let Some(record) = record {
+            record.put_in_place()?;
+        } else if state.owed == Owed::Removal {
+            dir.remove(RECORD_FILE)?;
         }
         state.owed = Owed::Nothing;
         Ok(())
@@ -339,6 +358,9 @@ impl Keeper {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
     use super::*;
 
     const NOW: Logon = Logon {
@@ -495,5 +517,56 @@ mod tests {
     fn switching_off_what_is_off_writes_nothing() {
         assert_eq!(State::OFF.after(PRIVATE, "off"), State::OFF);
         assert_eq!(State::OFF.after(PRIVATE_ENDED, "no"), State::OFF);
+    }
+
+    /// The disk may take long to have the record. A request that comes
+    /// meanwhile does not wait for it, and what it asked for is what the
+    /// file says in the end.
+    #[test]
+    fn a_disk_that_takes_long_keeps_no_request_waiting() {
+        let path = std::env::temp_dir().join(format!("tsubame-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let dir = PrivateDir::open(&path).unwrap();
+        let settings = Arc::new(Settings::load(&dir, |_| panic!("nothing to ignore")));
+        let keeper = Arc::new(Keeper {
+            logon: Some(NOW),
+            state: Mutex::new(State::OFF),
+            while_writing: Mutex::new(None),
+        });
+        let recorded = || {
+            let bytes = dir.read(RECORD_FILE, MAX_RECORD_BYTES).unwrap().unwrap();
+            read(&bytes).unwrap()
+        };
+        keeper.set(&settings, &dir, PRIVATE, "on").unwrap();
+        assert_eq!(recorded(), (Word::On, NOW));
+
+        let (answered, answer) = mpsc::channel();
+        let answers = Arc::new(Mutex::new(None));
+        *lock(&keeper.while_writing) = Some(Box::new({
+            let (keeper, settings, dir) = (keeper.clone(), settings.clone(), dir.clone());
+            let answers = answers.clone();
+            move || {
+                std::thread::spawn(move || {
+                    keeper.set(&settings, &dir, PRIVATE, "off").unwrap();
+                    let _ = answered.send(());
+                });
+                *lock(&answers) = Some(answer.recv_timeout(Duration::from_secs(5)));
+            }
+        }));
+        keeper.save(&dir).unwrap();
+        assert_eq!(*lock(&answers), Some(Ok(())), "the request waited");
+        assert_eq!(recorded(), (Word::Off, NOW));
+        assert_eq!(lock(&keeper.state).owed, Owed::Record);
+
+        // The next turn has the disk hold that too.
+        keeper.save(&dir).unwrap();
+        assert_eq!(recorded(), (Word::Off, NOW));
+        assert_eq!(lock(&keeper.state).owed, Owed::Nothing);
+        let names: Vec<_> = std::fs::read_dir(&path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [RECORD_FILE]);
+        let _ = std::fs::remove_dir_all(&path);
     }
 }
