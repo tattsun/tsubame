@@ -85,7 +85,8 @@ step_build() {
 
 # What the input method makes of what an application says about its text
 # (ranges, lengths, where a line is), whether a key is still on its way to
-# it, which keys it gives back get a line in the log, how it finds the
+# it, which keys it gives back get a line in the log, whose composition it
+# is when an application says late that it was left, how it finds the
 # settings app in its bundle, and how it reads the core's replies (the
 # labels of the candidate list's block of character forms): Swift alone,
 # without the Rust core or a window.
@@ -93,7 +94,7 @@ step_client_values() {
   swiftc -O -swift-version 5 -warnings-as-errors \
     crates/tsubame-imk/swift/ClientValues.swift crates/tsubame-imk/swift/Log.swift \
     crates/tsubame-imk/swift/KeysOnTheirWay.swift crates/tsubame-imk/swift/KeyTime.swift \
-    crates/tsubame-imk/swift/KeysGivenBack.swift \
+    crates/tsubame-imk/swift/KeysGivenBack.swift crates/tsubame-imk/swift/ClientInUse.swift \
     crates/tsubame-imk/swift/SettingsApp.swift crates/tsubame-imk/swift/Reply.swift \
     crates/tsubame-imk/swift-tests/main.swift -o target/client-values-tests
   target/client-values-tests

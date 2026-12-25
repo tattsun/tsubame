@@ -5,6 +5,8 @@
 // * KeysOnTheirWay.swift and KeyTime.swift: whether a key is still to come;
 // * KeysGivenBack.swift: which keys that go back to the application get a
 //   line in the log;
+// * ClientInUse.swift: whose composition it is when an application says
+//   late that it was left, and when macOS connected it anew;
 // * SettingsApp.swift: how it finds the settings app in its bundle;
 // * Reply.swift: how it reads the core's replies (the labels of the
 //   candidate list's block of character forms, the input menu's items in
@@ -14,7 +16,7 @@
 //
 //     swiftc -swift-version 5 crates/tsubame-imk/swift/ClientValues.swift \
 //       crates/tsubame-imk/swift/KeysOnTheirWay.swift crates/tsubame-imk/swift/KeyTime.swift \
-//       crates/tsubame-imk/swift/KeysGivenBack.swift \
+//       crates/tsubame-imk/swift/KeysGivenBack.swift crates/tsubame-imk/swift/ClientInUse.swift \
 //       crates/tsubame-imk/swift/Log.swift crates/tsubame-imk/swift/SettingsApp.swift \
 //       crates/tsubame-imk/swift/Reply.swift \
 //       crates/tsubame-imk/swift-tests/main.swift -o client-values-tests
@@ -359,6 +361,111 @@ givenBack.shown(composition: true)
 check(
     givenBack.line(.noClient) == "a key went back to the application in the middle of a composition: it came without its client",
     "the next composition: a line again, with the reason alone")
+
+// MARK: Whose composition it is
+
+final class Window {}
+do {
+    let first = Window(), second = Window(), third = Window()
+    var clients = ClientInUse<Window>()
+    check(clients.current == nil && !clients.isCurrent(first), "none is typed into at the start")
+    clients.use(first)
+    check(clients.isCurrent(first) && !clients.isCurrent(second), "the one typed into, and no other")
+    // Left in time: nothing waits.
+    clients.leave()
+    check(clients.current == nil && clients.due(first) == nil, "left in time, it is owed nothing")
+
+    // The second is typed into before the first has said that it was left.
+    clients.use(first)
+    clients.keep("ねこ")
+    clients.use(second)
+    check(clients.isCurrent(second) && !clients.isCurrent(first), "the first says late that it was left: it is not the one typed into")
+    check(clients.due(second) == nil, "the second does not get what was composed in the first")
+    check(clients.due(first) == "ねこ", "the first gets what was composed in it")
+    check(clients.due(first) == nil, "and gets it once")
+    check(clients.isCurrent(second), "the second is still typed into")
+
+    // Two left without a word, one of them twice.
+    clients.keep("い")
+    clients.use(first)
+    clients.keep("ぬ")
+    clients.use(second)
+    clients.keep("か")
+    clients.use(third)
+    check(clients.due(first) == "ぬ" && clients.due(second) == "いか", "each gets its own, in the order it was typed")
+
+    // Applications that ended are never asked for theirs.
+    for _ in 0...ClientInUse<Window>.most {
+        let ended = Window()
+        clients.use(ended)
+        clients.keep("ね")
+    }
+    clients.use(first)
+    clients.keep("ぬ")
+    clients.use(second)
+    check(clients.due(first) == "ぬ", "texts nobody asks for do not push out the last one")
+
+    var none = ClientInUse<Window>()
+    none.keep("ね")
+    check(none.due(first) == nil, "with none typed into, nothing waits")
+}
+
+// A key from a client that was not activated: whether what is composed goes
+// on in it.
+do {
+    typealias Clients = ClientInUse<Window>
+    let app = "org.example.editor"
+    check(Clients.goesOn(in: app, before: app, secure: false), "the same application, connected anew: it goes on")
+    check(!Clients.goesOn(in: "org.example.other", before: app, secure: false), "another application: it does not")
+    check(!Clients.goesOn(in: nil, before: app, secure: false), "the new client gives no identifier: it does not")
+    check(!Clients.goesOn(in: app, before: nil, secure: false), "the one before gave none: it does not")
+    check(!Clients.goesOn(in: nil, before: nil, secure: false), "neither gives one: it does not")
+    check(!Clients.goesOn(in: "", before: "", secure: false), "both give an empty one: it does not")
+    check(!Clients.goesOn(in: app, before: app, secure: true), "secure input is on: it does not")
+
+    // What Session.swift does at a key and as a client is left, with text
+    // in the place of the core's composition.
+    var clients = Clients()
+    var composed = ""
+    var text: [ObjectIdentifier: String] = [:]
+    func insert(_ more: String?, _ client: Window) {
+        text[ObjectIdentifier(client), default: ""] += more ?? ""
+    }
+    func key(_ typed: String, _ client: Window, goesOn: Bool = false) {
+        if clients.current != nil && !clients.isCurrent(client) && !goesOn {
+            clients.keep(composed)
+            composed = ""
+        }
+        insert(clients.due(client), client)
+        clients.use(client)
+        composed += typed
+    }
+    func left(_ client: Window) {
+        guard clients.isCurrent(client) else { return insert(clients.due(client), client) }
+        insert(composed, client)
+        composed = ""
+        clients.leave()
+    }
+    func holds(_ client: Window) -> String { text[ObjectIdentifier(client)] ?? "" }
+
+    let closed = Window(), anew = Window()
+    key("に", closed)
+    key("お", anew, goesOn: true)
+    check(composed == "にお", "what was typed before the connection was closed goes on")
+    left(closed)
+    check(composed == "にお" && holds(closed) == "" && holds(anew) == "", "the closed one says late that it was left: nothing is committed")
+    key("んご", anew)
+    left(anew)
+    left(closed)
+    check(holds(anew) == "におんご" && holds(closed) == "", "it is committed once, where it went on")
+
+    let first = Window(), second = Window()
+    key("に", first)
+    key("お", second)
+    check(composed == "お", "another application's key begins anew")
+    left(first)
+    check(composed == "お" && holds(first) == "に", "and the first gets its own once it says that it was left")
+}
 
 // MARK: The input menu: what the core makes of it, and what a reply after an item says
 

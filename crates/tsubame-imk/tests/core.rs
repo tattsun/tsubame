@@ -170,7 +170,7 @@ impl Rig {
         };
         let reply = rig
             .core
-            .activate(Some(modes::HIRAGANA), false, None, rig.activated_at);
+            .activate(false, Some(modes::HIRAGANA), false, None, rig.activated_at);
         rig.apply(&reply, None);
         rig.activated = reply;
         rig
@@ -367,11 +367,84 @@ fn leaving_the_client_commits_what_is_shown() {
     // The next client starts with nothing composed.
     let reply = rig
         .core
-        .activate(Some(modes::HIRAGANA), false, None, Instant::now());
+        .activate(false, Some(modes::HIRAGANA), false, None, Instant::now());
     assert!(reply.marked.is_none());
     rig.type_keys("ne");
     rig.enter();
     assert_eq!(rig.document, "猫ね");
+}
+
+/// Activates the client typed into once more, as macOS can without having
+/// left it, and lets the client have the reply.
+fn activated_again(rig: &mut Rig, mode: &str) -> Reply {
+    let secure = rig.secure;
+    let reply = rig
+        .core
+        .activate(true, Some(mode), secure, None, Instant::now());
+    rig.apply(&reply, None);
+    reply
+}
+
+#[test]
+fn a_second_activation_of_the_same_client_keeps_what_is_composed() {
+    let mut rig = Rig::new();
+    rig.type_keys("ne");
+    let reply = activated_again(&mut rig, modes::HIRAGANA);
+    assert!(!reply.changed && reply.commit.is_none());
+    assert_eq!(
+        reply.marked.map(|marked| marked.text).as_deref(),
+        Some("ね")
+    );
+    rig.type_keys("ko");
+    assert_eq!(rig.marked, "ねこ");
+    // Space converts it, and is no space.
+    rig.space();
+    assert_eq!(rig.marked, "猫");
+    // So does a conversion on the screen go on.
+    activated_again(&mut rig, modes::HIRAGANA);
+    rig.space();
+    assert_eq!(rig.marked, "ネコ");
+    rig.enter();
+    assert_eq!(rig.document, "ネコ");
+
+    // With nothing composed it is an activation as any other.
+    let reply = activated_again(&mut rig, modes::HIRAGANA);
+    assert!(reply.marked.is_none() && reply.commit.is_none());
+    rig.type_keys("ne");
+    assert_eq!(rig.marked, "ね");
+}
+
+#[test]
+fn a_second_activation_in_direct_input_commits_what_is_composed() {
+    let mut rig = Rig::new();
+    rig.type_keys("ne");
+    let reply = activated_again(&mut rig, modes::DIRECT);
+    assert_eq!(reply.commit.as_deref(), Some("ね"));
+    assert_eq!(rig.document, "ね");
+    assert_eq!(rig.marked, "");
+}
+
+#[test]
+fn a_second_activation_with_secure_input_on_drops_what_is_composed() {
+    let mut rig = Rig::new();
+    rig.type_keys("ne");
+    rig.secure = true;
+    let reply = activated_again(&mut rig, modes::HIRAGANA);
+    assert!(reply.changed && reply.marked.is_none() && reply.commit.is_none());
+    assert_eq!(rig.marked, "");
+    assert_eq!(rig.document, "");
+}
+
+#[test]
+fn another_client_never_gets_what_was_composed_before() {
+    let mut rig = Rig::new();
+    rig.type_keys("ne");
+    let reply = rig
+        .core
+        .activate(false, Some(modes::HIRAGANA), false, None, Instant::now());
+    assert!(reply.marked.is_none() && reply.commit.is_none());
+    let reply = rig.core.finish(Instant::now());
+    assert!(reply.commit.is_none());
 }
 
 #[test]
@@ -381,7 +454,7 @@ fn with_secure_input_on_keys_go_to_the_client_as_they_are() {
     rig.secure = true;
     let reply = rig
         .core
-        .activate(Some(modes::HIRAGANA), true, None, Instant::now());
+        .activate(false, Some(modes::HIRAGANA), true, None, Instant::now());
     rig.apply(&reply, None);
     rig.type_keys("neko");
     let reply = rig.space();
@@ -700,7 +773,7 @@ fn direct_input_converts_nothing_in_that_application_only() {
     let game = Some("com.example.game");
     let reply = rig
         .core
-        .activate(Some(modes::HIRAGANA), false, game, Instant::now());
+        .activate(false, Some(modes::HIRAGANA), false, game, Instant::now());
     rig.apply(&reply, None);
     rig.type_keys("ne");
     assert_eq!(rig.marked, "ね");
@@ -728,7 +801,7 @@ fn direct_input_converts_nothing_in_that_application_only() {
     let other = Some("com.example.Notes");
     let reply = rig
         .core
-        .activate(Some(modes::HIRAGANA), false, other, Instant::now());
+        .activate(false, Some(modes::HIRAGANA), false, other, Instant::now());
     rig.apply(&reply, None);
     assert!(!reply.direct);
     assert_eq!(item(&mut rig.core, "direct", other), (true, false));
@@ -740,6 +813,7 @@ fn direct_input_converts_nothing_in_that_application_only() {
     // Back in the game, whatever case its identifier is given in: still
     // direct input, until it is chosen again.
     let reply = rig.core.activate(
+        false,
         Some(modes::HIRAGANA),
         false,
         Some("COM.example.GAME"),
@@ -763,6 +837,7 @@ fn direct_input_set_elsewhere_applies_at_the_next_activation() {
     // second (as the user's keys are).
     std::thread::sleep(Duration::from_millis(1100));
     let reply = rig.core.activate(
+        false,
         Some(modes::HIRAGANA),
         false,
         Some("com.example.game"),
@@ -774,7 +849,7 @@ fn direct_input_set_elsewhere_applies_at_the_next_activation() {
     for app in [None, Some("x/y"), Some("")] {
         let reply = rig
             .core
-            .activate(Some(modes::HIRAGANA), false, app, Instant::now());
+            .activate(false, Some(modes::HIRAGANA), false, app, Instant::now());
         assert!(!reply.direct);
         assert_eq!(item(&mut rig.core, "direct", app), (false, false));
     }
