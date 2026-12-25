@@ -408,6 +408,109 @@ fn a_record_that_cannot_be_written_is_tried_again() {
     assert_eq!((is_on(&client), &*ended(&client)), (true, "no"));
 }
 
+/// The host answers once the record is written, not once the disk has it.
+/// A host that dies in between leaves private mode on all the same.
+#[test]
+fn a_host_that_dies_right_after_its_answer_leaves_it_on() {
+    let user = User::new();
+    let mut options = user.options(Some(FIRST));
+    // The thread that has the disk hold it does not come to it.
+    options.user_data.save_interval = Duration::from_secs(3600);
+    let host = user.fixture.host_with(options);
+    let client = user.client();
+    assert!(wait_for(WAIT, || client.setting(PRIVATE).is_ok()));
+    client.set_setting(PRIVATE, "on").unwrap();
+    user.kill(host);
+    let _host = user.host(FIRST);
+    let client = user.client();
+    assert_eq!((is_on(&client), &*ended(&client)), (true, "no"));
+    assert_keeps_nothing(&client);
+}
+
+/// Switched again and again, by two applications at once and while the
+/// saving thread writes too: the record says what was asked last, and the
+/// next host has it so.
+#[test]
+fn however_often_it_is_switched_the_record_has_the_last_word() {
+    let user = User::new();
+    let mut host = Some(user.host(FIRST));
+    for (words, last) in [(["on", "off", "on"], true), (["off", "on", "off"], false)] {
+        let client = user.client();
+        for word in words {
+            client.set_setting(PRIVATE, word).unwrap();
+            let record = user.record().unwrap();
+            assert_eq!(record.split(' ').next(), Some(word));
+        }
+        user.kill(host.take().unwrap());
+        host = Some(user.host(FIRST));
+        let client = user.client();
+        assert_eq!((is_on(&client), &*ended(&client)), (last, "no"));
+    }
+
+    let switching = |rounds: usize| {
+        let client = user.client();
+        move || {
+            for round in 0..rounds {
+                let word = if round % 2 == 0 { "on" } else { "off" };
+                client.set_setting(PRIVATE, word).unwrap();
+            }
+        }
+    };
+    let both = [switching(60), switching(61)].map(std::thread::spawn);
+    for thread in both {
+        thread.join().unwrap();
+    }
+    let on = is_on(&user.client());
+    let word = if on { "on" } else { "off" };
+    let same = || {
+        user.record()
+            .is_some_and(|record| record.split(' ').next() == Some(word))
+    };
+    assert!(same());
+    // Nor does the saving thread put back what it had begun to write.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(same());
+    user.kill(host.take().unwrap());
+    let _host = user.host(FIRST);
+    assert_eq!(is_on(&user.client()), on);
+}
+
+/// It was switched off before in this sign-in, and that is what the file
+/// says. Then it is switched on, the file cannot be written, and the host
+/// dies. The next host must not take "off" for the last word: it says that
+/// it knows nothing, and believes the application that had private mode on.
+#[test]
+fn a_record_that_cannot_be_written_leaves_no_old_one_behind() {
+    let user = User::new();
+    let host = user.host(FIRST);
+    let client = user.client();
+    client.set_setting(PRIVATE, "on").unwrap();
+    client.set_setting(PRIVATE, "off").unwrap();
+    assert!(
+        user.record()
+            .is_some_and(|record| record.starts_with("off "))
+    );
+    // Folders where the new contents are written first, so that nothing
+    // can be, as on a full disk.
+    let pid = std::process::id();
+    for name in [
+        format!(".{RECORD_FILE}.{pid}.tmp"),
+        format!(".{RECORD_FILE}.next.{pid}.tmp"),
+    ] {
+        let path = user.dir.join(name);
+        assert!(wait_for(WAIT, || std::fs::create_dir(&path).is_ok()));
+    }
+    client.set_setting(PRIVATE, "on").unwrap();
+    assert!(is_on(&client));
+    user.kill(host);
+
+    let _host = user.host(FIRST);
+    let client = user.client();
+    assert_eq!((is_on(&client), &*ended(&client)), (false, "no"));
+    client.set_setting(PRIVATE_ENDED, "lost").unwrap();
+    assert_eq!(ended(&client), "lost");
+}
+
 /// The record has the sign-in in it and nothing else, whatever is typed
 /// and set, and no other file names private mode.
 #[test]

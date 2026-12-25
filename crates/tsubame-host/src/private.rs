@@ -312,7 +312,13 @@ impl Keeper {
         settings.set_private(after.on, after.ended);
         if let (Some(logon), Some(word)) = (self.logon, after.word()) {
             // What fails here is still owed.
-            let _ = dir.write_soon(RECORD_FILE, write(word, logon).as_bytes());
+            let written = dir.write_soon(RECORD_FILE, write(word, logon).as_bytes());
+            if written.is_err() && word == Word::On {
+                // An older record says that it is off. Without one the next
+                // host believes the frontends, and private mode does not end
+                // without a word.
+                let _ = dir.remove(RECORD_FILE);
+            }
         }
         Ok(())
     }

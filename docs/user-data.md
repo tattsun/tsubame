@@ -389,6 +389,9 @@ what is typed between two hosts is not learned either.
 
 * **A file that cannot be read or is damaged leaves private mode on.** The
   user sees it on and can switch it off, which writes the file anew.
+* **If the file cannot be written**, private mode is on all the same, and the
+  host tries again every two seconds. A file from before that says it is off
+  is deleted, so that the next host does not believe it.
 * **It never ends without a word.** If the user signed out while it was on,
   one note under the first list of candidates or suggestions of the next
   sign-in says that it ended, and the settings window does until it was
