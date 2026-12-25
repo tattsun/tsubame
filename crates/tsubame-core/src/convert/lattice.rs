@@ -5,17 +5,19 @@
 //! work that is cheapest to reuse between keystrokes, because appending a
 //! character can only add words that *end* at the new character.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::MAX_READING_CHARS;
 use crate::dict::{Dictionary, TRIE_ROOT};
 use crate::kana::char_to_katakana;
 use crate::user::index::{OVERLAY_ROOT, Overlay};
 
 /// Word ids below this value are dictionary entry ids.
 pub(crate) const EXTRA_BASE: u32 = 0x4000_0000;
-/// Word ids from [`EXTRA_BASE`] up to this value are indices into
-/// [`Lattice::extra`]; the ids from this value on are the fallback words
-/// below, the user's words ([`USER_BASE`]) and [`BOS_WORD`].
+/// Word ids from [`EXTRA_BASE`] up to this value are the words added to this
+/// lattice ([`Lattice::extra`]); the ids from this value on are the fallback
+/// words below, the user's words ([`USER_BASE`]) and [`BOS_WORD`].
 pub(crate) const UNKNOWN_BASE: u32 = 0x8000_0000;
 /// The input character itself, as a word the dictionary does not know.
 pub(crate) const UNKNOWN_IDENTITY: u32 = UNKNOWN_BASE;
@@ -97,13 +99,63 @@ pub(crate) struct ExtraWord {
     pub preferred: bool,
 }
 
-#[derive(Debug, Default)]
+/// How many added words a lattice holds at most, whatever adds them: half of
+/// them special ones ([`ExtraWord::special`]), half others, so that neither
+/// kind takes the other's room. A text on screen has no more words than the
+/// reading has characters, so the words of two of them fit.
+pub(crate) const MAX_EXTRA_WORDS: usize = 4 * MAX_READING_CHARS;
+/// How many bytes the added words' surfaces have together at most, shared
+/// like [`MAX_EXTRA_WORDS`].
+pub(crate) const MAX_EXTRA_BYTES: usize = 256 * 1024;
+
+/// An added word in the lattice.
+#[derive(Debug, Clone)]
+pub(crate) struct Extra {
+    /// Its word id. A word keeps it for as long as it is in the lattice,
+    /// also when the lattice is built again ([`Lattice::restore_extra`]).
+    pub id: u32,
+    pub word: ExtraWord,
+    /// The last operation that added it or found it ([`Lattice::operation`]).
+    used: u64,
+}
+
+/// The id of an added word after `id`: they start again after the last one.
+fn id_after(id: u32) -> u32 {
+    if id + 1 < UNKNOWN_BASE {
+        id + 1
+    } else {
+        EXTRA_BASE
+    }
+}
+
+/// How much of the room for one kind of added words is taken.
+#[derive(Debug, Clone, Copy, Default)]
+struct Held {
+    words: usize,
+    bytes: usize,
+}
+
+impl Held {
+    /// Whether a word of `bytes` still fits when `share` quarters of the
+    /// room may be used.
+    fn fits(&self, bytes: usize, share: usize) -> bool {
+        self.words < MAX_EXTRA_WORDS / 2 / 4 * share
+            && self.bytes + bytes <= MAX_EXTRA_BYTES / 2 / 4 * share
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct Lattice {
     pub chars: Vec<char>,
-    /// Words added for this reading. Entries are never moved, so that word
-    /// ids stay valid; ones whose span has been cut off are simply no longer
-    /// referenced by `ends`.
-    pub extra: Vec<ExtraWord>,
+    /// The words added for this reading, by id: those in `ends`, no others.
+    extra: BTreeMap<u32, Extra>,
+    /// The id the next added word gets, if no word has it.
+    next_extra: u32,
+    /// What `extra` holds: the ordinary words and the special ones.
+    held: [Held; 2],
+    /// The number of the session's current operation; see
+    /// [`Lattice::begin`].
+    operation: u64,
     /// `cursors[p]` is the trie path for the input starting at `p`: element
     /// `k` is the trie node reached after `k + 1` characters. It stops growing
     /// once the trie has no continuation.
@@ -126,7 +178,10 @@ impl Lattice {
     pub fn new() -> Self {
         Lattice {
             chars: Vec::new(),
-            extra: Vec::new(),
+            extra: BTreeMap::new(),
+            next_extra: EXTRA_BASE,
+            held: [Held::default(); 2],
+            operation: 0,
             cursors: Vec::new(),
             ends: vec![Vec::new()],
             overlay_cursors: Vec::new(),
@@ -248,54 +303,207 @@ impl Lattice {
             .push((self.user_words.len() as u32, self.adjusts.len() as u32));
     }
 
-    /// Adds a word over `start..end` and returns false if the span is not
-    /// inside the reading. Adding the same word twice has no effect.
-    pub fn add_extra(&mut self, word: ExtraWord) -> bool {
-        let (start, end) = (word.start as usize, word.end as usize);
-        if start >= end || end > self.chars.len() || word.surface.is_empty() {
-            return false;
-        }
-        let live = self.ends[end].iter().any(|span| {
-            (EXTRA_BASE..UNKNOWN_BASE).contains(&span.first)
-                && self.extra[(span.first - EXTRA_BASE) as usize] == word
-        });
-        if !live {
-            let id = EXTRA_BASE + self.extra.len() as u32;
-            self.ends[end].push(Span {
-                start: word.start,
-                first: id,
-                count: 1,
-                adjust: 0,
-            });
-            self.extra.push(word);
-        }
-        true
+    /// The added word with id `id`, which is in the lattice.
+    #[inline]
+    pub fn extra(&self, id: u32) -> &ExtraWord {
+        &self.extra[&id].word
     }
 
-    /// The added words that lie within the first `len` characters and are
-    /// still part of the lattice, in the order they were added.
-    pub fn extras_within(&self, len: usize) -> Vec<ExtraWord> {
-        let mut ids: Vec<u32> = self
-            .ends
+    /// Checks that the added words, their spans and what is counted of them
+    /// agree and are within the limits. Returns how many words there are and
+    /// the bytes of their surfaces.
+    #[cfg(test)]
+    pub fn check_extras(&self) -> (usize, usize) {
+        let mut linked = Vec::new();
+        for (end, spans) in self.ends.iter().enumerate() {
+            for span in spans {
+                if (EXTRA_BASE..UNKNOWN_BASE).contains(&span.first) {
+                    let word = self.extra(span.first);
+                    assert_eq!((word.start, word.end as usize), (span.start, end));
+                    linked.push(span.first);
+                }
+            }
+        }
+        linked.sort_unstable();
+        assert!(linked.iter().eq(self.extra.keys()));
+        let mut held = [Held::default(); 2];
+        for extra in self.extra.values() {
+            let of_kind = &mut held[usize::from(extra.word.special)];
+            of_kind.words += 1;
+            of_kind.bytes += extra.word.surface.len();
+        }
+        for (counted, held) in self.held.iter().zip(&held) {
+            assert_eq!((counted.words, counted.bytes), (held.words, held.bytes));
+            assert!(held.words <= MAX_EXTRA_WORDS / 2 && held.bytes <= MAX_EXTRA_BYTES / 2);
+        }
+        (held[0].words + held[1].words, held[0].bytes + held[1].bytes)
+    }
+
+    /// An operation of the session begins that may add words. What it adds
+    /// or finds ([`Lattice::use_extras`]) from here on stays in the lattice
+    /// until the next one begins: only words that were last used earlier make
+    /// room for others. The session must hold no id of a special word from
+    /// before.
+    pub fn begin(&mut self) {
+        self.operation += 1;
+    }
+
+    /// Marks those of `ids` that are added words as used by this operation.
+    pub fn use_extras(&mut self, ids: impl IntoIterator<Item = u32>) {
+        if self.extra.is_empty() {
+            return;
+        }
+        for id in ids {
+            if let Some(extra) = self.extra.get_mut(&id) {
+                extra.used = self.operation;
+            }
+        }
+    }
+
+    /// Marks the special words that `text` may be spelled with as used by
+    /// this operation, so that words added for `text` do not take the room of
+    /// those it has already.
+    pub fn use_spelled(&mut self, text: &str) {
+        for extra in self.extra.values_mut() {
+            if extra.word.special && text.contains(&extra.word.surface) {
+                extra.used = self.operation;
+            }
+        }
+    }
+
+    /// Adds a word over `start..end`. Adding the same word twice has no
+    /// effect.
+    ///
+    /// At the limit ([`MAX_EXTRA_WORDS`], [`MAX_EXTRA_BYTES`]) the words of
+    /// its kind that have not been used for longest make room for it.
+    /// Returns the first position at which a word now ends or no longer
+    /// ends: the end of this word or of one that made room for it. `None`,
+    /// with the word not added, if the span is not inside the reading or if
+    /// this operation has used all the room.
+    pub fn add_extra(&mut self, word: ExtraWord) -> Option<usize> {
+        let (start, end) = (word.start as usize, word.end as usize);
+        if start >= end || end > self.chars.len() || word.surface.is_empty() {
+            return None;
+        }
+        let there = self.ends[end]
             .iter()
-            .take(len + 1)
-            .flatten()
-            .filter(|span| (EXTRA_BASE..UNKNOWN_BASE).contains(&span.first))
             .map(|span| span.first)
+            .find(|id| self.extra.get(id).is_some_and(|extra| extra.word == word));
+        if let Some(id) = there {
+            self.use_extras([id]);
+            return Some(end);
+        }
+        let dropped = self.make_room(word.special, word.surface.len())?;
+        let mut id = self.next_extra;
+        while self.extra.contains_key(&id) {
+            id = id_after(id);
+        }
+        self.insert_extra(Extra {
+            id,
+            word,
+            used: self.operation,
+        });
+        Some(end.min(dropped))
+    }
+
+    /// Makes room for a word of `bytes`, special or not, if there is none:
+    /// drops words of that kind, those not used for longest first and none
+    /// that this operation uses. A quarter of the room is made at once, so
+    /// that a lattice at its limit is not searched for every word. Returns
+    /// the first position at which a dropped word ended (`usize::MAX` if none
+    /// was dropped), or `None` if there is no room.
+    fn make_room(&mut self, special: bool, bytes: usize) -> Option<usize> {
+        let mut first = usize::MAX;
+        if self.held[usize::from(special)].fits(bytes, 4) {
+            return Some(first);
+        }
+        if !Held::default().fits(bytes, 4) {
+            // Not even in an empty room: nothing goes for it.
+            return None;
+        }
+        let mut unused: Vec<(u64, u32)> = self
+            .extra
+            .values()
+            .filter(|extra| extra.word.special == special && extra.used < self.operation)
+            .map(|extra| (extra.used, extra.id))
             .collect();
-        ids.sort_unstable();
-        ids.into_iter()
-            .map(|id| self.extra[(id - EXTRA_BASE) as usize].clone())
+        unused.sort_unstable();
+        for (_, id) in unused {
+            if self.held[usize::from(special)].fits(bytes, 3) {
+                break;
+            }
+            let Some(extra) = self.extra.remove(&id) else {
+                continue;
+            };
+            self.release(&extra.word);
+            let end = extra.word.end as usize;
+            self.ends[end].retain(|span| span.first != id);
+            first = first.min(end);
+        }
+        self.held[usize::from(special)]
+            .fits(bytes, 4)
+            .then_some(first)
+    }
+
+    fn insert_extra(&mut self, extra: Extra) {
+        self.next_extra = id_after(extra.id);
+        let held = &mut self.held[usize::from(extra.word.special)];
+        held.words += 1;
+        held.bytes += extra.word.surface.len();
+        self.ends[extra.word.end as usize].push(Span {
+            start: extra.word.start,
+            first: extra.id,
+            count: 1,
+            adjust: 0,
+        });
+        self.extra.insert(extra.id, extra);
+    }
+
+    /// `word` is no longer in the lattice.
+    fn release(&mut self, word: &ExtraWord) {
+        let held = &mut self.held[usize::from(word.special)];
+        held.words -= 1;
+        held.bytes -= word.surface.len();
+    }
+
+    /// Puts a word back that [`Lattice::extras_within`] gave, after the
+    /// lattice was built from the start for a reading that has its span.
+    pub fn restore_extra(&mut self, extra: Extra) {
+        debug_assert!(extra.word.end as usize <= self.chars.len());
+        self.insert_extra(extra);
+    }
+
+    /// The added words that lie within the first `len` characters, in the
+    /// order they were added.
+    pub fn extras_within(&self, len: usize) -> Vec<Extra> {
+        self.extra
+            .values()
+            .filter(|extra| extra.word.end as usize <= len)
+            .cloned()
             .collect()
     }
 
     /// Drops everything after the first `len` characters.
     pub fn truncate(&mut self, len: usize) {
-        if len == 0 {
-            self.extra.clear();
-        }
         if len >= self.chars.len() {
             return;
+        }
+        if len == 0 {
+            self.extra.clear();
+            self.next_extra = EXTRA_BASE;
+            self.held = [Held::default(); 2];
+        } else if !self.extra.is_empty() {
+            let cut: Vec<u32> = self
+                .extra
+                .values()
+                .filter(|extra| extra.word.end as usize > len)
+                .map(|extra| extra.id)
+                .collect();
+            for id in cut {
+                if let Some(extra) = self.extra.remove(&id) {
+                    self.release(&extra.word);
+                }
+            }
         }
         self.chars.truncate(len);
         self.cursors.truncate(len);

@@ -640,8 +640,8 @@ impl Conn {
     }
 
     /// The live thread's turn for this connection: the policy's timer, if
-    /// it is due, and a push of the display if it is not what the frontend
-    /// was last sent.
+    /// it is due (if not, it is asked for again), and a push of the display
+    /// if it is not what the frontend was last sent.
     pub(crate) fn live_wake(self: &Arc<Self>, shared: &Shared) {
         let (push, wake, order) = {
             let Ok(mut state) = self.state.lock() else {
@@ -657,7 +657,7 @@ impl Conn {
                 return;
             };
             let now = shared.live.now();
-            let mut wake = None;
+            let mut wake = composing.wake;
             let mut order = None;
             if let Some(policy) = composing.policy.as_mut()
                 && composing.wake.is_some_and(|at| at <= now)

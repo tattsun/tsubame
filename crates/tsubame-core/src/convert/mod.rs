@@ -30,6 +30,8 @@ mod tableau;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_added;
+#[cfg(test)]
 mod tests_rewrite;
 #[cfg(test)]
 mod tests_user;
@@ -44,7 +46,7 @@ use crate::user::history::Recorded;
 use crate::user::learning::Change;
 use crate::user::{Feature, NewWord, UserData};
 use lattice::{
-    EXTRA_BASE, ExtraWord, Lattice, UNKNOWN_BASE, UNKNOWN_KATAKANA, USER_BASE, is_fallback,
+    EXTRA_BASE, Extra, ExtraWord, Lattice, UNKNOWN_BASE, UNKNOWN_KATAKANA, USER_BASE, is_fallback,
 };
 pub(crate) use lattice::{SUPPRESS, UserWord};
 use nbest::NBest;
@@ -196,11 +198,6 @@ pub const LIST_WORK_CHARS: usize = 8192;
 /// Compositions are a sentence or two; this bound only keeps time and memory
 /// finite if a caller passes something much larger.
 pub const MAX_READING_CHARS: usize = 1000;
-
-/// How many words added to the lattice ([`Lattice::add_extra`]) a session
-/// holds before it builds the lattice from the start to drop those no
-/// longer in it ([`Session::set_reading`]).
-const MAX_EXTRA_WORDS: usize = 4 * MAX_READING_CHARS;
 
 /// The session keeps at most this many bytes of text before the cursor.
 pub const MAX_LEFT_CONTEXT_BYTES: usize = 4096;
@@ -597,26 +594,13 @@ impl Session {
                 keep = 0;
             }
         }
-        // An added word keeps its slot until the lattice is built from the
-        // start (the tableau refers to words by id). A client that
-        // alternates two readings with the same first characters, with
-        // requests that add words, adds the same words again and again:
-        // without a bound the host's memory would grow with every request.
-        // So once there are many slots and most are no longer used, build
-        // from the start with the words still in use.
-        if keep > 0 && self.lattice.extra.len() > MAX_EXTRA_WORDS {
-            let live = self.lattice.extras_within(keep);
-            if live.len() * 2 < self.lattice.extra.len() {
-                added = live;
-                keep = 0;
-            }
-        }
         self.build(reading, keep, added);
     }
 
     /// Builds the lattice and the tableau for `reading` from character
-    /// `keep` on, then puts `added` words back.
-    fn build(&mut self, reading: &str, keep: usize, added: Vec<ExtraWord>) {
+    /// `keep` on. `added` are the words to put back if that is all of it
+    /// (`keep` is 0).
+    fn build(&mut self, reading: &str, keep: usize, added: Vec<Extra>) {
         self.lattice.truncate(keep);
         self.tableau.truncate(keep);
         {
@@ -625,27 +609,33 @@ impl Session {
             let overlay = guard.as_ref().map(|inner| &inner.overlay);
             for ch in reading.chars().skip(keep) {
                 self.lattice.push(dict, overlay, ch);
-                self.tableau.extend(dict, &self.lattice, &mut self.scratch);
             }
         }
-        for word in added {
-            self.insert_extra(word);
+        for extra in added {
+            self.lattice.restore_extra(extra);
+        }
+        self.extend_tableau();
+    }
+
+    /// Extends the tableau to the end of the reading.
+    fn extend_tableau(&mut self) {
+        while self.tableau.len() < self.lattice.len() {
+            self.tableau
+                .extend(&self.dict, &self.lattice, &mut self.scratch);
         }
     }
 
     /// Adds a word to the lattice and extends the tableau over it.
     fn insert_extra(&mut self, word: ExtraWord) -> bool {
-        let end = word.end as usize;
-        let added = self.lattice.add_extra(word);
-        if added {
-            // Paths through positions from `end` on may now be cheaper.
-            self.tableau.truncate(end - 1);
-            let dict = &*self.dict;
-            while self.tableau.len() < self.lattice.len() {
-                self.tableau.extend(dict, &self.lattice, &mut self.scratch);
-            }
-        }
-        added
+        self.lattice.begin();
+        let Some(from) = self.lattice.add_extra(word) else {
+            return false;
+        };
+        // Paths through positions from `from` on may now be cheaper, or have
+        // a word that made room for this one.
+        self.tableau.truncate(from - 1);
+        self.extend_tableau();
+        true
     }
 
     /// Builds the lattice again if the user's data changed under it.
@@ -675,10 +665,11 @@ impl Session {
     /// The word belongs to this reading only. It is dropped when the reading
     /// changes before `end` and when the session is cleared. If the user
     /// commits a text that contains it, a session with user data learns it
-    /// as a word ([`Session::commit`]). Returns false, and adds nothing, if
-    /// the span is not inside the reading (or reaches past
-    /// [`MAX_READING_CHARS`]), the surface is empty or a context id is not
-    /// one of the dictionary's.
+    /// as a word ([`Session::commit`]). A reading holds a bounded number of
+    /// such words: past it, those added longest ago go first. Returns false,
+    /// and adds nothing, if the span is not inside the reading (or reaches
+    /// past [`MAX_READING_CHARS`]), the surface is empty or too long for any
+    /// reading, or a context id is not one of the dictionary's.
     pub fn add_word(&mut self, start: usize, end: usize, surface: &str, class: Entry) -> bool {
         let classes = self.dict.num_classes();
         if usize::from(class.left_id) >= classes || usize::from(class.right_id) >= classes {
@@ -714,6 +705,7 @@ impl Session {
         self.lattice
             .extras_within(self.lattice.len())
             .into_iter()
+            .map(|extra| extra.word)
             .filter(|word| !word.special)
             .map(|word| AddedWord {
                 start: word.start as usize,
@@ -883,8 +875,7 @@ impl Session {
 
     /// Whether `word` is a special word of the candidate-rewriting stage.
     fn is_special(&self, word: &Word) -> bool {
-        (EXTRA_BASE..UNKNOWN_BASE).contains(&word.id)
-            && self.lattice.extra[(word.id - EXTRA_BASE) as usize].special
+        (EXTRA_BASE..UNKNOWN_BASE).contains(&word.id) && self.lattice.extra(word.id).special
     }
 
     /// Whether `word` is a special word that teaches nothing: a date, the
@@ -895,7 +886,7 @@ impl Session {
     /// put on disk.
     fn is_fleeting(&self, word: &Word) -> bool {
         self.is_special(word) && {
-            let extra = &self.lattice.extra[(word.id - EXTRA_BASE) as usize];
+            let extra = self.lattice.extra(word.id);
             !extra.learned && !extra.preferred
         }
     }
@@ -903,6 +894,9 @@ impl Session {
     /// Adds to the lattice the special words that `wanted` could be spelled
     /// with (see [`Rewriter::words`]), so that a search for that text can
     /// find a path. Returns whether there were any.
+    ///
+    /// Special words that this operation has not used may be dropped from
+    /// the lattice for them ([`Lattice::begin`]).
     fn add_special_words(&mut self, wanted: &str, prefix: bool) -> bool {
         if !self.rewriter.is_on() || self.lattice.len() == 0 {
             return false;
@@ -910,6 +904,7 @@ impl Session {
         let words = self.rewriter.words(&self.scene(), wanted, prefix);
         let [number, symbol, other] = self.special_classes;
         let mut added = false;
+        self.lattice.use_spelled(wanted);
         for word in words {
             let class = match word.kind {
                 Kind::Number => number,
@@ -918,7 +913,7 @@ impl Session {
             };
             // The search for the best conversion skips these words, so its
             // tableau stays as it is.
-            added |= self.lattice.add_extra(ExtraWord {
+            let there = self.lattice.add_extra(ExtraWord {
                 start: word.start as u32,
                 end: word.end as u32,
                 surface: word.surface,
@@ -932,8 +927,20 @@ impl Session {
                 learned: word.lesson == Lesson::Word,
                 preferred: word.lesson == Lesson::Preference,
             });
+            if there.is_none() {
+                // No room for this one, nor for those after it.
+                break;
+            }
+            added = true;
         }
         added
+    }
+
+    /// Marks the added words among `words`, a path the session found, as
+    /// used: they stay in the lattice for this operation, and longer than
+    /// words nobody used since.
+    fn use_words(&mut self, words: &[Word]) {
+        self.lattice.use_extras(words.iter().map(|word| word.id));
     }
 
     /// Up to `n` candidates whose text starts with `prefix`, best first.
@@ -952,6 +959,7 @@ impl Session {
         if n == 0 || self.lattice.len() == 0 {
             return Vec::new();
         }
+        self.lattice.begin();
         // A prefix that has digits may be asking for a number the reading
         // spells out: `2` for `にせんにじゅうろく`.
         if prefix
@@ -961,11 +969,13 @@ impl Session {
             self.add_special_words(prefix, true);
         }
         let tableau = self.search(prefix.as_bytes(), false, Vec::new());
+        let Some((cost, path)) = tableau.best_path(&self.dict) else {
+            return Vec::new();
+        };
+        let words = self.words(&tableau, &path);
+        self.use_words(&words);
         if n == 1 {
-            return match tableau.best_path(&self.dict) {
-                Some((cost, words)) => vec![self.candidate(&tableau, cost, &words)],
-                None => Vec::new(),
-            };
+            return vec![self.candidate(&tableau, cost, &path)];
         }
         self.n_best(&tableau, n)
     }
@@ -1052,9 +1062,7 @@ impl Session {
         if word.id < EXTRA_BASE {
             self.dict.surface(word.id).to_string()
         } else if word.id < UNKNOWN_BASE {
-            self.lattice.extra[(word.id - EXTRA_BASE) as usize]
-                .surface
-                .clone()
+            self.lattice.extra(word.id).surface.clone()
         } else if word.id >= USER_BASE {
             self.lattice.user_word(word.id).surface.to_string()
         } else {
@@ -1107,6 +1115,10 @@ impl Session {
     /// If no path does, the text may be a candidate of the rewriting stage
     /// (`１００円`, `→`, today's date): the special words that could spell
     /// it are added to the lattice and the search is made again.
+    ///
+    /// The words of the path stay in the lattice for the rest of the
+    /// operation: whoever asks for the paths of two texts has begun one
+    /// ([`Lattice::begin`]) before the first.
     fn path_of(&mut self, text: &str) -> Option<(i32, Vec<Word>)> {
         if self.lattice.len() == 0 || !self.overflow.is_empty() {
             return None;
@@ -1116,7 +1128,9 @@ impl Session {
             tableau = self.search(text.as_bytes(), true, Vec::new());
         }
         let (cost, path) = tableau.best_path(&self.dict)?;
-        Some((cost, self.words(&tableau, &path)))
+        let words = self.words(&tableau, &path);
+        self.use_words(&words);
+        Some((cost, words))
     }
 
     /// The converter's first choice, with its cost.
@@ -1148,7 +1162,7 @@ impl Session {
                 let (reading, surface) = (self.reading_of(word), self.surface_of(word));
                 // A date or an address is recognised, not remembered; and a
                 // number exactly as it was typed is nobody's choice.
-                let learned = self.lattice.extra[(word.id - EXTRA_BASE) as usize].learned
+                let learned = self.lattice.extra(word.id).learned
                     && !(self.is_special(word) && reading == surface);
                 if learned
                     && word.end - word.start <= MAX_LEARNED_WORD_CHARS
@@ -1296,10 +1310,7 @@ impl Session {
         // as words.
         let preferred: Vec<Feature> = words
             .iter()
-            .filter(|word| {
-                self.is_special(word)
-                    && self.lattice.extra[(word.id - EXTRA_BASE) as usize].preferred
-            })
+            .filter(|word| self.is_special(word) && self.lattice.extra(word.id).preferred)
             .map(|word| Feature {
                 reading: self.reading_of(word),
                 surface: self.surface_of(word),
@@ -1315,11 +1326,11 @@ impl Session {
             // gone, as they will be the next time. The special words that
             // are not learned stay, or the text could not be found again.
             let reading: String = self.lattice.chars.iter().collect();
-            let kept: Vec<ExtraWord> = self
+            let kept: Vec<Extra> = self
                 .lattice
                 .extras_within(self.lattice.len())
                 .into_iter()
-                .filter(|word| word.special && !word.learned)
+                .filter(|extra| extra.word.special && !extra.word.learned)
                 .collect();
             self.user_generation = user.generation();
             self.build(&reading, 0, kept);
@@ -1574,6 +1585,7 @@ impl Session {
             after: String::new(),
         };
         self.refresh();
+        self.lattice.begin();
         let learner = self
             .user
             .clone()
@@ -1774,12 +1786,17 @@ impl Session {
     /// special words that could spell the fixed texts are added to the
     /// lattice and the search is made again.
     fn fixed_search(&mut self, fixed: &[FixedPhrase<'_>]) -> Option<(Tableau, Vec<u32>)> {
+        self.lattice.begin();
         let found = self.fixed_search_once(fixed)?;
         if found.0.final_state().is_some() {
             return Some(found);
         }
+        let texts = || fixed.iter().filter_map(|phrase| phrase.text);
+        for text in texts() {
+            self.lattice.use_spelled(text);
+        }
         let mut added = false;
-        for text in fixed.iter().filter_map(|phrase| phrase.text) {
+        for text in texts() {
             added |= self.add_special_words(text, false);
         }
         if added {
@@ -1848,6 +1865,7 @@ impl Session {
         let (tableau, ends) = self.fixed_search(fixed)?;
         let (_, path) = tableau.best_path(&self.dict)?;
         let words = self.words(&tableau, &path);
+        self.use_words(&words);
 
         let mut phrases = Vec::new();
         let mut at = 0;
@@ -1912,12 +1930,14 @@ impl Session {
             }
             ends.push(end as u32);
         }
+        self.lattice.begin();
         let mut tableau = self.search(text.as_bytes(), true, ends.clone());
         if tableau.final_state().is_none() && self.add_special_words(text, false) {
             tableau = self.search(text.as_bytes(), true, ends.clone());
         }
         let (_, path) = tableau.best_path(&self.dict)?;
         let words = self.words(&tableau, &path);
+        self.use_words(&words);
 
         let mut phrases = Vec::new();
         let mut at = 0;
@@ -1985,9 +2005,13 @@ impl Session {
     }
 
     /// Adds those of `words` (as for [`Session::phrases_shown`]) that the
-    /// lattice does not have, as special words that teach nothing.
+    /// lattice does not have, as special words that teach nothing. They are
+    /// what is on screen: special words that are not make room for them, if
+    /// there is too little ([`Lattice::add_extra`]).
     fn add_shown_words(&mut self, words: &[FixedPhrase<'_>]) {
         let [_, _, class] = self.special_classes;
+        self.lattice.begin();
+        let mut missing = Vec::new();
         let mut end = 0;
         for word in words {
             let start = end;
@@ -1996,8 +2020,12 @@ impl Session {
             if end > self.lattice.len() {
                 break;
             }
-            if start < end && !self.has_word(start, end, surface) {
-                self.lattice.add_extra(ExtraWord {
+            if start == end {
+                continue;
+            }
+            match self.word_written(start, end, surface) {
+                Some(id) => self.lattice.use_extras([id]),
+                None => missing.push(ExtraWord {
                     start: start as u32,
                     end: end as u32,
                     surface: surface.to_string(),
@@ -2007,19 +2035,22 @@ impl Session {
                     special: true,
                     learned: false,
                     preferred: false,
-                });
+                }),
             }
+        }
+        for word in missing {
+            self.lattice.add_extra(word);
         }
     }
 
-    /// Whether the lattice has a word over characters `start..end` of the
-    /// reading that is written `surface`.
-    fn has_word(&self, start: usize, end: usize, surface: &str) -> bool {
+    /// The word of the lattice over characters `start..end` of the reading
+    /// that is written `surface`, if it has one.
+    fn word_written(&self, start: usize, end: usize, surface: &str) -> Option<u32> {
         self.lattice.ends[end]
             .iter()
             .filter(|span| span.start as usize == start)
             .flat_map(|span| span.first..span.first + span.count)
-            .any(|id| {
+            .find(|&id| {
                 self.surface_of(&Word {
                     start,
                     end,
@@ -2096,13 +2127,13 @@ impl Session {
         let start = end - last.chars;
         // Rank by what follows in the best conversion under these
         // boundaries, so that the candidates fit the rest of the sentence.
-        let next_left_id = tableau
+        let best = tableau
             .best_path(&self.dict)
-            .and_then(|(_, path)| {
-                self.words(&tableau, &path)
-                    .into_iter()
-                    .find(|word| word.start >= end)
-            })
+            .map_or_else(Vec::new, |(_, path)| self.words(&tableau, &path));
+        self.use_words(&best);
+        let next_left_id = best
+            .iter()
+            .find(|word| word.start >= end)
             .map_or(self.dict.eos_left_id(), |word| word.left_id);
 
         let reading: String = self.lattice.chars[start..end].iter().collect();

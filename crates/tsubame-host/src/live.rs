@@ -24,7 +24,7 @@
 //! Nothing here is on the keystroke path except a lock or two and a call to
 //! the policy, which costs tens of microseconds.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -109,7 +109,10 @@ pub(crate) struct LiveHub {
 #[derive(Default)]
 struct Timer {
     /// Wake-ups, by time; the number tells apart two at the same instant.
-    due: BTreeMap<(Instant, u64), Weak<Conn>>,
+    due: BTreeMap<(Instant, u64), (u64, Weak<Conn>)>,
+    /// Where in `due` a connection's wake-up is, by the connection's id. It
+    /// has one at most, the earliest that was asked for.
+    of: HashMap<u64, (Instant, u64)>,
     next: u64,
 }
 
@@ -185,12 +188,22 @@ impl LiveHub {
     }
 
     /// Asks the timer thread to wake `conn` at `at` (at once if that has
-    /// passed).
+    /// passed). If it is to be woken before that already, nothing changes:
+    /// it asks again then for what is due later ([`Conn::live_wake`]).
     pub(crate) fn schedule(&self, conn: &Arc<Conn>, at: Instant) {
         let mut timer = lock(&self.timer);
+        if let Some(&waiting) = timer.of.get(&conn.id) {
+            if waiting.0 <= at {
+                return;
+            }
+            timer.due.remove(&waiting);
+        }
         let number = timer.next;
         timer.next += 1;
-        timer.due.insert((at, number), Arc::downgrade(conn));
+        timer
+            .due
+            .insert((at, number), (conn.id, Arc::downgrade(conn)));
+        timer.of.insert(conn.id, (at, number));
         let first = timer.due.keys().next() == Some(&(at, number));
         drop(timer);
         if first {
@@ -200,7 +213,10 @@ impl LiveHub {
 
     /// Ends the timer thread.
     pub(crate) fn stop(&self) {
-        lock(&self.timer).due.clear();
+        let mut timer = lock(&self.timer);
+        timer.due.clear();
+        timer.of.clear();
+        drop(timer);
         self.wake.notify_all();
     }
 }
@@ -218,7 +234,10 @@ pub(crate) fn run(shared: &Shared) {
         let first = timer.due.keys().next().copied();
         match first {
             Some(key) if key.0 <= now => {
-                let conn = timer.due.remove(&key).and_then(|conn| conn.upgrade());
+                let conn = timer.due.remove(&key).and_then(|(id, conn)| {
+                    timer.of.remove(&id);
+                    conn.upgrade()
+                });
                 drop(timer);
                 if let Some(conn) = conn {
                     conn.live_wake(shared);

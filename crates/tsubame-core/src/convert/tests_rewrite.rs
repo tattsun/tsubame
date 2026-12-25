@@ -157,7 +157,7 @@ fn extras() -> Extras {
     extras
 }
 
-fn dict() -> Arc<Dictionary> {
+pub(super) fn dict() -> Arc<Dictionary> {
     let (bytes, _) = compile_with(source(), &extras()).expect("the test dictionary compiles");
     let dict = Dictionary::from_bytes(bytes).expect("the test dictionary loads");
     dict.verify().expect("the test dictionary verifies");
@@ -170,13 +170,13 @@ fn clock() -> Rewriter {
     Rewriter::with_clock(Arc::new(FixedClock(now)))
 }
 
-fn session(dict: &Arc<Dictionary>) -> Session {
+pub(super) fn session(dict: &Arc<Dictionary>) -> Session {
     let mut session = Session::new(Arc::clone(dict));
     session.set_rewriter(clock());
     session
 }
 
-fn with_user(user: &Arc<UserData>) -> Session {
+pub(super) fn with_user(user: &Arc<UserData>) -> Session {
     let mut session = Session::with_user_data(Arc::clone(user));
     session.set_rewriter(clock());
     session
@@ -241,7 +241,7 @@ fn entry(reading: &str, word: &str, pos: &str) -> UserEntry {
     UserEntry::new(reading, word, pos).expect("a valid entry")
 }
 
-fn fixed(chars: usize, text: Option<&str>) -> FixedPhrase<'_> {
+pub(super) fn fixed(chars: usize, text: Option<&str>) -> FixedPhrase<'_> {
     FixedPhrase { chars, text }
 }
 
@@ -1526,29 +1526,23 @@ fn a_session_that_may_not_teach_learns_no_special_candidate() {
     assert_eq!(list(&mut session, "ねこ", 1), ["猫"]);
 }
 
-/// Readings that share their first character, alternated with requests
-/// that add special words, must not grow the lattice's added words without
-/// bound: a sandboxed application could fill the engine host's memory that
-/// way. Without the bound, each round adds about two words per run of
-/// digits again.
+/// The added words stay within their limits when the reading changes.
 #[test]
 fn added_words_stay_bounded_when_readings_alternate() {
     let dict = dict();
     let mut session = session(&dict);
     let first = "1a".repeat(200);
     let second = format!("1b{}", "1a".repeat(199));
-    let mut most = 0;
     for _ in 0..30 {
         for reading in [&first, &second] {
             session.set_reading(reading);
             let _ = session.candidates_with_prefix("1１", 1);
-            most = most.max(session.lattice.extra.len());
+            let (words, _) = session.lattice.check_extras();
+            // Two forms of the digit of each run, and nothing of the
+            // reading before.
+            assert_eq!(words, 2 * 200);
         }
     }
-    assert!(
-        most <= super::MAX_EXTRA_WORDS + 2 * 400,
-        "the lattice held {most} added words"
-    );
     // The fixed phrases' search adds special words the same way.
     for _ in 0..30 {
         for reading in [&first, &second] {
@@ -1557,13 +1551,9 @@ fn added_words_stay_bounded_when_readings_alternate() {
                 chars: 1,
                 text: Some("１"),
             }]);
-            most = most.max(session.lattice.extra.len());
+            session.lattice.check_extras();
         }
     }
-    assert!(
-        most <= super::MAX_EXTRA_WORDS + 2 * 400,
-        "the lattice held {most} added words"
-    );
     // And conversion still works on what is left.
     session.set_reading("1");
     assert_eq!(session.candidates_with_prefix("1", 1)[0].text, "1");

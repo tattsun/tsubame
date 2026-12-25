@@ -223,6 +223,7 @@ impl Session {
 
     fn commit_reconversion_as(&mut self, text: &str, original: &str, chosen: bool) -> CommitReport {
         self.refresh();
+        self.lattice.begin();
         let learner = self.user.clone().filter(|user| {
             user.learning_enabled() && !self.private && self.teaching && text != original
         });
@@ -324,6 +325,7 @@ impl Session {
             part.set_reading(&reading);
             for word in extras
                 .iter()
+                .map(|extra| &extra.word)
                 .filter(|word| word.start as usize >= start && word.end as usize <= end)
             {
                 part.insert_extra(ExtraWord {
