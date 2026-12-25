@@ -44,6 +44,7 @@ use crate::kana::{char_to_hiragana, is_hiragana};
 use crate::rewrite::{self, Draft, Kind, Lesson, Offer, Piece, Rewriter, Scene};
 use crate::user::history::Recorded;
 use crate::user::learning::Change;
+use crate::user::long_number::long_numbers;
 use crate::user::{Feature, NewWord, UserData};
 use lattice::{
     EXTRA_BASE, Extra, ExtraWord, Lattice, UNKNOWN_BASE, UNKNOWN_KATAKANA, USER_BASE, is_fallback,
@@ -238,28 +239,9 @@ struct HistoryPhrase {
     reading: String,
     text: String,
     /// It has a word that is not a particle or an auxiliary, a reading of
-    /// two characters or more, and no date, calculated answer, address or
-    /// long number.
+    /// two characters or more, and no date, calculated answer, address, or
+    /// long number or part of one.
     worth_suggesting: bool,
-}
-
-/// Whether `text` has a run of more digits than a number that is learned
-/// ([`rewrite::MAX_LEARNED_DIGITS`]): more likely a telephone or account
-/// number than something to suggest again. Such text is kept out of the
-/// input history, as it is out of the learning data.
-fn long_number(text: &str) -> bool {
-    let mut run = 0;
-    for c in text.chars() {
-        if rewrite::number::ascii_digit(c).is_some() {
-            run += 1;
-            if run > rewrite::MAX_LEARNED_DIGITS {
-                return true;
-            }
-        } else {
-            run = 0;
-        }
-    }
-    false
 }
 
 /// The class of the word before the cursor, known because this session
@@ -1681,14 +1663,14 @@ impl Session {
     /// Phrases whose reading is one character, and phrases of nothing but
     /// particles and auxiliaries (`は`, `ですね`), are not worth suggesting;
     /// nor is anything with a date, a calculated answer, an address or a
-    /// long number in it.
+    /// long number ([`long_numbers`]) in it, or with a part of one.
     fn history_pairs(&self, text: &str, words: &[Word]) -> Vec<(String, String)> {
         let mut pairs: Vec<(String, String)> = Vec::new();
         let reading: String = self.lattice.chars.iter().collect();
         if reading.chars().count() >= 2
             && !words.iter().any(|word| self.is_fleeting(word))
-            && !long_number(&reading)
-            && !long_number(text)
+            && long_numbers(&reading).is_empty()
+            && long_numbers(text).is_empty()
         {
             pairs.push((reading, text.to_string()));
         }
@@ -1713,6 +1695,12 @@ impl Session {
         let mut phrases = Vec::new();
         let mut start = 0;
         let mut rest = text.chars();
+        // Looked for in the whole: a number in groups (`090-1234-5678`) is
+        // several phrases.
+        let whole: String = self.lattice.chars.iter().collect();
+        let numbers = [long_numbers(&whole), long_numbers(text)];
+        // Where the phrase begins in the two, in bytes.
+        let mut from = [0, 0];
         for index in 1..=words.len() {
             if index == words.len() || self.starts_phrase(&words[index - 1], &words[index]) {
                 let group = &words[start..index];
@@ -1726,9 +1714,14 @@ impl Session {
                     .map(|word| self.surface_of(word).chars().count())
                     .sum();
                 let text: String = rest.by_ref().take(chars).collect();
-                let fleeting = group.iter().any(|word| self.is_fleeting(word))
-                    || long_number(&reading)
-                    || long_number(&text);
+                let mut fleeting = group.iter().any(|word| self.is_fleeting(word));
+                for (side, bytes) in [reading.len(), text.len()].into_iter().enumerate() {
+                    let to = from[side] + bytes;
+                    fleeting |= numbers[side]
+                        .iter()
+                        .any(|number| number.start < to && from[side] < number.end);
+                    from[side] = to;
+                }
                 phrases.push(HistoryPhrase {
                     span: group[0].start..group[group.len() - 1].end,
                     worth_suggesting: content && !fleeting && reading.chars().count() >= 2,

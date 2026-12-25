@@ -37,9 +37,12 @@
 //! typed are one range of that order: a lookup costs a logarithmic search
 //! and a walk over the matches, no more. A recording costs the same.
 
-use std::collections::BTreeMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::ops::Bound;
+use std::ops::{Bound, Range};
+
+use super::long_number::long_numbers;
 
 /// Most (reading, text) pairs kept.
 pub const MAX_ENTRIES: usize = 10_000;
@@ -123,6 +126,9 @@ pub struct History {
     len: usize,
     /// Commits recorded.
     clock: u32,
+    /// Set while an older history, on disk, is still to be read
+    /// ([`History::expect_older`]): the pairs forgotten meanwhile.
+    forgotten: Option<Vec<(String, String)>>,
 }
 
 impl fmt::Debug for History {
@@ -215,6 +221,9 @@ impl History {
                     items[at].weight = weight;
                     items[at].used = used;
                 }
+                // New then, and since then used by others or found in an
+                // older history: only this use goes.
+                None if items[at].weight > USE => items[at].weight -= USE,
                 None => {
                     items.remove(at);
                     self.len -= 1;
@@ -228,6 +237,9 @@ impl History {
 
     /// Forgets `text` for `reading`. Returns how many pairs went (0 or 1).
     pub fn forget(&mut self, reading: &str, text: &str) -> usize {
+        if let Some(forgotten) = &mut self.forgotten {
+            forgotten.push((reading.to_string(), text.to_string()));
+        }
         let Some(items) = self.items.get_mut(reading) else {
             return 0;
         };
@@ -258,6 +270,49 @@ impl History {
         self.items = BTreeMap::new();
         self.len = 0;
         self.clock = 0;
+        self.forgotten = None;
+    }
+
+    /// Whether there is an older history that cannot be read yet: until it
+    /// is given to [`History::put_on`], what is forgotten here is
+    /// remembered, to be forgotten there too.
+    pub(crate) fn expect_older(&mut self, expected: bool) {
+        self.forgotten = expected.then(Vec::new);
+    }
+
+    /// Continues `older` with this history, which was begun while `older`
+    /// could not be read, as if everything had been recorded in one.
+    /// Without [`History::expect_older`], or cleared since, there is nothing
+    /// to continue: `older` is not used.
+    pub(crate) fn put_on(&mut self, mut older: History) {
+        let Some(forgotten) = self.forgotten.take() else {
+            return;
+        };
+        for (reading, text) in forgotten {
+            older.forget(&reading, &text);
+        }
+        let newer = std::mem::replace(self, older);
+        let before = self.clock;
+        self.clock = before.saturating_add(newer.clock);
+        for (reading, items) in newer.items {
+            let known = self.items.entry(reading).or_default();
+            for mut item in items {
+                item.used = before.saturating_add(item.used);
+                match known.iter_mut().find(|old| old.text == item.text) {
+                    Some(old) => {
+                        item.weight = item.weight.saturating_add(old.effective(item.used));
+                        *old = item;
+                    }
+                    None => {
+                        known.push(item);
+                        self.len += 1;
+                    }
+                }
+            }
+        }
+        if self.len > MAX_ENTRIES + SLACK {
+            self.trim(MAX_ENTRIES);
+        }
     }
 
     /// The pairs whose reading begins with `prefix`, heaviest first, at most
@@ -301,54 +356,81 @@ impl History {
         found
     }
 
-    /// Drops the lightest pairs until at most `keep` are left.
-    fn trim(&mut self, keep: usize) {
-        let clock = self.clock;
-        let mut weights: Vec<(u32, u32)> = self
-            .items
-            .values()
-            .flatten()
-            .map(|item| (item.effective(clock), item.used))
-            .collect();
-        // The `keep`-th heaviest (by weight, then recency) is the threshold.
-        let threshold = if weights.len() > keep && keep > 0 {
-            let at = weights.len() - keep;
-            let (_, &mut threshold, _) = weights.select_nth_unstable(at);
-            Some(threshold)
-        } else if keep == 0 {
-            Some((u32::MAX, u32::MAX))
-        } else {
-            None
+    /// Drops what no commit records any more: pairs with a number of more
+    /// than eight digits ([`super::long_number`]). Versions up to 0.5.2 kept
+    /// one that is written in groups (`090-1234-5678`), and its groups as
+    /// phrases of their own: they go too, as long as nothing else has used
+    /// them since. Returns how many pairs went.
+    pub(crate) fn drop_long_numbers(&mut self) -> usize {
+        // The readings, and the texts, that have such a number, by the
+        // commit that used them last.
+        type Written = HashMap<u32, Vec<(String, Vec<Range<usize>>)>>;
+        let mut with_number: [Written; 2] = Default::default();
+        for (reading, text, used) in self.pairs() {
+            for (written, seen) in [reading, text].into_iter().zip(&mut with_number) {
+                let numbers = long_numbers(written);
+                if !numbers.is_empty() {
+                    let commit = seen.entry(used).or_default();
+                    commit.push((written.to_string(), numbers));
+                }
+            }
+        }
+        // Whether `part` is one of those, or was a phrase of one that has a
+        // piece of the number in it.
+        let of_number = |seen: &Written, used: u32, part: &str| {
+            seen.get(&used)
+                .into_iter()
+                .flatten()
+                .any(|(whole, numbers)| {
+                    whole.match_indices(part).any(|(at, _)| {
+                        let end = at + part.len();
+                        numbers
+                            .iter()
+                            .any(|number| number.start < end && at < number.end)
+                    })
+                })
         };
+        let before = self.len;
         let mut len = 0;
-        self.items.retain(|_, items| {
+        self.items.retain(|reading, items| {
             items.retain(|item| {
-                let key = (item.effective(clock), item.used);
-                threshold.is_none_or(|threshold| key >= threshold)
+                !of_number(&with_number[0], item.used, reading)
+                    && !of_number(&with_number[1], item.used, &item.text)
             });
             len += items.len();
             !items.is_empty()
         });
         self.len = len;
-        if self.len > keep {
-            // More than `keep` are left when pairs tie at the threshold: the
-            // first in reading order go, whatever their weight.
-            let mut over = self.len - keep;
-            self.items.retain(|_, items| {
-                while over > 0 && !items.is_empty() {
-                    let lightest = items
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, item)| (item.effective(clock), item.used))
-                        .map(|(at, _)| at)
-                        .expect("not empty");
-                    items.remove(lightest);
-                    over -= 1;
-                }
-                !items.is_empty()
-            });
-            self.len = keep;
+        before - len
+    }
+
+    /// Drops the lightest pairs until at most `keep` are left: among equally
+    /// light ones the least recently used, and among those (the phrases of
+    /// one commit) the last in reading order.
+    fn trim(&mut self, keep: usize) {
+        if self.len <= keep {
+            return;
         }
+        let clock = self.clock;
+        let rank = |item: &Item| (item.effective(clock), item.used);
+        let mut ranks: Vec<(u32, u32)> = self.items.values().flatten().map(rank).collect();
+        // The first `keep` stay; the next is the best that goes. Of the
+        // pairs that rank just as it does, as many stay as there is room
+        // for.
+        let (stay, &mut best_out, _) = ranks.select_nth_unstable_by(keep, |a, b| b.cmp(a));
+        let mut room = stay.iter().filter(|&&rank| rank == best_out).count();
+        self.items.retain(|_, items| {
+            items.retain(|item| match rank(item).cmp(&best_out) {
+                Ordering::Greater => true,
+                Ordering::Equal if room > 0 => {
+                    room -= 1;
+                    true
+                }
+                _ => false,
+            });
+            !items.is_empty()
+        });
+        self.len = keep;
     }
 
     /// The history as a file.
@@ -424,9 +506,8 @@ impl History {
             None => return Err(HistoryFileError::InvalidLine),
         };
         let mut history = History {
-            items: BTreeMap::new(),
-            len: 0,
             clock,
+            ..History::default()
         };
         let mut lines_read = 0usize;
         for line in lines {
@@ -605,6 +686,40 @@ mod tests {
         assert!(h.record("あ", "a\nb").is_none());
     }
 
+    /// The phrases of one commit weigh the same and were used at the same
+    /// time. Where the limit falls among them, only they go.
+    #[test]
+    fn a_pair_used_often_outlives_the_ties_at_the_limit() {
+        let mut h = History::default();
+        h.tick();
+        for _ in 0..5 {
+            h.record("ああ", "often");
+            h.record("ん", "often too");
+        }
+        h.record("い", "once");
+        for i in 0..MAX_ENTRIES + SLACK - 2 {
+            h.record(&format!("よみ{i:05}"), &format!("読み{i}"));
+        }
+        assert_eq!(h.len(), MAX_ENTRIES);
+        assert_eq!(texts(&h.predict("ああ", None, 1)), ["often"]);
+        assert_eq!(texts(&h.predict("ん", None, 1)), ["often too"]);
+        assert_eq!(h.predict("よみ", None, usize::MAX).len(), MAX_ENTRIES - 3);
+        assert_eq!(h.pairs().count(), h.len());
+
+        // Where there are no ties, the lightest and oldest go.
+        let mut h = History::default();
+        for reading in ["あ", "い", "う", "え", "お"] {
+            h.tick();
+            h.record(reading, "x");
+        }
+        h.record("あ", "x");
+        h.trim(3);
+        let kept: Vec<&str> = h.pairs().map(|(reading, ..)| reading).collect();
+        assert_eq!(kept, ["あ", "え", "お"]);
+        h.trim(0);
+        assert!(h.is_empty() && h.pairs().next().is_none());
+    }
+
     #[test]
     fn files_round_trip_and_damage_is_refused() {
         let mut h = History::default();
@@ -657,6 +772,117 @@ mod tests {
             History::parse("").err(),
             Some(HistoryFileError::NotAHistoryFile)
         );
+    }
+
+    #[test]
+    fn long_numbers_of_earlier_versions_are_dropped_with_their_groups() {
+        let mut h = History::default();
+        let mut commit = |pairs: &[(&str, &str)]| {
+            h.tick();
+            for (reading, text) in pairs {
+                h.record(reading, text);
+            }
+        };
+        commit(&[("1234", "1234"), ("5678", "５６７８")]);
+        // As 0.5.2 recorded these: the whole, and each phrase.
+        commit(&[
+            ("でんわは090ー0000ー1111です", "電話は090ー0000ー1111です"),
+            ("でんわは", "電話は"),
+            ("090ー", "090ー"),
+            ("0000ー", "0000ー"),
+            ("1111です", "1111です"),
+        ]);
+        // Spelled in kana: only the text has the digits.
+        commit(&[
+            ("ぜろさんのいちにいちにのさんよんさんよん", "03-1212-3434"),
+            ("さんよんさんよん", "3434"),
+        ]);
+        commit(&[
+            ("2026ー12ー25に1234えん", "2026-12-25に1234円"),
+            ("1234えん", "1234円"),
+        ]);
+        // A group that is used again on its own is a number like any other.
+        commit(&[("0000ー", "0000ー")]);
+        assert_eq!(h.drop_long_numbers(), 5);
+        assert_eq!(h.len(), 6);
+        let kept: Vec<&str> = h.pairs().map(|(_, text, _)| text).collect();
+        assert_eq!(
+            kept,
+            [
+                "0000ー",
+                "1234",
+                "1234円",
+                "2026-12-25に1234円",
+                "５６７８",
+                "電話は"
+            ]
+        );
+        assert_eq!(h.drop_long_numbers(), 0);
+    }
+
+    /// What is recorded while the file cannot be read yet, put on what the
+    /// file has: the same as if it had been there from the start.
+    #[test]
+    fn a_history_read_late_is_continued() {
+        let mut whole = History::default();
+        let commit = |h: &mut History, pairs: &[(&str, &str)]| {
+            h.tick();
+            for (reading, text) in pairs {
+                h.record(reading, text);
+            }
+        };
+        let earlier: [&[(&str, &str)]; 3] = [
+            &[("あした", "明日"), ("てんき", "天気")],
+            &[("あした", "明日")],
+            &[("あした", "あした")],
+        ];
+        let later: [&[(&str, &str)]; 2] = [
+            &[("ねこ", "猫")],
+            &[("あした", "明日"), ("ねこ", "猫"), ("ねこ", "ネコ")],
+        ];
+        for pairs in earlier {
+            commit(&mut whole, pairs);
+        }
+        let on_disk = whole.file();
+        let mut late = History::default();
+        late.expect_older(true);
+        for pairs in later {
+            commit(&mut whole, pairs);
+            commit(&mut late, pairs);
+        }
+        late.put_on(History::parse(&on_disk).unwrap());
+        assert_eq!(late.file(), whole.file());
+        assert_eq!(late.len(), whole.len());
+
+        // Taken back afterwards, a commit takes back its own use only.
+        let mut late = History::default();
+        late.expect_older(true);
+        late.tick();
+        let taken_back: Vec<Recorded> = [("あした", "明日"), ("いぬ", "犬")]
+            .iter()
+            .filter_map(|(reading, text)| late.record(reading, text))
+            .collect();
+        late.put_on(History::parse(&on_disk).unwrap());
+        assert_eq!(late.len(), 4);
+        late.revert(&taken_back);
+        assert_eq!(texts(&late.predict("あ", None, 9)), ["明日", "あした"]);
+        assert!(late.predict("い", None, 9).is_empty());
+
+        // Forgotten meanwhile, a pair stays forgotten; cleared meanwhile,
+        // all of it does; and nobody else has the history replaced.
+        let mut late = History::default();
+        late.expect_older(true);
+        late.forget("あした", "明日");
+        late.put_on(History::parse(&on_disk).unwrap());
+        assert_eq!(texts(&late.predict("あ", None, 9)), ["あした"]);
+        late.put_on(History::parse(&on_disk).unwrap());
+        assert_eq!(late.len(), 2);
+        let mut late = History::default();
+        late.expect_older(true);
+        late.clear();
+        commit(&mut late, &[("ねこ", "猫")]);
+        late.put_on(History::parse(&on_disk).unwrap());
+        assert_eq!((late.len(), late.clock()), (1, 1));
     }
 
     #[test]
