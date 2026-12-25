@@ -79,11 +79,26 @@ fn holds(bytes: &[u8], needle: &[u8]) -> bool {
 /// The history's files in which something typed, or the form of the plain
 /// file, can be read, as UTF-8 or as UTF-16.
 fn readable(fixture: &Fixture) -> Vec<String> {
-    let mut needles = Vec::new();
-    for word in ["ねこ", "さかな", "猫", "魚", "食べる", "#tsubame", "#end"] {
-        needles.push(word.as_bytes().to_vec());
-        needles.push(word.encode_utf16().flat_map(u16::to_le_bytes).collect());
-    }
+    let words = [
+        "ねこ",
+        "ねこが",
+        "さかな",
+        "猫が魚",
+        "魚を",
+        "食べる",
+        "#tsubame",
+        "#end\t",
+    ];
+    let utf8 = words.iter().map(|word| word.as_bytes().to_vec());
+    let utf16 = words
+        .iter()
+        .map(|word| word.encode_utf16().flat_map(u16::to_le_bytes).collect());
+    // Not two bytes, or four: those are in an encrypted file by chance, now
+    // and then, and this is looked at hundreds of times.
+    let needles: Vec<Vec<u8>> = utf8
+        .chain(utf16)
+        .filter(|n: &Vec<u8>| n.len() > 4)
+        .collect();
     files(fixture)
         .into_iter()
         .filter(|(_, bytes)| needles.iter().any(|needle| holds(bytes, needle)))
