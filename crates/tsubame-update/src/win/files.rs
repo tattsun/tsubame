@@ -7,10 +7,11 @@
 //! the administrators, and gives `updates` its own access list on every
 //! run: the system account and administrators only, inherited by what is
 //! made in it, so that no user can open, hold or lock the lock file, the
-//! state, the log or an installer. The one exception is `status.txt`,
-//! what the settings program shows, written with an access list of its
-//! own that lets users read it (they open it by its full path; Windows
-//! lets everyone pass through a directory they cannot list). An installer
+//! state, the log or an installer. The exceptions are what the settings
+//! program shows, `status.txt` and `progress.txt` ([`Shown`]), written with
+//! an access list of their own that lets users read them (they open them by
+//! their full paths; Windows lets everyone pass through a directory they
+//! cannot list). An installer
 //! is held open against writes and deletion from the moment its SHA-256
 //! is checked until `msiexec` has finished with it.
 
@@ -18,10 +19,12 @@ use super::cng::Hasher;
 use super::http::{Got, Session};
 use super::wide;
 use crate::manifest::Installer;
+use crate::progress;
+use crate::trouble::{Reason, Trouble};
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
@@ -49,8 +52,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 /// down to what is made in it.
 const UPDATES_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
-/// The access list of `status.txt`: the same, and users read.
-pub const STATUS_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)";
+/// The access list of `status.txt` and `progress.txt`: the same, and users
+/// read.
+const STATUS_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)";
 
 /// A security descriptor made from SDDL, freed when dropped.
 struct Descriptor(PSECURITY_DESCRIPTOR);
@@ -245,8 +249,9 @@ pub fn read_text(path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-/// Makes a new file with the access list `sddl`, for writing alone.
-fn create_with(path: &Path, sddl: &str) -> Result<File, String> {
+/// Makes a new file with the access list `sddl`, for writing; `share` is
+/// what others may do with it meanwhile.
+fn create_with(path: &Path, sddl: &str, share: u32) -> Result<File, String> {
     let descriptor = Descriptor::from_sddl(sddl)?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -259,7 +264,7 @@ fn create_with(path: &Path, sddl: &str) -> Result<File, String> {
         CreateFileW(
             name.as_ptr(),
             GENERIC_WRITE,
-            0,
+            share,
             &attributes,
             CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL,
@@ -284,7 +289,7 @@ pub fn write_text(path: &Path, text: &str, sddl: Option<&str>) -> Result<(), Str
     let new = path.with_extension("new");
     let _ = fs::remove_file(&new);
     let mut file = match sddl {
-        Some(sddl) => create_with(&new, sddl)?,
+        Some(sddl) => create_with(&new, sddl, 0)?,
         None => OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -297,6 +302,61 @@ pub fn write_text(path: &Path, text: &str, sddl: Option<&str>) -> Result<(), Str
         .map_err(|error| format!("{}: {error}", new.display()))?;
     drop(file);
     fs::rename(&new, path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The two files of the directory that users may read: `status.txt`, and
+/// `progress.txt`, held open for writing as long as this lives. Others may
+/// read that one meanwhile, not write, rename or delete it; so whoever
+/// opens it for reading without sharing it for writing is refused as long
+/// as the run goes on, and only then. That is how the settings program
+/// knows (crates/tsubame-settings/src/win/updates.rs).
+#[derive(Debug)]
+pub struct Shown {
+    updates: PathBuf,
+    progress: Option<File>,
+}
+
+impl Shown {
+    pub fn new(updates: &Path) -> Shown {
+        Shown {
+            updates: updates.to_path_buf(),
+            progress: None,
+        }
+    }
+}
+
+impl progress::Files for Shown {
+    fn open(&mut self) -> Result<(), String> {
+        let path = self.updates.join(progress::FILE);
+        // What an earlier run left. The directory is the system's and the
+        // administrators', so nobody else can put anything in its place.
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {error}", path.display()));
+            }
+            _ => {}
+        }
+        self.progress = Some(create_with(&path, STATUS_SDDL, FILE_SHARE_READ)?);
+        Ok(())
+    }
+
+    fn write(&mut self, bytes: &[u8], lasting: bool) -> Result<(), String> {
+        let Some(file) = &self.progress else {
+            return Err("it is not open".into());
+        };
+        let written = file.seek_write(bytes, 0).map_err(|e| e.to_string())?;
+        if written != bytes.len() {
+            return Err("it was written in part".into());
+        }
+        if lasting {
+            file.sync_data().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn status(&mut self, text: &str) -> Result<(), String> {
+        write_text(&self.updates.join("status.txt"), text, Some(STATUS_SDDL))
+    }
 }
 
 /// Appends a line to the updater's log, starting it again past 256 KiB.
@@ -350,28 +410,24 @@ fn hex(bytes: &[u8]) -> String {
 #[derive(Debug)]
 pub enum Failed {
     /// The connection or this computer: may well work next time.
-    Trouble(String),
+    Trouble(Trouble),
     /// What arrived was refused (not in the release, a wrong size or
     /// SHA-256): counted as a failed installation, so that the same
     /// download is not made every day.
-    Refused(String),
+    Refused(Trouble),
 }
 
 /// Downloads an installer, checks its size and SHA-256 as it arrives, and
-/// again through the handle it is then held by.
-pub fn download(session: &Session, installer: &Installer, updates: &Path) -> Result<Held, Failed> {
-    fetch(session, installer, updates).map_err(|(refused, why)| {
-        if refused {
-            Failed::Refused(why)
-        } else {
-            Failed::Trouble(why)
-        }
-    })
-}
-
-fn fetch(session: &Session, installer: &Installer, updates: &Path) -> Result<Held, (bool, String)> {
-    let trouble = |why: String| (false, why);
-    let refused = |why: String| (true, why);
+/// again through the handle it is then held by. `told` hears how much is
+/// there, in per cent.
+pub fn download(
+    session: &Session,
+    installer: &Installer,
+    updates: &Path,
+    told: &mut dyn FnMut(u8),
+) -> Result<Held, Failed> {
+    let trouble = Failed::Trouble;
+    let refused = |why: String| Failed::Refused(Trouble::new(Reason::Unverified, why));
     clean(updates);
     let part = updates.join(format!("{}.part", installer.name));
     let path = updates.join(&installer.name);
@@ -380,24 +436,29 @@ fn fetch(session: &Session, installer: &Installer, updates: &Path) -> Result<Hel
         .create_new(true)
         .share_mode(0)
         .open(&part)
-        .map_err(|error| trouble(format!("{}: {error}", part.display())))?;
+        .map_err(|error| trouble(Trouble::io(&part.display().to_string(), &error)))?;
     let mut hasher = Hasher::sha256();
+    let mut arrived = 0u64;
     let got = session
-        .get(&installer.url, installer.size, &mut |chunk| {
+        .get(&installer.url, installer.size, None, &mut |chunk| {
             hasher.update(chunk);
             file.write_all(chunk)
-                .map_err(|error| format!("writing the installer: {error}"))
+                .map_err(|error| Trouble::io("writing the installer", &error))?;
+            arrived += chunk.len() as u64;
+            told(progress::percent(arrived, installer.size));
+            Ok(())
         })
         .map_err(trouble)?;
     file.sync_all()
-        .map_err(|error| trouble(format!("writing the installer: {error}")))?;
+        .map_err(|error| trouble(Trouble::io("writing the installer", &error)))?;
     drop(file);
     let size = match got {
         Got::Body(size) => size,
         Got::NotFound => {
-            return Err(refused(
-                "the installer the manifest names is not in the release".into(),
-            ));
+            return Err(Failed::Refused(Trouble::new(
+                Reason::Server,
+                "the installer the manifest names is not in the release",
+            )));
         }
     };
     if size != installer.size {
@@ -414,8 +475,19 @@ fn fetch(session: &Session, installer: &Installer, updates: &Path) -> Result<Hel
             hex(&installer.sha256)
         )));
     }
-    fs::rename(&part, &path).map_err(|error| trouble(format!("{}: {error}", path.display())))?;
-    hold(path, installer.size, &installer.sha256)
+    fs::rename(&part, &path)
+        .map_err(|error| trouble(Trouble::io(&path.display().to_string(), &error)))?;
+    hold(path, installer.size, &installer.sha256).map_err(|(changed, why)| {
+        if changed {
+            refused(why)
+        } else {
+            trouble(Trouble {
+                why,
+                reason: None,
+                code: None,
+            })
+        }
+    })
 }
 
 /// Opens an installer that is already there and holds it, as a downloaded
@@ -547,5 +619,159 @@ mod tests {
         clean(&updates);
         assert!(!path.exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    use crate::progress::{Display, PATIENCE, Phase};
+    use std::time::{Duration, Instant};
+
+    const STARTED: &str = "2026-12-25T01:23:45Z";
+
+    /// The directory the two files are in, and what an earlier run left.
+    fn shown_directory(name: &str) -> PathBuf {
+        let updates =
+            std::env::temp_dir().join(format!("tsubame-update-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&updates);
+        fs::create_dir_all(&updates).unwrap();
+        fs::write(updates.join(progress::FILE), "phase checking\n").unwrap();
+        fs::write(updates.join("status.txt"), "outcome up-to-date\n").unwrap();
+        updates
+    }
+
+    fn read_as(path: &Path, share: u32) -> std::io::Result<File> {
+        OpenOptions::new().read(true).share_mode(share).open(path)
+    }
+
+    fn phase(updates: &Path) -> String {
+        let text = fs::read_to_string(updates.join(progress::FILE)).unwrap_or_default();
+        let line = text.lines().find(|line| line.starts_with("phase "));
+        line.unwrap_or("").to_string()
+    }
+
+    /// Waits for the display's own thread to have got there.
+    fn until(what: &str, mut there: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !there() {
+            assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// For as long as the run goes on, and no longer, a reader that does
+    /// not share the file for writing is refused: how the settings program
+    /// knows that the run goes on. Nobody can write or delete it meanwhile.
+    #[test]
+    fn progress_is_held_while_the_run_goes_on() {
+        let updates = shown_directory("held");
+        let file = updates.join(progress::FILE);
+        let probe = || read_as(&file, FILE_SHARE_READ | FILE_SHARE_DELETE);
+        let mut display = Display::start(STARTED.into(), Shown::new(&updates));
+        display.show(Phase::Installing, Some("0.5.4"), None);
+        until("the phase", || phase(&updates) == "phase installing");
+        assert_eq!(
+            probe().map(drop).map_err(|error| error.raw_os_error()),
+            Err(Some(SHARING_VIOLATION))
+        );
+        assert!(OpenOptions::new().write(true).open(&file).is_err());
+        assert!(fs::remove_file(&file).is_err());
+        assert_eq!(display.end("outcome updated\n".into(), PATIENCE), Ok(()));
+        assert_eq!(phase(&updates), "phase ended");
+        until("the end", || probe().is_ok());
+        let status = fs::read_to_string(updates.join("status.txt")).unwrap();
+        assert_eq!(status, "outcome updated\n");
+        fs::remove_dir_all(&updates).unwrap();
+    }
+
+    /// The settings program looks at the file again and again, opening and
+    /// closing it: every step of many runs is there all the same.
+    #[test]
+    fn a_reader_that_comes_and_goes_misses_nothing() {
+        let updates = shown_directory("looks");
+        let file = updates.join(progress::FILE);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    // As it reads, and as it asks whether a run goes on.
+                    let _ = fs::read_to_string(&file);
+                    let _ = read_as(&file, FILE_SHARE_READ | FILE_SHARE_DELETE);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+            for run in 0..20 {
+                let mut display = Display::start(STARTED.into(), Shown::new(&updates));
+                display.show(Phase::Downloading, Some("0.5.4"), Some(run));
+                let percent = format!("percent {run}\n");
+                until("the per cent", || {
+                    fs::read_to_string(&file).is_ok_and(|text| text.contains(&percent))
+                });
+                let status = format!("outcome {run}\n");
+                assert_eq!(display.end(status.clone(), PATIENCE), Ok(()));
+                assert_eq!(phase(&updates), "phase ended");
+                until("the status", || {
+                    fs::read_to_string(updates.join("status.txt")).is_ok_and(|text| text == status)
+                });
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        fs::remove_dir_all(&updates).unwrap();
+    }
+
+    /// [`Shown`], and word that the display's thread is done with it.
+    struct Watched(Shown, #[allow(dead_code)] std::sync::mpsc::Sender<()>);
+
+    impl progress::Files for Watched {
+        fn open(&mut self) -> Result<(), String> {
+            self.0.open()
+        }
+        fn write(&mut self, bytes: &[u8], lasting: bool) -> Result<(), String> {
+            self.0.write(bytes, lasting)
+        }
+        fn status(&mut self, text: &str) -> Result<(), String> {
+            self.0.status(text)
+        }
+    }
+
+    /// A program that keeps the files open from before the run to after it,
+    /// in any way there is, delays the run by no more than it waits at its
+    /// very end; the next run without it is shown again.
+    #[test]
+    fn a_reader_that_never_lets_go_does_not_stop_the_run() {
+        let all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        for share in [0, FILE_SHARE_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, all] {
+            let updates = shown_directory(&format!("kept-{share}"));
+            let progress = read_as(&updates.join(progress::FILE), share).unwrap();
+            let status = read_as(&updates.join("status.txt"), share).unwrap();
+            let start = Instant::now();
+            let (over, wait) = std::sync::mpsc::channel();
+            let shown = Watched(Shown::new(&updates), over);
+            let mut display = Display::start(STARTED.into(), shown);
+            for percent in 0..=100 {
+                display.show(Phase::Downloading, Some("0.5.4"), Some(percent));
+            }
+            display.show(Phase::Installing, Some("0.5.4"), None);
+            let went_on = start.elapsed();
+            let ended = display.end("outcome updated\n".into(), PATIENCE);
+            let took = start.elapsed();
+            println!("share {share}: ended {ended:?} after {took:?}");
+            assert!(went_on < Duration::from_secs(1), "{share}: {went_on:?}");
+            assert!(
+                took < PATIENCE + Duration::from_secs(2),
+                "{share}: {took:?}"
+            );
+            // The updater's process, and its display with it, is gone by the
+            // time another starts.
+            let gone = wait.recv_timeout(Duration::from_secs(20));
+            let ended = Err(std::sync::mpsc::RecvTimeoutError::Disconnected);
+            assert_eq!(gone, ended, "{share}");
+            drop((progress, status));
+
+            let mut display = Display::start(STARTED.into(), Shown::new(&updates));
+            display.show(Phase::Installing, Some("0.5.4"), None);
+            until("the phase", || phase(&updates) == "phase installing");
+            assert_eq!(display.end("outcome again\n".into(), PATIENCE), Ok(()));
+            let status = fs::read_to_string(updates.join("status.txt")).unwrap();
+            assert_eq!(status, "outcome again\n");
+            fs::remove_dir_all(&updates).unwrap();
+        }
     }
 }

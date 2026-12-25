@@ -39,10 +39,12 @@ pub mod macos;
 pub mod manifest;
 #[cfg(unix)]
 pub mod package;
+pub mod progress;
 pub mod release;
 pub mod sshsig;
 pub mod state;
 pub mod statement;
+pub mod trouble;
 pub mod url;
 pub mod version;
 #[cfg(windows)]
@@ -87,6 +89,11 @@ pub const STATEMENT_LIMIT: u64 = 4 * 1024;
 pub const SIGNATURE_LIMIT: u64 = 8 * 1024;
 /// The most an installer may have (a release's is about 120 MB).
 pub const INSTALLER_LIMIT: u64 = 1024 * 1024 * 1024;
+
+/// The longest the Windows updater asks for the manifest, the statement
+/// and their signatures, all together: a few kilobytes. The installer's
+/// download has no such limit, only one on the wait for its next bytes.
+pub const CHECK_TIME: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Whether every installer must carry a valid Authenticode signature by
 /// the publisher ([`PUBLISHER`], which says when the manifest's name

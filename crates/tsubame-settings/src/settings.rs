@@ -35,6 +35,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Instant;
 
 use tsubame_ipc::proto::NeuralState;
 use tsubame_ipc::settings::{
@@ -47,6 +48,7 @@ use tsubame_ipc::worker::restriction;
 use crate::host::{HostError, Neural, Status, UserDataHost};
 use crate::learned::List;
 use crate::text::T;
+use crate::updating::{Seen, Watch};
 
 /// A switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -552,8 +554,15 @@ pub struct LastCheck {
     /// When the first ended of the checks in a row that came to nothing,
     /// this one the last, in the form of `checked` (the Mac's updater).
     pub failing_since: Option<String>,
-    /// The updater's sentence, in English.
+    /// The updater's sentence, in English: for its log, never shown.
     pub result: String,
+    /// Why it came to nothing, in a word (`unreachable`, `timeout`, ...),
+    /// and the number of the error, where the updater knows them.
+    pub reason: Option<String>,
+    pub code: Option<u32>,
+    /// `checked` as the machine's clock shows it, `YYYY-MM-DD HH:MM`: the
+    /// Windows window fills it in, which knows the time zone.
+    pub local: Option<String>,
 }
 
 impl LastCheck {
@@ -568,6 +577,8 @@ impl LastCheck {
                 "version" => last.version = Some(value.to_string()),
                 "failing-since" => last.failing_since = Some(value.to_string()),
                 "result" => last.result = value.to_string(),
+                "reason" => last.reason = Some(value.to_string()),
+                "code" => last.code = value.parse().ok(),
                 _ => {}
             }
         }
@@ -719,6 +730,8 @@ pub struct Settings {
     error: Option<HostError>,
     /// Automatic updates, which the window reads itself.
     updates: Option<Updates>,
+    /// The run of the updater, on Windows ([`Watch`]).
+    watch: Watch,
     /// The sizes of the lists of what was learned, in the order of
     /// [`List::ALL`]; `None` from a host before protocol version 9.
     learned: Option<[u32; 3]>,
@@ -778,6 +791,29 @@ impl Settings {
 
     pub fn updates(&self) -> Option<&Updates> {
         self.updates.as_ref()
+    }
+
+    /// What the window read of a run of the updater, after
+    /// [`Settings::set_updates`] and at `at`; `installed` is this program's
+    /// version.
+    pub fn set_run(&mut self, seen: Option<Seen>, installed: &str, at: Instant) {
+        let last = self.updates.as_ref().and_then(|u| u.last.as_ref());
+        self.watch.look(seen, last, installed, at);
+    }
+
+    /// The run of the updater, for the page.
+    pub fn watch(&self) -> &Watch {
+        &self.watch
+    }
+
+    /// *Check now* was pressed at `at`.
+    pub fn check_pressed(&mut self, at: Instant) {
+        self.watch.pressed(at);
+    }
+
+    /// Windows did not start the check that was asked for.
+    pub fn check_refused(&mut self) {
+        self.watch.refused();
     }
 
     /// Where the window found the folder of the user's data.
@@ -875,7 +911,8 @@ impl Settings {
             // Not the host's: it does not depend on what the host says.
             Item::Updates => self.updates.as_ref().is_some_and(Updates::changeable),
             Item::Action(Action::CheckForUpdates) => {
-                self.updates.as_ref().is_some_and(|u| u.installed && u.on())
+                // One run at a time: the page says what it is doing.
+                self.updates.as_ref().is_some_and(|u| u.installed && u.on()) && !self.watch.busy()
             }
             Item::Count(_) | Item::Action(_) => keeps,
             Item::NeuralLane | Item::UpdateStatus | Item::Safety(_) => true,

@@ -24,6 +24,7 @@ use crate::settings::{
     Toggle, Updates,
 };
 use crate::table::{self, ExportError, InUse, Report, RomajiWhy, Table};
+use crate::updating::{Now, is_time};
 use crate::word::FormError;
 use tsubame_core::romaji::{
     MAX_REPORTED_PROBLEMS, MAX_USER_INPUT_CHARS, MAX_USER_OUTPUT_CHARS, MAX_USER_RULES,
@@ -66,8 +67,6 @@ pub enum T {
     UpdatesToggle,
     UpdatesHelp,
     CheckForUpdates,
-    CheckStarted,
-    CheckNotStarted,
     GroupPrivateMode,
     PrivateModeToggle,
     PrivateModeHelp,
@@ -261,11 +260,6 @@ impl T {
                  tsubame のバージョンが伝わります)。このコンピューターのすべてのユーザーに適用されます。"
             }
             T::CheckForUpdates => "今すぐ確認する(&C)",
-            T::CheckStarted => {
-                "確認を始めました。終わると、結果がこのページに表示されます。\
-                 新しいバージョンがあれば、そのままインストールされます。"
-            }
-            T::CheckNotStarted => "確認を始められませんでした。",
             T::GroupPrivateMode => "プライベート モード",
             T::PrivateModeToggle => "プライベート モードにする(&P)",
             T::PrivateModeHelp => {
@@ -905,40 +899,156 @@ pub fn count(lang: Lang, count: Count, value: Option<u32>) -> String {
     }
 }
 
-/// The state of automatic updates, a few lines: the installed version,
-/// the programs that still run an older one, who decides, and what the
-/// updater last found (`None`: not read yet).
-pub fn updates_state(lang: Lang, updates: Option<&Updates>, installed: &str) -> String {
+/// A sentence that says what is so, and one that says more about it or
+/// what to do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Said {
+    what: String,
+    more: Option<String>,
+}
+
+impl Said {
+    fn new(what: impl Into<String>) -> Said {
+        Said {
+            what: what.into(),
+            more: None,
+        }
+    }
+
+    fn and(self, more: impl Into<String>) -> Said {
+        Said {
+            more: Some(more.into()),
+            ..self
+        }
+    }
+
+    /// With the number of the error, for whoever asks for help.
+    fn code(mut self, code: Option<u32>) -> Said {
+        if let Some(code) = code {
+            let end = self.more.as_mut().unwrap_or(&mut self.what);
+            end.push_str(&format!("(エラー {code})"));
+        }
+        self
+    }
+
+    fn whole(self) -> String {
+        self.what + self.more.as_deref().unwrap_or("")
+    }
+}
+
+/// The state of automatic updates on Windows: a line that says what is so
+/// now (`now`, a run of the updater, or what the last check came to), and
+/// a few under it that say more.
+pub fn updates_page(lang: Lang, updates: Option<&Updates>, now: &Now, installed: &str) -> String {
+    let first = updates_now(lang, updates, now, installed);
+    let details = updates_details(lang, updates, now, installed);
+    if first.is_empty() {
+        return details;
+    }
+    format!("{first}\n{details}")
+}
+
+/// The first line of [`updates_page`].
+fn updates_now(lang: Lang, updates: Option<&Updates>, now: &Now, installed: &str) -> String {
     let Lang::Ja = lang;
-    let mut lines = vec![format!("インストールされているバージョン: {installed}")];
+    updates_said(updates, now, installed).what
+}
+
+/// The lines under [`updates_now`]: more about it, the installed version,
+/// the programs that still run an older one, who decides, and when the
+/// last check was.
+fn updates_details(lang: Lang, updates: Option<&Updates>, now: &Now, installed: &str) -> String {
+    let Lang::Ja = lang;
+    let mut lines = Vec::from_iter(updates_said(updates, now, installed).more);
+    lines.push(format!("インストールされているバージョン: {installed}"));
     let Some(updates) = updates else {
         return lines.join("\n");
     };
     lines.extend(older_programs(lang, &updates.older));
     if !updates.installed {
-        lines.push(
-            "インストーラーを使わずに入れた tsubame には自動更新がありません\
-             (インストーラーで入れると使えます)。"
-                .to_string(),
-        );
         return lines.join("\n");
     }
-    match (updates.policy, updates.answer) {
-        (Some(true), _) => lines.push("組織のポリシーでオンに設定されています。".to_string()),
-        (Some(false), _) => lines.push("組織のポリシーでオフに設定されています。".to_string()),
-        (None, None) => lines.push(
-            "更新を自動で確認するかは、まだ決まっていません。決まるまでは確認しません。"
-                .to_string(),
-        ),
-        (None, Some(_)) => {}
+    match updates.policy {
+        Some(true) => lines.push("組織のポリシーでオンに設定されています。".to_string()),
+        Some(false) => lines.push("組織のポリシーでオフに設定されています。".to_string()),
+        None => {}
     }
-    let Some(last) = &updates.last else {
-        lines.push("最後の確認: まだありません".to_string());
-        return lines.join("\n");
-    };
-    lines.push(format!("最後の確認: {}", checked_at(last)));
-    lines.push(check_found(last));
+    lines.push(match &updates.last {
+        Some(last) => format!("最後の確認: {}", checked_at(last)),
+        None => "最後の確認: まだありません".to_string(),
+    });
     lines.join("\n")
+}
+
+/// What the 更新 page says first. A run that goes on comes before
+/// everything else; then whether there are any checks at all.
+fn updates_said(updates: Option<&Updates>, now: &Now, installed: &str) -> Said {
+    let slow = |said: Said, slow: bool| {
+        if slow {
+            said.and("時間がかかっています。つながらないときは、インターネットの接続を確かめてください。")
+        } else {
+            said
+        }
+    };
+    match now {
+        Now::Checking { slow: long } => {
+            return slow(Said::new("新しいバージョンがあるか確認しています…"), *long);
+        }
+        Now::Downloading {
+            version,
+            percent,
+            slow: long,
+        } => {
+            let percent = percent.map(|p| format!(" {p}%")).unwrap_or_default();
+            let what = format!(
+                "{}が見つかりました。ダウンロードしています…{percent}",
+                named(version.as_deref())
+            );
+            return slow(Said::new(what), *long);
+        }
+        Now::Installing { version } => {
+            let what = format!("{}をインストールしています…", named(version.as_deref()));
+            return Said::new(what).and(
+                "この画面はいったん閉じます。終わったら開き直してください。\
+                 終わるまで、変換が少し止まることがあります。",
+            );
+        }
+        Now::Quiet | Now::NotStarted | Now::CutOff | Now::Installed { .. } => {}
+    }
+    let Some(updates) = updates else {
+        return Said::default();
+    };
+    if !updates.installed {
+        return Said::new("インストーラーを使わずに入れた tsubame には自動更新がありません。")
+            .and("インストーラーで入れると使えます。");
+    }
+    if !updates.on() {
+        return if updates.policy.is_none() && updates.answer.is_none() {
+            Said::new("更新を自動で確認するかは、まだ決まっていません。")
+                .and("決まるまでは確認しません。")
+        } else {
+            Said::new("更新の自動確認はオフです。")
+        };
+    }
+    match (now, &updates.last) {
+        (Now::NotStarted, _) => Said::new("確認を始められませんでした。")
+            .and("少し待ってから、もう一度お試しください。"),
+        (Now::CutOff, _) => Said::new("前の確認は、途中で止まりました。")
+            .and("「今すぐ確認する」を押すと、もう一度試します。"),
+        (Now::Installed { version }, _) => {
+            Said::new(format!("{}に更新しました。", named(Some(version))))
+        }
+        (_, Some(last)) => check_found(last, installed),
+        (_, None) => Said::new("まだ一度も確認していません。"),
+    }
+}
+
+/// A version at the start of a sentence, if it has the form of one.
+fn named(version: Option<&str>) -> String {
+    match version.filter(|v| release_version(v).is_some()) {
+        Some(version) => format!("{version} "),
+        None => "新しいバージョン".to_string(),
+    }
 }
 
 /// The lines that name the programs that still run an older version of
@@ -957,12 +1067,14 @@ pub fn older_programs(lang: Lang, names: &[String]) -> Vec<String> {
     ]
 }
 
-/// When the updater's last check ended, as the page shows it:
-/// 2026-12-12T10:00:00Z is "2026-12-12 10:00 (UTC)".
+/// When the updater's last check ended, as the Windows pages show it: by
+/// the machine's clock if the window knew it, or else
+/// 2026-12-12T10:00:00Z as "2026-12-12 10:00 (UTC)".
 fn checked_at(last: &LastCheck) -> String {
-    match (last.checked.get(..10), last.checked.get(11..16)) {
-        (Some(day), Some(time)) => format!("{day} {time} (UTC)"),
-        _ => last.checked.clone(),
+    match (&last.local, is_time(&last.checked)) {
+        (Some(local), _) => local.clone(),
+        (None, true) => format!("{} {} (UTC)", &last.checked[..10], &last.checked[11..16]),
+        (None, false) => "不明".to_string(),
     }
 }
 
@@ -1117,7 +1229,7 @@ fn mac_checked_at(text: &str) -> Option<String> {
 
 /// A release's version, `a.b.c` with numbers of at most five digits;
 /// `None` for anything else.
-fn release_version(text: &str) -> Option<[u32; 3]> {
+pub(crate) fn release_version(text: &str) -> Option<[u32; 3]> {
     let mut parts = text.split('.');
     let mut version = [0; 3];
     for part in &mut version {
@@ -1130,30 +1242,60 @@ fn release_version(text: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(version)
 }
 
-/// What the updater's last check found, in a sentence or two.
-fn check_found(last: &LastCheck) -> String {
-    let version = last.version.as_deref().unwrap_or("");
-    let result = &last.result;
+/// What the Windows updater's last check came to, in this program's own
+/// words (the updater's are English, for its log). A version not newer than
+/// `installed` was installed since by other means.
+fn check_found(last: &LastCheck, installed: &str) -> Said {
+    let version = last.version.as_deref().and_then(release_version);
+    let installed = release_version(installed);
+    let there = version.is_some() && version <= installed;
+    let named = named(last.version.as_deref());
+    let still = "今のバージョンはそのまま使えます。";
+    let later = "時間をおいて、もう一度お試しください。";
+    let unverified =
+        || Said::new("更新が本物か確かめられなかったため、入れませんでした。").and(still);
+    let reason = last.reason.as_deref().unwrap_or("");
     match last.outcome.as_str() {
-        "up-to-date" => "最新です。".to_string(),
-        "updated" => format!(
-            "{version} に更新しました。開いていたプログラムは、起動し直すと新しいバージョンを使います。"
-        ),
-        "available" => format!("{version} があります。"),
-        "no-release" => "更新を配布しているリリースはまだありません。".to_string(),
-        "not-signed" => "最新のリリースはまだ署名されていないため、何もしませんでした。".to_string(),
-        "check-failed" => format!("問い合わせられませんでした({result})。"),
-        "refused" => format!("受け取った情報が確かめられないため、何もしませんでした({result})。"),
-        "not-installed" => format!("{version} をインストールしませんでした({result})。"),
-        "install-failed" => {
-            format!("{version} のインストールに失敗しました。元のバージョンのままです。")
+        "up-to-date" => Said::new("最新です。"),
+        "available" | "not-installed" | "install-failed" if there => Said::new("最新です。"),
+        "updated" => Said::new(format!("{named}に更新しました。")),
+        "available" => Said::new(format!("{named}があります。")),
+        "no-release" => Said::new("更新を配布しているリリースはまだありません。"),
+        "not-signed" => Said::new("最新のリリースはまだ署名されていないため、何もしませんでした。"),
+        "check-failed" => match reason {
+            "unreachable" => Said::new("github.com につながらないため、確認できませんでした。")
+                .and("インターネットの接続を確かめて、もう一度お試しください。"),
+            "timeout" => Said::new("github.com から返事がないため、確認をやめました。").and(later),
+            "server" => {
+                Said::new("github.com から正しい返事がないため、確認できませんでした。").and(later)
+            }
+            _ => Said::new("確認できませんでした。").and(later),
         }
-        "waiting" => {
-            "更新が 3 回続けて失敗したため、毎日の確認は止まっています。「今すぐ確認する」で再び試します。"
-                .to_string()
+        .code(last.code),
+        "refused" => unverified(),
+        "not-installed" => match reason {
+            "unreachable" | "timeout" | "server" => {
+                Said::new(format!("{named}のダウンロードが途中で止まりました。")).and(still)
+            }
+            "disk" => Said::new(format!(
+                "空き容量が足りないため、{named}を入れられませんでした。"
+            ))
+            .and("空き容量を増やして、もう一度お試しください。"),
+            "unverified" => unverified(),
+            "too-old" => Said::new(format!(
+                "今のバージョンが古いため、{named}に自動では更新できません。"
+            ))
+            .and("tsubame のサイトから最新版を入れてください。"),
+            _ => Said::new(format!("{named}を入れられませんでした。")).and(still),
         }
-        "broken" => format!("更新用のフォルダーに問題があります({result})。"),
-        _ => result.clone(),
+        .code(last.code),
+        "install-failed" => Said::new(format!("{named}を入れられませんでした。"))
+            .and(still)
+            .code(last.code),
+        "waiting" => Said::new("更新が 3 回続けて失敗したため、毎日の確認は止まっています。")
+            .and("「今すぐ確認する」で再び試します。"),
+        "broken" => Said::new("更新用のフォルダーに問題があるため、確認できませんでした。"),
+        _ => Said::new("最後の確認の結果を読み取れませんでした。"),
     }
 }
 
@@ -1737,7 +1879,7 @@ fn network_state_on(system: System, updates: &Updates) -> Vec<String> {
     match &updates.last {
         Some(last) => {
             lines.push(format!("最後に確認した日時: {}", checked_at(last)));
-            lines.push(check_found(last));
+            lines.push(check_found(last, env!("CARGO_PKG_VERSION")).whole());
         }
         None => lines.push("まだ一度も確認していません。".to_string()),
     }
@@ -2383,9 +2525,8 @@ mod tests {
                 older: vec!["Microsoft Edge".to_string(), "メモ帳".to_string()],
                 now: None,
             };
-            said.push(updates_state(Lang::Ja, Some(&updates), "0.1.0"));
+            said.push(updates_page(Lang::Ja, Some(&updates), &Now::Quiet, "0.1.0"));
         }
-        said.push(updates_state(Lang::Ja, Some(&Updates::default()), "0.1.0"));
         said.push(forget_confirm(Lang::Ja, 3));
         said.push(forgotten(Lang::Ja, 3));
         for text in &said {
@@ -3156,20 +3297,13 @@ mod tests {
 
     #[test]
     fn the_updates_page_names_the_programs_that_still_run_an_older_version() {
-        let mut updates = Updates {
-            answer: Some(true),
-            policy: None,
-            installed: true,
-            last: LastCheck::parse(
-                "checked 2026-12-12T10:00:00Z\noutcome updated\nversion 0.4.0\n",
-            ),
-            older: Vec::new(),
-            now: None,
-        };
-        let none = updates_state(Lang::Ja, Some(&updates), "0.4.0");
+        let mut updates = checked("outcome updated\nversion 0.4.0\n");
+        let details =
+            |updates: &Updates| updates_details(Lang::Ja, Some(updates), &Now::Quiet, "0.4.0");
+        let none = details(&updates);
         assert!(!none.contains("前のバージョン"), "{none}");
         updates.older = vec!["Microsoft Edge".to_string(), "メモ帳".to_string()];
-        let named = updates_state(Lang::Ja, Some(&updates), "0.4.0");
+        let named = details(&updates);
         let lines: Vec<&str> = named.lines().collect();
         assert_eq!(lines[0], "インストールされているバージョン: 0.4.0");
         assert_eq!(
@@ -3184,7 +3318,276 @@ mod tests {
             older: vec!["メモ帳".to_string()],
             ..Updates::default()
         };
-        assert!(updates_state(Lang::Ja, Some(&script), "0.4.0").contains(": メモ帳"));
+        assert!(details(&script).contains(": メモ帳"));
         assert!(older_programs(Lang::Ja, &[]).is_empty());
+    }
+
+    /// Updates that are on, with a last check of these lines.
+    fn checked(lines: &str) -> Updates {
+        Updates {
+            answer: Some(true),
+            policy: None,
+            installed: true,
+            last: LastCheck::parse(&format!("checked 2026-12-25T01:23:45Z\n{lines}")),
+            older: Vec::new(),
+            now: None,
+        }
+    }
+
+    /// The first line of the page, and the line that says more, if any.
+    fn page(updates: &Updates, now: &Now) -> (String, Option<String>) {
+        let details = updates_details(Lang::Ja, Some(updates), now, "0.5.3");
+        let more = details
+            .lines()
+            .next()
+            .filter(|line| !line.starts_with("インストールされているバージョン"));
+        (
+            updates_now(Lang::Ja, Some(updates), now, "0.5.3"),
+            more.map(str::to_string),
+        )
+    }
+
+    #[test]
+    fn the_updates_page_says_what_a_run_is_doing() {
+        let updates = checked("outcome up-to-date\nversion 0.5.3\n");
+        let version = || Some("0.5.4".to_string());
+        let downloading = |version, percent, slow| Now::Downloading {
+            version,
+            percent,
+            slow,
+        };
+        let slow = "時間がかかっています。\
+                    つながらないときは、インターネットの接続を確かめてください。";
+        for (now, first, more) in [
+            (Now::Quiet, "最新です。", None),
+            (
+                Now::Checking { slow: false },
+                "新しいバージョンがあるか確認しています…",
+                None,
+            ),
+            (
+                Now::Checking { slow: true },
+                "新しいバージョンがあるか確認しています…",
+                Some(slow),
+            ),
+            (
+                downloading(version(), Some(45), false),
+                "0.5.4 が見つかりました。ダウンロードしています… 45%",
+                None,
+            ),
+            (
+                downloading(None, None, true),
+                "新しいバージョンが見つかりました。ダウンロードしています…",
+                Some(slow),
+            ),
+            (
+                Now::Installing { version: version() },
+                "0.5.4 をインストールしています…",
+                Some(
+                    "この画面はいったん閉じます。終わったら開き直してください。\
+                     終わるまで、変換が少し止まることがあります。",
+                ),
+            ),
+            (
+                Now::NotStarted,
+                "確認を始められませんでした。",
+                Some("少し待ってから、もう一度お試しください。"),
+            ),
+            (
+                Now::CutOff,
+                "前の確認は、途中で止まりました。",
+                Some("「今すぐ確認する」を押すと、もう一度試します。"),
+            ),
+            (
+                Now::Installed {
+                    version: "0.5.3".into(),
+                },
+                "0.5.3 に更新しました。",
+                None,
+            ),
+        ] {
+            assert_eq!(
+                page(&updates, &now),
+                (first.to_string(), more.map(str::to_string)),
+                "{now:?}"
+            );
+            // The rest stays.
+            let details = updates_details(Lang::Ja, Some(&updates), &now, "0.5.3");
+            assert!(
+                details.ends_with(
+                    "インストールされているバージョン: 0.5.3\n最後の確認: 2026-12-25 01:23 (UTC)"
+                ),
+                "{details}"
+            );
+        }
+    }
+
+    /// Every way a check can end, in the page's words: none of the
+    /// updater's English, but the number of the error.
+    #[test]
+    fn the_updates_page_says_what_the_last_check_came_to() {
+        let still = "今のバージョンはそのまま使えます。";
+        for (lines, first, more) in [
+            ("outcome up-to-date\nversion 0.5.3", "最新です。", ""),
+            (
+                "outcome updated\nversion 0.5.3",
+                "0.5.3 に更新しました。",
+                "",
+            ),
+            (
+                "outcome check-failed\nreason unreachable\ncode 12007",
+                "github.com につながらないため、確認できませんでした。",
+                "インターネットの接続を確かめて、もう一度お試しください。(エラー 12007)",
+            ),
+            (
+                "outcome check-failed\nreason timeout\ncode 12002",
+                "github.com から返事がないため、確認をやめました。",
+                "時間をおいて、もう一度お試しください。(エラー 12002)",
+            ),
+            (
+                "outcome check-failed\nreason server\ncode 503",
+                "github.com から正しい返事がないため、確認できませんでした。",
+                "時間をおいて、もう一度お試しください。(エラー 503)",
+            ),
+            // As the updater before 0.5.3 wrote it.
+            (
+                "outcome check-failed",
+                "確認できませんでした。",
+                "時間をおいて、もう一度お試しください。",
+            ),
+            (
+                "outcome refused",
+                "更新が本物か確かめられなかったため、入れませんでした。",
+                still,
+            ),
+            (
+                "outcome not-installed\nversion 0.5.4\nreason unreachable\ncode 12030",
+                "0.5.4 のダウンロードが途中で止まりました。",
+                "今のバージョンはそのまま使えます。(エラー 12030)",
+            ),
+            (
+                "outcome not-installed\nversion 0.5.4\nreason unverified",
+                "更新が本物か確かめられなかったため、入れませんでした。",
+                still,
+            ),
+            (
+                "outcome not-installed\nversion 0.5.4\nreason disk\ncode 112",
+                "空き容量が足りないため、0.5.4 を入れられませんでした。",
+                "空き容量を増やして、もう一度お試しください。(エラー 112)",
+            ),
+            (
+                "outcome not-installed\nversion 0.6.0\nreason too-old",
+                "今のバージョンが古いため、0.6.0 に自動では更新できません。",
+                "tsubame のサイトから最新版を入れてください。",
+            ),
+            (
+                "outcome not-installed\nversion 0.5.4",
+                "0.5.4 を入れられませんでした。",
+                still,
+            ),
+            (
+                "outcome install-failed\nversion 0.5.4\ncode 1603",
+                "0.5.4 を入れられませんでした。",
+                "今のバージョンはそのまま使えます。(エラー 1603)",
+            ),
+            // Installed by hand since.
+            (
+                "outcome install-failed\nversion 0.5.3\ncode 1603",
+                "最新です。",
+                "",
+            ),
+            (
+                "outcome waiting",
+                "更新が 3 回続けて失敗したため、毎日の確認は止まっています。",
+                "「今すぐ確認する」で再び試します。",
+            ),
+            (
+                "outcome broken",
+                "更新用のフォルダーに問題があるため、確認できませんでした。",
+                "",
+            ),
+            (
+                "outcome something-new",
+                "最後の確認の結果を読み取れませんでした。",
+                "",
+            ),
+            // A version that is none is not shown.
+            (
+                "outcome install-failed\nversion call us",
+                "新しいバージョンを入れられませんでした。",
+                still,
+            ),
+        ] {
+            let updates = checked(&format!("{lines}\nresult the updater's English\n"));
+            let more = (!more.is_empty()).then(|| more.to_string());
+            assert_eq!(
+                page(&updates, &Now::Quiet),
+                (first.to_string(), more.clone()),
+                "{lines}"
+            );
+            // The card of the 安全のしくみ page says the same.
+            let card = network_state(&updates).join("\n");
+            assert!(!card.contains("English"), "{card}");
+            assert!(card.contains(&more.unwrap_or_default()), "{card}");
+        }
+    }
+
+    #[test]
+    fn the_updates_page_says_when_nothing_is_checked() {
+        let last = "outcome up-to-date\nversion 0.5.3\n";
+        // "最新です。" is not said by a page that does not check.
+        let off = Updates {
+            answer: Some(false),
+            ..checked(last)
+        };
+        assert_eq!(page(&off, &Now::Quiet).0, "更新の自動確認はオフです。");
+        let policy = Updates {
+            policy: Some(false),
+            ..checked(last)
+        };
+        assert_eq!(page(&policy, &Now::Quiet).0, "更新の自動確認はオフです。");
+        let details = updates_details(Lang::Ja, Some(&policy), &Now::Quiet, "0.5.3");
+        assert!(details.contains("組織のポリシーでオフに設定されています。"));
+        let unanswered = Updates {
+            answer: None,
+            ..checked(last)
+        };
+        assert_eq!(
+            page(&unanswered, &Now::Quiet),
+            (
+                "更新を自動で確認するかは、まだ決まっていません。".to_string(),
+                Some("決まるまでは確認しません。".to_string())
+            )
+        );
+        let never = Updates {
+            last: None,
+            ..checked(last)
+        };
+        assert_eq!(page(&never, &Now::Quiet).0, "まだ一度も確認していません。");
+        assert!(
+            page(&Updates::default(), &Now::Quiet)
+                .0
+                .contains("自動更新がありません")
+        );
+        // A run that goes on is shown all the same.
+        assert!(
+            page(&off, &Now::Checking { slow: false })
+                .0
+                .contains("確認しています")
+        );
+    }
+
+    /// By the machine's clock, when the window knows it.
+    #[test]
+    fn the_last_check_is_dated_by_the_machines_clock() {
+        let mut updates = checked("outcome up-to-date\n");
+        let details =
+            |updates: &Updates| updates_details(Lang::Ja, Some(updates), &Now::Quiet, "0.5.3");
+        assert!(details(&updates).ends_with("最後の確認: 2026-12-25 01:23 (UTC)"));
+        updates.last.as_mut().unwrap().local = Some("2026-12-25 10:23".into());
+        assert!(details(&updates).ends_with("最後の確認: 2026-12-25 10:23"));
+        assert!(network_state(&updates).contains(&"最後に確認した日時: 2026-12-25 10:23".into()));
+        updates.last = LastCheck::parse("checked soon\noutcome up-to-date\n");
+        assert!(details(&updates).ends_with("最後の確認: 不明"));
     }
 }
