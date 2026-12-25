@@ -29,12 +29,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_AUTOCHECKBOX, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
     CBS_DROPDOWNLIST, CallNextHookEx, DS_CENTER, DS_MODALFRAME, ES_AUTOHSCROLL, ES_READONLY,
-    GA_ROOT, GetAncestor, GetClassNameW, GetDlgItem, IDCANCEL, IsWindowVisible, KillTimer,
-    LB_ADDSTRING, LB_GETCOUNT, LB_GETCURSEL, LB_SETCURSEL, LBN_SELCHANGE, LBS_HASSTRINGS,
-    LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, MSG, MSGF_DIALOGBOX, SW_HIDE, SW_SHOW,
-    SendMessageW, SetTimer, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_MSGFILTER,
-    WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT,
-    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    EndDialog, GA_ROOT, GetAncestor, GetClassNameW, GetDlgItem, IDCANCEL, IsWindowVisible,
+    KillTimer, LB_ADDSTRING, LB_GETCOUNT, LB_GETCURSEL, LB_SETCURSEL, LBN_SELCHANGE,
+    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, MSG, MSGF_DIALOGBOX,
+    SW_HIDE, SW_SHOW, SendMessageW, SetTimer, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx,
+    WH_MSGFILTER, WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
+    WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use tsubame_settings::learned::List;
@@ -48,6 +48,7 @@ use tsubame_settings::word::WordForm;
 
 use super::dialog::{self, BUTTON, COMBOBOX, EDIT, Handler, LIST_BOX, Look, STATIC, Template};
 use super::look::{CARD_ICON, CARD_PAD, NAV_ITEM, SWITCH_WIDTH, TextKind};
+use super::replaced::{Own, VERSION};
 use super::{Single, Ui, ask, checked, enable, item, set_checked, set_text, tell, wide};
 
 /// The client area's width, and the list of pages', in pixels at 96 DPI.
@@ -74,8 +75,6 @@ const REFRESH_TIMER: usize = 1;
 /// updater runs.
 const REFRESH: u32 = 2000;
 const REFRESH_RUN: u32 = 1000;
-
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// One icon per page of `PAGES`, from Segoe Fluent Icons (Segoe MDL2
 /// Assets on Windows 10, which has the same code points).
@@ -145,10 +144,14 @@ struct Window {
     /// Whether the focus was taken from *Check now*, which waits, and is
     /// to be given back.
     focus_waits: Cell<bool>,
+    /// This is the one settings window, until an update has replaced the
+    /// program: then the next one opened is of the new version, and this
+    /// one closes when that one is there.
+    single: Option<Single>,
 }
 
 pub fn show(ui: &Ui) {
-    let Some(_single) = Single::claim("main", ui.t(T::SettingsTitle)) else {
+    let Some(single) = Single::claim("main", ui.t(T::SettingsTitle)) else {
         return;
     };
     let mut window = Window {
@@ -158,6 +161,7 @@ pub fn show(ui: &Ui) {
         asked: None,
         pace: Cell::new(REFRESH),
         focus_waits: Cell::new(false),
+        single: Some(single),
     };
     window.refresh(ui);
     let how_to = matches!(window.settings.lane(), LaneSummary::NoModel)
@@ -253,6 +257,16 @@ fn is_list_box(control: HWND) -> bool {
     usize::try_from(len).is_ok_and(|len| class[..len.min(class.len())] == expected[..])
 }
 
+/// Opens the settings again, as this window was: the program that has this
+/// one's name now.
+fn open_again(ui: &Ui) -> std::io::Result<()> {
+    let own = ui.own.as_ref().ok_or(std::io::ErrorKind::NotFound)?;
+    std::process::Command::new(&own.path)
+        .args(std::env::args_os().skip(1))
+        .spawn()
+        .map(drop)
+}
+
 /// Opens a folder in Explorer, the one of this Windows installation. It is
 /// not waited for: it stays open after this window closes.
 fn open_folder(dir: &str) -> Result<(), String> {
@@ -323,6 +337,7 @@ impl Window {
         let error_height = [
             tsubame_settings::host::HostError::NotRunning,
             tsubame_settings::host::HostError::NoUserData,
+            tsubame_settings::host::HostError::Installing,
         ]
         .iter()
         .map(|e| m.height(TextKind::Body, text::host_error(ui.lang, *e), error_width))
@@ -661,7 +676,12 @@ impl Window {
         if let Some(Ok(Err(_))) = self.asked.as_ref().map(Receiver::try_recv) {
             self.settings.check_refused();
         }
+        self.settings
+            .set_replaced(ui.own.as_ref().and_then(Own::replaced));
         self.settings.set_run(run, VERSION, Instant::now());
+        if self.settings.watch().replaced() {
+            self.single = None;
+        }
         // Where the host keeps the user's data, once it has made it.
         self.settings
             .look_at_data_dir(tsubame_ipc::store::PrivateDir::default_path().as_deref());
@@ -685,6 +705,12 @@ impl Window {
             let enabled = self.settings.enabled(shown.item);
             if shown.item == Item::Action(Action::CheckForUpdates) {
                 self.keep_focus(dialog, shown.id, enabled);
+                let label = if self.settings.watch().replaced() {
+                    ui.t(T::ReopenSettings)
+                } else {
+                    text::item_label(ui.lang, shown.item)
+                };
+                set_text(dialog, shown.id, label);
             }
             enable(dialog, shown.id, enabled);
             match shown.item {
@@ -939,6 +965,12 @@ impl Handler for Window {
                 }
                 self.refresh(ui);
             }
+            Item::Action(Action::CheckForUpdates) if self.settings.watch().replaced() => {
+                // This window closes once the new one is there (`timer`).
+                if open_again(ui).is_err() {
+                    tell(ui, dialog, ui.t(T::SettingsTitle), ui.t(T::NotReopened));
+                }
+            }
             Item::Action(Action::CheckForUpdates) => {
                 // The page says at once that it checks, and then what
                 // comes of it. Windows is asked on a thread of its own:
@@ -979,6 +1011,19 @@ impl Handler for Window {
 
     fn timer(&mut self, ui: &Ui, dialog: HWND, id: usize) {
         if id == REFRESH_TIMER {
+            // Two settings windows would only be confusing. Nothing is lost
+            // with this one: what is changed in it takes effect at once, and
+            // a window opened from it, which may hold something, keeps this
+            // from running until it is closed.
+            if self.single.is_none() && super::newer_window() {
+                // SAFETY: the timer set in `init`; the dialog this handler
+                // serves.
+                unsafe {
+                    KillTimer(dialog, REFRESH_TIMER);
+                    EndDialog(dialog, IDCANCEL as isize);
+                }
+                return;
+            }
             self.refresh(ui);
             self.update(ui, dialog);
         }

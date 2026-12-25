@@ -321,31 +321,27 @@ unsafe fn image_of(process: HANDLE) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_wide(&buffer[..size as usize])))
 }
 
+/// The version in a program file's version information, `a.b.c`.
+pub fn version(path: &Path) -> Option<String> {
+    let data = version_information(path)?;
+    let fixed = query(&data, "\\")?;
+    // VS_FIXEDFILEINFO: its mark, its own version, then the file's version
+    // in two parts of two numbers each.
+    let word = |at: usize| {
+        let bytes = fixed.get(at * 4..at * 4 + 4)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    };
+    if word(0)? != 0xFEEF_04BD {
+        return None;
+    }
+    let (high, low) = (word(2)?, word(3)?);
+    Some(format!("{}.{}.{}", high >> 16, high & 0xFFFF, low >> 16))
+}
+
 /// The description in a program file's version information, in the
 /// user's language where the file has it.
 fn description(path: &Path) -> Option<String> {
-    let path = wide_path(path);
-    let mut ignored = 0u32;
-    // SAFETY: a NUL-terminated path; the out pointer is valid.
-    let size =
-        unsafe { GetFileVersionInfoSizeExW(FILE_VER_GET_LOCALISED, path.as_ptr(), &mut ignored) };
-    if size == 0 {
-        return None;
-    }
-    let mut data = vec![0u8; size as usize];
-    // SAFETY: the buffer holds `size` bytes.
-    if unsafe {
-        GetFileVersionInfoExW(
-            FILE_VER_GET_LOCALISED,
-            path.as_ptr(),
-            0,
-            size,
-            data.as_mut_ptr().cast(),
-        )
-    } == 0
-    {
-        return None;
-    }
+    let data = version_information(path)?;
     let translations = query(&data, "\\VarFileInfo\\Translation")?;
     // Pairs of 16-bit language and code page.
     let pairs: Vec<(u16, u16)> = translations
@@ -374,6 +370,33 @@ fn description(path: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// A program file's version information, for [`query`].
+fn version_information(path: &Path) -> Option<Vec<u8>> {
+    let path = wide_path(path);
+    let mut ignored = 0u32;
+    // SAFETY: a NUL-terminated path; the out pointer is valid.
+    let size =
+        unsafe { GetFileVersionInfoSizeExW(FILE_VER_GET_LOCALISED, path.as_ptr(), &mut ignored) };
+    if size == 0 {
+        return None;
+    }
+    let mut data = vec![0u8; size as usize];
+    // SAFETY: the buffer holds `size` bytes.
+    if unsafe {
+        GetFileVersionInfoExW(
+            FILE_VER_GET_LOCALISED,
+            path.as_ptr(),
+            0,
+            size,
+            data.as_mut_ptr().cast(),
+        )
+    } == 0
+    {
+        return None;
+    }
+    Some(data)
 }
 
 /// A value of version information `data`, as bytes (a string's are its

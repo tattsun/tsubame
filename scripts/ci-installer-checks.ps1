@@ -85,6 +85,19 @@
 #                                   installer held against writing, the
 #                                   running updater set aside, the task
 #                                   registered again; then removed
+#   -Step stay-open -Msi <package> -Earlier <package> -Broken <package>
+#     -OlderSettings <exe>          updates while the settings and word
+#                                   registration are open, in a build that
+#                                   says it is an older version: one that
+#                                   fails and is undone, one that goes
+#                                   through, both by the updater's own task.
+#                                   The windows stay, with what was typed;
+#                                   the settings program's file is the new
+#                                   one, and what is left of the old one is
+#                                   listed (evidence\installer\
+#                                   stay-open-left.txt); the settings opened
+#                                   again are the new version's; removing
+#                                   tsubame closes the windows
 #   -Step pages -Msi <package>      the installer's pages, clicked through
 #     -Earlier <package>            with UI Automation as a person would: in
 #                                   English (cancelled, then the earlier
@@ -125,10 +138,12 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('script-uninstall', 'rollback', 'install', 'upgrade', 'repair', 'installed', 'pictures', 'updater', 'update-page', 'type',
-        'uninstall', 'pages', 'self-update')]
+        'uninstall', 'pages', 'self-update', 'stay-open')]
     [string]$Step,
     [string]$Msi = '',
     [string]$Earlier = '',
+    [string]$Broken = '',
+    [string]$OlderSettings = '',
     [string]$Package = ''
 )
 
@@ -656,6 +671,28 @@ function Invoke-UpdateTask([scriptblock]$Start) {
         if ($task.State -ne 4 -and $task.LastRunTime -ne $before) { return $task.LastTaskResult }
     }
     return $null
+}
+
+# Sets the task to install a package from a file, for one run (install-file:
+# what an update does once its download has checked out); the installation
+# registers the package's own definition again.
+function Set-UpdateTaskFile([string]$Path) {
+    $definition = [xml](Get-UpdateTask).Xml
+    $definition.Task.Actions.Exec.Arguments = "install-file `"$Path`""
+    $xmlFile = Join-Path $Logs 'update-task-file.xml'
+    [IO.File]::WriteAllText($xmlFile, $definition.OuterXml, [Text.Encoding]::Unicode)
+    & $Schtasks /Create /TN $TaskName /XML $xmlFile /F | Out-Null
+    return $LASTEXITCODE -eq 0
+}
+
+# Waits until the updater, set aside or not, has ended.
+function Wait-UpdaterEnd {
+    $deadline = (Get-Date).AddMinutes(8)
+    do {
+        Start-Sleep -Seconds 2
+        $running = @(Get-Process -Name 'tsubame-update*' -ErrorAction SilentlyContinue)
+    } while ($running.Count -gt 0 -and (Get-Date) -lt $deadline)
+    return $running.Count -eq 0
 }
 
 # Runs a program as a standard user of the machine (created here, with a
@@ -2112,14 +2149,7 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
             New-Item -ItemType Directory -Force -Path $folder | Out-Null
             $source = Join-Path $folder 'tsubame.msi'
             Copy-Item -LiteralPath $Msi -Destination $source -Force
-            # The task, for this one run, installs that file; the upgrade
-            # registers the package's definition again.
-            $definition = [xml](Get-UpdateTask).Xml
-            $definition.Task.Actions.Exec.Arguments = "install-file `"$source`""
-            $xmlFile = Join-Path $Logs 'self-update-task.xml'
-            [IO.File]::WriteAllText($xmlFile, $definition.OuterXml, [Text.Encoding]::Unicode)
-            & $Schtasks /Create /TN $TaskName /XML $xmlFile /F | Out-Null
-            Check ($LASTEXITCODE -eq 0) 'the task is set to install the newer build from a file, for one run'
+            Check (Set-UpdateTaskFile $source) 'the task is set to install the newer build from a file, for one run'
             $logFile = Join-Path $updates 'update.log'
             if (Test-Path -LiteralPath $logFile) { Remove-Item -LiteralPath $logFile -Force }
 
@@ -2154,13 +2184,7 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
             }
             Check $seen 'the updater copied the installer into its download directory'
             Check ($blocked -eq $true) "while it was held, the installer could not be opened for writing ($blocked)"
-            # Then until the updater, set aside or not, has ended.
-            $deadline = (Get-Date).AddMinutes(8)
-            do {
-                Start-Sleep -Seconds 2
-                $running = @(Get-Process -Name 'tsubame-update*' -ErrorAction SilentlyContinue)
-            } while ($running.Count -gt 0 -and (Get-Date) -lt $deadline)
-            Check ($running.Count -eq 0) 'the updater ended within eight minutes'
+            Check (Wait-UpdaterEnd) 'the updater ended within eight minutes'
             Check ($phase -eq 'installing (held)') "while it installed, progress.txt said so and was held open ($phase)"
             $phase = Get-UpdatePhase
             Check ($phase -eq 'ended') "then it says that the run ended, and nobody holds it ($phase)"
@@ -2195,6 +2219,118 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
             foreach ($product in @(Get-Products)) { [void](Invoke-Msiexec 'self-update-remove' @('/x', $product)) }
         }
         Check (@(Get-Products).Count -eq 0) 'removed again'
+    }
+
+    'stay-open' {
+        # The checker, an ordinary program (medium integrity), has the
+        # windows open and asks for what only an administrator can do: this
+        # shell, which is one, does it (check/across.rs).
+        foreach ($product in @(Get-Products)) { [void](Invoke-Msiexec 'stay-open-before' @('/x', $product)) }
+        $earlierCode = Get-ProductCode $Earlier
+        $newerCode = Get-ProductCode $Msi
+        $code = Invoke-Msiexec 'stay-open-earlier' @('/i', ('"' + $Earlier + '"'), 'UPDATES=0')
+        Check ($code -eq 0) "the earlier build is installed (exit code $code)"
+        $checker = Join-Path (Get-Location).Path 'target\x86_64-pc-windows-msvc\release\tsubame-settings-check.exe'
+        $settings = Join-Path $Dir 'tsubame-settings.exe'
+        $updates = Join-Path $Dir 'updates'
+        $folder = Join-Path $env:SystemDrive 'tsubame-ci-stay-open'
+        $asked = Join-Path $Evidence 'stay-open'
+        $output = Join-Path $Logs 'stay-open.txt'
+        # The packages hold the same settings program; the installed one
+        # becomes the build that says it is an older version.
+        $newHash = Get-Sha256 $settings
+        Copy-Item -LiteralPath $OlderSettings -Destination $settings -Force
+        $oldHash = Get-Sha256 $settings
+        Check ($newHash -ne $oldHash) 'the installed settings program is of an older version'
+        $left = @()
+        $process = $null
+        try {
+            New-Item -ItemType Directory -Force -Path $folder, $asked | Out-Null
+            Copy-Item -LiteralPath $Broken -Destination (Join-Path $folder 'broken.msi') -Force
+            Copy-Item -LiteralPath $Msi -Destination (Join-Path $folder 'good.msi') -Force
+            $process = Start-Process -FilePath $checker -PassThru -NoNewWindow -RedirectStandardOutput $output -ArgumentList @(
+                '--integrity', 'medium', '--program', ('"' + $settings + '"'), '--out', ('"' + $Evidence + '"'),
+                '--across-update', ('"' + $asked + '"'))
+            # Kept, so that the exit code is known at the end.
+            [void]$process.Handle
+            $request = Join-Path $asked 'request.txt'
+            $answered = @()
+            $deadline = (Get-Date).AddMinutes(15)
+            while (-not $process.HasExited -and (Get-Date) -lt $deadline) {
+                Start-Sleep -Milliseconds 200
+                try { $what = [IO.File]::ReadAllText($request).Trim() } catch { continue }
+                if ($answered -contains $what) { continue }
+                Write-Host "== asked for: $what"
+                if ($what -eq 'uninstall') {
+                    $code = Invoke-Msiexec 'stay-open-remove' @('/x', $newerCode)
+                    Check ($code -eq 0) "uninstalled with the windows open (exit code $code)"
+                    $log = Get-Content -LiteralPath (Join-Path $Evidence 'stay-open-remove.txt') -Raw
+                    Check ($log -match 'tsubame-settings\.exe \(pid \d+, [^)]*\): stopped') 'uninstalling stopped the settings program'
+                } elseif ($what -eq 'broken' -or $what -eq 'good') {
+                    Check (Set-UpdateTaskFile (Join-Path $folder "$what.msi")) "the task is set to install the $what package"
+                    & $Schtasks /Run /TN $TaskName | Out-Null
+                    Check ($LASTEXITCODE -eq 0) 'the task was started'
+                    # The updater itself is there a moment later.
+                    Start-Sleep -Seconds 3
+                    Check (Wait-UpdaterEnd) 'the updater ended within eight minutes'
+                    $status = "$(Get-Content -LiteralPath (Join-Path $updates 'status.txt') -Raw -ErrorAction SilentlyContinue)"
+                    $install = @(Get-Content -LiteralPath (Join-Path $updates 'install.log') -ErrorAction SilentlyContinue |
+                        Where-Object { $_ -match 'tsubame setup:|Return value 3|success or error status' } | ForEach-Object { Get-Plain "$_" })
+                    Write-Evidence "stay-open-$what.txt" $install
+                    Check (@($install | Where-Object { $_ -match 'tsubame-settings\.exe \(pid \d+\) stays open' }).Count -gt 0) `
+                        "the $what package left the settings program running"
+                    Check (@($install | Where-Object { $_ -match 'tsubame-settings\.exe[^:]*: stopped' }).Count -eq 0) 'and stopped none'
+                    $products = @(Get-Products)
+                    $hash = Get-Sha256 $settings
+                    $aside = @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force | Where-Object { $_.Name -like '*.old-*' })
+                    $pending = @(Get-PendingDeletes)
+                    $left += "after the $what package:"
+                    $left += @($aside | ForEach-Object {
+                            "  $($_.FullName.Substring($Dir.Length + 1)) ($($_.Length) bytes), deleted when Windows next starts: $($pending -contains $_.FullName)"
+                        })
+                    if ($what -eq 'broken') {
+                        Check ($status -match '(?m)^outcome install-failed') "the update failed, as it should: $($status -replace '\s+', ' ')"
+                        Check ($products.Count -eq 1 -and $products[0] -eq $earlierCode) "the earlier build is installed again ($($products -join ', '))"
+                        Check ($hash -eq $oldHash) 'the settings program of the older version is back in its place'
+                        Check ($aside.Count -eq 0) "nothing that was set aside is left ($(@($aside | ForEach-Object { $_.Name }) -join ', '))"
+                    } else {
+                        Check ($status -match '(?m)^outcome updated') "the update went through: $($status -replace '\s+', ' ')"
+                        Check ($products.Count -eq 1 -and $products[0] -eq $newerCode) "the newer build replaced the earlier ($($products -join ', '))"
+                        Check ($hash -eq $newHash) 'the settings program in its place is the new one, with the windows still open'
+                        Check (@($aside | Where-Object { $_.Name -like 'tsubame-settings.exe.old-*' }).Count -eq 1) 'the one that runs was set aside'
+                        Check (@($aside | Where-Object { $_.Name -like 'tsubame-host.exe.old-*' }).Count -eq 0) 'nothing is left of the engine host before'
+                        Check (@($aside | Where-Object { $pending -notcontains $_.FullName }).Count -eq 0) 'what is left is deleted when Windows next starts'
+                        Test-KeptAtRestart 'after the update'
+                    }
+                } else {
+                    Check $false "nobody knows what this is: $what"
+                }
+                $answered += $what
+                [IO.File]::WriteAllText((Join-Path $asked "$what.done"), 'done')
+            }
+            Check $process.HasExited 'the checker ended within fifteen minutes'
+            Check (($answered -join ' ') -eq 'broken good uninstall') "it asked for: $($answered -join ' ')"
+            if ($process.HasExited) { Check ($process.ExitCode -eq 0) "the windows stay open while tsubame is updated (exit code $($process.ExitCode))" }
+            Check (@(Get-Products).Count -eq 0) 'nothing named tsubame is installed'
+            Check (@(Get-Process -Name 'tsubame-settings', 'tsubame-settings.exe*' -ErrorAction SilentlyContinue).Count -eq 0) 'no settings program runs'
+            $rest = @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force -ErrorAction SilentlyContinue)
+            $pending = @(Get-PendingDeletes)
+            $left += 'after uninstalling:'
+            $left += @($rest | ForEach-Object {
+                    "  $($_.FullName.Substring($Dir.Length + 1)), deleted when Windows next starts: $($pending -contains $_.FullName)"
+                })
+            Check (@($rest | Where-Object { $pending -notcontains $_.FullName }).Count -eq 0) 'no file stays after Windows next starts'
+        } finally {
+            if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+            $said = @(Get-Content -LiteralPath $output -Encoding UTF8 -ErrorAction SilentlyContinue)
+            foreach ($line in $said) { Write-Host "  $line" }
+            Write-Evidence 'stay-open.txt' $said
+            foreach ($line in $left) { Write-Host $line }
+            Write-Evidence 'stay-open-left.txt' $left
+            Convert-Pictures
+            Remove-Item -LiteralPath $folder, $asked -Recurse -Force -ErrorAction SilentlyContinue
+            foreach ($product in @(Get-Products)) { [void](Invoke-Msiexec 'stay-open-remove' @('/x', $product)) }
+        }
     }
 
     'uninstall' {

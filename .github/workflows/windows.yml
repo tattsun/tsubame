@@ -246,10 +246,14 @@ jobs:
       # * one that says it is 0.1.0 (TSUBAME_TSF_TEST_VERSION, read by
       #   crates/tsubame-tsf/src/notice.rs), so that the host is newer than
       #   it: for the note an application that runs an older version shows
-      #   (below).
+      #   (below). With it, but not on a pull request, a settings program
+      #   that says so too (TSUBAME_SETTINGS_TEST_VERSION, read by
+      #   crates/tsubame-settings/src/win/replaced.rs), to update while its
+      #   windows are open.
       - name: Build everything
         env:
           TSUBAME_PUBLISHER: ${{ inputs.publisher }}
+          OLDER_SETTINGS: ${{ github.event_name != 'pull_request' && '-p tsubame-settings --bin tsubame-settings' || '' }}
         run: |
           build='cargo build --release --locked'
           scripts/ci-side-by-side.sh \
@@ -257,7 +261,8 @@ jobs:
               -p tsubame-tsf -p tsubame-host -p tsubame-cli -p tsubame-settings -p tsubame-update -p tsubame-setup" \
             "x86=$build --target i686-pc-windows-msvc --target-dir target/x86 -p tsubame-tsf" \
             "arm64=$build --target aarch64-pc-windows-msvc --target-dir target/arm64 -p tsubame-tsf --lib" \
-            "older=TSUBAME_TSF_TEST_VERSION=0.1.0 $build --target x86_64-pc-windows-msvc --target-dir target/older -p tsubame-tsf --lib" \
+            "older=TSUBAME_TSF_TEST_VERSION=0.1.0 TSUBAME_SETTINGS_TEST_VERSION=0.1.0 $build \
+              --target x86_64-pc-windows-msvc --target-dir target/older -p tsubame-tsf --lib $OLDER_SETTINGS" \
             "inference=$build --target x86_64-pc-windows-msvc --target-dir target/infer -p tsubame-infer --features llama"
           cp target/older/x86_64-pc-windows-msvc/release/tsubame_tsf.dll "$(cygpath -u "$RUNNER_TEMP")/older.dll"
       # On demand: the text service of the version keys are timed against
@@ -577,8 +582,9 @@ jobs:
       # installer, kept for a day: the control DLLs (with the hardening
       # control DLLs the strict-mode step takes), the settings checker,
       # the evaluation items the model is verified with, the two other
-      # installers, the text service that says it is an older version and,
-      # on request, the text service to compare with.
+      # installers, the text service that says it is an older version, the
+      # settings program that does (not on a pull request) and, on request,
+      # the text service to compare with.
       - name: Stage what the tests take besides the package
         id: inputs
         if: ${{ !cancelled() && hashFiles('dist/tsubame-windows/tsubame-host.exe') != '' }}
@@ -593,6 +599,9 @@ jobs:
           # The items are AJIMEE-Bench's (CC BY-SA 3.0): their source goes with them.
           cp data/ajimee/README.md "$inputs/AJIMEE-Bench-README.md"
           cp "$temp/older.dll" "$inputs/"
+          if [ -f target/older/x86_64-pc-windows-msvc/release/tsubame-settings.exe ]; then
+            cp target/older/x86_64-pc-windows-msvc/release/tsubame-settings.exe "$inputs/older-settings.exe"
+          fi
           for file in "$temp/installer/earlier.msi" "$temp/installer/broken.msi" "$temp/compare.dll"; do
             if [ -f "$file" ]; then cp "$file" "$inputs/"; fi
           done
@@ -705,7 +714,7 @@ jobs:
           cp "$inputs"/control/hardening/*.dll target/control/hardening/
           cp "$inputs/tsubame-settings-check.exe" target/x86_64-pc-windows-msvc/release/
           cp "$inputs/evaluation_items.json" data/ajimee/
-          for file in earlier.msi broken.msi; do
+          for file in earlier.msi broken.msi older-settings.exe; do
             if [ -f "$inputs/$file" ]; then cp "$inputs/$file" "$temp/installer/"; fi
           done
           cp "$inputs/older.dll" "$temp/"
@@ -1686,6 +1695,18 @@ jobs:
         run: |
           $env:PATH = $env:BARE_PATH
           & .\scripts\ci-installer-checks.ps1 -Step self-update -Msi "$PWD\dist\tsubame.msi" -Earlier "$env:RUNNER_TEMP\installer\earlier.msi"
+          exit $LASTEXITCODE
+      # The same with the settings program's windows open: an update that
+      # fails and one that goes through leave them there (docs/updater.md).
+      # Not on pull requests either.
+      - name: "Installer: an update leaves the settings program's windows open"
+        if: ${{ !cancelled() && matrix.part == 'installer' && needs.package.outputs.installer == 'true' && github.event_name != 'pull_request' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $installers = "$env:RUNNER_TEMP\installer"
+          & .\scripts\ci-installer-checks.ps1 -Step stay-open -Msi "$PWD\dist\tsubame.msi" -Earlier "$installers\earlier.msi" `
+            -Broken "$installers\broken.msi" -OlderSettings "$installers\older-settings.exe"
           exit $LASTEXITCODE
 
       - name: Put the Visual C++ runtime back

@@ -991,8 +991,10 @@ Ctrl+PageUp) change the page.
 
 One window of a kind: asking for the settings or the dictionary tool while
 one is open brings that one forward. It must belong to a process running the
-same program file at no lower integrity level; another program's window with
-the same title is passed over. Word registration may be open several times.
+same program file (also one an update has set aside) at no lower integrity level;
+another program's window with the same title is passed over. Word registration
+may be open several times. An update leaves all of them open
+([updater.md](updater.md#installing-while-the-text-service-is-loaded)).
 
 **Private mode** (`private`) holds for every program but elevated ones, whose
 own host keeps no user data in any case: nothing is learned or recorded,

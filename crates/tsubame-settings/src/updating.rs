@@ -127,6 +127,22 @@ pub enum Now {
     Installed {
         version: String,
     },
+    /// An update has put this newer version in the place of this program,
+    /// whose window goes on.
+    Replaced {
+        version: String,
+    },
+}
+
+/// Whether the version `version` is newer than `than`, both of numbers with
+/// points between them; not if either is anything else.
+pub fn is_newer(version: &str, than: &str) -> bool {
+    let numbers = |text: &str| {
+        text.split('.')
+            .map(|part| part.parse::<u32>().ok())
+            .collect::<Option<Vec<u32>>>()
+    };
+    matches!((numbers(version), numbers(than)), (Some(a), Some(b)) if a > b)
 }
 
 /// How long nothing may move before the page says that it takes time.
@@ -154,6 +170,8 @@ pub struct Watch {
     /// Since when `seen` is as it is.
     since: Option<Instant>,
     pressed: Option<Pressed>,
+    /// See [`Watch::set_replaced`].
+    replaced: Option<String>,
     now: Now,
 }
 
@@ -168,6 +186,19 @@ impl Watch {
             self.now,
             Now::Checking { .. } | Now::Downloading { .. } | Now::Installing { .. }
         )
+    }
+
+    /// Whether this program's file has been replaced: *Check now* opens
+    /// the settings again instead, in the new version.
+    pub fn replaced(&self) -> bool {
+        matches!(self.now, Now::Replaced { .. })
+    }
+
+    /// What the window found of its own program, before the next
+    /// [`Watch::look`]: the newer version that has taken its place, if one
+    /// has. An update that fails puts this program back: `None`.
+    pub fn set_replaced(&mut self, by: Option<String>) {
+        self.replaced = by;
     }
 
     /// *Check now* was pressed: the page says at once that it checks.
@@ -224,8 +255,16 @@ impl Watch {
                 Now::Checking { slow: false }
             };
         }
+        // Whatever the last run came to, this window is of the version
+        // before.
+        let rest = |now: Now| match &self.replaced {
+            Some(version) => Now::Replaced {
+                version: version.clone(),
+            },
+            None => now,
+        };
         let Some(Seen { progress, running }) = &self.seen else {
-            return Now::Quiet;
+            return rest(Now::Quiet);
         };
         let version = progress.version.clone();
         if *running {
@@ -240,7 +279,7 @@ impl Watch {
                     slow,
                 },
                 Phase::Installing => Now::Installing { version },
-                Phase::Ended => Now::Quiet,
+                Phase::Ended => rest(Now::Quiet),
             };
         }
         // The file of a run that is over. Without the word that it ended,
@@ -252,14 +291,14 @@ impl Watch {
                 .as_ref()
                 .is_some_and(|checked| *checked >= progress.started)
         {
-            return Now::Quiet;
+            return rest(Now::Quiet);
         }
-        match version {
+        rest(match version {
             Some(version) if progress.phase == Phase::Installing && version == installed => {
                 Now::Installed { version }
             }
             _ => Now::CutOff,
-        }
+        })
     }
 }
 
@@ -555,5 +594,66 @@ mod tests {
                 version: "0.5.4".into()
             }
         );
+    }
+
+    #[test]
+    fn a_newer_version() {
+        for (version, than) in [("0.5.4", "0.5.3"), ("0.10.0", "0.9.9"), ("1.0.0", "0.5.3")] {
+            assert!(is_newer(version, than), "{version} {than}");
+            assert!(!is_newer(than, version), "{than} {version}");
+        }
+        for (version, than) in [
+            ("0.5.3", "0.5.3"),
+            ("", "0.5.3"),
+            ("next", "0.5.3"),
+            ("1", ""),
+        ] {
+            assert!(!is_newer(version, than), "{version} {than}");
+        }
+    }
+
+    /// The window stays open while tsubame is updated. Its own program is
+    /// another file for a while during the installation too, and may come
+    /// back: it says that tsubame was updated only when it was.
+    #[test]
+    fn a_window_that_was_updated_says_so_once_it_is_done() {
+        let new = || Some("0.5.4".to_string());
+        let installing = || seen(STARTED, Phase::Installing, None, true);
+        let ended = || seen(STARTED, Phase::Ended, None, false);
+        let replaced = Now::Replaced {
+            version: "0.5.4".into(),
+        };
+        let says = Now::Installing {
+            version: Some("0.5.4".into()),
+        };
+        let mut page = Page::new();
+        assert_eq!(page.look(0, installing(), Some(BEFORE)), says);
+        page.watch.set_replaced(new());
+        assert_eq!(page.look(1, installing(), Some(BEFORE)), says);
+        assert!(!page.watch.replaced(), "not before it has ended");
+        assert_eq!(page.look(2, ended(), Some(DONE)), replaced);
+        assert!(page.watch.replaced() && !page.watch.busy());
+        // The next daily check is shown, and then this again.
+        let later = "2026-12-26T01:23:45Z";
+        let checking = seen(later, Phase::Checking, None, true);
+        assert_eq!(page.look(3, checking, Some(DONE)), CHECKING);
+        let ended_later = seen(later, Phase::Ended, None, false);
+        assert_eq!(page.look(4, ended_later, Some(later)), replaced);
+
+        // The installation fails and this program is put back.
+        let mut page = Page::new();
+        page.watch.set_replaced(new());
+        assert_eq!(page.look(0, installing(), Some(BEFORE)), says);
+        page.watch.set_replaced(None);
+        assert_eq!(page.look(1, installing(), Some(BEFORE)), says);
+        assert_eq!(page.look(2, ended(), Some(DONE)), Now::Quiet);
+        assert!(!page.watch.replaced());
+
+        // Updated by hand: there is no run to see.
+        let mut page = Page::new();
+        page.watch.set_replaced(new());
+        assert_eq!(page.look(0, None, Some(BEFORE)), replaced);
+        page.watch.set_replaced(None);
+        assert_eq!(page.look(1, None, Some(BEFORE)), Now::Quiet);
     }
 }

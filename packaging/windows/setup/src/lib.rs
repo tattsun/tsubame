@@ -74,13 +74,30 @@ pub fn host_of(moniker: &str) -> Option<u32> {
     pid.parse().ok()
 }
 
-/// The programs of an installation that run on their own and are stopped
-/// before files are replaced or removed.
-pub const PROGRAMS: [&str; 3] = [
-    "tsubame-host.exe",
-    "tsubame-infer.exe",
-    "tsubame-settings.exe",
-];
+/// The programs of an installation that run on their own.
+pub const PROGRAMS: [&str; 3] = ["tsubame-host.exe", "tsubame-infer.exe", SETTINGS];
+
+/// The one of them with windows: what the user may be in the middle of.
+pub const SETTINGS: &str = "tsubame-settings.exe";
+
+/// Which of [`PROGRAMS`] a process runs, by its file's name (in lower
+/// case): under that name, or under the one an earlier update gave the
+/// file while the program ran ([`files::ASIDE`]).
+pub fn program(name: &str) -> Option<&'static str> {
+    PROGRAMS.into_iter().find(|program| {
+        name.strip_prefix(program)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(files::ASIDE))
+    })
+}
+
+/// Whether a program is stopped before the files are replaced or removed.
+/// All are, but one: a newer version replacing this one (`upgrade`) leaves
+/// the settings' windows open. Their file is renamed like any other that is
+/// held, and what is being written in them stays; the settings window says
+/// itself that it is of the version before (docs/updater.md).
+pub fn is_stopped(program: &str, upgrade: bool) -> bool {
+    !(upgrade && program == SETTINGS)
+}
 
 /// Whether the installer's pages are in Japanese (`PickLanguage`): the
 /// display language the user chose, the first of the list Settings records
@@ -132,6 +149,31 @@ mod tests {
         assert!(guids.contains(&format!("\"{CLSID}\"")), "class");
         let profile = PROFILE.trim_matches(|c| c == '{' || c == '}');
         assert!(guids.contains(&format!("`{{{profile}}}`")), "profile");
+    }
+
+    #[test]
+    fn programs_are_known_by_either_name() {
+        assert_eq!(program("tsubame-host.exe"), Some("tsubame-host.exe"));
+        assert_eq!(program("tsubame-settings.exe"), Some(SETTINGS));
+        assert_eq!(program("tsubame-settings.exe.old-abc-1"), Some(SETTINGS));
+        for other in [
+            "tsubame-settings.exe.bak",
+            "tsubame-settings",
+            "tsubame-update.exe",
+            "my-tsubame-host.exe",
+        ] {
+            assert_eq!(program(other), None, "{other}");
+        }
+    }
+
+    /// An update leaves the settings' windows alone, and nothing else;
+    /// uninstalling stops every program.
+    #[test]
+    fn only_an_update_leaves_the_settings_open() {
+        for name in PROGRAMS {
+            assert!(is_stopped(name, false), "{name}");
+            assert_eq!(is_stopped(name, true), name != SETTINGS, "{name}");
+        }
     }
 
     #[test]

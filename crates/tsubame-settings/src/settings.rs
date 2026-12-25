@@ -806,6 +806,12 @@ impl Settings {
         &self.watch
     }
 
+    /// Whether an update has put another version in this program's place
+    /// ([`Watch::set_replaced`]), before [`Settings::set_run`].
+    pub fn set_replaced(&mut self, by: Option<String>) {
+        self.watch.set_replaced(by);
+    }
+
     /// *Check now* was pressed at `at`.
     pub fn check_pressed(&mut self, at: Instant) {
         self.watch.pressed(at);
@@ -911,8 +917,11 @@ impl Settings {
             // Not the host's: it does not depend on what the host says.
             Item::Updates => self.updates.as_ref().is_some_and(Updates::changeable),
             Item::Action(Action::CheckForUpdates) => {
-                // One run at a time: the page says what it is doing.
-                self.updates.as_ref().is_some_and(|u| u.installed && u.on()) && !self.watch.busy()
+                // One run at a time: the page says what it is doing. After
+                // an update it opens the settings again, whatever is set.
+                self.watch.replaced()
+                    || self.updates.as_ref().is_some_and(|u| u.installed && u.on())
+                        && !self.watch.busy()
             }
             Item::Count(_) | Item::Action(_) => keeps,
             Item::NeuralLane | Item::UpdateStatus | Item::Safety(_) => true,

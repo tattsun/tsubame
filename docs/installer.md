@@ -158,7 +158,9 @@ included, so an upgrade nearly always meets the DLL in use.
   that has the DLL loaded.
 - The older version is removed first, inside the same transaction
   (`RemoveExistingProducts` right after `InstallInitialize`). It stops
-  tsubame's own programs, renames the files a program may hold (`.exe`,
+  the engine hosts and the inference processes, but not the settings program,
+  whose windows [stay open](updater.md#installing-while-the-text-service-is-loaded),
+  renames the files a program may hold (`.exe`,
   `.dll`, `.dic`) to `<name>.old-<product code>` (a file in use can be
   renamed, not replaced), and leaves the registration and every user's
   keyboards alone.
@@ -168,7 +170,7 @@ included, so an upgrade nearly always meets the DLL in use.
 - If anything fails, the renamed files are put back and the older version is
   as it was.
 
-No program is closed but tsubame's own, and no restart is asked for (`msiexec`
+No program is stopped but these two, and no restart is asked for (`msiexec`
 ends with 0, not 3010). Running programs keep the old text service until they
 are restarted; it starts the new engine host, which still speaks the old
 protocol version ([ipc-protocol.md](ipc-protocol.md#handshake-and-versions)).
@@ -188,7 +190,7 @@ Settings > Apps > tsubame > Uninstall, or
 `msiexec /x tsubame-<version>-x64.msi /qn`. It takes tsubame out of the
 uninstalling user's keyboards, removes the registration (`regsvr32 /u`, then
 the class's and the text service's keys if any are left), stops tsubame's
-programs, and removes the files (those still loaded when Windows next
+programs, the settings with them, and removes the files (those still loaded when Windows next
 starts), the shortcuts, the sign-in entry, the scheduled task,
 `HKLM\SOFTWARE\tsubame`, the four crash report exclusions and the left-overs
 of step 7.
@@ -268,6 +270,7 @@ has the steps:
 | Updater | no answer: no network; who may start, change and read what; a failing check; a policy of no; one check on the network, which installs nothing |
 | The 更新 page | what it says in every state of the updater, photographed, light and dark, at two scales; the button that checks now, with the real updater offline |
 | An update (not on pull requests) | the installed updater installs a newer build through its own task, and says so in the file the settings read |
+| An update with the settings and word registration open (not on pull requests) | in a build that says it is an older version: one that fails and is undone, then one that goes through. The windows stay, with what was typed; the page says that tsubame was updated only when it was; the program's file is the new one, and what is left of the old one goes when Windows next starts; the settings opened again are the new version's; windows of both versions side by side lose no change; uninstalling closes them |
 | Type through it | the probes in an ordinary program, an AppContainer, and at low integrity in 64-bit and 32-bit programs |
 | Uninstall | no directory, registration, keyboard, sign-in entry, task, exclusion, left-over profile or entry in Settings > Apps of tsubame's is left; another program's exclusion is |
 | Pages | pressed through with UI Automation in both languages: cancel, install, upgrade, remove |

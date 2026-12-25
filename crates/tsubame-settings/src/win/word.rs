@@ -165,6 +165,7 @@ impl Window {
             text::form_error(ui.lang, FormError::ReadingCommentMarker),
             text::host_error(ui.lang, HostError::NotRunning),
             text::host_error(ui.lang, HostError::NoUserData),
+            text::host_error(ui.lang, HostError::Installing),
         ];
         let h = messages
             .iter()

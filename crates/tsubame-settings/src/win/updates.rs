@@ -161,6 +161,12 @@ pub fn run(install_dir: Option<&Path>) -> Option<Seen> {
     })
 }
 
+/// Whether the updater runs the installer now.
+pub fn installing(install_dir: &Path) -> bool {
+    run(Some(install_dir))
+        .is_some_and(|seen| seen.running && seen.progress.phase == Phase::Installing)
+}
+
 /// The file's content, if it is what the updater writes: 256 bytes, of
 /// which no more than a few times as many are read.
 fn progress(file: &Path) -> Option<Progress> {
@@ -334,6 +340,7 @@ mod tests {
     }
 
     const CHECKING: &str = "started 2026-12-25T01:23:45Z\nphase checking\nend\n";
+    const INSTALLING: &str = "started 2026-12-25T01:23:45Z\nphase installing\nend\n";
     const ENDED: &str = "started 2026-12-25T01:23:45Z\nphase ended\nend\n";
 
     /// A run goes on for as long as its file is open, and no longer,
@@ -347,11 +354,16 @@ mod tests {
         let seen = run(Some(&dir.0)).unwrap();
         assert!(seen.running);
         assert_eq!(seen.progress.phase, Phase::Checking);
+        assert!(!installing(&dir.0));
         // The updater is gone, without a word.
         drop(updater);
         let seen = run(Some(&dir.0)).unwrap();
         assert!(!seen.running);
         assert_eq!(seen.progress.phase, Phase::Checking);
+        let updater = dir.hold(INSTALLING);
+        assert!(installing(&dir.0));
+        drop(updater);
+        assert!(!installing(&dir.0));
         // It ended, and closes the file a moment later.
         let updater = dir.hold(ENDED);
         assert!(!run(Some(&dir.0)).unwrap().running);

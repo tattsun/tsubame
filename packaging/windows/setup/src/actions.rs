@@ -227,16 +227,19 @@ pub extern "system" fn PutBackFiles(handle: MSIHANDLE) -> u32 {
     })
 }
 
-/// Deferred, elevated: ends the engine hosts, inference programs and
-/// settings windows that run from the installation directory, whoever's
-/// they are. The text service starts a new host when it next needs one.
-/// Data: `<installation directory>`.
+/// Deferred, elevated: ends the engine hosts, inference programs and,
+/// unless a newer version replaces an older one, settings windows that run
+/// from the installation directory, whoever's they are. The text service
+/// starts a new host when it next needs one. Data:
+/// `<installation directory>|<product code>`: the code of the other version
+/// when one replaces the other, else nothing.
 #[unsafe(no_mangle)]
 pub extern "system" fn StopPrograms(handle: MSIHANDLE) -> u32 {
     run(handle, "StopPrograms", |install| {
         let data = install.data();
         if let Some(dir) = installation_dir(install, data.first()) {
-            stop_programs(install, &dir);
+            let upgrade = data.get(1).is_some_and(|other| !other.is_empty());
+            stop_programs(install, &dir, upgrade);
         }
     })
 }
@@ -517,9 +520,8 @@ fn enable(install: &Install, on: bool) {
 }
 
 /// The processes running one of the installation's programs, wherever
-/// from: process id and program name (lower case). `None` if they could
-/// not be listed.
-fn programs_running() -> Option<Vec<(u32, String)>> {
+/// from: process id and program. `None` if they could not be listed.
+fn programs_running() -> Option<Vec<(u32, &'static str)>> {
     // SAFETY: the snapshot is opened and closed here; the entry's size is
     // set as the functions require.
     unsafe {
@@ -540,8 +542,8 @@ fn programs_running() -> Option<Vec<(u32, String)>> {
                 .position(|&c| c == 0)
                 .unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..length]).to_lowercase();
-            if crate::PROGRAMS.contains(&name.as_str()) {
-                found.push((entry.th32ProcessID, name));
+            if let Some(program) = crate::program(&name) {
+                found.push((entry.th32ProcessID, program));
             }
             more = Process32NextW(snapshot, &mut entry) != 0;
         }
@@ -550,7 +552,7 @@ fn programs_running() -> Option<Vec<(u32, String)>> {
     }
 }
 
-fn stop_programs(install: &Install, dir: &Path) {
+fn stop_programs(install: &Install, dir: &Path, upgrade: bool) {
     let prefix = format!("{}\\", dir.display().to_string().trim_end_matches('\\')).to_lowercase();
     let Some(found) = programs_running() else {
         install.log("the processes could not be listed");
@@ -561,6 +563,10 @@ fn stop_programs(install: &Install, dir: &Path) {
     // as long as announced.
     unsafe {
         for (pid, name) in found {
+            if !crate::is_stopped(name, upgrade) {
+                install.log(&format!("{name} (pid {pid}) stays open"));
+                continue;
+            }
             let process = OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
                 0,
@@ -758,7 +764,7 @@ fn remove_own_profiles(install: &Install) {
     };
     let hosts: Vec<u32> = running
         .into_iter()
-        .filter(|(_, name)| name == "tsubame-host.exe")
+        .filter(|(_, name)| *name == "tsubame-host.exe")
         .map(|(pid, _)| pid)
         .collect();
     let (mut removed, mut kept) = (0, 0);

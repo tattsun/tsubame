@@ -37,7 +37,8 @@
     <!-- Upgrades: the older version is removed first, in the same
          transaction, so that if anything fails it comes back as it was. Its
          uninstallation knows it is part of an upgrade (UPGRADINGPRODUCTCODE):
-         it stops the programs and sets its files aside, but leaves the
+         it stops the programs (all but the settings, whose windows stay
+         open) and sets its files aside, but leaves the
          registration, the user's keyboards and anything not its own alone.
          A build of the same version replaces another (test builds all have
          the version of the source); a newer version is not replaced. -->
@@ -209,7 +210,7 @@
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <SetProperty Id="PutBackFiles" Value="[InstallDir]|[ProductCode]" Before="InstallInitialize" Sequence="execute" />
     <SetProperty Id="SetAsideFiles" Value="[InstallDir]|[ProductCode]" Before="InstallInitialize" Sequence="execute" />
-    <SetProperty Id="StopPrograms" Value="[InstallDir]" Before="InstallInitialize" Sequence="execute" />
+    <SetProperty Id="StopPrograms" Value="[InstallDir]|[WIX_UPGRADE_DETECTED]" Before="InstallInitialize" Sequence="execute" />
 
     <!-- The text service is registered by its own DllRegisterServer, which
          calls ITfInputProcessorProfileMgr::RegisterProfile as Microsoft's
@@ -282,7 +283,7 @@
                   Execute="commit" Impersonate="no" Return="ignore" />
     <SetProperty Id="PutBackFilesRemoving" Value="[InstallDir]|[ProductCode]" Before="InstallInitialize" Sequence="execute" />
     <SetProperty Id="SetAsideFilesRemoving" Value="[InstallDir]|[ProductCode]" Before="InstallInitialize" Sequence="execute" />
-    <SetProperty Id="StopProgramsRemoving" Value="[InstallDir]" Before="InstallInitialize" Sequence="execute" />
+    <SetProperty Id="StopProgramsRemoving" Value="[InstallDir]|[UPGRADINGPRODUCTCODE]" Before="InstallInitialize" Sequence="execute" />
     <SetProperty Id="RemoveAllFiles" Value="[InstallDir]|uninstall" Before="InstallInitialize" Sequence="execute" />
     <!-- The updater's scheduled task, "tsubame-update" (update-task.xml):
          registered (or replaced) when installing, upgrading and repairing;

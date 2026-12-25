@@ -625,7 +625,12 @@ host (`older-*.png`, `probe-older*.txt`;
 [windows-frontend.md](windows-frontend.md)). For that note a step installs a
 text service built to say it is 0.1.0 (the variable
 `TSUBAME_TSF_TEST_VERSION`, read only by `crates/tsubame-tsf/src/notice.rs`)
-in place of the real one, and puts the real one back after.
+in place of the real one, and puts the real one back after. In the same way
+the check of an update with windows open installs a settings program that says
+it is 0.1.0 (`TSUBAME_SETTINGS_TEST_VERSION`, read only by
+`crates/tsubame-settings/src/win/replaced.rs`; not built on a pull request).
+It keeps `stay-open.txt`, `settings-across-*.png` and, for what is left on
+the disk, `stay-open-left.txt`.
 
 These files are UTF-8 without a byte-order mark, and a step fails on one that
 is not: `Tee-Object` in Windows PowerShell 5.1 writes UTF-16, in which `grep`

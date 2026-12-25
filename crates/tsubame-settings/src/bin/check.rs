@@ -22,6 +22,7 @@
 //!                        [--repeat-delete <attempts> [--input tsubame|us]]
 //!                        [--updates-page <application>]
 //!                        [--update-states <dir>]
+//!                        [--across-update <dir>]
 //! tsubame-settings-check --older-apps <install dir> [--integrity medium]
 //! ```
 //!
@@ -46,6 +47,10 @@
 //! script puts them in place (`Check::update_states`). Last it presses
 //! *Check now* and follows the real updater, which the script has cut off
 //! from the network, to its end.
+//!
+//! `--across-update` has the settings and word registration open while
+//! tsubame is updated, twice, and uninstalled (`check/across.rs`). It asks
+//! for each through `<dir>`, and the script does it.
 //!
 //! The settings program gets only a few named variables of the checker's
 //! environment (`check/environment.rs`), never the workflow step's others;
@@ -175,6 +180,9 @@ mod check {
 
     use crate::environment;
     use crate::hang;
+
+    #[path = "across.rs"]
+    mod across;
 
     const LANG: Lang = Lang::Ja;
     const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -585,6 +593,18 @@ mod check {
         match items().position(|item| item == wanted) {
             Some(index) => item(window, SETTINGS_FIRST_ITEM + index as i32),
             None => null_mut(),
+        }
+    }
+
+    /// Shows the 更新 page of a settings window.
+    fn show_updates(window: HWND) {
+        let class = wide("ListBox");
+        // SAFETY: a lookup among the window's children.
+        let list = unsafe { FindWindowExW(window, null_mut(), class.as_ptr(), null()) };
+        let index = PAGES.iter().position(|p| p.title == T::PageUpdates);
+        if let (false, Some(index)) = (list.is_null(), index) {
+            choose_page(window, list, index);
+            sleep(Duration::from_millis(500));
         }
     }
 
@@ -2810,14 +2830,7 @@ mod check {
         /// Opens the settings window at its 更新 page.
         fn open_updates_page(&mut self, name: &str, theme: &str) -> Option<Opened> {
             let opened = self.open(name, &["--theme", theme], None, t(T::SettingsTitle))?;
-            let class = wide("ListBox");
-            // SAFETY: a lookup among the window's children.
-            let list = unsafe { FindWindowExW(opened.window, null_mut(), class.as_ptr(), null()) };
-            let index = PAGES.iter().position(|p| p.title == T::PageUpdates);
-            if let (false, Some(index)) = (list.is_null(), index) {
-                choose_page(opened.window, list, index);
-                sleep(Duration::from_millis(500));
-            }
+            show_updates(opened.window);
             Some(opened)
         }
 
@@ -3300,6 +3313,7 @@ mod check {
         let mut repeat_delete = None;
         let mut updates_page = None;
         let mut update_states = None;
+        let mut across_update = None;
         let mut older_apps = None;
         let mut input = Input::AsIs;
         let mut passed_on = Vec::new();
@@ -3321,6 +3335,7 @@ mod check {
                 },
                 "--updates-page" => updates_page = Some(value.clone()),
                 "--update-states" => update_states = Some(PathBuf::from(value)),
+                "--across-update" => across_update = Some(PathBuf::from(value)),
                 "--older-apps" => older_apps = Some(PathBuf::from(value)),
                 "--input" => {
                     input = match value.as_str() {
@@ -3405,6 +3420,11 @@ mod check {
                 });
             }
             check.check_now(&dir);
+            return check.summary();
+        }
+
+        if let Some(dir) = across_update {
+            check.across_update(&dir);
             return check.summary();
         }
 
@@ -3514,7 +3534,7 @@ mod check {
             "usage: tsubame-settings-check --program <tsubame-settings.exe> --out <dir> \
              [--scale <percent>] [--high-contrast on] [--integrity medium] \
              [--repeat-delete <attempts> [--input tsubame|us]] [--updates-page <application>] \
-             [--update-states <dir>]\n       \
+             [--update-states <dir>] [--across-update <dir>]\n       \
              tsubame-settings-check --older-apps <install dir> [--integrity medium]"
         );
         2

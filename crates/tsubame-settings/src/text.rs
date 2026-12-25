@@ -67,6 +67,8 @@ pub enum T {
     UpdatesToggle,
     UpdatesHelp,
     CheckForUpdates,
+    ReopenSettings,
+    NotReopened,
     GroupPrivateMode,
     PrivateModeToggle,
     PrivateModeHelp,
@@ -260,6 +262,10 @@ impl T {
                  tsubame のバージョンが伝わります)。このコンピューターのすべてのユーザーに適用されます。"
             }
             T::CheckForUpdates => "今すぐ確認する(&C)",
+            T::ReopenSettings => "設定を開き直す(&R)",
+            T::NotReopened => {
+                "設定を開き直せませんでした。この画面を閉じてから、もう一度開いてください。"
+            }
             T::GroupPrivateMode => "プライベート モード",
             T::PrivateModeToggle => "プライベート モードにする(&P)",
             T::PrivateModeHelp => {
@@ -960,11 +966,19 @@ fn updates_now(lang: Lang, updates: Option<&Updates>, now: &Now, installed: &str
 fn updates_details(lang: Lang, updates: Option<&Updates>, now: &Now, installed: &str) -> String {
     let Lang::Ja = lang;
     let mut lines = Vec::from_iter(updates_said(updates, now, installed).more);
+    let replaced = match now {
+        Now::Replaced { version } => Some(version.as_str()),
+        _ => None,
+    };
+    let installed = replaced.unwrap_or(installed);
     lines.push(format!("インストールされているバージョン: {installed}"));
     let Some(updates) = updates else {
         return lines.join("\n");
     };
-    lines.extend(older_programs(lang, &updates.older));
+    // The page that is to be opened again names them then.
+    if replaced.is_none() {
+        lines.extend(older_programs(lang, &updates.older));
+    }
     if !updates.installed {
         return lines.join("\n");
     }
@@ -1009,9 +1023,12 @@ fn updates_said(updates: Option<&Updates>, now: &Now, installed: &str) -> Said {
         Now::Installing { version } => {
             let what = format!("{}をインストールしています…", named(version.as_deref()));
             return Said::new(what).and(
-                "この画面はいったん閉じます。終わったら開き直してください。\
-                 終わるまで、変換が少し止まることがあります。",
+                "この画面は開いたままで大丈夫です。終わるまで、変換が少し止まることがあります。",
             );
+        }
+        Now::Replaced { version } => {
+            return Said::new(format!("{}に更新しました。", named(Some(version))))
+                .and("この画面は前のバージョンのままです。開き直すと新しくなります。");
         }
         Now::Quiet | Now::NotStarted | Now::CutOff | Now::Installed { .. } => {}
     }
@@ -1372,6 +1389,9 @@ pub fn host_error(lang: Lang, error: HostError) -> &'static str {
         }
         (Lang::Ja, HostError::Refused) => "エンジンがこの単語を受け付けませんでした。",
         (Lang::Ja, HostError::Lost) => "エンジンとの接続が切れました。もう一度お試しください。",
+        (Lang::Ja, HostError::Installing) => {
+            "tsubame を更新しています。終わってから、もう一度お試しください。"
+        }
         (Lang::Ja, HostError::Other) => "エンジンでエラーが起きました。もう一度お試しください。",
     }
 }
@@ -3384,9 +3404,16 @@ mod tests {
                 Now::Installing { version: version() },
                 "0.5.4 をインストールしています…",
                 Some(
-                    "この画面はいったん閉じます。終わったら開き直してください。\
+                    "この画面は開いたままで大丈夫です。\
                      終わるまで、変換が少し止まることがあります。",
                 ),
+            ),
+            (
+                Now::Replaced {
+                    version: "0.5.4".into(),
+                },
+                "0.5.4 に更新しました。",
+                Some("この画面は前のバージョンのままです。開き直すと新しくなります。"),
             ),
             (
                 Now::NotStarted,
@@ -3411,12 +3438,30 @@ mod tests {
                 (first.to_string(), more.map(str::to_string)),
                 "{now:?}"
             );
-            // The rest stays.
+            // The rest stays; the window of the version before knows that
+            // it is not the installed one any more.
+            let installed = match now {
+                Now::Replaced { .. } => "0.5.4",
+                _ => "0.5.3",
+            };
+            let older = Updates {
+                older: vec!["メモ帳".to_string()],
+                ..updates.clone()
+            };
             let details = updates_details(Lang::Ja, Some(&updates), &now, "0.5.3");
             assert!(
-                details.ends_with(
-                    "インストールされているバージョン: 0.5.3\n最後の確認: 2026-12-25 01:23 (UTC)"
-                ),
+                details.ends_with(&format!(
+                    "インストールされているバージョン: {installed}\n\
+                     最後の確認: 2026-12-25 01:23 (UTC)"
+                )),
+                "{details}"
+            );
+            // The other programs to open again are for the window that
+            // comes after this one.
+            let details = updates_details(Lang::Ja, Some(&older), &now, "0.5.3");
+            assert_eq!(
+                details.contains("メモ帳"),
+                !matches!(now, Now::Replaced { .. }),
                 "{details}"
             );
         }

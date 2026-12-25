@@ -21,6 +21,7 @@ mod learned;
 mod look;
 pub(crate) mod older;
 mod question;
+mod replaced;
 mod settings;
 mod table;
 mod theme;
@@ -87,6 +88,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use self::dialog::Metrics;
 pub use self::question::{ask, tell};
+use self::replaced::{FileId, Own, is_same_program};
 use self::theme::Theme;
 
 /// What the program was asked to show.
@@ -189,10 +191,14 @@ pub struct Ui {
     pub metrics: Metrics,
     pub theme: Theme,
     /// The directory of an installed tsubame (this program's, if the engine
-    /// host is next to it).
+    /// host is next to it, or an update is replacing it).
     pub install_dir: Option<PathBuf>,
+    /// This program's file, which an update can replace meanwhile.
+    pub own: Option<Own>,
     host: RefCell<Option<Rc<Client>>>,
-    started_host: Cell<bool>,
+    /// The engine host's file this window has started, once: an update
+    /// brings another.
+    started_host: Cell<Option<FileId>>,
 }
 
 impl std::fmt::Debug for Ui {
@@ -208,14 +214,15 @@ impl Ui {
         let install_dir = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf))
-            .filter(|dir| dir.join("tsubame-host.exe").is_file());
+            .filter(|dir| replaced::is_installation(dir));
         Ui {
             lang: Lang::Ja,
             metrics: Metrics::new(),
             theme: Theme::new(theme),
             install_dir,
+            own: Own::now(),
             host: RefCell::new(None),
-            started_host: Cell::new(false),
+            started_host: Cell::new(None),
         }
     }
 
@@ -225,7 +232,8 @@ impl Ui {
 
     /// The connection to the engine host, made if there is none (or the
     /// last one broke). If no host is running, the installed one is started
-    /// once and given a few seconds.
+    /// once and given a few seconds; not while it is being replaced, when
+    /// one started now would be in the installer's way.
     pub fn host(&self) -> Result<Rc<Client>, HostError> {
         if let Some(client) = self.host.borrow().as_ref()
             && client.is_connected()
@@ -234,7 +242,15 @@ impl Ui {
         }
         let endpoint = Endpoint::new();
         let client = match connect(&endpoint) {
-            Err(HostError::NotRunning) if !self.started_host.replace(true) && self.start_host() => {
+            Err(HostError::NotRunning)
+                if self
+                    .install_dir
+                    .as_deref()
+                    .is_some_and(replaced::installing) =>
+            {
+                return Err(HostError::Installing);
+            }
+            Err(HostError::NotRunning) if self.may_start_host() && self.start_host() => {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 loop {
                     std::thread::sleep(Duration::from_millis(100));
@@ -259,6 +275,16 @@ impl Ui {
         }
     }
 
+    /// Whether the engine host that is installed now has not been started
+    /// from here yet; from then on it has.
+    fn may_start_host(&self) -> bool {
+        let Some(dir) = &self.install_dir else {
+            return false;
+        };
+        let host = FileId::of(&dir.join(replaced::HOST));
+        host.is_some() && self.started_host.replace(host) != host
+    }
+
     /// Starts the engine host of this installation, as the text service
     /// does.
     fn start_host(&self) -> bool {
@@ -268,11 +294,11 @@ impl Ui {
         let mut args: Vec<OsString> = vec![
             "serve".into(),
             "--dict".into(),
-            dir.join("tsubame.dic").into_os_string(),
+            dir.join(replaced::DICTIONARY).into_os_string(),
             "--quiet".into(),
         ];
         args.extend(Endpoint::new().host_args());
-        spawn_host(&dir.join("tsubame-host.exe"), &args).is_ok()
+        spawn_host(&dir.join(replaced::HOST), &args).is_ok()
     }
 }
 
@@ -336,7 +362,7 @@ impl Single {
             // window yet.
             let until = Instant::now() + Duration::from_secs(2);
             let window = loop {
-                if let Some(window) = own_window(title) {
+                if let Some(window) = own_window(title, |window| is_ours(window, is_same_program)) {
                     break Some(window);
                 }
                 if Instant::now() >= until {
@@ -359,8 +385,27 @@ impl Single {
     }
 }
 
-/// The first top-level dialog window titled `title` that [`is_ours`].
-fn own_window(title: &str) -> Option<HWND> {
+/// The settings window of the program an update has put in this one's
+/// place, once it is open.
+pub fn newer_window() -> bool {
+    own_window(T::SettingsTitle.get(Lang::Ja), |window| {
+        is_ours(window, |path, own| {
+            path.eq_ignore_ascii_case(&own.to_string_lossy())
+        }) && process_of(window) != std::process::id()
+    })
+    .is_some()
+}
+
+/// The process that made `window`; 0 if the window has gone.
+fn process_of(window: HWND) -> u32 {
+    let mut pid = 0;
+    // SAFETY: a window handle and a valid out-pointer.
+    unsafe { GetWindowThreadProcessId(window, &mut pid) };
+    pid
+}
+
+/// The first top-level dialog window titled `title` that is `wanted`.
+fn own_window(title: &str, wanted: impl Fn(HWND) -> bool) -> Option<HWND> {
     let class = wide("#32770");
     let title = wide(title);
     let mut after: HWND = null_mut();
@@ -371,22 +416,21 @@ fn own_window(title: &str) -> Option<HWND> {
         if window.is_null() {
             return None;
         }
-        if is_ours(window) {
+        if wanted(window) {
             return Some(window);
         }
         after = window;
     }
 }
 
-/// Whether `window` belongs to an instance of this program (the same file)
-/// at no lower integrity level than this one.
-fn is_ours(window: HWND) -> bool {
+/// Whether `window` belongs to an instance of this program (`file` says so,
+/// given its program's path and this one's) at no lower integrity level
+/// than this one.
+fn is_ours(window: HWND, file: fn(&str, &Path) -> bool) -> bool {
     let Ok(own) = std::env::current_exe() else {
         return false;
     };
-    let mut pid = 0;
-    // SAFETY: a window handle and a valid out-pointer.
-    unsafe { GetWindowThreadProcessId(window, &mut pid) };
+    let pid = process_of(window);
     if pid == 0 {
         return false;
     }
@@ -406,9 +450,7 @@ fn is_ours(window: HWND) -> bool {
     unsafe { CloseHandle(process) };
     // SAFETY: the pseudo-handle of this process needs no closing.
     let ours = integrity_of(unsafe { GetCurrentProcess() });
-    let same_file = named
-        && String::from_utf16_lossy(&buffer[..size as usize])
-            .eq_ignore_ascii_case(&own.to_string_lossy());
+    let same_file = named && file(&String::from_utf16_lossy(&buffer[..size as usize]), &own);
     same_file && matches!((theirs, ours), (Some(theirs), Some(ours)) if theirs >= ours)
 }
 

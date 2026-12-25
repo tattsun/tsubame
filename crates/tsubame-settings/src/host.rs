@@ -65,6 +65,9 @@ pub enum HostError {
     Refused,
     /// The connection broke, or the host did not answer in time.
     Lost,
+    /// tsubame is being updated, which stops the host: the window waits
+    /// for the new one (Windows).
+    Installing,
     /// Anything else; not expected.
     Other,
 }

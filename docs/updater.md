@@ -407,12 +407,38 @@ are success; if the installation fails, Windows Installer rolls back to the
 version that was there. What happens to programs that have the text service
 loaded is the installer's ordinary upgrade
 ([installer.md](installer.md#upgrading-while-tsubame-is-in-use)): nothing is
-closed but tsubame's own programs (the engine host, the inference process
-and an open settings window), no restart is asked for, and programs that are
+stopped but tsubame's own engine host and inference process, no restart is
+asked for, and programs that are
 open keep the old text service, which talks to the new host, until they are
 restarted. The upgrade sets the running `tsubame-update.exe` aside,
 and that one writes the result when `msiexec` returns. CI tests such an
 update ([installer.md](installer.md#what-ci-checks)).
+
+**The windows stay open.** The settings program is not stopped either: what
+is being typed into word registration stays, and so does every other window
+of it, in the version before
+([`replaced.rs`](../crates/tsubame-settings/src/win/replaced.rs)).
+
+- *While the files are replaced*, the windows do not start the engine host.
+  What needs it says that tsubame is being updated.
+- *Afterwards* they use the new host. The settings window says that it is of
+  the version before, and its button that checks now is 設定を開き直す: it
+  starts the program that has this one's name now. The old window closes by
+  itself when a settings window of the new version is there, however that was
+  opened, but not while a window opened from it is still open. Two of them
+  side by side lose nothing: each change is one request to the host, made at
+  once, and both windows show what the host has.
+- *It never says so too early.* Another file must have the program's name, of
+  a newer version, and the installer must be done: it keeps the old engine
+  host's file, under another name, for as long as it might have to put it
+  back. After an installation that failed, the program has its own name again
+  and nothing is said but that it failed.
+- *What stays on the disk* until Windows next starts is the program file the
+  open windows run, `tsubame-settings.exe.old-…`, as with every file that was
+  in use.
+
+An update from 0.5.2 or before still closes the windows: the older
+version's installer is what stops the programs then.
 
 **What the user is told.** The first line of the settings program's 更新
 page says what is so now; no message box is shown. While a run goes on,
@@ -422,7 +448,8 @@ whoever started it, the page looks at it every second:
 |---|---|
 | *Check now* was pressed, or the updater asks GitHub | 新しいバージョンがあるか確認しています… |
 | It downloads | 0.5.4 が見つかりました。ダウンロードしています… 45% |
-| It installs | 0.5.4 をインストールしています…, and that this window closes and is to be opened again |
+| It installs | 0.5.4 をインストールしています…, and that this window can stay open |
+| It has installed a newer version than this window's | 0.5.4 に更新しました。, that this window is of the version before, and the button 設定を開き直す |
 | Checking or downloading has not moved for 30 seconds | also that it takes time |
 | No run began within 20 seconds of *Check now*, or Windows refused to start it | 確認を始められませんでした。 |
 | The last run was cut off | 前の確認は、途中で止まりました。 |
