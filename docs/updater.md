@@ -28,8 +28,8 @@ notarization, and a person must type an administrator's password.
 
 `tsubame-update.exe` is a separate program in the installation directory.
 No other installed program of tsubame has network code or links the
-updater's code. The settings program reads the updater's status file
-itself and starts its task through Windows.
+updater's code. The settings program reads the updater's two files for it
+([below](#what-a-run-is-doing)) and starts its task through Windows.
 
 CI checks this: [`check-pe-imports.py`](../scripts/check-pe-imports.py)
 fails any program in the package that imports a networking DLL, or that
@@ -89,7 +89,9 @@ parsers run in that account too.
 **Check now.** The settings program's 更新 page sets the value `CheckNow`
 beside the answer and starts the task with Windows' `schtasks.exe`. The
 value only lets that run go ahead after three failed updates in a row; the
-updater deletes it.
+updater deletes it. The page then follows the run
+([What a run is doing](#what-a-run-is-doing)); nothing else goes from it to
+the updater.
 
 ## What it contacts, and what it sends
 
@@ -113,7 +115,9 @@ It sends `GET` requests with `User-Agent: tsubame-update/<version>`. There
 are no cookies, no logon, no query of its own, no identifier of the machine
 or the user, and nothing about the system. TLS is 1.2 or 1.3, through the
 system's proxy settings; it waits 30 seconds for a connection and 60 for
-data. GitHub learns the machine's public address, the time, and that
+data, and on Windows two minutes in all for the small files of a check. The
+installer's download has no such limit but the task's two hours. GitHub
+learns the machine's public address, the time, and that
 tsubame of that version checked. There is no other telemetry. An
 interrupted download starts again from the beginning at the next run.
 
@@ -340,8 +344,9 @@ installed. Installers and partial downloads are deleted afterwards.
 
 | File | What it has | Who may read it |
 |---|---|---|
-| `state.txt` | the last manifest's sequence number (`sequence`), the highest statement's serial (`key-serial`), failures in a row (`failures`), and the four lines of `status.txt` | the system account, administrators |
-| `status.txt` | when the last check ended (`checked`), what it came to in a word (`outcome`) and in a sentence (`result`), and the version it is about (`version`) | also users, for the settings program; the updater decides nothing by it |
+| `state.txt` | the last manifest's sequence number (`sequence`), the highest statement's serial (`key-serial`), failures in a row (`failures`), and the lines of `status.txt` | the system account, administrators |
+| `status.txt` | when the last check ended (`checked`), what it came to in a word (`outcome`) and in a sentence (`result`), the version it is about (`version`), and for a run that came to nothing why, in a word (`reason`), and the number of the error (`code`), where they are known | also users, for the settings program; the updater decides nothing by it |
+| `progress.txt` | [what a run is doing](#what-a-run-is-doing) | also users, for the settings program; the updater never reads it |
 | `update.log` | a line per step; past 256 KiB it becomes `update.old.log` | the system account, administrators |
 | `install.log` | `msiexec`'s log | the system account, administrators |
 
@@ -357,6 +362,44 @@ the release, a refused Authenticode signature and a failed installation
 count as failures. After three in a row the daily run contacts nobody until
 someone presses *Check now*. Trouble with the connection does not count.
 
+### What a run is doing
+
+While it runs, the scheduled task's updater keeps `progress.txt` for the
+settings program's 更新 page
+([`progress.rs`](../crates/tsubame-update/src/progress.rs)):
+
+```text
+started 2026-12-25T01:23:45Z
+phase downloading
+version 0.5.4
+percent 45
+end
+```
+
+`phase` is `checking`, `downloading`, `installing` or `ended`; `version` and
+`percent` are there when they mean something. The file is always 256 bytes
+long and written in place, whole.
+
+**State goes one way**, from the updater to whoever may read it. Users
+cannot write either file, and the updater never reads `progress.txt` and
+decides nothing by `status.txt`. The page takes only the words above, times,
+versions and numbers in their forms from them, never a sentence.
+
+**Whether the run still goes on** is not said by the file but by Windows.
+The updater holds `progress.txt` open for writing from its start to its end
+and lets others only read it meanwhile. The page opens it for a moment
+without sharing it for writing: Windows refuses that exactly while the
+updater has it open, and closes the updater's handle with its process,
+however that ended. So a run that was cut off, by a crash or a power cut, is
+never shown as going on; no clock and no process number is needed.
+
+**Nothing that reads the files can hold up an update.** Everything users may
+open is written by a thread of its own, which the run does not wait for,
+except for five seconds at its very end. The page closes the file at once
+each time; the updater tries again for a second and a half when a file is in
+use. A program that keeps one of the files open can only make the page say
+less: no progress, or the result of the check before.
+
 ## Installing while the text service is loaded
 
 The updater runs `msiexec /i <file> /qn /norestart`. Exit codes 0 and 3010
@@ -371,11 +414,27 @@ restarted. The upgrade sets the running `tsubame-update.exe` aside,
 and that one writes the result when `msiexec` returns. CI tests such an
 update ([installer.md](installer.md#what-ci-checks)).
 
-**What the user is told.** The settings program's 更新 page shows the
-installed version, who decides (the answer, a policy, or nobody yet), when
-the last check ended and what it found. After an update it says that open
-programs use the new version once they are restarted, and names those that
-still run an older one. For that it asks Windows' Restart Manager which
+**What the user is told.** The first line of the settings program's 更新
+page says what is so now; no message box is shown. While a run goes on,
+whoever started it, the page looks at it every second:
+
+| What happens | What the page says |
+|---|---|
+| *Check now* was pressed, or the updater asks GitHub | 新しいバージョンがあるか確認しています… |
+| It downloads | 0.5.4 が見つかりました。ダウンロードしています… 45% |
+| It installs | 0.5.4 をインストールしています…, and that this window closes and is to be opened again |
+| Checking or downloading has not moved for 30 seconds | also that it takes time |
+| No run began within 20 seconds of *Check now*, or Windows refused to start it | 確認を始められませんでした。 |
+| The last run was cut off | 前の確認は、途中で止まりました。 |
+| None of these | what the last check came to, in the page's own words ([The outcomes](#the-outcomes)), with the number of an error |
+
+*Check now* waits while a run goes on. Under the first line are the
+installed version, who decides if an organisation does, and when the last
+check ended, by the machine's clock. The updater's own sentence (`result`)
+is in English, for its log, and is not shown.
+
+The page also names the programs that still run an older version after an
+update. For that it asks Windows' Restart Manager which
 programs of this user, in this session, have a text service loaded that an
 update set aside. It shows the names from the programs' version
 information, never window titles, and leaves out programs run as
@@ -534,6 +593,9 @@ and the first refusal ends the run
    same team. Where Gatekeeper's assessments are switched off, macOS turns a
    refusal into an approval and keeps the verdict it had come to; the updater
    reads that verdict. Any other override is a check that could not be made.
+   The framework's names for this are looked up when they are needed, not
+   linked: on a macOS without one of them the updater still starts, and the
+   check is one that could not be made.
 6. **What the package is**, read from the package itself: tsubame's
    installer package (`io.github.tattsun.tsubame.pkg`), of the version the
    manifest offers. [`package.rs`](../crates/tsubame-update/src/package.rs)
@@ -743,7 +805,7 @@ account and data.
 
 ## The outcomes
 
-The word in `status.txt` and `LastCheck`:
+The word `outcome` in `status.txt` and `LastCheck`:
 
 | Outcome | Meaning |
 |---|---|
@@ -762,3 +824,18 @@ The word in `status.txt` and `LastCheck`:
 | `broken` | the updater's directory, lock or state cannot be used |
 | `state-unreadable` | both state files are unreadable; install tsubame again (macOS) |
 | `install-by-hand` | a release that this version may not be updated to: it changes the keys, or this version is older than its `minimum_version` (macOS; `not-installed` on Windows) |
+
+On Windows `check-failed` and `not-installed` come with a `reason` where
+there is one:
+
+| Reason | Meaning |
+|---|---|
+| `unreachable` | no connection to GitHub, or it broke off |
+| `timeout` | no answer in time |
+| `server` | an answer that is an error, or without what was asked for |
+| `disk` | the disk is full |
+| `unverified` | what arrived is not what the release signed for |
+| `too-old` | the installed version is older than the release updates |
+
+`code` is WinHTTP's or Windows' error, or the server's HTTP status; for
+`install-failed`, `msiexec`'s exit code.

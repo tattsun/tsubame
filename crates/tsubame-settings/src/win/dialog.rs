@@ -559,7 +559,7 @@ fn text_kind_index(kind: TextKind) -> usize {
     match kind {
         TextKind::Title => 0,
         TextKind::Section => 1,
-        TextKind::Body => 2,
+        TextKind::Body | TextKind::State => 2,
         TextKind::Help => 3,
     }
 }

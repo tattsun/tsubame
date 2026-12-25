@@ -1,11 +1,14 @@
 //! HTTPS through WinHTTP: Windows' TLS, certificate checks and proxy
 //! settings. GET only, no cookies, redirects followed by hand: each hop
 //! must be `https` to one of GitHub's two hosts (crate::url), at most five
-//! hops, and a body may not exceed the limit the caller gives.
+//! hops, and a body may not exceed the limit the caller gives, nor take
+//! longer than the caller allows.
 
+use crate::trouble::{Reason, Trouble};
 use crate::url::{self, Url};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
 use windows_sys::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -35,10 +38,37 @@ impl Drop for Handle {
     }
 }
 
-fn last_error(what: &str) -> String {
+fn last_error(what: &str) -> Trouble {
     // SAFETY: no arguments.
-    let code = unsafe { GetLastError() };
-    format!("{what} failed (error {code})")
+    Trouble::winhttp(what, unsafe { GetLastError() })
+}
+
+/// The longest wait for a name, for a connection and for sending, and for
+/// data.
+const CONNECT: Duration = Duration::from_secs(30);
+const RECEIVE: Duration = Duration::from_secs(60);
+
+/// The timeouts of a session or a request, in milliseconds; never 0, which
+/// WinHTTP reads as "forever".
+fn set_timeouts(handle: *mut c_void, connect: Duration, receive: Duration) {
+    let ms = |time: Duration| i32::try_from(time.as_millis()).unwrap_or(i32::MAX).max(1);
+    let (connect, receive) = (ms(connect), ms(receive));
+    // SAFETY: a live handle; plain numbers.
+    unsafe { WinHttpSetTimeouts(handle, connect, connect, connect, receive) };
+}
+
+/// The time left until `until` (`None`: no limit); an error once it is up.
+fn left(until: Option<Instant>) -> Result<Duration, Trouble> {
+    let Some(until) = until else {
+        return Ok(Duration::MAX);
+    };
+    match until.checked_duration_since(Instant::now()) {
+        Some(left) if !left.is_zero() => Ok(left),
+        _ => Err(Trouble::new(
+            Reason::Timeout,
+            "GitHub did not answer everything in the time allowed",
+        )),
+    }
 }
 
 fn set_u32(handle: *mut c_void, option: u32, value: u32) -> bool {
@@ -72,7 +102,7 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
-    pub fn new() -> Result<Session, String> {
+    pub fn new() -> Result<Session, Trouble> {
         let agent = wide(&format!("tsubame-update/{}", crate::INSTALLED_VERSION));
         // The system's proxy settings (automatic where Windows has them).
         let mut session = Handle(null_mut());
@@ -101,38 +131,42 @@ impl Session {
         ) {
             return Err(last_error("setting TLS 1.2"));
         }
-        // SAFETY: a live session; timeouts in milliseconds.
-        unsafe { WinHttpSetTimeouts(session.0, 30_000, 30_000, 30_000, 60_000) };
+        set_timeouts(session.0, CONNECT, RECEIVE);
         Ok(Session(session))
     }
 
     /// GETs `address`, following redirects as above; the body goes to
-    /// `sink` in pieces, and more than `limit` bytes is an error.
+    /// `sink` in pieces, and more than `limit` bytes is an error, as is an
+    /// answer that is not whole at `until`.
     pub fn get(
         &self,
         address: &str,
         limit: u64,
-        sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
-    ) -> Result<Got, String> {
-        let mut target = url::parse(address, None).map_err(|refused| refused.0)?;
+        until: Option<Instant>,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), Trouble>,
+    ) -> Result<Got, Trouble> {
+        let server = |why: String| Trouble::new(Reason::Server, why);
+        let mut target = url::parse(address, None).map_err(|refused| server(refused.0))?;
         for _ in 0..=url::REDIRECTS {
-            match self.one(&target, limit, sink)? {
+            match self.one(&target, limit, until, sink)? {
                 Hop::Done(got) => return Ok(got),
                 Hop::Redirect(location) => {
                     target = url::parse(&location, Some(&target))
-                        .map_err(|refused| format!("a redirect refused ({})", refused.0))?;
+                        .map_err(|refused| server(format!("a redirect refused ({})", refused.0)))?;
                 }
             }
         }
-        Err("too many redirects".into())
+        Err(server("too many redirects".into()))
     }
 
     fn one(
         &self,
         target: &Url,
         limit: u64,
-        sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
-    ) -> Result<Hop, String> {
+        until: Option<Instant>,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), Trouble>,
+    ) -> Result<Hop, Trouble> {
+        let time = left(until)?;
         let host = wide(&target.host);
         let path = wide(&target.path);
         // SAFETY: a live session; the host is NUL-terminated.
@@ -175,6 +209,8 @@ impl Session {
         ) {
             return Err(last_error("setting up the request"));
         }
+        // No single wait outlasts the time allowed for the whole.
+        set_timeouts(request.0, CONNECT.min(time), RECEIVE.min(time));
         // SAFETY: a live request; no extra headers, no body.
         if unsafe { WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0) } == 0 {
             return Err(last_error(&format!("connecting to {}", target.host)));
@@ -203,11 +239,12 @@ impl Session {
             200 => {}
             301 | 302 | 303 | 307 | 308 => return Ok(Hop::Redirect(location(request.0)?)),
             404 => return Ok(Hop::Done(Got::NotFound)),
-            other => return Err(format!("{} answered HTTP {other}", target.host)),
+            other => return Err(Trouble::status(&target.host, other)),
         }
         let mut buffer = vec![0u8; 64 * 1024];
         let mut total: u64 = 0;
         loop {
+            left(until)?;
             let mut read: u32 = 0;
             // SAFETY: the buffer is valid for its length.
             let ok = unsafe {
@@ -226,8 +263,9 @@ impl Session {
             }
             total += u64::from(read);
             if total > limit {
-                return Err(format!(
-                    "the answer is longer than the {limit} bytes allowed"
+                return Err(Trouble::new(
+                    Reason::Server,
+                    format!("the answer is longer than the {limit} bytes allowed"),
                 ));
             }
             sink(&buffer[..read as usize])?;
@@ -240,7 +278,8 @@ enum Hop {
     Redirect(String),
 }
 
-fn location(request: *mut c_void) -> Result<String, String> {
+fn location(request: *mut c_void) -> Result<String, Trouble> {
+    let unusable = |why: &str| Trouble::new(Reason::Server, why);
     let mut size: u32 = 0;
     // SAFETY: asking for the size first, with no buffer.
     let ok = unsafe {
@@ -259,7 +298,7 @@ fn location(request: *mut c_void) -> Result<String, String> {
         || size == 0
         || size > 16 * 1024
     {
-        return Err("a redirect without a usable address".into());
+        return Err(unusable("a redirect without a usable address"));
     }
     let mut text = vec![0u16; (size as usize).div_ceil(2)];
     // SAFETY: a buffer of the size WinHTTP asked for, in bytes.
@@ -277,5 +316,5 @@ fn location(request: *mut c_void) -> Result<String, String> {
         return Err(last_error("reading a redirect"));
     }
     text.truncate(size as usize / 2);
-    String::from_utf16(&text).map_err(|_| "a redirect's address is not text".into())
+    String::from_utf16(&text).map_err(|_| unusable("a redirect's address is not text"))
 }

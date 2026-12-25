@@ -20,6 +20,8 @@
 //! * [`table`]: the user's romaji table and key table: reading one from a
 //!   file and saying what it holds before it is used, writing one, and
 //!   going back to the built-in one.
+//! * [`updating`]: what the 更新 page shows of a run of the Windows
+//!   updater, from the file the updater writes.
 //! * [`text`]: every text shown, in one place.
 //!
 //! The user dictionary and the lists of what was learned are the user's
@@ -34,4 +36,5 @@ pub mod learned;
 pub mod settings;
 pub mod table;
 pub mod text;
+pub mod updating;
 pub mod word;

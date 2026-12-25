@@ -62,6 +62,12 @@
 #                                   administrator asks GitHub (the one step
 #                                   that goes on the network); a policy of
 #                                   no stops it
+#   -Step update-page               the settings window's Updates page in
+#                                   every state of a run of the updater,
+#                                   photographed, light and dark, at two
+#                                   scales; then Check now is pressed and
+#                                   the real updater, with the network
+#                                   blocked, followed to its end
 #   -Step type      -Package <dir>  the probe of the staged package (the
 #                                   installer has none) types through what
 #                                   is installed: an ordinary program, an
@@ -126,7 +132,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('script-uninstall', 'rollback', 'install', 'upgrade', 'repair', 'installed', 'pictures', 'updater', 'type',
+    [ValidateSet('script-uninstall', 'rollback', 'install', 'upgrade', 'repair', 'installed', 'pictures', 'updater', 'update-page', 'type',
         'sign-out', 'uninstall', 'pages', 'self-update')]
     [string]$Step,
     [string]$Msi = '',
@@ -718,6 +724,27 @@ function Read-AsUser([string]$Path) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     return Invoke-AsUser $powershell @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)
+}
+
+# What progress.txt says the updater is doing, as the settings window finds
+# out (crates/tsubame-settings/src/win/updates.rs): the phase, and "(held)"
+# while the updater has the file open for writing.
+function Get-UpdatePhase {
+    $path = Join-Path $Dir 'updates\progress.txt'
+    try {
+        $stream = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+        try { $text = (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
+    } catch {
+        return "not read: $($_.Exception.GetBaseException().Message)"
+    }
+    $phase = 'none'
+    if ($text -match '(?m)^phase (\w+)') { $phase = $Matches[1] }
+    try {
+        [IO.File]::Open($path, 'Open', 'Read', 'Read, Delete').Dispose()
+        return $phase
+    } catch [IO.IOException] {
+        return "$phase (held)"
+    }
 }
 
 # An entry of a directory as it is, without following a junction.
@@ -1940,12 +1967,32 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
             $lines += $status
             Check ($wrong.Count -eq 0) "status.txt has its own access list: users read it ($($wrong -join '; '))"
             Check ($status -match '(?m)^checked \d{4}-' -and $status -match '(?m)^outcome check-failed' -and
+                $status -match '(?m)^reason (unreachable|timeout)' -and $status -match '(?m)^code \d+' -and
                 $status -notmatch '(?m)^(sequence|failures) ') "status.txt says what the settings show, and nothing the updater decides by: $($status -replace '\s+', ' ')"
             # By full path, as the settings program opens it; users may
             # not list the directory.
             $code = Read-AsUser $statusFile
             $lines += "a standard user reading status.txt: exit code $code; $script:AsUserOutput"
             Check ($code -eq 0) "a standard user can read status.txt (exit code $code; $script:AsUserOutput)"
+            # What the run was doing, for the same window: users read it,
+            # nobody else writes it, and it ends with the run.
+            $progressFile = Join-Path $updates 'progress.txt'
+            $progress = ''
+            $wrong = @('missing')
+            if (Test-Path -LiteralPath $progressFile) {
+                $progress = Get-Content -LiteralPath $progressFile -Raw
+                $acl = [IO.File]::GetAccessControl($progressFile)
+                $wrong = @(Get-WrongRules $acl (@{ 'S-1-5-18' = 0x1F01FF; 'S-1-5-32-544' = 0x1F01FF; 'S-1-5-32-545' = 0x120089 }) $false)
+                if (-not $acl.AreAccessRulesProtected) { $wrong += 'inherits' }
+            }
+            $lines += 'progress.txt:'
+            $lines += $progress.TrimEnd()
+            Check ($wrong.Count -eq 0) "progress.txt has its own access list: users read it ($($wrong -join '; '))"
+            Check ($progress -match '(?m)^started \d{4}-\d\d-\d\dT[\d:]{8}Z$' -and $progress -match '(?m)^phase ended$') `
+                "progress.txt says that the run ended: $($progress -replace '\s+', ' ')"
+            $code = Read-AsUser $progressFile
+            $lines += "a standard user reading progress.txt: exit code $code; $script:AsUserOutput"
+            Check ($code -eq 0) "a standard user can read progress.txt (exit code $code; $script:AsUserOutput)"
             $code = Read-AsUser (Join-Path $updates 'state.txt')
             $lines += "a standard user reading state.txt: exit code $code; $script:AsUserOutput"
             Check ($code -ne 0 -and $script:AsUserOutput -match 'denied') "a standard user cannot read state.txt (exit code $code; $script:AsUserOutput)"
@@ -1981,6 +2028,82 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
             Remove-LocalUser -Name 'tsubame-ci-user' -ErrorAction SilentlyContinue
         }
         Write-Evidence 'updater.txt' @($lines | ForEach-Object { Get-Plain "$_" })
+    }
+
+    'update-page' {
+        # The checker shows what is to be seen and says which files the
+        # page is to find; only an administrator can write them, so this
+        # shell, which is one, puts them there as the updater makes them
+        # (crates/tsubame-update/src/win/files.rs), in a job of its own. The
+        # checker runs as an ordinary program (medium integrity).
+        $checker = Join-Path (Get-Location).Path 'target\x86_64-pc-windows-msvc\release\tsubame-settings-check.exe'
+        $updates = Join-Path $Dir 'updates'
+        $asked = Join-Path $Evidence 'update-states'
+        $rule = 'tsubame-ci-update-page-offline'
+        $server = $null
+        $firewall = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled } | ForEach-Object { $_.Name })
+        New-Item -ItemType Directory -Force -Path $asked, $updates | Out-Null
+        try {
+            # As in the updater's step: it never reaches GitHub from here.
+            if ($firewall.Count) { Set-NetFirewallProfile -Name $firewall -Enabled True }
+            New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Program (Join-Path $Dir 'tsubame-update.exe') `
+                -Action Block | Out-Null
+            Set-UpdateAnswer 1
+            $server = Start-Job -ArgumentList $updates, $asked -ScriptBlock {
+                param([string]$Updates, [string]$Asked)
+                $security = New-Object Security.AccessControl.FileSecurity
+                $security.SetSecurityDescriptorSddlForm('D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)')
+                $request = Join-Path $Asked 'request.txt'
+                $held = $null
+                $done = ''
+                while ($true) {
+                    Start-Sleep -Milliseconds 100
+                    try { $text = [IO.File]::ReadAllText($request) } catch { continue }
+                    if ($text -eq $done) { continue }
+                    # held or closed, the lines of status.txt, those of
+                    # progress.txt.
+                    $parts = @($text -split "`n")
+                    if ($held) { $held.Dispose(); $held = $null }
+                    try {
+                        $files = @(@('status.txt', $parts[1]), @('progress.txt', $parts[2]))
+                        foreach ($file in $files) {
+                            $path = Join-Path $Updates $file[0]
+                            [IO.File]::Delete($path)
+                            if (-not $file[1]) { continue }
+                            $bytes = [Text.Encoding]::ASCII.GetBytes(($file[1] -replace ';', "`n") + "`n")
+                            $stream = New-Object IO.FileStream($path, [IO.FileMode]::CreateNew,
+                                [Security.AccessControl.FileSystemRights]::Write, [IO.FileShare]::Read, 4096,
+                                [IO.FileOptions]::None, $security)
+                            $stream.Write($bytes, 0, $bytes.Length)
+                            $stream.Flush($true)
+                            if ($file[0] -eq 'progress.txt' -and $parts[0] -eq 'held') { $held = $stream } else { $stream.Dispose() }
+                        }
+                        $done = $text
+                        "put in place: $($text -replace "`n", ' | ')"
+                    } catch {
+                        # The window had one of them open for a moment.
+                        "again: $($_.Exception.Message)"
+                    }
+                }
+            }
+            $page = @(& $checker --integrity medium --program (Join-Path $Dir 'tsubame-settings.exe') --out $Evidence `
+                --scale 200 --update-states $asked)
+            $code = $LASTEXITCODE
+            foreach ($line in $page) { Write-Host "  $line" }
+            Check ($code -eq 0) "the settings window's Updates page shows what the updater does (exit code $code)"
+            Write-Evidence 'update-page.txt' $page
+            Convert-Pictures
+        } finally {
+            if ($server) {
+                Stop-Job $server
+                Write-Evidence 'update-page-files.txt' @(Receive-Job $server -ErrorAction SilentlyContinue | ForEach-Object { "$_" })
+                Remove-Job $server -Force
+            }
+            Remove-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue
+            if ($firewall.Count) { Set-NetFirewallProfile -Name $firewall -Enabled False }
+            Set-UpdateAnswer 0
+            Remove-Item -LiteralPath $asked -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 
     'type' {
@@ -2137,10 +2260,13 @@ Set-Content -LiteralPath '$answer' -Encoding ASCII -Value (`$said -join ' ')
             $deadline = (Get-Date).AddMinutes(1)
             $seen = $false
             $blocked = $null
+            $phase = ''
             while ((Get-Date) -lt $deadline -and $null -eq $blocked) {
                 $held = @(Get-ChildItem -LiteralPath $updates -Filter '*.msi' -File -ErrorAction SilentlyContinue)
                 if ($held.Count -eq 1 -and (Test-Path -LiteralPath $installLog)) {
                     $seen = $true
+                    # What the settings window is told meanwhile.
+                    if (-not $phase) { $phase = Get-UpdatePhase }
                     try {
                         $stream = [IO.File]::Open($held[0].FullName, 'Open', 'ReadWrite', 'ReadWrite')
                         $stream.Dispose()
@@ -2162,6 +2288,11 @@ Set-Content -LiteralPath '$answer' -Encoding ASCII -Value (`$said -join ' ')
                 $running = @(Get-Process -Name 'tsubame-update*' -ErrorAction SilentlyContinue)
             } while ($running.Count -gt 0 -and (Get-Date) -lt $deadline)
             Check ($running.Count -eq 0) 'the updater ended within eight minutes'
+            Check ($phase -eq 'installing (held)') "while it installed, progress.txt said so and was held open ($phase)"
+            $phase = Get-UpdatePhase
+            Check ($phase -eq 'ended') "then it says that the run ended, and nobody holds it ($phase)"
+            $status = Get-Content -LiteralPath (Join-Path $updates 'status.txt') -Raw -ErrorAction SilentlyContinue
+            Check ("$status" -match '(?m)^outcome updated') "status.txt says what it came to: $("$status" -replace '\s+', ' ')"
 
             $log = ''
             if (Test-Path -LiteralPath $logFile) { $log = Get-Content -LiteralPath $logFile -Raw }

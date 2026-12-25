@@ -1641,6 +1641,17 @@ jobs:
           $env:PATH = $env:BARE_PATH
           & .\scripts\ci-installer-checks.ps1 -Step updater
           exit $LASTEXITCODE
+      # The settings window's Updates page while the updater runs and after:
+      # every state, photographed light and dark, at 100% and at the largest
+      # scale up to 200% (evidence/installer/settings-update-*.png), and the
+      # button, with the real updater offline.
+      - name: "Installer: the settings window says what the updater does"
+        if: ${{ !cancelled() && matrix.part == 'installer' && steps.msi-install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step update-page
+          exit $LASTEXITCODE
       - name: "Installer: type through what it installed"
         if: ${{ !cancelled() && matrix.part == 'installer-typing' && steps.msi-install.outcome == 'success' }}
         shell: powershell

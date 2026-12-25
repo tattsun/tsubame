@@ -76,6 +76,7 @@ pub mod modebar;
 #[cfg(windows)]
 pub mod modes;
 pub mod notice;
+pub mod refusals;
 #[cfg(windows)]
 pub mod register;
 #[cfg(windows)]

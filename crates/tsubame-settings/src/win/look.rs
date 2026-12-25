@@ -79,6 +79,9 @@ pub enum TextKind {
     /// The title of a group of settings.
     Section,
     Body,
+    /// Lines of body text of which the first, in the strong weight, says
+    /// what is so now.
+    State,
     /// What a setting does, under its name; smaller and grey.
     Help,
 }
@@ -202,7 +205,7 @@ impl Fonts {
         match kind {
             TextKind::Title => self.title,
             TextKind::Section => self.strong,
-            TextKind::Body => self.body,
+            TextKind::Body | TextKind::State => self.body,
             TextKind::Help => self.caption,
         }
     }
@@ -376,6 +379,28 @@ impl Surface {
             );
             SelectObject(self.dc, old);
         }
+    }
+
+    /// How high `text` is when it is drawn in `width`.
+    fn text_height(&self, text: &str, font: HFONT, width: i32, flags: u32) -> i32 {
+        let units = terminated(text);
+        let mut rect = RECT {
+            right: width,
+            ..RECT::default()
+        };
+        // SAFETY: as in `text`; DT_CALCRECT only measures, into `rect`.
+        unsafe {
+            let old = SelectObject(self.dc, font as HGDIOBJ);
+            DrawTextW(
+                self.dc,
+                units.as_ptr(),
+                units.len() as i32 - 1,
+                &mut rect,
+                flags | DT_CALCRECT,
+            );
+            SelectObject(self.dc, old);
+        }
+        rect.bottom
     }
 
     pub fn copy_to(&self, dc: HDC, x: i32, y: i32) {
@@ -759,11 +784,20 @@ pub fn paint_text(paint: &Paint<'_>, surface: &mut Surface, kind: Kind, text: &s
     } else {
         DT_SINGLELINE | DT_END_ELLIPSIS
     };
+    let mut rect = surface.rect();
+    let mut shown = shown.as_str();
+    if kind == TextKind::State {
+        let (first, rest) = shown.split_once('\n').unwrap_or((shown, ""));
+        let strong = paint.fonts().of(TextKind::Section);
+        surface.text(first, strong, color, rect, flags | layout | DT_LEFT);
+        rect.top += surface.text_height(first, strong, rect.right, flags | layout);
+        shown = rest;
+    }
     surface.text(
-        &shown,
+        shown,
         paint.fonts().of(kind),
         color,
-        surface.rect(),
+        rect,
         flags | layout | DT_LEFT,
     );
 }

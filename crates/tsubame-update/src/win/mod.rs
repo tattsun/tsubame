@@ -50,16 +50,18 @@ pub mod http;
 pub mod system;
 pub mod trust;
 
-use crate::decide::{self, Decision, Situation};
+use crate::decide::{self, Decision, Refusal, Situation};
 use crate::keys::{Role, Trusted};
+use crate::progress::{self, Display, Phase};
 use crate::state::{self, Outcome, State};
+use crate::trouble::{Reason, Trouble};
 use crate::version::Version;
 use crate::{manifest, release, statement};
 use cng::Cng;
 use files::Failed;
 use http::{Got, Session};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// A NUL-terminated UTF-16 copy of a string.
 pub fn wide(text: &str) -> Vec<u16> {
@@ -263,38 +265,56 @@ fn install_file(source: &Path) -> i32 {
         crate::INSTALLED_VERSION,
         source.display()
     ));
+    // Shown as an update is; `state.txt`, by which the updater decides, is
+    // left alone.
+    let mut display = Display::start(now(), files::Shown::new(&updates));
+    let end = |display: Display, outcome: Outcome, result: String, code: i32| {
+        say(&result);
+        let shown = State {
+            checked: Some(now()),
+            outcome: Some(outcome),
+            result: Some(result),
+            ..State::default()
+        };
+        if let Err(why) = display.end(shown.render_status(), progress::PATIENCE) {
+            say(&format!(
+                "the status for the settings could not be written: {why}"
+            ));
+        }
+        code
+    };
     let held = match files::copy_in(source, &updates) {
         Ok(held) => held,
         Err(why) => {
-            say(&format!("not installed: {why}"));
-            return 1;
+            let why = format!("not installed: {why}");
+            return end(display, Outcome::NotInstalled, why, 1);
         }
     };
+    display.show(Phase::Installing, None, None);
     let result = system::msiexec(&held.path, &updates.join("install.log"));
     drop(held);
     files::clean(&updates);
     match result {
         Ok(code @ (0 | 3010)) => {
-            say(&format!("installed (msiexec {code})"));
-            0
+            let said = format!("installed (msiexec {code})");
+            end(display, Outcome::Updated, said, 0)
         }
         Ok(code) => {
-            say(&format!(
-                "the installation failed (msiexec {code}; updates\\install.log)"
-            ));
-            1
+            let said = format!("the installation failed (msiexec {code}; updates\\install.log)");
+            end(display, Outcome::InstallFailed, said, 1)
         }
         Err(why) => {
-            say(&format!("the installation failed: {why}"));
-            1
+            let said = format!("the installation failed: {why}");
+            end(display, Outcome::InstallFailed, said, 1)
         }
     }
 }
 
 /// Where a run reports: the console, and with a download directory the
-/// updater's log and state there.
+/// updater's log and state there, and what the settings program shows.
 struct Report {
     updates: Option<PathBuf>,
+    display: Option<Display>,
     state: State,
     /// The sequence number read at the start: never written lower.
     read_sequence: Option<u64>,
@@ -308,14 +328,36 @@ impl Report {
         }
     }
 
+    /// What the run is doing now, for the settings program.
+    fn show(&mut self, phase: Phase, version: &Version, percent: Option<u8>) {
+        if let Some(display) = &mut self.display {
+            display.show(phase, Some(&version.to_string()), percent);
+        }
+    }
+
     /// Ends the run: says the result, and keeps it with the state, with
     /// its outcome and the version it is about.
-    fn end(mut self, outcome: Outcome, version: Option<&Version>, result: &str, code: i32) -> i32 {
+    fn end(self, outcome: Outcome, version: Option<&Version>, result: &str, code: i32) -> i32 {
+        self.end_because(outcome, version, None, result, code)
+    }
+
+    /// The same for a run that came to nothing, with why: a word and the
+    /// number of the error, where there are any.
+    fn end_because(
+        mut self,
+        outcome: Outcome,
+        version: Option<&Version>,
+        trouble: Option<&Trouble>,
+        result: &str,
+        code: i32,
+    ) -> i32 {
         self.say(result);
         if let Some(updates) = &self.updates {
             self.state.checked = Some(now());
             self.state.outcome = Some(outcome);
             self.state.version = version.map(Version::to_string);
+            self.state.reason = trouble.and_then(|trouble| trouble.reason);
+            self.state.code = trouble.and_then(|trouble| trouble.code);
             self.state.result = Some(result.to_string());
             self.state.sequence = self.state.sequence.max(self.read_sequence);
             if let Err(error) =
@@ -324,17 +366,37 @@ impl Report {
                 self.say(&format!("the state could not be kept: {error}"));
             }
             // What the settings program shows; nothing depends on it.
-            if let Err(error) = files::write_text(
-                &updates.join("status.txt"),
-                &self.state.render_status(),
-                Some(files::STATUS_SDDL),
-            ) {
+            if let Some(display) = self.display.take()
+                && let Err(error) = display.end(self.state.render_status(), progress::PATIENCE)
+            {
                 self.say(&format!(
                     "the status for the settings could not be written: {error}"
                 ));
             }
         }
         code
+    }
+
+    /// A check that GitHub did not answer, or not well.
+    fn check_failed(self, what: &str, trouble: &Trouble) -> i32 {
+        self.end_because(
+            Outcome::CheckFailed,
+            None,
+            Some(trouble),
+            &format!("{what}: {trouble}"),
+            1,
+        )
+    }
+
+    /// A newer version that was not installed.
+    fn not_installed(self, version: &Version, trouble: &Trouble) -> i32 {
+        self.end_because(
+            Outcome::NotInstalled,
+            Some(version),
+            Some(trouble),
+            &format!("not installed: {trouble}"),
+            1,
+        )
     }
 }
 
@@ -365,10 +427,15 @@ fn allowed() -> Result<(), &'static str> {
     }
 }
 
-/// Fetches a small file whole.
-fn fetch_small(session: &Session, address: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
+/// Fetches a small file whole, before `until`.
+fn fetch_small(
+    session: &Session,
+    address: &str,
+    limit: u64,
+    until: Instant,
+) -> Result<Option<Vec<u8>>, Trouble> {
     let mut body = Vec::new();
-    let got = session.get(address, limit, &mut |chunk| {
+    let got = session.get(address, limit, Some(until), &mut |chunk| {
         body.extend_from_slice(chunk);
         Ok(())
     })?;
@@ -392,6 +459,7 @@ fn run(scheduled: bool) -> i32 {
     }
     let mut report = Report {
         updates: None,
+        display: None,
         state: State::default(),
         read_sequence: None,
     };
@@ -429,6 +497,8 @@ fn run(scheduled: bool) -> i32 {
                 };
             }
         };
+        // From here on the settings program sees that a run goes on.
+        let display = Display::start(now(), files::Shown::new(&updates));
         let read =
             files::read_text(&updates.join("state.txt")).and_then(|text| State::parse(&text));
         report.updates = Some(updates);
@@ -436,6 +506,7 @@ fn run(scheduled: bool) -> i32 {
             Ok(state) => {
                 report.read_sequence = state.sequence;
                 report.state = state;
+                report.display = Some(display);
             }
             Err(why) => {
                 // Not a fresh start: that would forget the sequence number.
@@ -451,11 +522,7 @@ fn run(scheduled: bool) -> i32 {
                     result: Some(why),
                     ..State::default()
                 };
-                let _ = files::write_text(
-                    &updates.join("status.txt"),
-                    &shown.render_status(),
-                    Some(files::STATUS_SDDL),
-                );
+                let _ = display.end(shown.render_status(), progress::PATIENCE);
                 return 1;
             }
         }
@@ -475,16 +542,12 @@ fn run(scheduled: bool) -> i32 {
 
     let session = match Session::new() {
         Ok(session) => session,
-        Err(why) => {
-            return report.end(
-                Outcome::CheckFailed,
-                None,
-                &format!("no connection: {why}"),
-                1,
-            );
-        }
+        Err(trouble) => return report.check_failed("no connection", &trouble),
     };
-    let manifest_bytes = match fetch_small(&session, crate::MANIFEST_URL, crate::MANIFEST_LIMIT) {
+    // The check's four small files, all together.
+    let until = Instant::now() + crate::CHECK_TIME;
+    let fetch = |address, limit| fetch_small(&session, address, limit, until);
+    let manifest_bytes = match fetch(crate::MANIFEST_URL, crate::MANIFEST_LIMIT) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => {
             return report.end(
@@ -494,16 +557,9 @@ fn run(scheduled: bool) -> i32 {
                 0,
             );
         }
-        Err(why) => {
-            return report.end(
-                Outcome::CheckFailed,
-                None,
-                &format!("the check failed: {why}"),
-                1,
-            );
-        }
+        Err(trouble) => return report.check_failed("the check failed", &trouble),
     };
-    let signature = match fetch_small(&session, crate::SIGNATURE_URL, crate::SIGNATURE_LIMIT) {
+    let signature = match fetch(crate::SIGNATURE_URL, crate::SIGNATURE_LIMIT) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => {
             return report.end(
@@ -513,14 +569,7 @@ fn run(scheduled: bool) -> i32 {
                 0,
             );
         }
-        Err(why) => {
-            return report.end(
-                Outcome::CheckFailed,
-                None,
-                &format!("the check failed: {why}"),
-                1,
-            );
-        }
+        Err(trouble) => return report.check_failed("the check failed", &trouble),
     };
     let trusted = Trusted::compiled();
     // The statement naming the CI key, with every signed manifest: one
@@ -528,26 +577,14 @@ fn run(scheduled: bool) -> i32 {
     // compiled in it is still remembered, so that a statement revoking the
     // CI key takes effect with the first check that reads it
     // (docs/updater.md, "The CI key"). At most STATEMENT_LIMIT bytes.
-    let fetched =
-        fetch_small(&session, crate::STATEMENT_URL, crate::STATEMENT_LIMIT).and_then(|bytes| {
-            let Some(bytes) = bytes else { return Ok(None) };
-            let signature = fetch_small(
-                &session,
-                crate::STATEMENT_SIGNATURE_URL,
-                crate::SIGNATURE_LIMIT,
-            )?;
-            Ok(signature.map(|signature| (bytes, signature)))
-        });
+    let fetched = fetch(crate::STATEMENT_URL, crate::STATEMENT_LIMIT).and_then(|bytes| {
+        let Some(bytes) = bytes else { return Ok(None) };
+        let signature = fetch(crate::STATEMENT_SIGNATURE_URL, crate::SIGNATURE_LIMIT)?;
+        Ok(signature.map(|signature| (bytes, signature)))
+    });
     let statement_files = match fetched {
         Ok(files) => files,
-        Err(why) => {
-            return report.end(
-                Outcome::CheckFailed,
-                None,
-                &format!("the check failed: {why}"),
-                1,
-            );
-        }
+        Err(trouble) => return report.check_failed("the check failed", &trouble),
     };
     let lowest = statement::lowest(report.state.key_serial);
     let (checked, serial) = statement::verify_manifest(
@@ -602,9 +639,13 @@ fn run(scheduled: bool) -> i32 {
             );
             return report.end(Outcome::UpToDate, Some(&offered.version), &why, 0);
         }
-        Decision::Refuse(why) => {
-            let why = format!("not installed: {why}");
-            return report.end(Outcome::NotInstalled, Some(&offered.version), &why, 1);
+        Decision::Refuse(refusal) => {
+            let trouble = Trouble {
+                why: refusal.to_string(),
+                reason: matches!(refusal, Refusal::TooOld { .. }).then_some(Reason::TooOld),
+                code: None,
+            };
+            return report.not_installed(&offered.version, &trouble);
         }
         Decision::Install {
             installer,
@@ -623,24 +664,16 @@ fn run(scheduled: bool) -> i32 {
         }
     };
     report.say(&format!("downloading {}", installer.url));
-    let held = match files::download(&session, installer, &updates) {
+    report.show(Phase::Downloading, &offered.version, Some(0));
+    let downloaded = files::download(&session, installer, &updates, &mut |percent| {
+        report.show(Phase::Downloading, &offered.version, Some(percent));
+    });
+    let held = match downloaded {
         Ok(held) => held,
-        Err(Failed::Trouble(why)) => {
-            return report.end(
-                Outcome::NotInstalled,
-                Some(&offered.version),
-                &format!("not installed: {why}"),
-                1,
-            );
-        }
-        Err(Failed::Refused(why)) => {
+        Err(Failed::Trouble(trouble)) => return report.not_installed(&offered.version, &trouble),
+        Err(Failed::Refused(trouble)) => {
             report.state.failures += 1;
-            return report.end(
-                Outcome::NotInstalled,
-                Some(&offered.version),
-                &format!("not installed: {why}"),
-                1,
-            );
+            return report.not_installed(&offered.version, &trouble);
         }
     };
     if authenticode && let Err(why) = trust::check(&held.path, held.handle(), publisher) {
@@ -649,14 +682,10 @@ fn run(scheduled: bool) -> i32 {
         // Refused after the whole download: counted, so that it is not
         // downloaded again every day.
         report.state.failures += 1;
-        return report.end(
-            Outcome::NotInstalled,
-            Some(&offered.version),
-            &format!("not installed: {why}"),
-            1,
-        );
+        return report.not_installed(&offered.version, &Trouble::new(Reason::Unverified, why));
     }
     report.say(&format!("installing {}", offered.version));
+    report.show(Phase::Installing, &offered.version, None);
     let result = system::msiexec(&held.path, &updates.join("install.log"));
     drop(held);
     files::clean(&updates);
@@ -677,7 +706,13 @@ fn run(scheduled: bool) -> i32 {
                 "the installation of {} failed (msiexec {code}; updates\\install.log)",
                 offered.version
             );
-            report.end(Outcome::InstallFailed, Some(&offered.version), &why, 1)
+            let trouble = Trouble {
+                why: why.clone(),
+                reason: None,
+                code: u32::try_from(code).ok(),
+            };
+            let version = Some(&offered.version);
+            report.end_because(Outcome::InstallFailed, version, Some(&trouble), &why, 1)
         }
         Err(why) => {
             report.state.failures += 1;

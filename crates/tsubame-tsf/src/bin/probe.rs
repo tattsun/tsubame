@@ -151,6 +151,7 @@ fn main() {
 
 #[cfg(windows)]
 mod probe {
+    mod field;
     mod strict;
     mod uia;
     mod uiless;
@@ -7337,6 +7338,256 @@ mod probe {
             }
         }
 
+        /// An application that refuses what the text service does to its
+        /// document: the probe with a text field of its own ([`field`]). A
+        /// refusal now and then changes nothing for the user. An
+        /// application that keeps refusing gets direct input, until the
+        /// focus moves, and what was typed before that is not lost.
+        fn refusals(&mut self, other: HWND) {
+            let field = match self.framework.as_ref().map(|framework| {
+                field::Field::open(&framework.manager, framework.client, self.frame)
+            }) {
+                Some(Ok(field)) => field,
+                Some(Err(why)) => {
+                    self.check("refusals/field", false, why);
+                    return;
+                }
+                None => {
+                    self.note("refusals/field", "the probe has no framework".into());
+                    return;
+                }
+            };
+            self.focus(field.window());
+            self.japanese();
+
+            // The field as such: shown while it is composed, then final.
+            type_text("neko");
+            let shown = wait_for(TEXT_TIMEOUT, || field.text() == "ねこ");
+            let (composing, during) = (self.phase(), field.text());
+            press(VK_RETURN);
+            let ok = shown && composing == "composing" && self.field_is(&field, "ねこ", "normal");
+            self.check(
+                "refusals/field",
+                ok,
+                format!(
+                    "typed `neko`: `{composing}` with {}; after Enter {}",
+                    code_points(&during),
+                    self.field_state(&field)
+                ),
+            );
+
+            // Two compositions refused, one shown and committed, and that
+            // three times: six refusals, never three in a row.
+            self.empty(&field, other);
+            let refused = field.refused().0;
+            for _ in 0..3 {
+                field.refuse_compositions(true);
+                type_text("ne");
+                field.refuse_compositions(false);
+                type_text("ko");
+                press(VK_RETURN);
+            }
+            let ok = self.field_is(&field, "ねこねこねこ", "normal") && field.refused().0 > refused;
+            self.check(
+                "refusals/composition-now-and-then",
+                ok,
+                format!(
+                    "{} compositions refused, at two keys at a time: {}",
+                    field.refused().0 - refused,
+                    self.field_state(&field)
+                ),
+            );
+
+            // Refused at every key: direct input from the third on. What
+            // had been typed is there, and the next key types its letter.
+            self.empty(&field, other);
+            field.refuse_compositions(true);
+            let mut seen = Vec::new();
+            for key in ["n", "e", "k", "o"] {
+                type_text(key);
+                seen.push(code_points(&field.text()));
+            }
+            let direct = self.field_is(&field, "ねko", "disabled");
+            let after = self.field_state(&field);
+            press(VK_RETURN);
+            pump(Duration::from_millis(200));
+            self.check(
+                "refusals/composition-always",
+                direct,
+                format!(
+                    "typed `neko`, after each key the field has {}; then {after}; after Enter {}",
+                    seen.join(", "),
+                    self.field_state(&field)
+                ),
+            );
+
+            // The application lets compositions start again: Japanese
+            // input is back when the focus comes back.
+            field.refuse_compositions(false);
+            self.empty(&field, other);
+            type_text("neko");
+            let shown = wait_for(TEXT_TIMEOUT, || field.text() == "ねこ");
+            let during = self.field_state(&field);
+            press(VK_RETURN);
+            let ok = shown && self.field_is(&field, "ねこ", "normal");
+            self.check(
+                "refusals/composition-again",
+                ok,
+                format!(
+                    "typed `neko` after the focus came back: {during}; after Enter {}",
+                    self.field_state(&field)
+                ),
+            );
+
+            // One key and Enter at a time: the final text goes in, which
+            // does not mean that compositions are shown.
+            self.empty(&field, other);
+            field.refuse_compositions(true);
+            for key in ["a", "i"] {
+                type_text(key);
+                press(VK_RETURN);
+            }
+            type_text("u");
+            let ok = self.field_is(&field, "あいう", "disabled");
+            self.check(
+                "refusals/composition-short-words",
+                ok,
+                format!(
+                    "typed `a`, Enter, `i`, Enter, `u`: {}",
+                    self.field_state(&field)
+                ),
+            );
+            field.refuse_compositions(false);
+
+            // With live conversion, as most people type: a display that
+            // the host pushes during a pause is an edit too, and may be the
+            // third that is refused. Whichever it is, no key is lost: what
+            // was composed (one character of `ne`, converted or not, and
+            // perhaps the `k`) and the letters typed after the switch.
+            match live_settings().filter(|_| user_data().is_some_and(|status| status.available)) {
+                Some(was) => {
+                    let on = set_live(&vec![(LIVE, Some("on".to_string()))]);
+                    self.empty(&field, other);
+                    field.refuse_compositions(true);
+                    type_text("ne");
+                    pump(Duration::from_millis(1500));
+                    let paused = self.field_state(&field);
+                    type_text("koga");
+                    let whole = || {
+                        let text = field.text();
+                        text.chars().count() == 5 && text.ends_with("koga")
+                    };
+                    let ok = wait_for(TEXT_TIMEOUT, whole)
+                        && self.phase() == "idle"
+                        && diagnostic("policy").as_deref() == Some("disabled");
+                    let after = self.field_state(&field);
+                    field.refuse_compositions(false);
+                    let restored = set_live(&was);
+                    self.empty(&field, other);
+                    self.check(
+                        "refusals/composition-live",
+                        on && ok && restored,
+                        format!(
+                            "with live conversion ({on}), typed `ne`: after a pause {paused}; \
+                             typed `koga`: {after}; the setting is back: {restored}"
+                        ),
+                    );
+                }
+                None => self.note(
+                    "refusals/composition-live",
+                    "skipped: this host keeps no settings".into(),
+                ),
+            }
+
+            // No edit at all is let in, for as long as `keys` are typed.
+            // One more key asks again: two or three refusals are made good
+            // by it, and nothing is lost.
+            for (name, keys, rest, expected) in [
+                ("two", "ne", "ko", "ねこ"),
+                ("three", "nek", "o", "ねこ"),
+                ("word", "ne\n", "ko", "ねこ"),
+            ] {
+                self.empty(&field, other);
+                let refused = field.refused().1;
+                field.refuse_edits(true);
+                for key in keys.chars() {
+                    match key {
+                        '\n' => press(VK_RETURN),
+                        key => type_text(&key.to_string()),
+                    }
+                }
+                let during = self.field_state(&field);
+                field.refuse_edits(false);
+                type_text(rest);
+                let shown = wait_for(TEXT_TIMEOUT, || field.text() == expected);
+                let after = self.field_state(&field);
+                press(VK_RETURN);
+                let ok = shown && self.field_is(&field, expected, "normal");
+                self.check(
+                    &format!("refusals/edits-{name}"),
+                    ok && field.refused().1 > refused,
+                    format!(
+                        "{} locks refused: {during}; then {after}; after Enter {}",
+                        field.refused().1 - refused,
+                        self.field_state(&field)
+                    ),
+                );
+            }
+
+            // Refused at the next key too: direct input, and the key is
+            // the application's. Back when the focus comes back.
+            self.empty(&field, other);
+            field.refuse_edits(true);
+            type_text("neko");
+            let direct = self.field_is(&field, "o", "disabled");
+            let refusing = self.field_state(&field);
+            field.refuse_edits(false);
+            self.empty(&field, other);
+            type_text("neko");
+            let shown = wait_for(TEXT_TIMEOUT, || field.text() == "ねこ");
+            press(VK_RETURN);
+            let ok = direct && shown && self.field_is(&field, "ねこ", "normal");
+            self.check(
+                "refusals/edits-always",
+                ok,
+                format!(
+                    "typed `neko` with every edit refused: {refusing}; after the focus came \
+                     back {}",
+                    self.field_state(&field)
+                ),
+            );
+
+            self.focus(other);
+        }
+
+        /// Empties the probe's own field and gives it the keyboard as if it
+        /// were new: the focus goes to `other` and comes back.
+        fn empty(&self, field: &field::Field, other: HWND) {
+            self.focus(other);
+            field.clear();
+            self.focus(field.window());
+        }
+
+        /// Whether the probe's own field comes to hold `text`, with nothing
+        /// composed and `policy` as what the text service may do there.
+        fn field_is(&self, field: &field::Field, text: &str, policy: &str) -> bool {
+            wait_for(TEXT_TIMEOUT, || {
+                field.text() == text
+                    && self.phase() == "idle"
+                    && diagnostic("policy").as_deref() == Some(policy)
+            })
+        }
+
+        /// What the probe's own field holds, and the text service's view.
+        fn field_state(&self, field: &field::Field) -> String {
+            format!(
+                "{} (`{}`, `{}`)",
+                code_points(&field.text()),
+                self.phase(),
+                diagnostic("policy").unwrap_or_default()
+            )
+        }
+
         /// A control that takes no text (read-only): nothing is composed
         /// there and no key is taken from it.
         fn read_only(&mut self, control: HWND) {
@@ -10364,6 +10615,7 @@ mod probe {
         probe.reconversion("edit", plain);
         probe.busy_document("richedit", rich);
         probe.busy_document("edit", plain);
+        probe.refusals(rich);
         probe.read_only(rich);
         probe.focus_changes(rich, plain);
         probe.focus_changes(plain, rich);
