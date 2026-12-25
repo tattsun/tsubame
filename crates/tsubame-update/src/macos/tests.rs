@@ -5,7 +5,7 @@
 //! local server (scripts/macos-ci/frontend.sh, step `updater`).
 
 use super::*;
-use crate::keys::PublicKey;
+use crate::keys::{CI_KEY_SERIAL_FLOOR, PublicKey};
 use crate::manifest::tests::example_macos;
 use crate::package::tests::product;
 use crate::sshsig::tests::Fake;
@@ -16,6 +16,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 const NOW: u64 = 1_797_900_000;
 const TEAM: &str = "ABCDE12345";
+/// The serial of the statement a release here has: the lowest this updater
+/// accepts.
+const SERIAL: u64 = CI_KEY_SERIAL_FLOOR;
 const PACKAGE: &str = "tsubame-0.2.0-macos-arm64.pkg";
 const PACKAGE_URL: &str =
     "https://github.com/tattsun/tsubame/releases/download/v0.2.0/tsubame-0.2.0-macos-arm64.pkg";
@@ -163,7 +166,7 @@ fn scratch() -> PathBuf {
 
 impl World {
     /// Version 0.2.0 offered to 0.1.0, signed by the CI key a statement
-    /// (serial 1, by the main key) names.
+    /// (serial [`SERIAL`], by the main key) names.
     fn new() -> World {
         let dir = scratch();
         let package = product(PACKAGE_ID, "0.2.0");
@@ -191,7 +194,7 @@ impl World {
             dir,
         };
         world.publish(&manifest::render(&manifest), MACOS_NAMESPACE);
-        world.state_statement(1, None);
+        world.state_statement(SERIAL, None);
         let package = world.package.clone();
         world.machine.bodies.insert(PACKAGE_URL.into(), package);
         world
@@ -317,13 +320,15 @@ fn opens_a_package_that_passes_every_check() {
     // What is remembered: the manifest's sequence and the statement's serial.
     let state = world.state();
     assert_eq!(state.state.sequence, Some(3));
-    assert_eq!(state.state.key_serial, Some(1));
+    assert_eq!(state.state.key_serial, Some(SERIAL));
     assert_eq!(state.state.failures, 0);
     assert_eq!(state.checked_at, Some(NOW));
     // The log says each step.
     let log = fs::read_to_string(world.config.state.join("update.log")).unwrap();
     assert!(
-        log.contains("signed by the CI key that statement 1 names"),
+        log.contains(&format!(
+            "signed by the CI key that statement {SERIAL} names"
+        )),
         "{log}"
     );
     assert!(log.contains(&format!("downloading {PACKAGE_URL}")), "{log}");
@@ -499,19 +504,19 @@ fn refuses_a_manifest_whose_signature_does_not_check() {
             "a statement naming another key",
             Box::new(|w: &mut World| {
                 let other = fingerprint(&ci_key(0x72));
-                w.state_statement(1, Some(&other));
+                w.state_statement(SERIAL, Some(&other));
             }),
             "not the CI key the statement names",
         ),
         (
             "a statement that revokes the CI key",
-            Box::new(|w: &mut World| w.state_statement(2, Some(""))),
+            Box::new(|w: &mut World| w.state_statement(SERIAL + 1, Some(""))),
             "names no CI key",
         ),
         (
             "a statement the CI key signed itself",
             Box::new(|w: &mut World| {
-                let text = crate::statement::render(&statement(1, &fingerprint(&w.ci)));
+                let text = crate::statement::render(&statement(SERIAL, &fingerprint(&w.ci)));
                 let signature = sign(text.as_bytes(), &w.ci, crate::statement::NAMESPACE);
                 w.machine
                     .bodies
@@ -524,7 +529,7 @@ fn refuses_a_manifest_whose_signature_does_not_check() {
             Box::new(|w: &mut World| {
                 w.put("state.txt", "key-serial 5\nfailures 0\nchecked-at 1\n");
             }),
-            "older (number 1) than one seen before (5)",
+            "than one seen before (5)",
         ),
         (
             "the Windows manifest, signed for the Mac",
@@ -571,8 +576,8 @@ fn a_revoking_statement_is_remembered_though_the_manifest_is_refused() {
     world.run_now();
     assert_eq!(world.outcome(), Some(Outcome::Refused));
     assert_eq!(world.state().state.key_serial, Some(4));
-    // Statement 1 again, naming the key: older than the one remembered.
-    world.state_statement(1, None);
+    // The first statement again, naming the key: older than the one remembered.
+    world.state_statement(SERIAL, None);
     world.run_now();
     assert_eq!(world.outcome(), Some(Outcome::Refused));
     assert!(world.result().contains("older"), "{}", world.result());
@@ -882,18 +887,22 @@ fn remembers_the_statement_of_a_release_without_a_signed_manifest() {
     let without = |addresses: &'static [&str], outcome, code| {
         let mut world = World::new();
         let release = world.machine.bodies.clone();
-        world.state_statement(2, Some(""));
+        world.state_statement(SERIAL + 1, Some(""));
         for address in addresses {
             world.machine.bodies.remove(*address);
         }
         assert_eq!(world.run_now().code, code);
         assert_eq!(world.outcome(), Some(outcome), "{}", world.result());
-        assert_eq!(world.state().state.key_serial, Some(2), "{addresses:?}");
-        // Statement 1 again, with the manifest of the key it names.
+        assert_eq!(
+            world.state().state.key_serial,
+            Some(SERIAL + 1),
+            "{addresses:?}"
+        );
+        // The first statement again, with the manifest of the key it names.
         world.machine.bodies = release;
         assert_eq!(world.run_now().code, 1);
         assert_eq!(world.outcome(), Some(Outcome::Refused));
-        assert!(world.result().contains("older (number 1)"));
+        assert!(world.result().contains(&format!("older (number {SERIAL})")));
         assert!(world.machine.opened.is_empty());
     };
     let both = &[crate::MACOS_MANIFEST_URL, crate::MACOS_SIGNATURE_URL];
@@ -903,11 +912,11 @@ fn remembers_the_statement_of_a_release_without_a_signed_manifest() {
     // Also when the manifest cannot be fetched.
     for address in [crate::MACOS_MANIFEST_URL, crate::MACOS_SIGNATURE_URL] {
         let mut world = World::new();
-        world.state_statement(2, None);
+        world.state_statement(SERIAL + 1, None);
         world.machine.unreachable_at = Some(address);
         assert_eq!(world.run_now().code, 1);
         assert_eq!(world.outcome(), Some(Outcome::CheckFailed));
-        assert_eq!(world.state().state.key_serial, Some(2));
+        assert_eq!(world.state().state.key_serial, Some(SERIAL + 1));
     }
     // A check by hand remembers nothing.
     let mut world = World::new();
@@ -1075,7 +1084,7 @@ fn a_damaged_state_forgets_nothing() {
             "{}",
             world.result()
         );
-        assert!(world.result().contains("older (number 1)"));
+        assert!(world.result().contains(&format!("older (number {SERIAL})")));
         for file in [&state, &copy] {
             let read = MacState::parse(&fs::read_to_string(file).unwrap()).unwrap();
             assert_eq!(numbers(&read), kept);
@@ -1330,7 +1339,7 @@ fn reads_a_state_without_format_and_end() {
     let mut world = World::new();
     world.put("state.txt", tried);
     world.run_now();
-    assert!(world.result().contains("older (number 1)"));
+    assert!(world.result().contains(&format!("older (number {SERIAL})")));
     let kept = fs::read_to_string(world.config.state.join("state.txt")).unwrap();
     assert!(kept.starts_with("format 2\nsequence 1797033600\nkey-serial 12\n"));
 }
@@ -1392,7 +1401,9 @@ fn verifies_a_releases_files_as_the_updater_would() {
     let lines = verify(&world.config, &old, false).unwrap();
     let said = lines.join("\n");
     assert!(
-        said.contains("signed by the CI key, which statement 1 names"),
+        said.contains(&format!(
+            "signed by the CI key, which statement {SERIAL} names"
+        )),
         "{said}"
     );
     assert!(

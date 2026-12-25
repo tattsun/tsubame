@@ -584,6 +584,44 @@ pub(crate) mod tests {
         );
     }
 
+    /// An installed updater that remembers statement 1, and has 1 built in
+    /// as the lowest, when a release brings statement 2 with a new CI key.
+    #[test]
+    fn an_updater_that_remembers_statement_1_takes_statement_2() {
+        let trusted = Trusted::compiled();
+        let manifest = b"{\"format\": 1}\n";
+        let (old, new) = (ci_key(0x12), ci_key(0x23));
+        let naming = |serial, key: &PublicKey| {
+            let text = render(&statement(serial, &fingerprint(key)));
+            let signature = sign(text.as_bytes(), &trusted.signing, NAMESPACE);
+            (text, signature)
+        };
+        let (first, second) = (naming(1, &old), naming(2, &new));
+        for platform in [Platform::Windows, Platform::Macos] {
+            let check = |key: &PublicKey, named: &(String, Vec<u8>), lowest| {
+                verify_manifest_on(
+                    platform,
+                    &sign(manifest, key, platform.namespace()),
+                    manifest,
+                    Some((named.0.as_bytes(), &named.1)),
+                    &trusted,
+                    lowest,
+                    &Fake,
+                )
+            };
+            assert_eq!(check(&old, &first, 1), (Ok(Role::Ci), Some(1)));
+            // The new key's manifest is taken and 2 remembered; the old
+            // key's is refused, beside either statement.
+            assert_eq!(check(&new, &second, 1), (Ok(Role::Ci), Some(2)));
+            assert_eq!(check(&old, &second, 1), (Err(Refused::OtherKey), Some(2)));
+            let older = Refused::OlderStatement {
+                lowest: 2,
+                offered: 1,
+            };
+            assert_eq!(check(&old, &first, 2), (Err(older), None));
+        }
+    }
+
     #[test]
     fn each_platforms_manifest_is_signed_in_its_own_namespace() {
         let trusted = Trusted::compiled();

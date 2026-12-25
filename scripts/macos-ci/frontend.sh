@@ -501,7 +501,8 @@ update_check_standin() {
   fi
   cat "$files/said.txt"
   pkgutil --check-signature "$files/$package" || true
-  grep -F "signed by the CI key, which statement 1 names" "$files/said.txt"
+  serial=$(sed -n 's/^  "serial": \([0-9][0-9]*\),$/\1/p' "$files/tsubame-update-key.json")
+  grep -F "signed by the CI key, which statement $serial names" "$files/said.txt"
   grep -F "$package: the manifest's size and SHA-256" "$files/said.txt"
   grep -F "refused: $package: pkgutil: " "$files/said.txt"
   if grep -F "(no signature)" "$files/said.txt"; then
