@@ -13,7 +13,7 @@
 use crate::keys::PublicKey;
 use crate::macos::{Assessment, Ran};
 use crate::sshsig::Crypto;
-use std::ffi::{OsStr, c_void};
+use std::ffi::{CStr, OsStr, c_char, c_void};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -46,7 +46,7 @@ struct Sha512State {
 }
 
 // CommonCrypto is part of the C library (libSystem), which every program
-// links; flock and fsync too.
+// links; flock, fsync and dlsym too.
 unsafe extern "C" {
     fn CC_SHA256_Init(state: *mut Sha256State) -> i32;
     fn CC_SHA256_Update(state: *mut Sha256State, data: *const c_void, length: u32) -> i32;
@@ -56,6 +56,7 @@ unsafe extern "C" {
     fn CC_SHA512_Final(digest: *mut u8, state: *mut Sha512State) -> i32;
     fn flock(fd: i32, operation: i32) -> i32;
     fn fsync(fd: i32) -> i32;
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -112,26 +113,90 @@ unsafe extern "C" {
         signature: CFTypeRef,
         error: *mut CFTypeRef,
     ) -> u8;
-    // Gatekeeper (Security/SecAssessment.h).
-    static kSecAssessmentContextKeyOperation: CFTypeRef;
-    static kSecAssessmentOperationTypeInstall: CFTypeRef;
-    static kSecAssessmentAssessmentVerdict: CFTypeRef;
-    static kSecAssessmentAssessmentAuthority: CFTypeRef;
-    static kSecAssessmentAssessmentSource: CFTypeRef;
-    static kSecAssessmentAssessmentOriginator: CFTypeRef;
-    static kSecAssessmentAssessmentAuthorityOverride: CFTypeRef;
-    static kSecAssessmentAssessmentAuthorityOriginalVerdict: CFTypeRef;
-    fn SecAssessmentCreate(
-        path: CFTypeRef,
-        flags: u64,
-        context: CFTypeRef,
-        errors: *mut CFTypeRef,
-    ) -> CFTypeRef;
-    fn SecAssessmentCopyResult(
-        assessment: CFTypeRef,
-        flags: u64,
-        errors: *mut CFTypeRef,
-    ) -> CFTypeRef;
+}
+
+/// `SecAssessmentCreate`: the package's URL, flags, the context, an error.
+type AssessmentCreate =
+    unsafe extern "C" fn(CFTypeRef, u64, CFTypeRef, *mut CFTypeRef) -> CFTypeRef;
+/// `SecAssessmentCopyResult`: the assessment, flags, an error.
+type AssessmentCopyResult = unsafe extern "C" fn(CFTypeRef, u64, *mut CFTypeRef) -> CFTypeRef;
+
+/// Gatekeeper's part of the Security framework (SecAssessment.h in Apple's
+/// published source, which calls the last two of these names internal). They
+/// are looked up when a package is to be assessed, not linked: linked, a
+/// macOS without one of them would not start the program at all, and updates
+/// would end without a word. Looked up, it is an answer that could not be
+/// had, and the package stays unopened. All of them are needed, also the
+/// last two: without them an approval that is not Gatekeeper's own could not
+/// be told from one that is. (scripts/check-macho-imports.py refuses a
+/// program that links any of them.)
+struct Gatekeeper {
+    create: AssessmentCreate,
+    copy_result: AssessmentCopyResult,
+    context_operation: CFTypeRef,
+    operation_install: CFTypeRef,
+    verdict: CFTypeRef,
+    authority: CFTypeRef,
+    source: CFTypeRef,
+    originator: CFTypeRef,
+    authority_override: CFTypeRef,
+    authority_original_verdict: CFTypeRef,
+}
+
+impl Gatekeeper {
+    fn find() -> Result<Gatekeeper, String> {
+        // SAFETY: the two functions as SecAssessment.h declares them, by
+        // their names; a function's address is never null here.
+        let (create, copy_result) = unsafe {
+            (
+                std::mem::transmute::<*mut c_void, AssessmentCreate>(address(
+                    c"SecAssessmentCreate",
+                )?),
+                std::mem::transmute::<*mut c_void, AssessmentCopyResult>(address(
+                    c"SecAssessmentCopyResult",
+                )?),
+            )
+        };
+        Ok(Gatekeeper {
+            create,
+            copy_result,
+            context_operation: constant(c"kSecAssessmentContextKeyOperation")?,
+            operation_install: constant(c"kSecAssessmentOperationTypeInstall")?,
+            verdict: constant(c"kSecAssessmentAssessmentVerdict")?,
+            authority: constant(c"kSecAssessmentAssessmentAuthority")?,
+            source: constant(c"kSecAssessmentAssessmentSource")?,
+            originator: constant(c"kSecAssessmentAssessmentOriginator")?,
+            authority_override: constant(c"kSecAssessmentAssessmentAuthorityOverride")?,
+            authority_original_verdict: constant(
+                c"kSecAssessmentAssessmentAuthorityOriginalVerdict",
+            )?,
+        })
+    }
+}
+
+/// Where the libraries this program links have `name`; an error if none of
+/// them has it.
+fn address(name: &CStr) -> Result<*mut c_void, String> {
+    /// RTLD_DEFAULT: every library that is loaded, the linked ones with it.
+    const LOADED: *mut c_void = -2isize as *mut c_void;
+    // SAFETY: a NUL-terminated name; the lookup reads it and runs nothing.
+    let found = unsafe { dlsym(LOADED, name.as_ptr()) };
+    if found.is_null() {
+        return Err(format!("this macOS has no {}", name.to_string_lossy()));
+    }
+    Ok(found)
+}
+
+/// The Core Foundation object that the framework's constant `name` holds.
+fn constant(name: &CStr) -> Result<CFTypeRef, String> {
+    let variable = address(name)?.cast::<CFTypeRef>();
+    // SAFETY: a variable of the framework, which holds a pointer to a string
+    // it never releases.
+    let value = unsafe { *variable };
+    if value.is_null() {
+        return Err(format!("{} is empty", name.to_string_lossy()));
+    }
+    Ok(value)
 }
 
 /// kSecAssessmentFlagEnforce: assess also where assessments are switched
@@ -422,8 +487,9 @@ fn value(dictionary: CFTypeRef, key: CFTypeRef) -> CFTypeRef {
 /// (`ASSESS_ENFORCE`) and naming its signer, through the Security
 /// framework (`SecAssessmentCreate`, as `spctl --assess --type install`
 /// asks): what [`crate::macos::gatekeeper_verdict`] reads. `Err` when it
-/// could not judge, with the error's code.
+/// could not judge, with the error's code, or cannot be asked on this macOS.
 pub fn assess(path: &Path) -> Result<Assessment, String> {
+    let gatekeeper = Gatekeeper::find()?;
     let bytes = path.as_os_str().as_encoded_bytes();
     // SAFETY: the path's bytes, read for their length and copied.
     let url = Owned::new(unsafe {
@@ -438,8 +504,8 @@ pub fn assess(path: &Path) -> Result<Assessment, String> {
     // SAFETY: the framework's constant key and value; the dictionary
     // retains them.
     let context = unsafe {
-        let keys = [kSecAssessmentContextKeyOperation];
-        let values = [kSecAssessmentOperationTypeInstall];
+        let keys = [gatekeeper.context_operation];
+        let values = [gatekeeper.operation_install];
         Owned::new(CFDictionaryCreate(
             std::ptr::null(),
             keys.as_ptr(),
@@ -453,7 +519,7 @@ pub fn assess(path: &Path) -> Result<Assessment, String> {
     let mut error: CFTypeRef = std::ptr::null();
     // SAFETY: live objects; an error, if any, is ours to release.
     let made = unsafe {
-        SecAssessmentCreate(url.0, ASSESS_ENFORCE | ASSESS_ORIGIN, context.0, &mut error)
+        (gatekeeper.create)(url.0, ASSESS_ENFORCE | ASSESS_ORIGIN, context.0, &mut error)
     };
     let Some(assessment) = Owned::new(made) else {
         // SAFETY: an error the call made, read then released.
@@ -469,24 +535,18 @@ pub fn assess(path: &Path) -> Result<Assessment, String> {
     let mut error: CFTypeRef = std::ptr::null();
     // SAFETY: a live assessment.
     let result =
-        Owned::new(unsafe { SecAssessmentCopyResult(assessment.0, ASSESS_ENFORCE, &mut error) });
+        Owned::new(unsafe { (gatekeeper.copy_result)(assessment.0, ASSESS_ENFORCE, &mut error) });
     release_error(error);
     let result = result.ok_or("no result of the assessment")?;
-    // SAFETY: the framework's constant keys, looked up in the result and
-    // its authority, which hold the values.
-    unsafe {
-        let authority = value(result.0, kSecAssessmentAssessmentAuthority);
-        Ok(Assessment {
-            verdict: boolean(value(result.0, kSecAssessmentAssessmentVerdict)),
-            source: string(value(authority, kSecAssessmentAssessmentSource)),
-            originator: string(value(result.0, kSecAssessmentAssessmentOriginator)),
-            overridden: string(value(authority, kSecAssessmentAssessmentAuthorityOverride)),
-            own_verdict: boolean(value(
-                authority,
-                kSecAssessmentAssessmentAuthorityOriginalVerdict,
-            )),
-        })
-    }
+    // The result and its authority hold the values.
+    let authority = value(result.0, gatekeeper.authority);
+    Ok(Assessment {
+        verdict: boolean(value(result.0, gatekeeper.verdict)),
+        source: string(value(authority, gatekeeper.source)),
+        originator: string(value(result.0, gatekeeper.originator)),
+        overridden: string(value(authority, gatekeeper.authority_override)),
+        own_verdict: boolean(value(authority, gatekeeper.authority_original_verdict)),
+    })
 }
 
 /// A random number, from the system's generator.
@@ -548,5 +608,17 @@ mod tests {
     fn a_null_object_is_not_owned_and_nothing_is_released() {
         assert!(Owned::new(std::ptr::null()).is_none());
         assert!(data(&[1, 2, 3]).is_some());
+    }
+
+    /// Every name of Gatekeeper's is on this macOS; one that is not there is
+    /// an error with its name, not the end of the program.
+    #[test]
+    fn gatekeepers_names_are_looked_up() {
+        assert!(Gatekeeper::find().is_ok());
+        for missing in [c"SecAssessmentNotThere", c"kSecAssessmentNotThere"] {
+            let said = format!("this macOS has no {}", missing.to_string_lossy());
+            assert_eq!(address(missing), Err(said.clone()));
+            assert_eq!(constant(missing), Err(said));
+        }
     }
 }

@@ -534,6 +534,9 @@ and the first refusal ends the run
    same team. Where Gatekeeper's assessments are switched off, macOS turns a
    refusal into an approval and keeps the verdict it had come to; the updater
    reads that verdict. Any other override is a check that could not be made.
+   The framework's names for this are looked up when they are needed, not
+   linked: on a macOS without one of them the updater still starts, and the
+   check is one that could not be made.
 6. **What the package is**, read from the package itself: tsubame's
    installer package (`io.github.tattsun.tsubame.pkg`), of the version the
    manifest offers. [`package.rs`](../crates/tsubame-update/src/package.rs)
