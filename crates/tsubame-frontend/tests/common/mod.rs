@@ -21,7 +21,7 @@ use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
     Candidate, CandidateList, Chosen, Composition, Display, Edit, EngineState, EnterMode,
     FixedPhrase, PhraseList, PieceState, Reconversion, Segment, SettingValue, TextPage, Update,
-    UpdateSource, UserDataStatus, Want,
+    UpdateSource, UserDataStatus, UserEntry, Want,
 };
 use tsubame_ipc::transport::{Endpoint, TransportError};
 
@@ -864,6 +864,20 @@ impl Rig {
     pub fn set_setting(&self, name: &str, value: &str) {
         let client = Client::connect(&self.endpoint, client_options()).expect("the host is there");
         client.set_setting(name, value).expect("the host takes it");
+    }
+
+    /// Adds a noun to the user dictionary in the host, as the settings do:
+    /// over a connection of its own.
+    #[allow(dead_code)]
+    pub fn add_word(&self, reading: &str, word: &str) {
+        let client = Client::connect(&self.endpoint, client_options()).expect("the host is there");
+        let entry = UserEntry {
+            reading: reading.to_string(),
+            word: word.to_string(),
+            pos: "名詞".to_string(),
+            comment: String::new(),
+        };
+        assert!(client.add_entry(&entry).expect("the host takes it"));
     }
 
     /// Number of (reading, spelling) pairs the host has learned.
