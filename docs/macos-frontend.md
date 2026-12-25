@@ -359,7 +359,12 @@ So the Swift layer keeps which client is typed into
   was left. It is not put there before: the application may be too busy to
   answer, and the keys of the next one would wait for it;
 * the client typed into can be activated once more without having been
-  left. What is composed there goes on, unless secure input came on.
+  left. What is composed there goes on, unless secure input came on;
+* macOS can close an application's connection in the middle of a word
+  ([above](#a-key-lost-as-one-window-replaces-another)) and make a new one,
+  so that the next key comes from a client that was never activated. What is
+  composed goes on there only if both give the same bundle identifier and
+  secure input is off; in any other case it waits, as above.
 
 CI stops an application (`SIGSTOP`) as another comes to the front, types
 into the other, and lets the first go on.

@@ -5,7 +5,8 @@
 // another is typed into already: it must neither end what is composed there
 // nor get it. And what was still composed in the one that was left is
 // finished when the other begins, and waits here until the one it was typed
-// into says that it was left, as if that had come in time.
+// into says that it was left, as if that had come in time. Only where macOS
+// connected the same application anew does it go on in the new client.
 
 import Foundation
 
@@ -33,6 +34,19 @@ struct ClientInUse<Client> {
 
     /// `client` is typed into from now on.
     mutating func use(_ client: Client) { current = client }
+
+    /// A key came from a client that was not activated, while another is
+    /// typed into: whether what is composed goes on in it. macOS can close
+    /// an application's connection in the middle of a word and make a new
+    /// one, with a new client; the old one may never say that it was left,
+    /// and what waited for that would be lost. `app`, `before`: the bundle
+    /// identifiers of the new client and of the one in use, nil where one
+    /// is not known. Only surely the same application gets it, and never
+    /// with secure input on.
+    static func goesOn(in app: String?, before: String?, secure: Bool) -> Bool {
+        guard !secure, let app = app, !app.isEmpty, let before = before else { return false }
+        return app == before
+    }
 
     /// The client typed into was left.
     mutating func leave() { current = nil }

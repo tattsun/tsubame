@@ -96,9 +96,10 @@ final class Session {
     /// `client` is typed into from now on. If another was until now, which
     /// has not said that it was left, what is composed there is finished,
     /// and goes into it once it says so (`giveDue`): it is not asked for
-    /// anything before that, since it may be too busy to answer.
-    private func turn(to client: IMKTextInput, controller: IMKInputController) {
-        if self.client != nil && !clients.isCurrent(client) {
+    /// anything before that, since it may be too busy to answer. `goesOn`:
+    /// what is composed there goes on in `client` instead.
+    private func turn(to client: IMKTextInput, controller: IMKInputController, goesOn: Bool = false) {
+        if self.client != nil && !clients.isCurrent(client) && !goesOn {
             if let text = Core.finish()?.commit {
                 clients.keep(text)
             }
@@ -108,6 +109,21 @@ final class Session {
         giveDue(to: client)
         clients.use(client)
         self.controller = controller
+    }
+
+    /// A key came from `client`, which was not activated: whether what is
+    /// composed goes on in it (`ClientInUse.goesOn`). Only then is a client
+    /// asked for its application at a key, and once: the one in use, whose
+    /// connection may be closed, never is.
+    private func isSameApplication(_ client: IMKTextInput, secure: Bool) -> Bool {
+        guard let current = self.client, !secure else { return false }
+        let known = app
+        let id: String? = client.bundleIdentifier()
+        app = (ObjectIdentifier(client as AnyObject), id)
+        guard let before = known, before.client == ObjectIdentifier(current as AnyObject) else {
+            return false
+        }
+        return ClientInUse<IMKTextInput>.goesOn(in: id, before: before.id, secure: secure)
     }
 
     /// Puts into `client` what was composed there when another client was
@@ -129,15 +145,17 @@ final class Session {
         CandidateWindow.shared.keyCame(pressed: event.timestamp)
         let first = activation
         activation = nil
-        if first == nil && !clients.isCurrent(client) {
-            Log.note("a key came from a client that was not activated (\(self.client == nil ? "none was" : "another one was"))")
-        }
-        turn(to: client, controller: controller)
-        let chars = event.characters(byApplyingModifiers: event.modifierFlags.intersection([.shift, .capsLock]))
-            ?? event.characters ?? ""
         // Asked for every key: a terminal turns it on at a password
         // prompt, with no new activation.
         let secure = IsSecureEventInputEnabled()
+        let goesOn = !clients.isCurrent(client) && isSameApplication(client, secure: secure)
+        if first == nil && !clients.isCurrent(client) {
+            let other = goesOn ? "another one of the same application was" : "another one was"
+            Log.note("a key came from a client that was not activated (\(self.client == nil ? "none was" : other))")
+        }
+        turn(to: client, controller: controller, goesOn: goesOn)
+        let chars = event.characters(byApplyingModifiers: event.modifierFlags.intersection([.shift, .capsLock]))
+            ?? event.characters ?? ""
         guard let reply = Core.key(
             code: event.keyCode,
             modifiers: UInt64(event.modifierFlags.rawValue),
