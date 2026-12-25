@@ -708,9 +708,11 @@ The numbers the updater has seen must not be forgotten:
   `/Library/Preferences/io.github.tattsun.tsubame.update.plist` sets the
   default, which a user's own choice overrides.
 
-The page shows what the last check found in the settings app's own words.
-The preferences can be written by any program of the user, so it shows a
-time and a version only in their exact forms, and nothing else from there.
+The page shows what the last check found in the settings app's own words,
+the same as on Windows where the same is so, and when that was by the Mac's
+clock. The preferences can be written by any program of the user, so it
+takes a time and a version only in their exact forms, and nothing else from
+there.
 
 **When updates have stopped.** While updates are on, the page says so and
 points to the site when

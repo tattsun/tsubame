@@ -561,7 +561,7 @@ pub struct LastCheck {
     pub reason: Option<String>,
     pub code: Option<u32>,
     /// `checked` as the machine's clock shows it, `YYYY-MM-DD HH:MM`: the
-    /// Windows window fills it in, which knows the time zone.
+    /// program with the window fills it in, which knows the time zone.
     pub local: Option<String>,
 }
 

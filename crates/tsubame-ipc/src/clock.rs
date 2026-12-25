@@ -61,12 +61,19 @@ impl LocalTime {
 /// The local date and time now, or `None` if the operating system cannot
 /// tell it.
 #[cfg(unix)]
-#[allow(unsafe_code)]
 pub fn local_now() -> Option<LocalTime> {
-    use std::mem::MaybeUninit;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    local_at(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs())
+}
+
+/// The local date and time `seconds` after 1970 began (UTC), for the
+/// Mac's settings app, or `None` if the operating system cannot tell it.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub fn local_at(seconds: u64) -> Option<LocalTime> {
+    use std::mem::MaybeUninit;
+
     let seconds = libc::time_t::try_from(seconds).ok()?;
     let mut parts = MaybeUninit::<libc::tm>::zeroed();
     // SAFETY: both pointers are valid for the duration of the call, and
@@ -143,6 +150,29 @@ mod tests {
             LocalTime::checked(2026, 12, 31, 23, 59, 60).map(|time| time.second),
             Some(59)
         );
+    }
+
+    /// By the zone of the process: this test runs itself again in one
+    /// nine hours ahead, written out so that no zone file is needed.
+    #[cfg(unix)]
+    #[test]
+    fn a_moment_is_told_in_the_time_zone() {
+        const INSIDE: &str = "TSUBAME_TEST_IN_A_ZONE";
+        // 2026-12-25T20:05:00Z.
+        let there = local_at(1_798_229_100).expect("this system knows its time zone");
+        if std::env::var_os(INSIDE).is_some() {
+            let expected = LocalTime::checked(2026, 12, 26, 5, 5, 0);
+            assert_eq!(Some(there), expected);
+            return;
+        }
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "clock::tests::a_moment_is_told_in_the_time_zone"])
+            .env("TZ", "JST-9")
+            .env(INSIDE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}");
     }
 
     #[test]
