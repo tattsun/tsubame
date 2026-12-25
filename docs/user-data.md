@@ -75,7 +75,8 @@ The folder holds:
 | `user-dictionary.tsv` | The user dictionary ([format](#format)). |
 | `learning.tsv` | What was learned: one line per reading and spelling with its weight, and for a learned word its word class. It shows **which words the user corrected**, not what they wrote with them. At most 20,000 pairs. |
 | `learning.off` | Empty. It is there while learning is switched off. |
-| `input-history.tsv` | The input history: one line per reading and text with its weight. **This is what the user wrote**: whole commits and their phrases, at most 10,000 pairs. No times, and never dates, calculated answers, postal addresses, or numbers of more than eight digits ([suggestions.md](suggestions.md#the-input-history)). |
+| `input-history.tsv` | The input history: one line per reading and text with its weight. **This is what the user wrote**: whole commits and their phrases, at most 10,000 pairs. No times, and never dates, calculated answers, postal addresses, or numbers of more than eight digits ([suggestions.md](suggestions.md#the-input-history)). On Windows it is [encrypted](#encryption). |
+| `input-history.unsaved` | Windows. Empty. It is there while the input history cannot be saved ([Encryption](#when-it-cannot-be-opened-or-saved)). |
 | `settings.tsv` | The settings the user changed, one `name<TAB>value` line each. |
 | `keys.tsv`, `romaji.tsv` | The user's own key table and romaji table, if they have one. |
 | `learning.tsv.damaged`, `input-history.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair` | A file that could not be used, set aside ([Damaged files](#damaged-files)). |
@@ -167,13 +168,99 @@ installed host does not write ([below](#never-logged)).
 This does not protect the data from an administrator, from other programs
 running as the same user (on the Mac with a release: from one that the user
 lets through macOS's question or gave Full Disk Access), from backups, or
-from someone who has the disk, if the disk is not encrypted. tsubame does
-not encrypt the files.
+from someone who has the disk, if the disk is not encrypted. For the input
+history on Windows, the next section adds to it.
+
+## Encryption
+
+**On Windows the input history is encrypted for the user's Windows
+account**: `input-history.tsv`, its temporary copies while it is written, and
+the copy that is [set aside](#damaged-files). It is what the user wrote.
+
+| It keeps the history from | It does not keep it from |
+| --- | --- |
+| whoever gets a copy of the folder: in a backup, in a cloud service, on another disk | other programs that run as the user: Windows opens the key for them as it does for the host |
+| whoever takes the disk out, or starts the PC from another system | a program with administrator's rights while the user is signed in |
+| another administrator of the PC who opens the file | whoever has the disk of an account without a Windows password, or with one that can be guessed: the key is only as strong as the password |
+| | the administrators of the domain, for a domain's account: Windows lets them recover its keys |
+
+A copy that version 0.5.2 or an earlier one wrote is text. The host deletes
+those it finds in the folder, but does not reach what is left in the free
+space of the disk or in a backup.
+
+**How.** The whole text of the file ([its format](#damaged-files), with the
+count and the checksum) is encrypted with AES-256-GCM, with a new random key
+each time it is saved. The key goes into the same file, encrypted by Windows
+for the user (DPAPI, for the account and not for the machine). The
+cryptography is Windows' own (`bcrypt.dll`, `crypt32.dll`); tsubame adds
+none and no library for it. The form of the file, and what is erased from the
+host's memory afterwards and what cannot be, are described in
+`crates/tsubame-ipc/src/store/sealed.rs`.
+
+**From an earlier version.** A history in plain text is read as before. The
+host encrypts it as soon as it has loaded it, whether or not anything was
+typed:
+
+1. it encrypts the text in memory, decrypts it again and compares;
+2. it writes the encrypted file under a temporary name, flushes it to disk,
+   and renames it over the plain one;
+3. it deletes what else is there in plain text: a file set aside earlier and
+   temporary copies of a host that was killed.
+
+Until the rename the plain file is whole, after it the encrypted one is, so
+a power cut at any point loses nothing, and the next start does what is
+left. A plain file that is damaged is encrypted as it is, set aside, and
+then deleted.
+
+**Back to version 0.5.2 or an earlier one.** That version cannot read the
+encrypted file. It sets it aside and starts with an empty history, in plain
+text. A later version then takes over what was typed in between. The one set
+aside stays encrypted, and is not brought back by itself.
+
+### When it cannot be opened or saved
+
+* **Another PC, or another account.** Windows opens the key only for the
+  account that made it. So **when the folder is copied to a new PC, the
+  dictionary, what was learned and the settings move, and the input history
+  does not**: it starts empty and fills as the user types.
+* **A password that was reset.** Changing one's own password changes
+  nothing. After a local account's password was *reset* (by an
+  administrator, or with a recovery tool), Windows no longer opens the key.
+* **A damaged file.**
+
+The host does not tell these cases apart. It sets the file aside as
+`input-history.tsv.damaged` and starts with an empty history; conversion, the
+dictionary and what was learned are as before. The settings program says so
+on its 覚えたこと page, under 保存場所, as long as that file is there.
+Clearing the input history deletes it.
+
+**A history that cannot be encrypted or written** is not saved, and never in
+plain text instead. Typing goes on, with the suggestions that are in memory.
+The host tries again after two seconds, then after twice as long each time,
+up to five minutes, and once more when it stops; what could not be saved by
+then is lost. From the third failure in a row on, `input-history.unsaved` is
+in the folder. The settings program sees it and says so in the same place.
+The file goes when the history is saved.
+
+### What is not encrypted
+
+* **`learning.tsv` and `user-dictionary.tsv`, on Windows too.** They hold
+  single words and spellings, not what was written with them. Losing them is
+  worse: a reset password or a new PC would take away the corrections and
+  the words the user made over months, while the history fills again by
+  itself. And the dictionary is a text file so that the user can edit and
+  copy it, so encrypting only what was learned, where many of the same words
+  are, would protect little.
+* **The settings** hold nothing typed.
+* **macOS and Linux.** The history is a text file there, as before. On the
+  Mac the system guards a release's folder ([above](#who-can-read-it)), and
+  FileVault encrypts the disk.
 
 ## Backups
 
-A backup holds whatever the folder held. On the Mac, Time Machine is told
-what to leave out:
+A backup holds whatever the folder held; the input history of Windows as the
+[encrypted](#encryption) file. On the Mac, Time Machine is told what to leave
+out:
 
 * **The input history is left out**, and so is its set-aside copy: it is
   what the user wrote, and it fills again as they type. The files carry the
@@ -186,7 +273,9 @@ what to leave out:
 
 Other backups (a copy of the home folder, a cloud service, a disk image) do
 not read the mark, and Windows and Linux have none: those backups hold the
-input history. Clearing the history does not reach into a backup.
+input history. Clearing the history does not reach into a backup. An
+encrypted history that is restored opens only for the Windows account that
+wrote it.
 
 ## Switching learning off
 
@@ -352,8 +441,9 @@ seconds for changes and writes the files that changed:
 * the files are read into memory and never memory-mapped, because Windows
   cannot replace a file that is mapped.
 
-A host that is killed loses at most the last two seconds. Clearing and
-changes of settings are written without waiting for them.
+A host that is killed loses at most the last two seconds, and more of the
+input history while Windows [cannot encrypt it](#when-it-cannot-be-opened-or-saved).
+Clearing and changes of settings are written without waiting for them.
 
 ## Damaged files
 
@@ -370,12 +460,14 @@ dictionary.
   not text is moved aside to `user-dictionary.tsv.damaged`.
 * If one of these three files cannot be read at all, or is larger than the
   host reads (64 MB for the dictionary, 16 MB for what was learned, 8 MB for
-  the history), it is left as it is, and the host runs without user data.
+  the history, encrypted or not), it is left as it is, and the host runs
+  without user data.
 * A line of `settings.tsv` that is not a setting with a value it takes is
   skipped. A `keys.tsv` or `romaji.tsv` that cannot be used leaves the
   setting at its default.
 
-Both checked files are UTF-8 text, tab-separated:
+Both checked files are UTF-8 text, tab-separated (on Windows this is what is
+inside the encrypted history):
 
 ```text
 #tsubame-learning <TAB> 3
@@ -688,6 +780,10 @@ dictionary (`user-words.tsv` and `user-words.json` in
 The folder's checks and the atomic replacement: `crates/tsubame-ipc/src/store`,
 on each system. The file formats, cut short and altered at every byte, and
 the import: `crates/tsubame-core/src/user`. The move from the earlier
-folder, each step cut short: `moving.rs`. The rest, through a running host:
+folder, each step cut short: `moving.rs`. Encryption: its form, cut short and
+with each bit changed, in `crates/tsubame-ipc/tests/sealed.rs`; the change
+from plain text, stopped at each step, in
+`crates/tsubame-host/src/history_file.rs`. On Windows these use Windows' own
+cryptography, on other systems a stand-in. The rest, through a running host:
 `crates/tsubame-host/tests`, where `process.rs` also searches the host's
 whole log for the text it typed.
