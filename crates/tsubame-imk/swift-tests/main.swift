@@ -5,6 +5,8 @@
 // * KeysOnTheirWay.swift and KeyTime.swift: whether a key is still to come;
 // * KeysGivenBack.swift: which keys that go back to the application get a
 //   line in the log;
+// * ClientInUse.swift: whose composition it is when an application says
+//   late that it was left;
 // * SettingsApp.swift: how it finds the settings app in its bundle;
 // * Reply.swift: how it reads the core's replies (the labels of the
 //   candidate list's block of character forms, the input menu's items in
@@ -14,7 +16,7 @@
 //
 //     swiftc -swift-version 5 crates/tsubame-imk/swift/ClientValues.swift \
 //       crates/tsubame-imk/swift/KeysOnTheirWay.swift crates/tsubame-imk/swift/KeyTime.swift \
-//       crates/tsubame-imk/swift/KeysGivenBack.swift \
+//       crates/tsubame-imk/swift/KeysGivenBack.swift crates/tsubame-imk/swift/ClientInUse.swift \
 //       crates/tsubame-imk/swift/Log.swift crates/tsubame-imk/swift/SettingsApp.swift \
 //       crates/tsubame-imk/swift/Reply.swift \
 //       crates/tsubame-imk/swift-tests/main.swift -o client-values-tests
@@ -359,6 +361,54 @@ givenBack.shown(composition: true)
 check(
     givenBack.line(.noClient) == "a key went back to the application in the middle of a composition: it came without its client",
     "the next composition: a line again, with the reason alone")
+
+// MARK: Whose composition it is
+
+final class Window {}
+do {
+    let first = Window(), second = Window(), third = Window()
+    var clients = ClientInUse<Window>()
+    check(clients.current == nil && !clients.isCurrent(first), "none is typed into at the start")
+    clients.use(first)
+    check(clients.isCurrent(first) && !clients.isCurrent(second), "the one typed into, and no other")
+    // Left in time: nothing waits.
+    clients.leave()
+    check(clients.current == nil && clients.due(first) == nil, "left in time, it is owed nothing")
+
+    // The second is typed into before the first has said that it was left.
+    clients.use(first)
+    clients.keep("ねこ")
+    clients.use(second)
+    check(clients.isCurrent(second) && !clients.isCurrent(first), "the first says late that it was left: it is not the one typed into")
+    check(clients.due(second) == nil, "the second does not get what was composed in the first")
+    check(clients.due(first) == "ねこ", "the first gets what was composed in it")
+    check(clients.due(first) == nil, "and gets it once")
+    check(clients.isCurrent(second), "the second is still typed into")
+
+    // Two left without a word, one of them twice.
+    clients.keep("い")
+    clients.use(first)
+    clients.keep("ぬ")
+    clients.use(second)
+    clients.keep("か")
+    clients.use(third)
+    check(clients.due(first) == "ぬ" && clients.due(second) == "いか", "each gets its own, in the order it was typed")
+
+    // Applications that ended are never asked for theirs.
+    for _ in 0...ClientInUse<Window>.most {
+        let ended = Window()
+        clients.use(ended)
+        clients.keep("ね")
+    }
+    clients.use(first)
+    clients.keep("ぬ")
+    clients.use(second)
+    check(clients.due(first) == "ぬ", "texts nobody asks for do not push out the last one")
+
+    var none = ClientInUse<Window>()
+    none.keep("ね")
+    check(none.due(first) == nil, "with none typed into, nothing waits")
+}
 
 // MARK: The input menu: what the core makes of it, and what a reply after an item says
 

@@ -28,10 +28,11 @@ enum Core {
         return tsubame_start(service, hostCode)
     }
 
-    /// `app`: the bundle identifier the client's application gives.
-    static func activate(mode: String?, secure: Bool, app: String?) -> Reply? {
+    /// `again`: the client was typed into already; `app`: the bundle
+    /// identifier its application gives.
+    static func activate(again: Bool, mode: String?, secure: Bool, app: String?) -> Reply? {
         withText(mode) { mode in
-            withText(app) { app in take(tsubame_activate(mode, secure, app)) }
+            withText(app) { app in take(tsubame_activate(again, mode, secure, app)) }
         }
     }
 

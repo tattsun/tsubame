@@ -10,8 +10,11 @@ import InputMethodKit
 final class Session {
     static let shared = Session()
 
-    /// The client typed into, and its controller.
-    private var client: IMKTextInput?
+    /// The client typed into, whose composition the core has, and what the
+    /// ones left before are still to get (ClientInUse.swift).
+    private var clients = ClientInUse<IMKTextInput>()
+    private var client: IMKTextInput? { clients.current }
+    /// The controller of the client typed into.
     private weak var controller: IMKInputController?
     /// The mode the client was last told, or told us.
     private var mode: String?
@@ -41,22 +44,20 @@ final class Session {
 
     private static let notFound = NSRange(location: NSNotFound, length: NSNotFound)
 
-    private func same(_ a: IMKTextInput?, _ b: IMKTextInput) -> Bool {
-        guard let a = a else { return false }
-        return (a as AnyObject) === (b as AnyObject)
-    }
-
     // MARK: Calls from the controllers
 
     func activate(client: IMKTextInput, controller: IMKInputController) {
         let began = ProcessInfo.processInfo.systemUptime
         CandidateWindow.shared.activated()
-        self.client = client
-        self.controller = controller
+        // macOS can activate the client typed into again without having
+        // left it: what is composed in it goes on.
+        let again = clients.isCurrent(client)
+        turn(to: client, controller: controller)
         mode = Session.currentModeID()
         let id: String? = client.bundleIdentifier()
         app = (ObjectIdentifier(client as AnyObject), id)
-        let reply = Core.activate(mode: mode, secure: IsSecureEventInputEnabled(), app: id)
+        let reply = Core.activate(
+            again: again, mode: mode, secure: IsSecureEventInputEnabled(), app: id)
         apply(reply, client: client, controller: controller)
         activation = Activation(
             at: began, took: ProcessInfo.processInfo.systemUptime - began,
@@ -64,6 +65,12 @@ final class Session {
     }
 
     func deactivate(client: IMKTextInput, controller: IMKInputController) {
+        guard clients.isCurrent(client) else {
+            // Another client is typed into already: an application can say
+            // late that it was left. What is composed is not its own.
+            giveDue(to: client)
+            return
+        }
         // What is shown stays in the client that is left, and the polling
         // for it ends. A poll the core asks for after that is for a host on
         // its way, which is no client's (Core.poll), and goes on.
@@ -72,16 +79,42 @@ final class Session {
         activation = nil
         apply(Core.finish(), client: client, controller: controller)
         CandidateWindow.shared.hide()
-        if same(self.client, client) {
-            self.client = nil
-        }
+        clients.leave()
         if app?.client == ObjectIdentifier(client as AnyObject) {
             app = nil
         }
     }
 
     func finish(client: IMKTextInput, controller: IMKInputController) {
+        guard clients.isCurrent(client) else {
+            giveDue(to: client)
+            return
+        }
         apply(Core.finish(), client: client, controller: controller)
+    }
+
+    /// `client` is typed into from now on. If another was until now, which
+    /// has not said that it was left, what is composed there is finished,
+    /// and goes into it once it says so (`giveDue`): it is not asked for
+    /// anything before that, since it may be too busy to answer.
+    private func turn(to client: IMKTextInput, controller: IMKInputController) {
+        if self.client != nil && !clients.isCurrent(client) {
+            if let text = Core.finish()?.commit {
+                clients.keep(text)
+            }
+            givenBack.shown(composition: false)
+            CandidateWindow.shared.hide()
+        }
+        giveDue(to: client)
+        clients.use(client)
+        self.controller = controller
+    }
+
+    /// Puts into `client` what was composed there when another client was
+    /// typed into, if there is something.
+    private func giveDue(to client: IMKTextInput) {
+        guard let text = clients.due(client) else { return }
+        client.insertText(text, replacementRange: Session.notFound)
     }
 
     /// A key goes back to the application.
@@ -96,11 +129,10 @@ final class Session {
         CandidateWindow.shared.keyCame(pressed: event.timestamp)
         let first = activation
         activation = nil
-        if first == nil && !same(self.client, client) {
+        if first == nil && !clients.isCurrent(client) {
             Log.note("a key came from a client that was not activated (\(self.client == nil ? "none was" : "another one was"))")
         }
-        self.client = client
-        self.controller = controller
+        turn(to: client, controller: controller)
         let chars = event.characters(byApplyingModifiers: event.modifierFlags.intersection([.shift, .capsLock]))
             ?? event.characters ?? ""
         // Asked for every key: a terminal turns it on at a password
@@ -152,7 +184,11 @@ final class Session {
 
     func selectMode(_ mode: String, client: IMKTextInput, controller: IMKInputController) {
         self.mode = mode
-        apply(Core.selectMode(mode), client: client, controller: controller)
+        // What direct input commits goes where it was composed, whichever
+        // client says that the mode was chosen.
+        apply(
+            Core.selectMode(mode), client: self.client ?? client,
+            controller: self.controller ?? controller)
     }
 
     /// A click on entry `index` of the candidate window.

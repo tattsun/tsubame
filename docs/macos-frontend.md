@@ -118,9 +118,9 @@ A key, step by step:
 
 | Event | What the core does |
 |---|---|
-| The input method becomes active in an application | starts a new composition in the mode the menu shows; a composition left over is dropped, so that text typed in one application is never committed into another |
+| The input method becomes active in an application | starts with nothing composed, in the mode the menu shows. What is still composed in the application before goes into that one, [once it says that it was left](#a-window-that-says-late-that-it-was-left): text typed in one application is never committed into another. If it is the same window once more, what is composed there goes on |
 | Secure input is on (`IsSecureEventInputEnabled`: a password field has the keyboard, or an application such as a terminal has turned on secure keyboard entry) | composes nothing, takes no key and sends nothing to the host, as in a Windows password field: the keys go to the application as typed. It is asked for every key, since it can come on without a new activation; a composition under way is then dropped, not committed. Usually macOS acts first: it selects an ASCII input source itself when secure input comes on, and does not select tsubame again afterwards |
-| It stops being active, or the application ends the composition | commits what is shown |
+| It stops being active, or the application ends the composition | commits what is shown; if another application is typed into already, what is composed there is left alone |
 | The user chooses a mode in the menu | switches to it; switching to 英数 commits what is shown |
 | A candidate in the candidate window is clicked | chooses it |
 | The host has stopped, or does not answer | as on Windows ([no unbounded wait](windows-frontend.md#no-unbounded-wait-and-no-thread)): the composition stays, keys typed meanwhile are added to it unconverted, and it is sent again to the next host, which the next lookup of the Mach service starts. With no host at all, keys go to the application unconverted |
@@ -337,6 +337,32 @@ window's connection to the input method, and InputMethodKit in the
 application hands the key back to the application. tsubame never gets it.
 CI's typing check marks a failed round that has all the signs of this
 ("seen before"), so that it is not taken for something new.
+
+### A window that says late that it was left
+
+There is one composition for the whole process, and every application
+tells the input method on its own when a window of its is typed into and
+when it was left. So the two can come in the wrong order: in CI's logs of
+macOS 26, about one window in ten was left only after the next one had
+begun, mostly some milliseconds later and up to a third of a second. An
+application that is busy as the user turns to another says it later still,
+when something is composed in the other already.
+
+So the Swift layer keeps which client is typed into
+([`ClientInUse.swift`](../crates/tsubame-imk/swift/ClientInUse.swift)):
+
+* a client that says that it was left, or that its composition is to end,
+  while another is typed into, changes nothing in the other: not what is
+  composed, the candidate window or the polling;
+* what was still composed in a client as another began is finished at that
+  moment, waits, and is put into its own client when that one says that it
+  was left. It is not put there before: the application may be too busy to
+  answer, and the keys of the next one would wait for it;
+* the client typed into can be activated once more without having been
+  left. What is composed there goes on, unless secure input came on.
+
+CI stops an application (`SIGSTOP`) as another comes to the front, types
+into the other, and lets the first go on.
 
 ## How the input method reaches the host
 
@@ -722,11 +748,11 @@ macOS 26; when they run is in [ci.md](ci.md).
 | Unit tests of the Mach service and the inference service (`tsubame-ipc`) | a sender of another login session, another version or another signature gets nothing; a service with another signature or code hash is not used; the requirements of both kinds of build parse; the host does nothing to a process of the service's id that started at another time |
 | `tsubame-ipc/tests/confine_macos.rs`, `tsubame-ipc/tests/worker.rs` | what the host's sandbox and the inference program's refuse, tried from inside, and that the same attempts succeed without the sandbox; a worker that takes ever more memory is ended |
 | `tsubame-host/tests/launchd.rs` | the real launchd job: the host is started again after it was killed, another program under its name is refused, and an answer the host has given up on is not used |
-| `crates/tsubame-imk/swift-tests` | the checks of what an application says, when the candidate window may ask, where the settings app is, and the decoding of the core's replies |
+| `crates/tsubame-imk/swift-tests` | the checks of what an application says, when the candidate window may ask, whose composition it is when a window says late that it was left, where the settings app is, and the decoding of the core's replies |
 | [`check-macho-imports.py`](../scripts/check-macho-imports.py) | each program links only the libraries on its list, needs no macOS newer than 15, and names no networking function (the updater alone may) and no way to have another program opened (but for the two calls that open the settings app and a checked package); the input method and the settings app also import nothing that starts a program or loads code at run time |
 | [`check-entitlements.py`](../packaging/macos/check-entitlements.py) | after every signing, each program carries exactly the entitlements of its file |
 | [`check-sandbox.sh`](../packaging/macos/check-sandbox.sh) | a program with the input method's entitlements may look the Mach service up, and is refused by the host for its signature; it is refused the host's socket and a TCP connection on the loopback interface |
-| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the installed bundle, typed through with key events in TextEdit, Terminal, Safari, Chrome and test windows: conversion, the candidate window, the modes, [keys typed as soon as a window comes to the front](#keys-typed-right-after-an-application-opens), a slow application, one that answers with hostile values, secure input, every item of the input menu, [applications that make their own key events](#applications-in-app-sandbox), and a host whose first answer comes late |
+| [`ci-typing.sh`](../packaging/macos/ci-typing.sh) | the installed bundle, typed through with key events in TextEdit, Terminal, Safari, Chrome and test windows: conversion, the candidate window, the modes, [keys typed as soon as a window comes to the front](#keys-typed-right-after-an-application-opens), [a window left late](#a-window-that-says-late-that-it-was-left), a slow application, one that answers with hostile values, secure input, every item of the input menu, [applications that make their own key events](#applications-in-app-sandbox), and a host whose first answer comes late |
 | [`check-inference.sh`](../packaging/macos/check-inference.sh) | what the kernel says each running process may do (`sandbox_check`), the inference process's parent and priority, and that a new one is started after it was ended |
 | The host with IP networking refused | the bundle's host is typed through under a profile that refuses IP networking, and macOS logs no refusal of it |
 | [`ci-settings.sh`](../packaging/macos/ci-settings.sh) | every page and window of the settings app opens in both appearances and shows the host's values, a switch changes the host's setting, a tool signed under another identifier is refused, and the kernel refuses the app the network and the user's files |

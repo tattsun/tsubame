@@ -20,7 +20,7 @@
 use std::time::{Duration, Instant};
 
 use tsubame_frontend::user_keys::UserKeys;
-use tsubame_frontend::{HostEngine, Machine, Outcome, Policy, Reach, Surrounding};
+use tsubame_frontend::{HostEngine, Machine, Outcome, Phase, Policy, Reach, Surrounding};
 use tsubame_ipc::client::{ClientError, LinkState};
 use tsubame_ipc::proto::ErrorCode;
 use tsubame_ipc::settings::{DIRECT_APPS, PRIVATE, SUGGEST_HISTORY};
@@ -180,15 +180,29 @@ impl Core {
     /// application whose bundle identifier is `app` (what it says it is).
     /// While secure input is on, and in an application of `direct.apps`,
     /// nothing is composed and nothing is sent to the host
-    /// ([`Policy::Disabled`]). Any composition of the previous client
-    /// should have been finished with [`Core::finish`].
+    /// ([`Policy::Disabled`]).
+    ///
+    /// `again`: it is the client typed into already, which macOS can
+    /// activate a second time without having left it. What is composed in
+    /// it goes on, unless secure input came on. For another client, any
+    /// composition of the one before should have been finished with
+    /// [`Core::finish`]; one that was not is dropped, never shown in or
+    /// committed into this one.
     pub fn activate(
         &mut self,
+        again: bool,
         mode: Option<&str>,
         secure: bool,
         app: Option<&str>,
         now: Instant,
     ) -> Reply {
+        if again && !secure && !self.secure && self.machine.phase() != Phase::Idle {
+            let mut out = Outcome::default();
+            if let Some(chosen) = mode.and_then(modes::parse) {
+                merge(&mut out, self.machine.choose_mode(chosen, &mut self.engine));
+            }
+            return self.reply(out, now);
+        }
         self.secure = secure;
         self.app = app
             .filter(|app| menu::is_bundle_id(app))

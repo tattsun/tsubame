@@ -21,10 +21,11 @@
 bool tsubame_start(const char *service, const char *host_code);
 
 // activateServer: a client is typed into, in input mode `mode` (NULL if
-// unknown); `secure`: secure input is on, nothing is composed or sent to
-// the host; `app`: the bundle identifier the client's application gives
+// unknown); `again`: it is the one typed into already, and what is composed
+// in it goes on; `secure`: secure input is on, nothing is composed or sent
+// to the host; `app`: the bundle identifier the client's application gives
 // (NULL if none).
-char *tsubame_activate(const char *mode, bool secure, const char *app);
+char *tsubame_activate(bool again, const char *mode, bool secure, const char *app);
 
 // The input method's items of the input menu, for the application whose
 // bundle identifier is `app` (NULL if none): not a reply but the menu, as

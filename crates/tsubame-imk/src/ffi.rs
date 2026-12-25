@@ -153,9 +153,10 @@ pub unsafe extern "C" fn tsubame_start(service: *const c_char, host_code: *const
 }
 
 /// `activateServer`: a client is typed into, in input mode `mode` (null if
-/// unknown); `secure`: secure input is on (nothing is composed or sent to
-/// the host); `app`: the bundle identifier the client's application gives
-/// (null if none).
+/// unknown); `again`: it is the one typed into already, and what is
+/// composed in it goes on; `secure`: secure input is on (nothing is
+/// composed or sent to the host); `app`: the bundle identifier the client's
+/// application gives (null if none).
 ///
 /// # Safety
 ///
@@ -163,6 +164,7 @@ pub unsafe extern "C" fn tsubame_start(service: *const c_char, host_code: *const
 /// call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tsubame_activate(
+    again: bool,
     mode: *const c_char,
     secure: bool,
     app: *const c_char,
@@ -171,7 +173,7 @@ pub unsafe extern "C" fn tsubame_activate(
     let mode = unsafe { text(mode) };
     // SAFETY: as the caller promises.
     let app = unsafe { text(app) };
-    with_core(|core, now| core.activate(mode, secure, app, now))
+    with_core(|core, now| core.activate(again, mode, secure, app, now))
 }
 
 /// The input method's items of the input menu, as JSON (`menu::to_json`),
