@@ -74,7 +74,8 @@ region > Japanese > Language options > Add a keyboard. The settings open
 from a right click on あ / A in the taskbar, or from the Start menu's
 *tsubame* folder; Ctrl+F7 adds a word. The same right-click menu switches
 private mode (プライベート モード), as does Ctrl+Shift+F10 in Japanese input
-with nothing typed.
+with nothing typed, and 発表中は履歴を出さない (no suggestions from your input
+history and the words you registered, for presentations).
 
 ### Mac
 

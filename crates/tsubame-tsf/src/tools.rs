@@ -22,8 +22,8 @@
 //!
 //! In those the menu's items are greyed, with a line that says why, and
 //! Ctrl+F7 is left to the application. The program is in the Start menu
-//! as well. The same goes for private mode's item and its key
-//! ([`has_private_mode`]).
+//! as well. The same goes for the items of private mode, with its key, and
+//! of the history in the suggestions ([`has_private_mode`]).
 //!
 //! # The selection
 //!
@@ -134,8 +134,8 @@ pub fn availability() -> Result<(), Unavailable> {
     })
 }
 
-/// Whether private mode can be switched from this process, and is shown
-/// in it: in ordinary programs. An elevated one talks to a host of its own,
+/// Whether private mode, and the history in the suggestions, can be switched
+/// from this process, and are shown in it: in ordinary programs. An elevated one talks to a host of its own,
 /// which keeps nothing in any case, and a sandboxed one is not told
 /// (`docs/ipc-security.md`).
 pub fn has_private_mode() -> bool {

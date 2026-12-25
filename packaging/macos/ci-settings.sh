@@ -89,9 +89,10 @@ trap 'quit; rm -rf "$tools"; defaults delete "$TSUBAME_UPDATE_DOMAIN" 2> /dev/nu
 # program of the user could write there, are not shown. Three weeks ago, so
 # that the photos have the notice of a check that is long ago too.
 defaults delete "$TSUBAME_UPDATE_DOMAIN" 2> /dev/null
+checked=$(($(date +%s) - 21 * 24 * 60 * 60))
 defaults write "$TSUBAME_UPDATE_DOMAIN" LastCheck \
   "$(printf 'checked %s\noutcome offered\nversion 0.9.9\nresult opened in Installer, see example.com' \
-    "$(date -u -v-21d +%Y-%m-%dT%H:%M:%SZ)")"
+    "$(date -u -r "$checked" +%Y-%m-%dT%H:%M:%SZ)")"
 
 step "install"
 "$here/install.sh" "$app" || exit 1
@@ -160,10 +161,12 @@ for request in "userdict list" "learning status" "suggest status" "settings get 
 done
 
 # open_page <page, from 1> <light|dark>: starts the settings app on that
-# page, as a person would open it, with Launch Services.
+# page, as a person would open it, with Launch Services; in a time zone
+# that is not UTC, by which the 更新 page dates the last check.
+zone=Asia/Tokyo
 open_page() {
   quit
-  open -n "$settings" --args -TsubamePage "$1" -TsubameAppearance "$2"
+  open -n --env TZ="$zone" "$settings" --args -TsubamePage "$1" -TsubameAppearance "$2"
   wait_for 100 running
 }
 # The texts of the app's window, once it has the host's values.
@@ -297,6 +300,10 @@ if open_page 9 light && wait_for 150 settled; then
   texts > "$tools/updates.txt"
   grep -qF "0.9.9 をダウンロードして確かめ、インストーラーで開きました。インストールを待っています。" "$tools/updates.txt" ||
     { sed 's/^/      /' "$tools/updates.txt"; problem "the 更新 page does not say what the updater last found"; }
+  # (Its lines are one text; ax.swift writes " / " between them.)
+  dated="最後の確認: $(TZ=$zone date -r "$checked" "+%Y-%m-%d %H:%M") / "
+  grep -qF "$dated" "$tools/updates.txt" ||
+    problem "the 更新 page does not date the last check by the clock ($dated)"
   grep -qF "example.com" "$tools/updates.txt" && problem "the 更新 page shows the words of the updater's result"
   for expected in 0 1; do
     value=$(ax switch "$TSUBAME_SETTINGS_ID" updates 2>&1) || {
@@ -342,7 +349,11 @@ else
     printf '    %-60s %s\n' "${label/$tools/<temporary folder>}" "$answer"
     [ "$answer" = denied ] || problem "$question is not denied"
   done
-  # The control: it may reach the host's service.
+  # The controls: it may read the Mac's time zone, which it dates the last
+  # check by, and reach the host's service.
+  answer=$(ask file-read-data "$(realpath /etc/localtime)")
+  printf '    %-60s %s\n' "file-read-data (the file of the Mac's time zone)" "$answer"
+  [ "$answer" = allowed ] || problem "the settings app may not read the time zone"
   answer=$(ask mach-lookup "$TSUBAME_HOST_LABEL")
   printf '    %-60s %s\n' "mach-lookup $TSUBAME_HOST_LABEL" "$answer"
   [ "$answer" = allowed ] || problem "the settings app may not reach the host: the answers are not to be trusted"

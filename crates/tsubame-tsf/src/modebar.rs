@@ -19,9 +19,9 @@
 //! icon is the other way round, dark on a white box, and it has a mark once
 //! private mode was lost ([`crate::icon`]); the tooltip says so in words.
 //!
-//! The right button opens a menu: private mode, on or off, and the settings
-//! program's windows (word registration, the dictionary tool, the
-//! settings). `OnClick` with the
+//! The right button opens a menu: private mode, and no history in the
+//! suggestions, each on or off, and the settings program's windows (word
+//! registration, the dictionary tool, the settings). `OnClick` with the
 //! right button shows a popup menu on the application's thread that returns
 //! the chosen item (`TPM_RETURNCMD`), owned by the window that has the
 //! focus. Where the items cannot be used (`crate::tools`), they
@@ -94,6 +94,8 @@ pub enum Action {
     MenuOpens,
     /// An item of the menu: private mode on or off.
     SetPrivate(bool),
+    /// An item of the menu: no history in the suggestions, on or off.
+    SetPresenting(bool),
     /// An item of the menu: a window of the settings program.
     Open(Tool),
 }
@@ -108,6 +110,9 @@ pub struct Face {
     /// Whether [`PRIVATE_KEY`] switches private mode with this user's key
     /// table, which the menu then says.
     pub private_key: bool,
+    /// Whether the suggestions leave the user's history out, as the menu
+    /// shows it; `None` while the host has not said.
+    pub presenting: Option<bool>,
 }
 
 /// What a click is reported to.
@@ -116,6 +121,10 @@ pub type Callback = Rc<dyn Fn(Action)>;
 /// The first item of the menu: identifier and text. Private mode is called
 /// what the settings program and the Mac input method call it.
 pub const PRIVATE_ITEM: (usize, &str) = (4, "プライベート モード(&P)");
+
+/// The second item: `suggest.history` switched off, until it is chosen
+/// again, under the name it has in the Mac input method's menu.
+pub const PRESENTING_ITEM: (usize, &str) = (5, "発表中は履歴を出さない(&H)");
 
 /// The key that switches private mode with tsubame's own key tables, as
 /// the menu shows it.
@@ -478,17 +487,19 @@ fn menu(point: POINT, face: Face) -> Option<Action> {
             return None;
         }
         {
-            let mut state = if private_on { MF_CHECKED } else { 0 };
-            if !tools::has_private_mode() {
-                state |= MF_GRAYED;
-            }
-            let text = private_text(face.private_key);
-            AppendMenuW(
-                menu,
-                MF_STRING | state,
+            let switch = |id: usize, text: &str, on: Option<bool>| {
+                let mut state = if on == Some(true) { MF_CHECKED } else { 0 };
+                if on.is_none() || !tools::has_private_mode() {
+                    state |= MF_GRAYED;
+                }
+                AppendMenuW(menu, MF_STRING | state, id, wide(text).as_ptr());
+            };
+            switch(
                 PRIVATE_ITEM.0,
-                wide(&text).as_ptr(),
+                &private_text(face.private_key),
+                Some(private_on),
             );
+            switch(PRESENTING_ITEM.0, PRESENTING_ITEM.1, face.presenting);
             AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
         }
         let state = if available.is_ok() { 0 } else { MF_GRAYED };
@@ -513,6 +524,9 @@ fn menu(point: POINT, face: Face) -> Option<Action> {
         let chosen = usize::try_from(chosen).ok()?;
         if chosen == PRIVATE_ITEM.0 {
             return Some(Action::SetPrivate(!private_on));
+        }
+        if chosen == PRESENTING_ITEM.0 {
+            return Some(Action::SetPresenting(face.presenting != Some(true)));
         }
         MENU.iter()
             .find(|(id, _, _)| *id == chosen)
@@ -720,7 +734,7 @@ pub fn warm(private: Shown) {
         let icon = face_icon(Face {
             mode,
             private,
-            private_key: false,
+            ..Face::default()
         });
         if !icon.is_null() {
             // SAFETY: the icon was just created here and nobody else has
@@ -862,7 +876,7 @@ mod tests {
         let face = |private| Face {
             mode: Some(InputMode::Hiragana),
             private,
-            private_key: true,
+            ..Face::default()
         };
         assert_eq!(tooltip(face(Shown::Off)), "tsubame: ひらがな");
         assert_eq!(
@@ -882,7 +896,7 @@ mod tests {
                 let icon = face_icon(Face {
                     mode,
                     private,
-                    private_key: false,
+                    ..Face::default()
                 });
                 assert!(!icon.is_null(), "{mode:?} {private:?}");
                 // SAFETY: the icon was just made here.
@@ -903,7 +917,7 @@ mod tests {
         let items: Vec<(usize, &str)> = MENU
             .iter()
             .map(|(id, text, _)| (*id, *text))
-            .chain([PRIVATE_ITEM])
+            .chain([PRIVATE_ITEM, PRESENTING_ITEM])
             .collect();
         let mut ids: Vec<usize> = items.iter().map(|(id, _)| *id).collect();
         ids.sort_unstable();

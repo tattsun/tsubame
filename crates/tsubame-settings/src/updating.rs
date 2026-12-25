@@ -92,6 +92,27 @@ pub fn is_time(text: &str) -> bool {
         })
 }
 
+/// A time in the updater's form ([`is_time`]) in seconds since 1970;
+/// `None` for anything else.
+pub fn seconds(time: &str) -> Option<u64> {
+    if !is_time(time) {
+        return None;
+    }
+    let number = |at: std::ops::Range<usize>| time[at].parse::<u64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Howard Hinnant's days from civil, the year beginning in March.
+    let (year, month) = match month {
+        1 | 2 => (year - 1, month + 9),
+        _ => (year, month - 3),
+    };
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1;
+    Some((days - 719_468) * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
 /// `progress.txt` as the window found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {
@@ -266,6 +287,23 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_of_the_updater_in_seconds() {
+        assert_eq!(seconds("2026-12-22T10:00:00Z"), Some(1_797_933_600));
+        assert_eq!(seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(seconds("2000-02-29T00:00:00Z"), Some(951_782_400));
+        for wrong in [
+            "2026-13-01T00:00:00Z",
+            "2026-00-01T00:00:00Z",
+            "1969-12-31T00:00:00Z",
+            "2026-12-22 10:00:00Z",
+            "",
+            "x",
+        ] {
+            assert_eq!(seconds(wrong), None, "{wrong}");
+        }
+    }
 
     /// The texts of the updater's own test (crates/tsubame-update/src/
     /// progress.rs), with the empty lines the file ends with.

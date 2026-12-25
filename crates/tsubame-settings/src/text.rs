@@ -24,7 +24,7 @@ use crate::settings::{
     Toggle, Updates,
 };
 use crate::table::{self, ExportError, InUse, Report, RomajiWhy, Table};
-use crate::updating::{Now, is_time};
+use crate::updating::{Now, is_time, seconds};
 use crate::word::FormError;
 use tsubame_core::romaji::{
     MAX_REPORTED_PROBLEMS, MAX_USER_INPUT_CHARS, MAX_USER_OUTPUT_CHARS, MAX_USER_RULES,
@@ -85,6 +85,7 @@ pub enum T {
     SuggestCountLabel,
     SuggestMinCharsLabel,
     SuggestHistoryToggle,
+    SuggestHistoryHelp,
     SuggestDictionaryToggle,
     ClearHistory,
     ClearHistoryConfirm,
@@ -296,6 +297,10 @@ impl T {
             T::SuggestCountLabel => "表示する件数(&N):",
             T::SuggestMinCharsLabel => "表示するまでの文字数(&F):",
             T::SuggestHistoryToggle => "入力履歴とユーザー辞書から表示する(&Y)",
+            T::SuggestHistoryHelp => {
+                "タスクバーの「あ」か「A」を右クリックして「発表中は履歴を出さない」を選ぶと、\
+                 オフになります。オフの間も、入力した語句は覚えます。"
+            }
             T::SuggestDictionaryToggle => "システム辞書から表示する(&A)",
             T::ClearHistory => "入力履歴を消去(&H)...",
             T::ClearHistoryConfirm => {
@@ -725,6 +730,7 @@ pub fn item_help(lang: Lang, item: Item) -> Option<&'static str> {
         Item::Toggle(Toggle::LiveUnsure) => Some(T::LiveUnsureHelp.get(lang)),
         Item::Choice(Choice::InputMethod) => Some(T::InputMethodHelp.get(lang)),
         Item::Toggle(Toggle::Suggest) => Some(T::SuggestHelp.get(lang)),
+        Item::Toggle(Toggle::SuggestHistory) => Some(T::SuggestHistoryHelp.get(lang)),
         Item::NeuralLane => Some(T::NeuralHelp.get(lang)),
         Item::Updates => Some(T::UpdatesHelp.get(lang)),
         Item::Learned => Some(T::LearnedHelp.get(lang)),
@@ -785,6 +791,8 @@ pub fn item_help_on(lang: Lang, system: System, item: Item) -> Option<&'static s
         Item::Toggle(Toggle::LiveConversion) => T::LiveHelpMac,
         Item::Choice(Choice::LivePreset) => T::LivePresetHelpMac,
         Item::Updates => T::UpdatesHelpMac,
+        // It says how the taskbar's menu switches it.
+        Item::Toggle(Toggle::SuggestHistory) => return None,
         _ => return item_help(lang, item),
     };
     Some(mac.get(lang))
@@ -878,11 +886,7 @@ pub fn mac_updates(lang: Lang, installed: &str, updates: Option<&Updates>) -> St
     let Lang::Ja = lang;
     let mut lines = vec![format!("インストールされているバージョン: {installed}")];
     if let Some(updates) = updates {
-        match updates.policy {
-            Some(true) => lines.push("組織の設定でオンになっています。".to_string()),
-            Some(false) => lines.push("組織の設定でオフになっています。".to_string()),
-            None => {}
-        }
+        lines.extend(by_organisation(updates));
         lines.extend(mac_last_check("最後の確認", updates, installed));
     }
     lines.push(
@@ -891,6 +895,14 @@ pub fn mac_updates(lang: Lang, installed: &str, updates: Option<&Updates>) -> St
             .to_string(),
     );
     lines.join("\n")
+}
+
+/// What the 更新 page says of the switch when an organisation decides.
+fn by_organisation(updates: &Updates) -> Option<String> {
+    updates.policy.map(|on| match on {
+        true => "組織の設定でオンになっています。".to_string(),
+        false => "組織の設定でオフになっています。".to_string(),
+    })
 }
 
 /// The text of a count, with its value (`None`: not known).
@@ -972,11 +984,7 @@ fn updates_details(lang: Lang, updates: Option<&Updates>, now: &Now, installed: 
     if !updates.installed {
         return lines.join("\n");
     }
-    match updates.policy {
-        Some(true) => lines.push("組織のポリシーでオンに設定されています。".to_string()),
-        Some(false) => lines.push("組織のポリシーでオフに設定されています。".to_string()),
-        None => {}
-    }
+    lines.extend(by_organisation(updates));
     lines.push(match &updates.last {
         Some(last) => format!("最後の確認: {}", checked_at(last)),
         None => "最後の確認: まだありません".to_string(),
@@ -1071,8 +1079,8 @@ pub fn older_programs(lang: Lang, names: &[String]) -> Vec<String> {
     ]
 }
 
-/// When the updater's last check ended, as the Windows pages show it: by
-/// the machine's clock if the window knew it, or else
+/// When the updater's last check ended, as the pages show it: by the
+/// machine's clock if the window knew it, or else
 /// 2026-12-12T10:00:00Z as "2026-12-12 10:00 (UTC)".
 fn checked_at(last: &LastCheck) -> String {
     match (&last.local, is_time(&last.checked)) {
@@ -1099,9 +1107,10 @@ fn mac_last_check(label: &str, updates: &Updates, installed: &str) -> Vec<String
         return vec![format!("{label}: まだありません")];
     };
     let unreadable = "最後の確認の結果を読み取れませんでした。".to_string();
-    let Some(checked) = mac_checked_at(&last.checked) else {
-        return vec![format!("{label}: 不明"), unreadable];
-    };
+    let checked = format!("{label}: {}", checked_at(last));
+    if !is_time(&last.checked) {
+        return vec![checked, unreadable];
+    }
     let version = last.version.as_deref().and_then(release_version);
     let newer = version.is_some_and(|v| release_version(installed).is_none_or(|i| v > i));
     let named = last
@@ -1116,9 +1125,12 @@ fn mac_last_check(label: &str, updates: &Updates, installed: &str) -> Vec<String
             "最新のリリースには更新の署名がまだないため、何もしませんでした。".to_string()
         }
         "check-failed" => {
-            "github.com に問い合わせられませんでした。あとで、もう一度試します。".to_string()
+            // It does not say why: the connection, or what came back.
+            "github.com から更新の情報を受け取れないため、確認できませんでした。\
+             あとで、もう一度試します。"
+                .to_string()
         }
-        "refused" => "受け取った更新の情報が確かめられないため、何もしませんでした。".to_string(),
+        "refused" => unverified().whole(),
         // The one outcome that installing again mends.
         "state-unreadable" => "更新の記録を読めないため、自動の更新を止めています。\
                                tsubame のサイトから最新版を入れ直すと、また動きます。"
@@ -1152,7 +1164,7 @@ fn mac_last_check(label: &str, updates: &Updates, installed: &str) -> Vec<String
              次の確認で、もう一度確かめます。"
         ),
         "waiting" => format!(
-            "{named} のパッケージが 3 回続けて確かめられなかったため、次のリリースが出るまでダウンロードしません。"
+            "{named} の更新が 3 回続けて失敗したため、次のバージョンが出るまでダウンロードしません。"
         ),
         "install-by-hand" => format!(
             "{named} が出ています。いまのバージョンからは自動で更新できないため、\
@@ -1164,10 +1176,10 @@ fn mac_last_check(label: &str, updates: &Updates, installed: &str) -> Vec<String
         updates.on()
             && updates
                 .now
-                .zip(since.and_then(mac_seconds))
+                .zip(since.and_then(seconds))
                 .is_some_and(|(now, since)| now >= since + LONG)
     };
-    let mut lines = vec![format!("{label}: {checked}")];
+    let mut lines = vec![checked];
     let not_checked = "2 週間以上、更新を確認できていません。\
                        新しいバージョンが出ていないか、tsubame のサイトで確かめてください。";
     let still = match last.outcome.as_str() {
@@ -1190,46 +1202,20 @@ fn mac_last_check(label: &str, updates: &Updates, installed: &str) -> Vec<String
     lines
 }
 
-/// What the 更新 page of the Mac says of a version that is the latest.
+/// What the 更新 page says of a version that is the latest.
 const LATEST: &str = "最新です。";
+
+/// What it says after an update that was not installed.
+const STILL: &str = "今のバージョンはそのまま使えます。";
+
+/// What it says of an update that did not check out.
+fn unverified() -> Said {
+    Said::new("更新が本物か確かめられなかったため、入れませんでした。").and(STILL)
+}
 
 /// How long the Mac's updater may come to nothing before the 更新 page says
 /// so: two weeks, longer than a Mac usually rests while its user is away.
 const LONG: u64 = 14 * 24 * 60 * 60;
-
-/// `YYYY-MM-DDTHH:MM:SSZ` in seconds since 1970; `None` for anything else.
-fn mac_seconds(text: &str) -> Option<u64> {
-    mac_checked_at(text)?;
-    let number = |at: std::ops::Range<usize>| text[at].parse::<u64>().ok();
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    // Howard Hinnant's days from civil, the year beginning in March.
-    let (year, month) = match month {
-        1 | 2 => (year - 1, month + 9),
-        _ => (year, month - 3),
-    };
-    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1;
-    Some((days - 719_468) * 86_400 + hour * 3600 + minute * 60 + second)
-}
-
-/// `YYYY-MM-DDTHH:MM:SSZ`, as the updater writes it, shown as
-/// `YYYY-MM-DD HH:MM (UTC)`; `None` for anything else.
-fn mac_checked_at(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let form = b"0000-00-00T00:00:00Z";
-    let fits = bytes.len() == form.len()
-        && bytes.iter().zip(form).all(|(&b, &f)| {
-            if f == b'0' {
-                b.is_ascii_digit()
-            } else {
-                b == f
-            }
-        });
-    fits.then(|| format!("{} {} (UTC)", &text[..10], &text[11..16]))
-}
 
 /// A release's version, `a.b.c` with numbers of at most five digits;
 /// `None` for anything else.
@@ -1254,14 +1240,11 @@ fn check_found(last: &LastCheck, installed: &str) -> Said {
     let installed = release_version(installed);
     let there = version.is_some() && version <= installed;
     let named = named(last.version.as_deref());
-    let still = "今のバージョンはそのまま使えます。";
     let later = "時間をおいて、もう一度お試しください。";
-    let unverified =
-        || Said::new("更新が本物か確かめられなかったため、入れませんでした。").and(still);
     let reason = last.reason.as_deref().unwrap_or("");
     match last.outcome.as_str() {
-        "up-to-date" => Said::new("最新です。"),
-        "available" | "not-installed" | "install-failed" if there => Said::new("最新です。"),
+        "up-to-date" => Said::new(LATEST),
+        "available" | "not-installed" | "install-failed" if there => Said::new(LATEST),
         "updated" => Said::new(format!("{named}に更新しました。")),
         "available" => Said::new(format!("{named}があります。")),
         "no-release" => Said::new("更新を配布しているリリースはまだありません。"),
@@ -1279,7 +1262,7 @@ fn check_found(last: &LastCheck, installed: &str) -> Said {
         "refused" => unverified(),
         "not-installed" => match reason {
             "unreachable" | "timeout" | "server" => {
-                Said::new(format!("{named}のダウンロードが途中で止まりました。")).and(still)
+                Said::new(format!("{named}のダウンロードが途中で止まりました。")).and(STILL)
             }
             "disk" => Said::new(format!(
                 "空き容量が足りないため、{named}を入れられませんでした。"
@@ -1290,11 +1273,11 @@ fn check_found(last: &LastCheck, installed: &str) -> Said {
                 "今のバージョンが古いため、{named}に自動では更新できません。"
             ))
             .and("tsubame のサイトから最新版を入れてください。"),
-            _ => Said::new(format!("{named}を入れられませんでした。")).and(still),
+            _ => Said::new(format!("{named}を入れられませんでした。")).and(STILL),
         }
         .code(last.code),
         "install-failed" => Said::new(format!("{named}を入れられませんでした。"))
-            .and(still)
+            .and(STILL)
             .code(last.code),
         "waiting" => Said::new("更新が 3 回続けて失敗したため、毎日の確認は止まっています。")
             .and("「今すぐ確認する」で再び試します。"),
@@ -1877,8 +1860,8 @@ fn network_state_on(system: System, updates: &Updates) -> Vec<String> {
     }
     let mut lines = vec![
         match (updates.policy, updates.answer) {
-            (Some(true), _) => "組織のポリシーで、更新を自動で確認する設定になっています。",
-            (Some(false), _) => "組織のポリシーで、更新の自動確認はオフになっています。",
+            (Some(true), _) => "組織の設定で、更新を自動で確認するようになっています。",
+            (Some(false), _) => "組織の設定で、更新の自動確認はオフになっています。",
             (None, Some(true)) => "更新を 1 日に 1 回、自動で確認する設定です。",
             (None, Some(false)) => "更新の自動確認はオフです。",
             (None, None) => {
@@ -3060,7 +3043,7 @@ mod tests {
         let (shown, _) =
             page("checked 2026-12-22T10:00:00Z\noutcome waiting\nversion 0.6.0\nresult x\n");
         assert!(
-            shown.contains("0.6.0 のパッケージが 3 回続けて確かめられなかった"),
+            shown.contains("0.6.0 の更新が 3 回続けて失敗したため、"),
             "{shown}"
         );
         let (shown, _) =
@@ -3143,10 +3126,6 @@ mod tests {
         }
         assert_eq!(release_version("0.10.2"), Some([0, 10, 2]));
         assert!(release_version("0.10.2") > release_version("0.9.9"));
-        assert_eq!(
-            mac_checked_at("2026-12-22T10:05:59Z").as_deref(),
-            Some("2026-12-22 10:05 (UTC)")
-        );
     }
 
     /// The Mac's 更新 page says what no later check mends, and when the
@@ -3157,18 +3136,6 @@ mod tests {
         const DAY: u64 = 24 * 60 * 60;
         // 2026-12-22T10:00:00Z.
         let checked = 1_797_933_600;
-        assert_eq!(mac_seconds("2026-12-22T10:00:00Z"), Some(checked));
-        assert_eq!(mac_seconds("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(mac_seconds("2000-02-29T00:00:00Z"), Some(951_782_400));
-        for wrong in [
-            "2026-13-01T00:00:00Z",
-            "2026-00-01T00:00:00Z",
-            "1969-12-31T00:00:00Z",
-            "",
-            "x",
-        ] {
-            assert_eq!(mac_seconds(wrong), None, "{wrong}");
-        }
         let updates = |lines: &str, on, now| Updates {
             answer: Some(on),
             installed: true,
@@ -3563,7 +3530,7 @@ mod tests {
         };
         assert_eq!(page(&policy, &Now::Quiet).0, "更新の自動確認はオフです。");
         let details = updates_details(Lang::Ja, Some(&policy), &Now::Quiet, "0.5.3");
-        assert!(details.contains("組織のポリシーでオフに設定されています。"));
+        assert!(details.contains("組織の設定でオフになっています。"));
         let unanswered = Updates {
             answer: None,
             ..checked(last)
@@ -3593,6 +3560,54 @@ mod tests {
         );
     }
 
+    /// What is so on both systems is said in the same words.
+    #[test]
+    fn windows_and_the_mac_say_the_same_of_the_same() {
+        for (lines, both) in [
+            ("outcome up-to-date\n", "最新です。"),
+            (
+                "outcome refused\n",
+                "更新が本物か確かめられなかったため、入れませんでした。",
+            ),
+            ("outcome refused\n", "今のバージョンはそのまま使えます。"),
+            (
+                "outcome waiting\nversion 0.6.0\n",
+                "更新が 3 回続けて失敗したため、",
+            ),
+            (
+                "outcome check-failed\nreason server\n",
+                "ため、確認できませんでした。",
+            ),
+            (
+                "outcome no-release\n",
+                "更新を配布しているリリースはまだありません。",
+            ),
+        ] {
+            for (policy, who) in [
+                (None, None),
+                (Some(true), Some("組織の設定でオンになっています。")),
+                (Some(false), Some("組織の設定でオフになっています。")),
+            ] {
+                let updates = Updates {
+                    policy,
+                    ..checked(lines)
+                };
+                let mac = mac_updates(Lang::Ja, "0.5.3", Some(&updates));
+                let windows = updates_page(Lang::Ja, Some(&updates), &Now::Quiet, "0.5.3");
+                // Switched off, Windows says that first and not the last
+                // result (the Mac's switch says it).
+                if policy != Some(false) {
+                    assert!(windows.contains(both), "{windows}");
+                }
+                assert!(mac.contains(both), "{mac}");
+                for page in [&mac, &windows] {
+                    assert_eq!(page.contains("組織の"), who.is_some(), "{page}");
+                    assert!(who.is_none_or(|who| page.contains(who)), "{page}");
+                }
+            }
+        }
+    }
+
     /// By the machine's clock, when the window knows it.
     #[test]
     fn the_last_check_is_dated_by_the_machines_clock() {
@@ -3603,6 +3618,11 @@ mod tests {
         updates.last.as_mut().unwrap().local = Some("2026-12-25 10:23".into());
         assert!(details(&updates).ends_with("最後の確認: 2026-12-25 10:23"));
         assert!(network_state(&updates).contains(&"最後に確認した日時: 2026-12-25 10:23".into()));
+        let page = mac_updates(Lang::Ja, "0.5.3", Some(&updates));
+        assert!(
+            page.contains("最後の確認: 2026-12-25 10:23\n最新です。"),
+            "{page}"
+        );
         updates.last = LastCheck::parse("checked soon\noutcome up-to-date\n");
         assert!(details(&updates).ends_with("最後の確認: 不明"));
     }

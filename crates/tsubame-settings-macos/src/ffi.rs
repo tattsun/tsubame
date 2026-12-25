@@ -14,6 +14,9 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(unix)]
+use tsubame_ipc::clock;
+use tsubame_ipc::clock::LocalTime;
 use tsubame_ipc::transport::Endpoint;
 #[cfg(target_os = "macos")]
 use tsubame_ipc::transport::signing;
@@ -170,6 +173,16 @@ pub unsafe extern "C" fn tsubame_settings_toggle(id: *const c_char, on: bool) ->
     with_app(|app| app.toggle(id, on))
 }
 
+/// A moment, in seconds since 1970, by the time zone of the machine.
+fn local_at(seconds: u64) -> Option<LocalTime> {
+    #[cfg(unix)]
+    let time = clock::local_at(seconds);
+    // Built elsewhere for its tests only.
+    #[cfg(not(unix))]
+    let time = Some(seconds).and(None);
+    time
+}
+
 /// The updater's switch and what it last found, as the Swift layer read
 /// them from the updater's preferences: `on`, `forced` (a configuration
 /// profile decides), `last` (the lines of `LastCheck`, or null). Returns
@@ -189,7 +202,7 @@ pub unsafe extern "C" fn tsubame_settings_updates(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    with_app(|app| app.set_updates(on, forced, last, now))
+    with_app(|app| app.set_updates(on, forced, last, now, local_at))
 }
 
 /// The user chose value `index` of the choice `id`.
