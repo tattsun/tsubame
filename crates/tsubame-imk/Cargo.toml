@@ -1,0 +1,30 @@
+[package]
+name = "tsubame-imk"
+description = "The core of tsubame's macOS input method: the state machine and the engine host behind a small C interface for the InputMethodKit layer in Swift"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io; linked into the input method only.
+publish = false
+
+[lib]
+# A static library for the input method's Swift program (swift/), and a
+# Rust library for the tests, which run on every platform.
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+tsubame-frontend = { path = "../tsubame-frontend" }
+tsubame-ipc = { path = "../tsubame-ipc" }
+
+[dev-dependencies]
+# The tests type through a real engine host running inside the test process.
+tsubame-core = { path = "../tsubame-core" }
+tsubame-host = { path = "../tsubame-host" }
+# For the tests only: the input menu's words must be the settings window's
+# (tests/menu_words.rs). Not linked into the input method.
+tsubame-settings = { path = "../tsubame-settings" }
+
+[lints]
+workspace = true

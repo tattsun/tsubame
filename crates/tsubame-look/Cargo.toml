@@ -1,0 +1,18 @@
+[package]
+name = "tsubame-look"
+description = "The colours and shapes of tsubame's windows: Windows 11's light and dark palettes, high contrast from the system's colours, anti-aliased rounded shapes on a pixel buffer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io: the API is internal and may change at any time.
+publish = false
+
+# Plain arithmetic: no dependency, no operating-system call and no `unsafe`,
+# so it is tested on every platform. The settings program draws its
+# controls with it, and the text service its candidate window; the text
+# service is loaded into every application, so this stays small.
+
+[lints]
+workspace = true

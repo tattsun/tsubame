@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The inference program's Info.plist: the XPC service in the input
+  method's bundle ($TSUBAME_INFER_SERVICE in ids.sh) that launchd starts
+  for the engine host, one process for each host process (ServiceType
+  Application), so that the inference program is not the host's child
+  (docs/macos-frontend.md, "The inference process"). build-bundle.sh fills
+  in @VERSION@ and @INFER_ID@ (from ids.sh); the bundle identifier is the
+  service's name and its code signing identifier, which the host requires.
+  sign-programs.sh writes the hash of its code into the input method's
+  Info.plist (TsubameInferCodeHash).
+-->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>ja</string>
+  <key>CFBundleIdentifier</key>
+  <string>@INFER_ID@</string>
+  <key>CFBundleExecutable</key>
+  <string>tsubame-infer</string>
+  <key>CFBundleName</key>
+  <string>tsubame-infer</string>
+  <key>CFBundlePackageType</key>
+  <string>XPC!</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>15.0</string>
+  <key>NSHumanReadableCopyright</key>
+  <string>MIT OR Apache-2.0</string>
+  <key>XPCService</key>
+  <dict>
+    <key>ServiceType</key>
+    <string>Application</string>
+  </dict>
+</dict>
+</plist>

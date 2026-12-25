@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The settings app (tsubame.app/Contents/Helpers/tsubame Settings.app),
+  which shows and changes the user's settings through the engine host.
+  App Sandbox, and no entitlement for the network or for devices. Of the
+  user's files it may read the one the user chooses in the open panel
+  to import a dictionary from, and no other; it writes none. It connects
+  to nothing but the engine host, and reads and writes the updater's
+  preferences (its switch) and no others. What each process of tsubame may do,
+  and how CI checks it: docs/macos-frontend.md.
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <!--
+    The engine host's Mach service (TSUBAME_HOST_LABEL in ids.sh), as for
+    the input method: the host answers with one end of a new socket pair,
+    after checking that the request comes from the same user and login
+    session and from a program signed as tsubame's.
+  -->
+  <key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+  <array>
+    <string>io.github.tattsun.tsubame.host</string>
+  </array>
+  <!--
+    The file the user chooses to import (辞書の取り込み), read only, while
+    the app holds the open panel's grant. No other file opens through it.
+  -->
+  <key>com.apple.security.files.user-selected.read-only</key>
+  <true/>
+  <!--
+    The updater's preferences (TSUBAME_UPDATE_DOMAIN in ids.sh): the 更新 page
+    shows its switch and what it last found, and writes the switch. This
+    one domain; the user's other preferences stay out of reach.
+  -->
+  <key>com.apple.security.temporary-exception.shared-preference.read-write</key>
+  <array>
+    <string>io.github.tattsun.tsubame.update</string>
+  </array>
+</dict>
+</plist>

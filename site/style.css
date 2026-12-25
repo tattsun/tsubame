@@ -1,0 +1,1322 @@
+/* tsubame's site: for people who will use it. One page, system fonts,
+   one small script for the download buttons, light and dark. The
+   colours are a cheerful swallow's: a navy back, a red throat, a yellow
+   beak, a sky to fly in. */
+
+:root {
+  color-scheme: light dark;
+  --paper: #ffffff;
+  --raise: #ffffff;
+  --ink: #1e2a5a;
+  --ink-soft: #4a5680;
+  --sky: #e3f2fd;
+  --sun: #ffcb2f;
+  --sun-deep: #f5b400;
+  --coral: #f2554a;
+  --coral-soft: #ffd2cc;
+  --green: #22b573;
+  --line: #1e2a5a;
+  --tint-lemon: #fff6cc;
+  --tint-sky: #e3f2fd;
+  --tint-mint: #dcf7ea;
+  --tint-lilac: #ebe8ff;
+  --tint-peach: #ffe6dc;
+  --tint-pink: #ffe3ec;
+  --tint-night: #1e2a5a;
+  --on-night: #ffffff;
+
+  --round: "Hiragino Maru Gothic ProN", "BIZ UDPGothic", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", YuGothic, Meiryo, "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif;
+  --gothic: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "BIZ UDPGothic", "Yu Gothic UI", "Yu Gothic", YuGothic, Meiryo, "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif;
+  /* Full-width kana, one character to an em: the typing illustration. */
+  --even: "Hiragino Sans", "BIZ UDGothic", "Yu Gothic", YuGothic, "Noto Sans CJK JP", "Noto Sans JP", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, "BIZ UDGothic", monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #121a3a;
+    --raise: #1b2550;
+    --ink: #f1f4ff;
+    --ink-soft: #bcc5ea;
+    --sky: #19234d;
+    --coral-soft: #5a2f3a;
+    --line: #0d1330;
+    --tint-lemon: #3b3720;
+    --tint-sky: #1d2d5c;
+    --tint-mint: #173f3a;
+    --tint-lilac: #2e2b5e;
+    --tint-peach: #45302c;
+    --tint-pink: #45283f;
+    --tint-night: #f1f4ff;
+    --on-night: #121a3a;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--gothic);
+  font-size: 1.0625rem;
+  line-height: 1.85;
+  letter-spacing: 0.02em;
+  line-break: strict;
+  overflow-wrap: break-word;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+figure {
+  margin: 0;
+}
+
+h1,
+h2,
+h3,
+summary,
+.download,
+.pill,
+.brand {
+  font-family: var(--round);
+  font-feature-settings: "palt";
+}
+
+h1,
+h2,
+h3 {
+  font-weight: 700;
+  line-height: 1.45;
+  word-break: auto-phrase;
+  text-wrap: balance;
+}
+
+a {
+  color: inherit;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.22em;
+  text-decoration-color: var(--sun-deep);
+}
+
+a:hover {
+  text-decoration-color: var(--coral);
+}
+
+:focus-visible {
+  outline: 3px solid var(--coral);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+kbd {
+  display: inline-block;
+  min-width: 1.8em;
+  padding: 0 0.45em;
+  border: 2px solid var(--line);
+  border-bottom-width: 4px;
+  border-radius: 7px;
+  background: var(--raise);
+  color: var(--ink);
+  font-family: var(--gothic);
+  font-size: 0.875em;
+  line-height: 1.5;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.file {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.wrap {
+  width: 100%;
+  max-width: 70rem;
+  margin-inline: auto;
+  padding-inline: clamp(1.25rem, 5vw, 2.5rem);
+}
+
+.narrow {
+  max-width: 46rem;
+}
+
+.skip {
+  position: absolute;
+  left: 1rem;
+  top: -100vh;
+  padding: 0.5em 1em;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--paper);
+  z-index: 2;
+}
+
+.skip:focus {
+  top: 1rem;
+}
+
+/* The swallows are pictures (docs/site.md): the mark in the header, the
+   mascot in the first view and at the end. The mark draws its own badge in
+   dark mode. The mascot's navy outlines would vanish on the night sky, so
+   there it gets a thin light edge, like a sticker. */
+
+.logo {
+  display: block;
+  width: 2.75rem;
+  height: auto;
+}
+
+.mascot {
+  display: block;
+  height: auto;
+}
+
+@media (prefers-color-scheme: dark) {
+  .mascot {
+    filter: drop-shadow(0 0 1px #f1f4ff) drop-shadow(0 0 1px #f1f4ff) drop-shadow(0 0 1px #f1f4ff);
+  }
+}
+
+/* Header */
+
+.site-header {
+  background: var(--sky);
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block: 0.9rem;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 1.375rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-decoration: none;
+}
+
+/* Beside the name: tsubame is a beta. Calm, in the page's own colours. */
+.beta {
+  padding: 0.2em 0.65em;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.75rem;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+/* Phones: no room for the badge beside the name and the button, so it
+   goes under the name. */
+@media (max-width: 30rem) {
+  .brand {
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    justify-items: start;
+    column-gap: 0.5rem;
+    row-gap: 0.15rem;
+    line-height: 1.2;
+  }
+
+  .brand .logo {
+    grid-row: span 2;
+  }
+
+  .beta {
+    padding-block: 0.1em;
+    font-size: 0.6875rem;
+  }
+}
+
+.pill {
+  padding: 0.4em 1.1em;
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  background: var(--sun);
+  color: #1e2a5a;
+  box-shadow: 0 3px 0 var(--line);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.pill:hover {
+  background: var(--sun-deep);
+}
+
+/* The narrowest phones: the name and the button still side by side. */
+@media (max-width: 23rem) {
+  .brand {
+    gap: 0.4rem;
+    font-size: 1.1875rem;
+  }
+
+  .logo {
+    width: 2.25rem;
+  }
+
+  .pill {
+    padding-inline: 0.8em;
+    font-size: 0.875rem;
+  }
+}
+
+/* First view */
+
+.hero {
+  padding-block: clamp(1.5rem, 6vw, 4rem) clamp(3rem, 8vw, 5.5rem);
+  background: var(--sky);
+  border-bottom-left-radius: 50% 2.5rem;
+  border-bottom-right-radius: 50% 2.5rem;
+}
+
+.hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2.5rem;
+  align-items: center;
+}
+
+.hero h1 {
+  font-size: clamp(2.125rem, 9vw, 3.75rem);
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+}
+
+.lede {
+  max-width: 30em;
+  margin-top: 1.1rem;
+  font-size: 1.0625rem;
+  word-break: auto-phrase;
+}
+
+/* The download button: big, yellow, with a swallow's forked tail. The
+   shape is a layer behind the text, so the focus ring is not cut off. */
+.download {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  margin-top: 1.75rem;
+  padding: 0.85rem 3.6rem 0.9rem 1.7rem;
+  color: #1e2a5a;
+  text-decoration: none;
+  line-height: 1.35;
+  filter: drop-shadow(0 4px 0 var(--line));
+}
+
+.download::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--sun);
+  border-radius: 14px 0 0 14px;
+  clip-path: polygon(0 0, 100% 0, calc(100% - 1.4rem) 50%, 100% 100%, 0 100%);
+}
+
+.download:hover::before {
+  background: var(--sun-deep);
+}
+
+.download:active {
+  transform: translateY(2px);
+  filter: drop-shadow(0 2px 0 var(--line));
+}
+
+.download-label {
+  font-size: clamp(1.25rem, 5vw, 1.5rem);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.download-sub {
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.get-note {
+  max-width: 30em;
+  margin-top: 1rem;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+  line-height: 1.75;
+  word-break: auto-phrase;
+}
+
+/* Under each button: what it downloads, when download.js has chosen a
+   system, and the links to both installers and to the release. */
+.get-chosen {
+  margin-top: 0.9rem;
+  font-size: 0.875rem;
+  line-height: 1.75;
+}
+
+.get-chosen .get-needs {
+  display: block;
+  font-weight: 700;
+}
+
+.get-chosen:not([hidden]) + .get-note {
+  margin-top: 0.15rem;
+}
+
+.get-links {
+  max-width: 30em;
+  margin-top: 0.6rem;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+  line-height: 1.75;
+  word-break: auto-phrase;
+}
+
+.get-links li + li {
+  margin-top: 0.35rem;
+}
+
+.get-links a {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.get-links .get-needs,
+.get-links .get-file {
+  display: block;
+}
+
+/* Once the button downloads one system's file, the other's name and
+   size would only crowd the line that leads to it. */
+.get[data-system] .get-links .get-file {
+  display: none;
+}
+
+.cta .get {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.cta .get-links {
+  margin-top: 0.9rem;
+}
+
+/* The mascot flies above the window and overlaps only its title bar
+   (its picture is about as tall as it is wide). */
+.hero-art {
+  --mascot: clamp(9.5rem, 44vw, 14rem);
+  position: relative;
+  padding-top: calc(var(--mascot) - 2.5rem);
+}
+
+.mascot-hero {
+  position: absolute;
+  top: 0;
+  right: -0.25rem;
+  width: var(--mascot);
+  z-index: 1;
+}
+
+/* The typing illustration: the reading appears a character at a time,
+   underlined as an input method shows it, then turns into kanji when the
+   typing stops, and is committed. */
+
+.demo-window {
+  position: relative;
+  overflow: hidden;
+  border: 2px solid var(--line);
+  border-radius: 16px;
+  background: var(--raise);
+  box-shadow: 6px 6px 0 var(--line);
+}
+
+.demo-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.45rem 0.9rem;
+  border-bottom: 2px solid var(--line);
+  background: var(--tint-lemon);
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+
+.demo-mode {
+  display: inline-grid;
+  place-items: center;
+  width: 1.7rem;
+  height: 1.7rem;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.demo-line {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
+  min-height: 6.5rem;
+  padding: 1.4rem 1.1rem 1.3rem;
+  font-family: var(--even);
+  font-feature-settings: normal;
+  font-size: clamp(1.375rem, 6.4vw, 1.875rem);
+  letter-spacing: 0;
+  line-height: 1.6;
+}
+
+/* Still (and for anyone who asks for less motion): the reading, an
+   arrow, and the kanji, all at once. */
+.demo-reading {
+  display: inline-flex;
+  background: radial-gradient(circle, var(--ink-soft) 1.2px, transparent 1.6px) left bottom / 6px 3px repeat-x;
+}
+
+.demo-arrow {
+  color: var(--coral);
+  font-size: 0.8em;
+  line-height: 1.2;
+}
+
+.demo-caret {
+  display: none;
+}
+
+/* Moving: the reading appears a character at a time, turns into kanji
+   when the typing stops (underlined while it is being converted), and is
+   committed; then again. */
+@media (prefers-reduced-motion: no-preference) {
+  .demo-line {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 0;
+    padding: 1.6rem 1.1rem 1.4rem;
+    white-space: nowrap;
+  }
+
+  .demo-reading span,
+  .demo-converted {
+    display: inline-block;
+    overflow: hidden;
+    max-width: 0;
+    vertical-align: bottom;
+  }
+
+  .demo-arrow {
+    display: none;
+  }
+
+  .demo-converted {
+    padding-bottom: 2px;
+    background: linear-gradient(var(--coral), var(--coral)) left bottom / 100% 3px no-repeat;
+    animation: demo-converted 9s infinite, demo-commit 9s infinite;
+  }
+
+  .demo-caret {
+    display: inline-block;
+    width: 2px;
+    height: 1.1em;
+    margin-left: 1px;
+    align-self: center;
+    background: var(--ink);
+    animation: demo-blink 0.9s steps(1) infinite;
+  }
+
+  .demo-reading span:nth-child(1) { animation: demo-k1 9s infinite; }
+  .demo-reading span:nth-child(2) { animation: demo-k2 9s infinite; }
+  .demo-reading span:nth-child(3) { animation: demo-k3 9s infinite; }
+  .demo-reading span:nth-child(4) { animation: demo-k4 9s infinite; }
+  .demo-reading span:nth-child(5) { animation: demo-k5 9s infinite; }
+  .demo-reading span:nth-child(6) { animation: demo-k6 9s infinite; }
+  .demo-reading span:nth-child(7) { animation: demo-k7 9s infinite; }
+  .demo-reading span:nth-child(8) { animation: demo-k8 9s infinite; }
+  .demo-reading span:nth-child(9) { animation: demo-k9 9s infinite; }
+}
+
+/* Character n appears at 6% + 4.5% x (n - 1); all of them go at 55%. */
+@keyframes demo-k1 { 0%, 5.9% { max-width: 0; } 6%, 54.9% { max-width: 1.2em; } 55%, 100% { max-width: 0; } }
+@keyframes demo-k2 { 0%, 10.4% { max-width: 0; } 10.5%, 54.9% { max-width: 1.2em; } 55%, 100% { max-width: 0; } }
+@keyframes demo-k3 { 0%, 14.9% { max-width: 0; } 15%, 54.9% { max-width: 1.2em; } 55%, 100% { max-width: 0; } }
+@keyframes demo-k4 { 0%, 19.4% { max-width: 0; } 19.5%, 54.9% { max-width: 1.2em; } 55%, 100% { max-width: 0; } }
+@keyframes demo-k5 { 0%, 23.9% { max-width: 0; } 24%, 54.9% { max-width: 1.2em; } 55%, 100% { max-width: 0; } }
+@keyframes demo-k6 { 0%, 28.4% { max-width: 0; } 28.5%, 54.9% { max-width: 1.2em; } 55%, 100% { max-width: 0; } }
+@keyframes demo-k7 { 0%, 32.9% { max-width: 0; } 33%, 54.9% { max-width: 1.2em; } 55%, 100% { max-width: 0; } }
+@keyframes demo-k8 { 0%, 37.4% { max-width: 0; } 37.5%, 54.9% { max-width: 1.2em; } 55%, 100% { max-width: 0; } }
+@keyframes demo-k9 { 0%, 41.9% { max-width: 0; } 42%, 54.9% { max-width: 1.2em; } 55%, 100% { max-width: 0; } }
+@keyframes demo-converted { 0%, 54.9% { max-width: 0; } 55%, 100% { max-width: 8em; } }
+@keyframes demo-commit { 0%, 76.9% { background-size: 100% 3px; } 77%, 100% { background-size: 0 3px; } }
+@keyframes demo-blink { 50% { opacity: 0; } }
+
+.demo figcaption {
+  margin-top: 0.9rem;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+@media (min-width: 52rem) {
+  .hero-grid {
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+    gap: 3.5rem;
+  }
+
+  .hero-art {
+    --mascot: 14rem;
+  }
+
+  .mascot-hero {
+    right: -2.5rem;
+  }
+}
+
+/* Sections */
+
+.section {
+  padding-block: clamp(3.5rem, 9vw, 6rem);
+}
+
+.section-sky {
+  background: var(--sky);
+  border-radius: 2.5rem;
+  margin-inline: clamp(0rem, 2vw, 1.5rem);
+}
+
+.section h2,
+.cta h2 {
+  font-size: clamp(1.625rem, 6vw, 2.375rem);
+  text-align: center;
+}
+
+.section h2::after {
+  content: "";
+  display: block;
+  width: 3rem;
+  height: 0.4rem;
+  margin: 0.6rem auto 0;
+  border-radius: 999px;
+  background: var(--sun);
+}
+
+/* What is good about it: one card each, each in its own colour. */
+
+.cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  margin-top: 2.25rem;
+  padding: 0;
+  list-style: none;
+}
+
+.card {
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr);
+  column-gap: 1rem;
+  /* A card in a taller row keeps its content at the top. */
+  align-content: start;
+  align-items: start;
+  padding: 1.25rem 1.25rem 1.35rem;
+  border-radius: 22px;
+}
+
+/* Each icon on a white badge of its own, so that it keeps its colours
+   in the dark too. */
+.card .icon {
+  grid-row: span 2;
+  width: 4rem;
+  height: 4rem;
+  padding: 0.45rem;
+  border-radius: 18px;
+  background: #ffffff;
+}
+
+.card h3 {
+  font-size: 1.1875rem;
+}
+
+.card p {
+  margin-top: 0.3rem;
+  font-size: 0.9688rem;
+  line-height: 1.8;
+}
+
+.tint-lemon { background: var(--tint-lemon); }
+.tint-sky { background: var(--tint-sky); }
+.tint-mint { background: var(--tint-mint); }
+.tint-lilac { background: var(--tint-lilac); }
+.tint-peach { background: var(--tint-peach); }
+.tint-pink { background: var(--tint-pink); }
+
+.tint-night {
+  background: var(--tint-night);
+  color: var(--on-night);
+}
+
+@media (min-width: 40rem) {
+  .cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .card {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 1.5rem;
+  }
+
+  .card .icon {
+    grid-row: auto;
+    margin-bottom: 0.75rem;
+  }
+
+  .card-wide {
+    grid-column: 1 / -1;
+    grid-template-columns: 5rem minmax(0, 1fr);
+    column-gap: 1.25rem;
+  }
+
+  .card-wide .icon {
+    grid-row: span 2;
+    width: 5rem;
+    height: 5rem;
+    padding: 0.55rem;
+    margin: 0;
+  }
+}
+
+@media (min-width: 62rem) {
+  .cards {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* Where the AI changed the text: the blue line under it as it is typed,
+   and the star in the list of candidates. The list is drawn in the
+   colours of tsubame's own candidate window (light, and dark with the
+   page), the line in the blue the text service gives it. */
+
+.mark-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2rem;
+  align-items: center;
+  margin-top: 2.25rem;
+}
+
+.mark-text p + p {
+  margin-top: 0.8rem;
+}
+
+.mark-demo {
+  width: 100%;
+  max-width: 26rem;
+  margin-inline: auto;
+}
+
+.mark-art {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.mark-typed {
+  padding: 1.3rem 1.1rem 1.2rem;
+  font-family: var(--even);
+  font-feature-settings: normal;
+  font-size: clamp(1.25rem, 5.6vw, 1.625rem);
+  letter-spacing: 0;
+  line-height: 1.6;
+}
+
+/* Each phrase underlined on its own, as an input method shows them: the
+   words in kana dotted. */
+.mark-plain,
+.mark-ai {
+  margin-right: 0.12em;
+  text-decoration-line: underline;
+  text-decoration-thickness: 2px;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 0.22em;
+}
+
+.mark-plain {
+  text-decoration-color: var(--ink-soft);
+  text-decoration-style: dotted;
+}
+
+/* The text service's blue (#0078D4), the same on light and dark pages.
+   With forced colours it takes the text's colour, as the line does in
+   high contrast. */
+.mark-ai {
+  text-decoration-color: #0078d4;
+}
+
+.mark-demo figcaption {
+  margin-top: 0.9rem;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+.mark-list {
+  width: max-content;
+  min-width: 11.5rem;
+  margin-left: clamp(1rem, 22%, 6rem);
+  padding: 0.3rem;
+  border: 1px solid #eaeaea;
+  border-radius: 8px;
+  background: #f9f9f9;
+  box-shadow: 0 8px 18px rgba(30, 42, 90, 0.18);
+  color: #1a1a1a;
+  font-size: 1rem;
+  line-height: 1.6;
+}
+
+.mark-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.2rem 0.7rem;
+  border-radius: 4px;
+}
+
+.mark-num {
+  min-width: 0.7em;
+  color: #5d5d5d;
+}
+
+.mark-selected {
+  background: #f0f0f0;
+}
+
+/* The short mark at the selected entry's left edge. */
+.mark-selected::before {
+  content: "";
+  position: absolute;
+  top: 25%;
+  bottom: 25%;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: #005fb8;
+}
+
+/* Room for the star after the text, as the window makes it. */
+.mark-item span + span {
+  margin-right: 1.4rem;
+}
+
+.mark-star {
+  width: 0.8em;
+  height: 0.8em;
+  margin-left: auto;
+  fill: #005fb8;
+}
+
+@media (prefers-color-scheme: dark) {
+  .mark-list {
+    border-color: #3e3e3e;
+    background: #2c2c2c;
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.4);
+    color: #ffffff;
+  }
+
+  .mark-num {
+    color: #cfcfcf;
+  }
+
+  .mark-selected {
+    background: #383838;
+  }
+
+  .mark-selected::before {
+    background: #60cdff;
+  }
+
+  .mark-star {
+    fill: #60cdff;
+  }
+}
+
+@media (min-width: 52rem) {
+  .mark-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 3.5rem;
+  }
+}
+
+@media (forced-colors: active) {
+  .mark-list {
+    border-color: CanvasText;
+  }
+
+  .mark-selected {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+
+  .mark-selected .mark-num {
+    color: HighlightText;
+  }
+
+  .mark-selected::before {
+    display: none;
+  }
+
+  .mark-star {
+    fill: CanvasText;
+  }
+
+  /* On the selected row the star takes the row's text colour, as the
+     window draws it in high contrast. */
+  .mark-selected .mark-star {
+    fill: HighlightText;
+  }
+}
+
+/* Icons: navy lines, bright fills. */
+
+.icon,
+.step-art svg {
+  overflow: visible;
+}
+
+.i-line {
+  stroke: #1e2a5a;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.i-thick {
+  stroke-width: 3.4;
+}
+
+.i-none {
+  fill: none;
+}
+
+.i-paper {
+  fill: #ffffff;
+}
+
+.i-sun {
+  fill: var(--sun);
+}
+
+.i-sky {
+  fill: #8fcbf7;
+}
+
+.i-green {
+  fill: var(--green);
+}
+
+.i-coral {
+  fill: var(--coral);
+}
+
+.i-coral-soft {
+  fill: #ffc2b8;
+}
+
+.i-ink {
+  fill: #1e2a5a;
+}
+
+.i-white-line {
+  stroke: #ffffff;
+}
+
+.i-text {
+  fill: #1e2a5a;
+  font-family: var(--gothic);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.i-small {
+  font-size: 11px;
+}
+
+/* Installing: three steps, each with its picture. */
+
+.steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.75rem;
+  margin-top: 2.5rem;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.step {
+  position: relative;
+  padding: 1.5rem 1.35rem;
+  border: 2px solid var(--line);
+  border-radius: 22px;
+  background: var(--raise);
+  box-shadow: 0 5px 0 var(--line);
+  counter-increment: step;
+}
+
+.step::before {
+  content: counter(step);
+  position: absolute;
+  top: -1.1rem;
+  left: 1.1rem;
+  display: grid;
+  place-items: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  border: 2px solid var(--line);
+  border-radius: 50%;
+  background: var(--coral);
+  color: #ffffff;
+  font-family: var(--round);
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.step-art {
+  display: grid;
+  place-items: center;
+  min-height: 9rem;
+  padding: 0.9rem;
+  margin-bottom: 1rem;
+  border-radius: 14px;
+  background: var(--sky);
+}
+
+.step-art svg {
+  width: 8.5rem;
+  height: auto;
+}
+
+.step h3 {
+  font-size: 1.1875rem;
+}
+
+.step p {
+  margin-top: 0.4rem;
+  font-size: 0.9688rem;
+  line-height: 1.8;
+}
+
+/* A sketch of Windows' warning, not a picture of it: the two places to
+   press are marked. */
+.smartscreen .ss-window {
+  width: min(16rem, 100%);
+  padding: 0.6rem 0.8rem 0.65rem;
+  border-radius: 8px;
+  background: #1f5fae;
+  color: #ffffff;
+  font-size: 0.6875rem;
+  line-height: 1.5;
+}
+
+.ss-title {
+  font-size: 0.75rem;
+  font-weight: 700;
+  word-break: auto-phrase;
+}
+
+.ss-link {
+  margin-top: 0.35rem;
+}
+
+.ss-link .ss-mark {
+  text-decoration: underline;
+}
+
+.ss-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+}
+
+.ss-run,
+.ss-no {
+  padding: 0.1rem 0.7rem;
+  border: 1px solid #ffffff;
+}
+
+.ss-mark {
+  position: relative;
+  border-radius: 4px;
+  outline: 3px solid var(--sun);
+  outline-offset: 2px;
+}
+
+/* The order to press them in: 詳細情報 first, then 実行, which appears
+   only after it. */
+.ss-first::after,
+.ss-second::after {
+  position: absolute;
+  top: -0.85rem;
+  right: -0.85rem;
+  display: grid;
+  place-items: center;
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: 50%;
+  background: var(--sun);
+  color: #1e2a5a;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.ss-first::after {
+  content: "1";
+}
+
+.ss-second::after {
+  content: "2";
+}
+
+.keys-art {
+  grid-template-columns: auto auto auto;
+  align-content: center;
+  justify-content: center;
+  gap: 0.4rem 0.5rem;
+  font-family: var(--gothic);
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.keys-art .key {
+  padding: 0.25rem 0.6rem;
+  border: 2px solid #1e2a5a;
+  border-bottom-width: 5px;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #1e2a5a;
+}
+
+.keys-art .key-wide {
+  padding-inline: 1.4rem;
+}
+
+.keys-art .plus {
+  color: var(--ink);
+}
+
+.taskbar {
+  grid-column: 1 / -1;
+  justify-self: stretch;
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.5rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: 8px;
+  background: #1e2a5a;
+}
+
+.tb-mode {
+  display: grid;
+  place-items: center;
+  width: 1.7rem;
+  height: 1.7rem;
+  border-radius: 6px;
+  background: var(--sun);
+  color: #1e2a5a;
+}
+
+@media (min-width: 52rem) {
+  .steps {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.5rem;
+    margin-top: 2.75rem;
+  }
+}
+
+/* The Mac steps: what they are for, and a sketch of the Apple menu with
+   ログアウト marked. */
+.section-lede {
+  margin-top: 1.25rem;
+  text-align: center;
+}
+
+.menu-art .menu-window {
+  width: min(12rem, 100%);
+  padding: 0.35rem;
+  border: 2px solid #1e2a5a;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #1e2a5a;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.menu-row {
+  padding: 0.15rem 0.6rem;
+  border-radius: 5px;
+}
+
+.menu-row.menu-mark {
+  background: #1f5fae;
+  color: #ffffff;
+  font-weight: 700;
+  outline: 3px solid var(--sun);
+  outline-offset: 2px;
+}
+
+.note {
+  margin-top: 2rem;
+  padding: 1.2rem 1.35rem;
+  border-radius: 18px;
+  background: var(--coral-soft);
+}
+
+.note h3 {
+  font-size: 1.0625rem;
+}
+
+.note p {
+  margin-top: 0.35rem;
+  font-size: 0.9375rem;
+}
+
+/* Questions: each opens by itself (no script). */
+
+.faq {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 2.25rem;
+}
+
+.faq details {
+  border: 2px solid var(--line);
+  border-radius: 18px;
+  background: var(--raise);
+}
+
+.faq summary {
+  position: relative;
+  padding: 1rem 3.25rem 1rem 1.25rem;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  line-height: 1.5;
+  list-style: none;
+  cursor: pointer;
+}
+
+.faq summary::-webkit-details-marker {
+  display: none;
+}
+
+.faq summary::after {
+  content: "+";
+  position: absolute;
+  top: 50%;
+  right: 1rem;
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin-top: -0.875rem;
+  border-radius: 50%;
+  background: var(--sun);
+  color: #1e2a5a;
+  font-family: var(--gothic);
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.faq details[open] summary::after {
+  content: "−";
+}
+
+.faq details p {
+  padding: 0 1.25rem 1.15rem;
+  font-size: 0.9688rem;
+  line-height: 1.85;
+}
+
+/* Folder names are longer than a phone is wide. */
+.faq .file {
+  white-space: normal;
+}
+
+/* The end: the button again. */
+
+.cta {
+  padding-block: clamp(3rem, 8vw, 5rem) clamp(3.5rem, 8vw, 5.5rem);
+  background: var(--sky);
+  border-top-left-radius: 50% 2.5rem;
+  border-top-right-radius: 50% 2.5rem;
+}
+
+.cta-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.mascot-cta {
+  width: clamp(10rem, 40vw, 13rem);
+  margin-bottom: 0.5rem;
+}
+
+/* Footer */
+
+.site-footer {
+  padding-block: 2rem 2.5rem;
+  background: var(--sky);
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+  line-height: 1.8;
+}
+
+.foot {
+  display: grid;
+  gap: 0.6rem;
+  max-width: 46rem;
+}
+
+.foot-dev {
+  font-weight: 700;
+}
+
+@media (forced-colors: active) {
+  .download {
+    padding-right: 1.7rem;
+    border: 2px solid;
+    filter: none;
+  }
+
+  .download::before {
+    display: none;
+  }
+}

@@ -1,0 +1,314 @@
+[
+  {
+    "index": "it01",
+    "category": "IT loanwords",
+    "input": "ターミナルヲヒラク",
+    "expected_output": [
+      "ターミナルを開く"
+    ]
+  },
+  {
+    "index": "it02",
+    "category": "IT loanwords",
+    "input": "ホンバンカンキョウニデプロイスル",
+    "expected_output": [
+      "本番環境にデプロイする"
+    ]
+  },
+  {
+    "index": "it03",
+    "category": "IT loanwords",
+    "input": "ヘンコウヲコミットシテクダサイ",
+    "expected_output": [
+      "変更をコミットしてください"
+    ]
+  },
+  {
+    "index": "it04",
+    "category": "IT loanwords",
+    "input": "ブランチヲマージシタ",
+    "expected_output": [
+      "ブランチをマージした"
+    ]
+  },
+  {
+    "index": "it05",
+    "category": "IT loanwords",
+    "input": "プルリクエストヲサクセイスル",
+    "expected_output": [
+      "プルリクエストを作成する"
+    ]
+  },
+  {
+    "index": "it06",
+    "category": "IT loanwords",
+    "input": "アタラシイブランチヲキル",
+    "expected_output": [
+      "新しいブランチを切る"
+    ]
+  },
+  {
+    "index": "it07",
+    "category": "IT loanwords",
+    "input": "コードヲリファクタリングスル",
+    "expected_output": [
+      "コードをリファクタリングする"
+    ]
+  },
+  {
+    "index": "it08",
+    "category": "IT loanwords",
+    "input": "コンテナヲキドウスル",
+    "expected_output": [
+      "コンテナを起動する",
+      "コンテナーを起動する"
+    ]
+  },
+  {
+    "index": "it09",
+    "category": "IT loanwords",
+    "input": "インスタンスヲテイシシタ",
+    "expected_output": [
+      "インスタンスを停止した"
+    ]
+  },
+  {
+    "index": "it10",
+    "category": "IT loanwords",
+    "input": "エンドポイントヲツイカスル",
+    "expected_output": [
+      "エンドポイントを追加する"
+    ]
+  },
+  {
+    "index": "it11",
+    "category": "IT loanwords",
+    "input": "ミドルウェアヲコウシンスル",
+    "expected_output": [
+      "ミドルウェアを更新する",
+      "ミドルウエアを更新する"
+    ]
+  },
+  {
+    "index": "it12",
+    "category": "IT loanwords",
+    "input": "ワークフローヲシュウセイシタ",
+    "expected_output": [
+      "ワークフローを修正した"
+    ]
+  },
+  {
+    "index": "it13",
+    "category": "IT loanwords",
+    "input": "デバッグチュウデス",
+    "expected_output": [
+      "デバッグ中です"
+    ]
+  },
+  {
+    "index": "it14",
+    "category": "IT loanwords",
+    "input": "ビルドガシッパイシタ",
+    "expected_output": [
+      "ビルドが失敗した"
+    ]
+  },
+  {
+    "index": "it15",
+    "category": "IT loanwords",
+    "input": "イシューヲタテル",
+    "expected_output": [
+      "イシューを立てる"
+    ]
+  },
+  {
+    "index": "it16",
+    "category": "IT loanwords",
+    "input": "コードレビューヲオネガイシマス",
+    "expected_output": [
+      "コードレビューをお願いします"
+    ]
+  },
+  {
+    "index": "it17",
+    "category": "IT loanwords",
+    "input": "パイプラインガトマッタ",
+    "expected_output": [
+      "パイプラインが止まった"
+    ]
+  },
+  {
+    "index": "it18",
+    "category": "IT loanwords",
+    "input": "クラスタヲサイキドウスル",
+    "expected_output": [
+      "クラスタを再起動する",
+      "クラスターを再起動する"
+    ]
+  },
+  {
+    "index": "it19",
+    "category": "IT loanwords",
+    "input": "スキーマヲヘンコウスル",
+    "expected_output": [
+      "スキーマを変更する"
+    ]
+  },
+  {
+    "index": "it20",
+    "category": "IT loanwords",
+    "input": "マイグレーションヲジッコウスル",
+    "expected_output": [
+      "マイグレーションを実行する"
+    ]
+  },
+  {
+    "index": "it21",
+    "category": "IT loanwords",
+    "input": "リポジトリヲクローンスル",
+    "expected_output": [
+      "リポジトリをクローンする",
+      "リポジトリーをクローンする"
+    ]
+  },
+  {
+    "index": "it22",
+    "category": "IT loanwords",
+    "input": "リポジトリヲフォークスル",
+    "expected_output": [
+      "リポジトリをフォークする",
+      "リポジトリーをフォークする"
+    ]
+  },
+  {
+    "index": "it23",
+    "category": "IT loanwords",
+    "input": "イゾンカンケイヲインストールスル",
+    "expected_output": [
+      "依存関係をインストールする"
+    ]
+  },
+  {
+    "index": "it24",
+    "category": "IT loanwords",
+    "input": "ヘンコウヲロールバックシタ",
+    "expected_output": [
+      "変更をロールバックした"
+    ]
+  },
+  {
+    "index": "it25",
+    "category": "IT loanwords",
+    "input": "キャッシュヲクリアスル",
+    "expected_output": [
+      "キャッシュをクリアする"
+    ]
+  },
+  {
+    "index": "it26",
+    "category": "IT loanwords",
+    "input": "コンフリクトヲカイショウスル",
+    "expected_output": [
+      "コンフリクトを解消する"
+    ]
+  },
+  {
+    "index": "it27",
+    "category": "IT loanwords",
+    "input": "リベースシテカラプッシュスル",
+    "expected_output": [
+      "リベースしてからプッシュする"
+    ]
+  },
+  {
+    "index": "it28",
+    "category": "IT loanwords",
+    "input": "ステージングカンキョウデカクニンスル",
+    "expected_output": [
+      "ステージング環境で確認する"
+    ]
+  },
+  {
+    "index": "it29",
+    "category": "IT loanwords",
+    "input": "タイムアウトガハッセイシタ",
+    "expected_output": [
+      "タイムアウトが発生した"
+    ]
+  },
+  {
+    "index": "it30",
+    "category": "IT loanwords",
+    "input": "レイテンシガカイゼンシタ",
+    "expected_output": [
+      "レイテンシが改善した",
+      "レイテンシーが改善した"
+    ]
+  },
+  {
+    "index": "it31",
+    "category": "IT loanwords",
+    "input": "スループットヲハカル",
+    "expected_output": [
+      "スループットを測る",
+      "スループットを計る"
+    ]
+  },
+  {
+    "index": "it32",
+    "category": "IT loanwords",
+    "input": "ログヲパーススル",
+    "expected_output": [
+      "ログをパースする"
+    ]
+  },
+  {
+    "index": "it33",
+    "category": "IT loanwords",
+    "input": "トークンヲハッコウスル",
+    "expected_output": [
+      "トークンを発行する"
+    ]
+  },
+  {
+    "index": "it34",
+    "category": "IT loanwords",
+    "input": "コミットメッセージヲカク",
+    "expected_output": [
+      "コミットメッセージを書く"
+    ]
+  },
+  {
+    "index": "it35",
+    "category": "IT loanwords",
+    "input": "ベンチマークヲトル",
+    "expected_output": [
+      "ベンチマークを取る"
+    ]
+  },
+  {
+    "index": "it36",
+    "category": "IT loanwords",
+    "input": "ライブラリヲアップデートスル",
+    "expected_output": [
+      "ライブラリをアップデートする",
+      "ライブラリーをアップデートする"
+    ]
+  },
+  {
+    "index": "it37",
+    "category": "IT loanwords",
+    "input": "フロントエンドトバックエンド",
+    "expected_output": [
+      "フロントエンドとバックエンド"
+    ]
+  },
+  {
+    "index": "it38",
+    "category": "IT loanwords",
+    "input": "デプロイメントノセッテイ",
+    "expected_output": [
+      "デプロイメントの設定"
+    ]
+  }
+]

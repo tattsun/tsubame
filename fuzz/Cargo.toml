@@ -1,0 +1,126 @@
+# Fuzz targets for the decoders of both IPC formats, the engine host as a
+# sandboxed application meets it, the dictionary import and the updater's
+# readers. Run with cargo-fuzz; see README.md here.
+#
+# This is a workspace of its own on purpose: the fuzzing runtime
+# (libfuzzer-sys and what it needs to build) is a development tool. Keeping
+# it out of the main workspace keeps it out of the main Cargo.lock, out of
+# every shipped binary and out of the dependency review of the product.
+
+[package]
+name = "tsubame-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tsubame-ipc = { path = "../crates/tsubame-ipc" }
+# The format the engine host and its inference process speak.
+tsubame-neural = { path = "../crates/tsubame-neural" }
+# The engine host itself, run in-process by `sandboxed_session`; the
+# core, for the dictionary builder of that target's test dictionary and
+# for dictionary files brought from other input methods (`import_file`).
+# Both pure Rust, no new third-party crates.
+tsubame-core = { path = "../crates/tsubame-core" }
+tsubame-host = { path = "../crates/tsubame-host" }
+# The updater's readers of what it downloads (manifest, signature,
+# statement, redirects). Pure Rust apart from its Windows-only module.
+tsubame-update = { path = "../crates/tsubame-update" }
+
+[[bin]]
+name = "decode_reply"
+path = "fuzz_targets/decode_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_request"
+path = "fuzz_targets/decode_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_file"
+path = "fuzz_targets/import_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sandboxed_session"
+path = "fuzz_targets/sandboxed_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_address"
+path = "fuzz_targets/update_address.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_manifest"
+path = "fuzz_targets/update_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_package"
+path = "fuzz_targets/update_package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_signature"
+path = "fuzz_targets/update_signature.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_statement"
+path = "fuzz_targets/update_statement.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_frames"
+path = "fuzz_targets/wire_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_reply"
+path = "fuzz_targets/wire_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_request"
+path = "fuzz_targets/wire_request.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

@@ -1,0 +1,266 @@
+[
+  {
+    "index": "u01",
+    "category": "registered word meant",
+    "input": "ばえない",
+    "expected_output": [
+      "映えない"
+    ]
+  },
+  {
+    "index": "u02",
+    "category": "registered word meant",
+    "input": "ばえた",
+    "expected_output": [
+      "映えた"
+    ]
+  },
+  {
+    "index": "u03",
+    "category": "registered word meant",
+    "input": "こうた",
+    "expected_output": [
+      "乞うた"
+    ]
+  },
+  {
+    "index": "u04",
+    "category": "registered word meant",
+    "input": "いった",
+    "expected_output": [
+      "逝った"
+    ]
+  },
+  {
+    "index": "u05",
+    "category": "registered word meant",
+    "input": "じわった",
+    "expected_output": [
+      "ジワった"
+    ]
+  },
+  {
+    "index": "u06",
+    "category": "registered word meant",
+    "input": "ぐぐらない",
+    "expected_output": [
+      "ググらない"
+    ]
+  },
+  {
+    "index": "u07",
+    "category": "registered word meant",
+    "input": "ばずった",
+    "expected_output": [
+      "バズった"
+    ]
+  },
+  {
+    "index": "u08",
+    "category": "registered word meant",
+    "input": "ちるかった",
+    "expected_output": [
+      "チルかった"
+    ]
+  },
+  {
+    "index": "u09",
+    "category": "registered word meant",
+    "input": "えもくない",
+    "expected_output": [
+      "エモくない"
+    ]
+  },
+  {
+    "index": "u10",
+    "category": "registered word meant",
+    "input": "はるとが",
+    "expected_output": [
+      "陽翔が"
+    ]
+  },
+  {
+    "index": "u11",
+    "category": "registered word meant",
+    "input": "つばさに",
+    "expected_output": [
+      "翼沙に"
+    ]
+  },
+  {
+    "index": "u12",
+    "category": "registered word meant",
+    "input": "つくばねで",
+    "expected_output": [
+      "筑羽根で"
+    ]
+  },
+  {
+    "index": "u13",
+    "category": "registered word meant",
+    "input": "てんきを",
+    "expected_output": [
+      "天機を"
+    ]
+  },
+  {
+    "index": "u14",
+    "category": "ordinary sentence",
+    "input": "がっこうにいく",
+    "expected_output": [
+      "学校に行く"
+    ]
+  },
+  {
+    "index": "u15",
+    "category": "ordinary sentence",
+    "input": "えきにいった",
+    "expected_output": [
+      "駅に行った"
+    ]
+  },
+  {
+    "index": "u16",
+    "category": "ordinary sentence",
+    "input": "あしたいきます",
+    "expected_output": [
+      "明日行きます"
+    ]
+  },
+  {
+    "index": "u17",
+    "category": "ordinary sentence",
+    "input": "こうしてみる",
+    "expected_output": [
+      "こうしてみる"
+    ]
+  },
+  {
+    "index": "u18",
+    "category": "ordinary sentence",
+    "input": "かれがきた",
+    "expected_output": [
+      "彼が来た"
+    ]
+  },
+  {
+    "index": "u19",
+    "category": "ordinary sentence",
+    "input": "きたにむかう",
+    "expected_output": [
+      "北に向かう"
+    ]
+  },
+  {
+    "index": "u20",
+    "category": "ordinary sentence",
+    "input": "えいがをみた",
+    "expected_output": [
+      "映画を見た"
+    ]
+  },
+  {
+    "index": "u21",
+    "category": "ordinary sentence",
+    "input": "じをかく",
+    "expected_output": [
+      "字を書く"
+    ]
+  },
+  {
+    "index": "u22",
+    "category": "ordinary sentence",
+    "input": "りょうりをつくる",
+    "expected_output": [
+      "料理を作る"
+    ]
+  },
+  {
+    "index": "u23",
+    "category": "ordinary sentence",
+    "input": "それはよいかんがえだ",
+    "expected_output": [
+      "それは良い考えだ"
+    ]
+  },
+  {
+    "index": "u24",
+    "category": "ordinary sentence",
+    "input": "あしがはやい",
+    "expected_output": [
+      "足が速い"
+    ]
+  },
+  {
+    "index": "u25",
+    "category": "ordinary sentence",
+    "input": "これでいいかな",
+    "expected_output": [
+      "これでいいかな"
+    ]
+  },
+  {
+    "index": "u26",
+    "category": "ordinary sentence",
+    "input": "そらがあおい",
+    "expected_output": [
+      "空が青い"
+    ]
+  },
+  {
+    "index": "u27",
+    "category": "ordinary sentence",
+    "input": "まちにでる",
+    "expected_output": [
+      "町に出る"
+    ]
+  },
+  {
+    "index": "u28",
+    "category": "ordinary sentence",
+    "input": "しろいいぬ",
+    "expected_output": [
+      "白い犬"
+    ]
+  },
+  {
+    "index": "u29",
+    "category": "ordinary sentence",
+    "input": "ともだちにあいにいく",
+    "expected_output": [
+      "友達に会いに行く"
+    ]
+  },
+  {
+    "index": "u30",
+    "category": "ordinary sentence",
+    "input": "てんきがいい",
+    "expected_output": [
+      "天気がいい"
+    ]
+  },
+  {
+    "index": "u31",
+    "category": "ordinary sentence",
+    "input": "かいしゃにいく",
+    "expected_output": [
+      "会社に行く"
+    ]
+  },
+  {
+    "index": "u32",
+    "category": "ordinary sentence",
+    "input": "みらいをかんがえる",
+    "expected_output": [
+      "未来を考える"
+    ]
+  },
+  {
+    "index": "u33",
+    "category": "ordinary sentence",
+    "input": "いってきます",
+    "expected_output": [
+      "行ってきます"
+    ]
+  }
+]

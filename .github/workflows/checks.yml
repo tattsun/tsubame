@@ -1,0 +1,249 @@
+name: Checks
+
+# The checks of the code, on Linux: formatting, lint for the three systems,
+# every test Linux can run, the oldest Rust, the documents, licences and the
+# workflows' own rules. A merge into main waits for these and for nothing
+# else (docs/ci.md, "The checks a merge waits for"), so they are made to end
+# within a minute of a push: three jobs that start by themselves (a job that
+# waits for another waits for a runner twice), on the build of the last push
+# to main.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Every night at 17:29 UTC: the advisories change without the code.
+    - cron: "29 17 * * *"
+  workflow_dispatch:
+
+# Read-only token, no secrets: safe to run on pull requests from forks.
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the run of the older one; every
+# other run gets a group of its own and is never cancelled (as in ci.yml).
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+# Build caches (docs/ci.md, "Build caches"): a push to main builds from
+# nothing and saves what it built; a pull request restores the newest of
+# those and saves nothing; every other run uses none. So a cache can make a
+# pull request faster, but no pull request can change what another one or
+# main builds from, and main's own result never rests on a cache.
+# scripts/check-workflows.py keeps it that way.
+env:
+  CARGO_TERM_COLOR: always
+  # With the cache, an edit of tsubame-core builds the tests again in
+  # seconds instead of half a minute.
+  CARGO_INCREMENTAL: "1"
+  # No debug information: a third of the size, and faster to link. A panic
+  # still names its file and line.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  # Oldest Rust the workspace promises to build with (`rust-version`).
+  MSRV: "1.88.0"
+
+jobs:
+  # ubuntu-24.04 by name in all three: `ubuntu-latest` is two images while
+  # GitHub moves it to the next one, and a build is only used on the image
+  # it was made on.
+  tests:
+    name: tests (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore main's build
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: checks-tests-ubuntu-24.04-${{ hashFiles('rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: checks-tests-ubuntu-24.04-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh --from-image
+      - name: Let Cargo see which sources changed
+        run: python3 -I -B scripts/ci-build-cache.py restore target
+      # Every test program Cargo builds, eight at a time: most of them wait
+      # more than they compute. The inference worker's looks at what every
+      # program of the user has registered, so it runs alone; the neural
+      # lane's runs its tests one after another in one process, so each
+      # gets its own (scripts/ci-test.py).
+      - name: Tests
+        run: |
+          python3 -I -B scripts/ci-test.py --jobs 8 --alone tsubame-ipc/worker --split tsubame-host/neural \
+            --first tsubame-cli/cli --first tsubame-ipc/access_unix -- --workspace --locked
+        env:
+          # Enables the access-control tests that need a second user.
+          TSUBAME_TEST_SUDO: "1"
+      - name: Note what was built
+        if: ${{ github.event_name == 'push' }}
+        run: python3 -I -B scripts/ci-build-cache.py record target
+      - name: Save the build
+        if: ${{ github.event_name == 'push' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: checks-tests-ubuntu-24.04-${{ hashFiles('rust-toolchain.toml') }}-${{ github.sha }}
+
+  lint:
+    name: fmt, clippy (Linux, Windows, macOS)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore main's build
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: checks-lint-ubuntu-24.04-${{ hashFiles('rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: checks-lint-ubuntu-24.04-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh --from-image x86_64-pc-windows-msvc i686-pc-windows-msvc aarch64-apple-darwin
+      - name: Let Cargo see which sources changed
+        run: python3 -I -B scripts/ci-build-cache.py restore target
+      - name: Format
+        run: cargo fmt --all --check
+      # Clippy checks without linking, so Linux can read the code of every
+      # system: the Windows text service in both its sizes, and what only
+      # macOS builds.
+      - name: Clippy
+        run: |
+          cargo clippy --workspace --all-targets --locked \
+            --target x86_64-unknown-linux-gnu --target x86_64-pc-windows-msvc \
+            --target i686-pc-windows-msvc --target aarch64-apple-darwin -- -D warnings
+      - name: Note what was built
+        if: ${{ github.event_name == 'push' }}
+        run: python3 -I -B scripts/ci-build-cache.py record target
+      - name: Save the build
+        if: ${{ github.event_name == 'push' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: checks-lint-ubuntu-24.04-${{ hashFiles('rust-toolchain.toml') }}-${{ github.sha }}
+
+  rules:
+    name: rules, licenses, docs, oldest Rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The workflows' own rules (actions pinned by hash, no credentials
+      # kept, no expressions in scripts, releases without caches), and the
+      # import checks' parsing and scans for network names (Windows and
+      # macOS), each against examples of what it must catch first; and
+      # scripts/download.sh against a local server that fails.
+      - name: Workflow rules and the scripts' self-tests
+        run: |
+          python3 -I scripts/check-workflows.py --self-test
+          python3 -I -B scripts/ci-docs-only.py --self-test
+          python3 -I scripts/check-pe-imports.py --self-test
+          python3 -I scripts/check-macho-imports.py --self-test
+          python3 -I -B scripts/ci-test.py --self-test
+          python3 -I -B scripts/ci-build-cache.py --self-test
+          python3 -I -B scripts/ci-windows-plan.py --self-test
+          python3 -I -B scripts/ci-download-test.py
+      # Every relative link between the Markdown files, and every #anchor
+      # in them, resolves (docs/README.md is the index); the site's links
+      # stay inside site/ and it loads nothing from elsewhere
+      # (docs/site.md). External links are not fetched. A second or so.
+      - name: Links between the documents
+        run: python3 -I -B scripts/check-links.py --self-test
+      # The Windows icon is what scripts/make-icon.py draws from the site's
+      # mark, and holds nothing but the images (docs/windows-frontend.md,
+      # "The icon"). A second or two.
+      - name: The Windows icon is the mark, drawn
+        run: python3 -I -B scripts/make-icon.py --check
+      # The COM interfaces declared by hand against the tables of Microsoft's
+      # `windows` crate. A second or two, most of it the download.
+      - name: COM declarations match Microsoft's bindings
+        run: scripts/ci-com-declarations.sh
+      - name: Restore main's build
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: checks-rules-ubuntu-24.04-${{ hashFiles('rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: checks-rules-ubuntu-24.04-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh --from-image
+      - name: Let Cargo see which sources changed
+        run: python3 -I -B scripts/ci-build-cache.py restore target
+      - name: Licenses and advisories (cargo-deny)
+        run: scripts/ci-cargo-deny.sh --all-features --locked check
+      # The model's runtime (llama.cpp, in tsubame-infer) belongs in the
+      # process without rights. The engine host, which sees every keystroke,
+      # must never link it, whatever features are on.
+      - name: The host does not link the model runtime
+        run: |
+          cargo tree --locked -p tsubame-host -e normal,build --all-features > host-tree.txt
+          if grep -E 'tsubame-infer|tsubame-cli' host-tree.txt; then
+            echo "tsubame-host depends on the inference runtime" >&2
+            exit 1
+          fi
+      - name: Docs
+        run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Minimum supported Rust version
+        run: |
+          rustup toolchain install "$MSRV" --profile minimal --no-self-update
+          cargo "+$MSRV" check --workspace --all-targets --locked
+      - name: Note what was built
+        if: ${{ github.event_name == 'push' }}
+        run: python3 -I -B scripts/ci-build-cache.py record target
+      - name: Save the build
+        if: ${{ github.event_name == 'push' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: checks-rules-ubuntu-24.04-${{ hashFiles('rust-toolchain.toml') }}-${{ github.sha }}
+
+  # Each push to main saves three new builds, about 1.1 GB, and a pull
+  # request restores the newest: the older ones would push the models and
+  # the data out of the 10 GB GitHub keeps for this repository. The newest
+  # stays, for the pull requests pushed until this run has saved its own.
+  old-builds:
+    name: delete main's older builds
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete all but the newest of each
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for kind in tests lint rules; do
+            gh cache list --ref refs/heads/main --key "checks-$kind-" --sort created_at --order desc --limit 100 \
+              --json id,key --jq '.[1:][] | "\(.id) \(.key)"' |
+              while read -r id key; do
+                echo "$key"
+                gh cache delete "$id"
+              done
+          done

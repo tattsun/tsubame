@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The engine host (tsubame.app/Contents/MacOS/tsubame-host), a launchd agent
+  of the user. No entitlements, and no App Sandbox: inside it the host
+  could neither read how much memory the inference program uses nor end
+  it (docs/macos-frontend.md, "Why the host is not in App Sandbox"). It
+  applies a sandbox profile of its own as it starts, which refuses IP
+  networking and starting programs (docs/ipc-security.md, "The host's own
+  sandbox on macOS").
+
+  A release's host also claims its team's app group,
+  com.apple.security.application-groups = [<Team ID>.io.github.tattsun.tsubame],
+  whose container keeps the user's data (docs/user-data.md). The Team ID
+  is in no file of this repository, so sign-programs.sh adds the group at
+  signing time, and check-entitlements.py expects it there and nowhere
+  else. No file here may name a group.
+-->
+<plist version="1.0">
+<dict/>
+</plist>

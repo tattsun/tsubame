@@ -1,0 +1,200 @@
+name: Fuzz
+
+# Fuzzes the decoders of both IPC formats, the engine host as a sandboxed
+# application meets it, the import of dictionary files from other input
+# methods, and what the updaters read (see fuzz/README.md): every night, on
+# demand for a chosen time and targets (`gh workflow run fuzz.yml --ref
+# <branch> -f seconds=600 -f targets="decode_request frames"`), and briefly
+# (60 seconds a target, up to four targets a job) on pull requests that
+# touch the protocol code, the host, the import or the updaters.
+on:
+  schedule:
+    # Every night at 18:07 UTC, ten minutes a target.
+    - cron: "7 18 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds to run each target
+        default: "600"
+      targets:
+        description: The targets to run, separated by spaces (empty for all)
+        default: ""
+  pull_request:
+    paths:
+      - crates/tsubame-ipc/src/proto/**
+      - crates/tsubame-neural/src/wire.rs
+      - crates/tsubame-host/src/**
+      - crates/tsubame-core/src/user/**
+      - crates/tsubame-update/src/**
+      - fuzz/**
+      - .github/workflows/fuzz.yml
+
+# Read-only token, no secrets: safe to run on pull requests from forks.
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the run of the older one. Every
+# other run gets a group of its own and is never cancelled: with a shared
+# group, GitHub would drop a run that is waiting when a third one arrives.
+concurrency:
+  group: fuzz-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  # The sanitizers need a nightly compiler. Pinned, like the stable one.
+  FUZZ_TOOLCHAIN: nightly-2026-12-01
+  # cargo-fuzz is built from its crates.io source, checked against this
+  # SHA-256 first (the one the crates.io index records for the version).
+  CARGO_FUZZ_VERSION: "0.13.2"
+  CARGO_FUZZ_SHA256: 5acfd01930e49823e58c30dd8012d3338a620377d7c7d4cc140ca4b2169400e2
+
+jobs:
+  # The targets are the files in fuzz/fuzz_targets: adding a target means
+  # adding its file (and its [[bin]] in fuzz/Cargo.toml), not editing a list
+  # here that every other new target edits too.
+  #
+  # Each job of the matrix below fuzzes a group of targets, one after the
+  # other. On a pull request a group has up to four (a minute each), instead
+  # of one job per target: every job has the same minute or so of setting up
+  # and building, and a job per target would take the runners that the
+  # checks of other pull requests wait for (docs/ci.md, "Runners"). Every
+  # other run has one target a job.
+  targets:
+    name: list the targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      groups: ${{ steps.list.outputs.groups }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: List fuzz/fuzz_targets
+        id: list
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          size=1
+          [ "$EVENT" = pull_request ] && size=4
+          groups="" group="" count=0
+          for file in fuzz/fuzz_targets/*.rs; do
+            [ -f "$file" ] || continue
+            name=$(basename "$file" .rs)
+            case "$name" in
+              ''|*[!a-z0-9_]*) echo "error: unexpected file name: $file" >&2; exit 1 ;;
+            esac
+            group="$group${group:+ }$name"
+            count=$((count + 1))
+            if [ "$count" -eq "$size" ]; then
+              groups="$groups${groups:+,}\"$group\""
+              group="" count=0
+            fi
+          done
+          [ -n "$group" ] && groups="$groups${groups:+,}\"$group\""
+          if [ -z "$groups" ]; then
+            echo "error: no fuzz targets in fuzz/fuzz_targets" >&2
+            exit 1
+          fi
+          echo "groups: [$groups]"
+          echo "groups=[$groups]" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: ${{ matrix.targets }}
+    needs: targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Started by hand with `-f targets=...`: only those targets do anything
+      # (by hand, a group is one target).
+      SELECTED: ${{ !inputs.targets || contains(format(' {0} ', inputs.targets), format(' {0} ', matrix.targets)) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        targets: ${{ fromJSON(needs.targets.outputs.groups) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.SELECTED == 'true'
+        with:
+          persist-credentials: false
+      - name: Install the toolchains
+        if: env.SELECTED == 'true'
+        run: |
+          scripts/ci-install-rust.sh
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Install cargo-fuzz
+        if: env.SELECTED == 'true'
+        run: |
+          set -euo pipefail
+          crate="$RUNNER_TEMP/cargo-fuzz-$CARGO_FUZZ_VERSION.crate"
+          . scripts/download.sh
+          download "https://static.crates.io/crates/cargo-fuzz/cargo-fuzz-$CARGO_FUZZ_VERSION.crate" "$crate"
+          echo "$CARGO_FUZZ_SHA256  $crate" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/cargo-fuzz-src"
+          tar -xzf "$crate" -C "$RUNNER_TEMP/cargo-fuzz-src"
+          cargo install --locked --path "$RUNNER_TEMP/cargo-fuzz-src/cargo-fuzz-$CARGO_FUZZ_VERSION"
+      - name: Check that fuzz/Cargo.lock is current
+        if: env.SELECTED == 'true'
+        # cargo-fuzz has no --locked; a lockfile that is current is not
+        # touched by the build, so this makes the build use exactly it.
+        run: cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
+      - name: Fuzz
+        if: env.SELECTED == 'true'
+        env:
+          TARGETS: ${{ matrix.targets }}
+          EVENT: ${{ github.event_name }}
+          REQUESTED: ${{ inputs.seconds }}
+        run: |
+          case "$EVENT" in
+            pull_request) seconds=60 ;;
+            workflow_dispatch) seconds="$REQUESTED" ;;
+            *) seconds=600 ;;
+          esac
+          case "$seconds" in
+            ''|*[!0-9]*) echo "error: seconds must be a number" >&2; exit 2 ;;
+          esac
+          # Every target of the group runs, also after one has failed.
+          failed=""
+          for target in $TARGETS; do
+            echo "::group::$target, $seconds s"
+            mkdir -p "fuzz/corpus/$target"
+            cargo "+$FUZZ_TOOLCHAIN" fuzz run "$target" \
+              "$PWD/fuzz/corpus/$target" "$PWD/fuzz/seeds/$target" -- \
+              -max_total_time="$seconds" -max_len=70000 -rss_limit_mb=1024 || failed="$failed $target"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::fuzzing failed:$failed (the input is printed by the next step)"
+            exit 1
+          fi
+      - name: Print the failing input
+        if: failure()
+        run: |
+          # The inputs are bytes the fuzzer made up; nothing private.
+          for file in fuzz/artifacts/*/*; do
+            [ -f "$file" ] || continue
+            echo "== $file (base64)"
+            base64 "$file"
+          done
+
+  dependencies:
+    name: advisories for the fuzzing tools (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Advisories and sources only: the fuzzing runtime contains LLVM's
+      # libFuzzer, whose license is not on the list for shipped code, and it
+      # is not shipped.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: fuzz/Cargo.toml
+          command: check
+          command-arguments: advisories sources
+          arguments: --all-features --locked

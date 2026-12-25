@@ -1,0 +1,10 @@
+# Models the neural lane knows, one per line:
+#
+#   name  prompt-format  size-in-bytes  sha256  url
+#
+# Read by scripts/fetch-model.sh, which downloads a model to
+# data/models/<name>.gguf, and compiled into the crate (src/model.rs), which
+# refuses to load a file whose SHA-256 differs. The URL names an immutable
+# revision. Weights are never stored in this repository; see
+# THIRD_PARTY_NOTICES for their license.
+zenz-v3.2-small zenz-v3 73871936 29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673 https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/resolve/ef3e66e3665fe6a19598e6578e9b88a994b647fd/ggml-model-Q5_K_M.gguf

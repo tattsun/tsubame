@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The updater (tsubame.app/Contents/MacOS/tsubame-update), which a launchd
+  agent starts as each logged-in user: it checks GitHub's releases once a
+  day, downloads and checks a newer package in its own container, and
+  opens it in Installer. App Sandbox: the network as a client, its
+  container, the updater's preferences, and Gatekeeper's service; none of
+  the user's files, and no app group, so not the user's data in the engine
+  host's container.
+  What each process of tsubame may do: docs/macos-frontend.md; the
+  updater's threat model: docs/updater.md, "macOS".
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <!-- GitHub's releases, over https (Fetch.swift). -->
+  <key>com.apple.security.network.client</key>
+  <true/>
+  <!--
+    The updater's preferences (TSUBAME_UPDATE_DOMAIN in ids.sh), in
+    ~/Library/Preferences: the user's switch, which the settings app
+    writes, an organisation's value, and what the last check found, which
+    the settings app shows. This one domain.
+  -->
+  <key>com.apple.security.temporary-exception.shared-preference.read-write</key>
+  <array>
+    <string>io.github.tattsun.tsubame.update</string>
+  </array>
+  <!--
+    Gatekeeper's assessment of the checked package (check 5): the Security
+    framework's SecAssessmentCreate asks syspolicyd, through this Mach
+    service, which App Sandbox otherwise refuses. This one service.
+  -->
+  <key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+  <array>
+    <string>com.apple.security.syspolicy</string>
+  </array>
+</dict>
+</plist>

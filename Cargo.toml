@@ -1,0 +1,68 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/tsubame-core",
+    "crates/tsubame-cli",
+    "crates/tsubame-ipc",
+    "crates/tsubame-host",
+    "crates/tsubame-neural",
+    "crates/tsubame-infer",
+    "crates/tsubame-frontend",
+    "crates/tsubame-look",
+    "crates/tsubame-tsf",
+    "crates/tsubame-imk",
+    "crates/tsubame-settings",
+    "crates/tsubame-settings-macos",
+    "crates/tsubame-update",
+    "crates/tsubame-update-macos",
+    # The custom actions of the Windows installer (not installed).
+    "packaging/windows/setup",
+]
+# A workspace of its own: fuzzing tools stay out of this one's lockfile.
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.5.2"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tattsun/tsubame"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+
+# For working on the code locally: `cargo build --profile quick` writes to
+# target/quick/. The same optimizations as release, so the benchmarks of
+# results (accuracy, learning, suggestions) print the same figures, but no
+# link-time optimization, 16 parts compiled in parallel and incremental
+# builds, so that a build after an edit is much faster
+# (docs/development.md, "Building faster while you work"). Timings are
+# only comparable between --release builds, which CI and releases use.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
+# Dictionary builds in tests are much faster with optimizations. Level 1
+# builds sooner than 2, after an edit and from nothing, by more than the
+# tests then take longer. (The accuracy and latency benchmarks are only
+# meaningful with a release's: `--release`, or `--profile quick`.)
+[profile.dev.package.tsubame-core]
+opt-level = 1
+
+# The command-line tool's tests run its benchmarks, which time their machine
+# by hashing 64 MiB several times: most of those tests' time without
+# optimizations. Level 1 builds as fast after an edit.
+[profile.dev.package.tsubame-cli]
+opt-level = 1

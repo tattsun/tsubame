@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The scheduled task of the updater (docs/updater.md), registered by the
+  installer as "tsubame-update" with schtasks.exe from Windows
+  (tsubame.wxs). scripts/build-installer.ps1 checks it and gives it to the
+  package in UTF-16, the encoding of Windows' own task files.
+
+  - Runs tsubame-update.exe as the local system account, with one fixed
+    argument: nothing a user sets reaches the program from the task.
+  - Once a day, at a time of day that Windows picks at random within eight
+    hours each day, and as soon as the computer is on if it was off then;
+    only when there is a network. Never two at once.
+  - The access list: the system account and administrators have it all;
+    users may read it and run it (FRFX: "Check now" in the settings
+    program asks Windows to run it), not change or delete it.
+
+  The installation directory is always "tsubame" in the system's Program
+  Files (tsubame.wxs: its Id is private), so the path is written here; the
+  task scheduler expands %ProgramFiles% for the system account.
+-->
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>tsubame</Author>
+    <Description>Checks once a day whether a newer version of tsubame is offered on GitHub and installs it, when automatic updates are on (tsubame's settings, Updates).</Description>
+    <URI>\tsubame-update</URI>
+    <SecurityDescriptor>D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)</SecurityDescriptor>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>2026-01-01T09:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+      <RandomDelay>PT8H</RandomDelay>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="System">
+      <UserId>S-1-5-18</UserId>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT2H</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="System">
+    <Exec>
+      <Command>"%ProgramFiles%\tsubame\tsubame-update.exe"</Command>
+      <Arguments>scheduled</Arguments>
+    </Exec>
+  </Actions>
+</Task>

@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xar>
+ <toc>
+  <creation-time>1970-01-01T00:00:00</creation-time>
+  <checksum style="sha1">
+   <offset>0</offset>
+   <size>20</size>
+  </checksum>
+  <file id="13">
+   <data>
+    <length>338</length>
+    <offset>843</offset>
+    <size>743</size>
+    <encoding style="application/x-gzip"/>
+    <extracted-checksum style="sha1">c5f716e2262c45335459bb79c28475073c2dc6f8</extracted-checksum>
+    <archived-checksum style="sha1">dcdd5c98e064b3f911dc5379d21e751c687bef7b</archived-checksum>
+   </data>
+   <type>file</type>
+   <name>Distribution</name>
+  </file>
+  <file id="4">
+   <ctime>1970-01-01T00:00:00Z</ctime>
+   <mtime>1970-01-01T00:00:00Z</mtime>
+   <atime>1970-01-01T00:00:00Z</atime>
+   <group>wheel</group>
+   <gid>0</gid>
+   <user>root</user>
+   <uid>0</uid>
+   <mode>0700</mode>
+   <deviceno>0</deviceno>
+   <inode>0</inode>
+   <type>directory</type>
+   <name>Resources</name>
+   <file id="5">
+    <ctime>1970-01-01T00:00:00Z</ctime>
+    <mtime>1970-01-01T00:00:00Z</mtime>
+    <atime>1970-01-01T00:00:00Z</atime>
+    <group>wheel</group>
+    <gid>0</gid>
+    <user>root</user>
+    <uid>0</uid>
+    <mode>0700</mode>
+    <deviceno>0</deviceno>
+    <inode>0</inode>
+    <type>directory</type>
+    <name>ja.lproj</name>
+    <file id="6">
+     <data>
+      <length>91</length>
+      <offset>423</offset>
+      <size>96</size>
+      <encoding style="application/x-gzip"/>
+      <extracted-checksum style="sha1">1e6d63951182f6eaf3ef92aa9db64e940c884ed5</extracted-checksum>
+      <archived-checksum style="sha1">85c7a4ae7ead4386277ca9df04e570ad5c51e43a</archived-checksum>
+     </data>
+     <type>file</type>
+     <name>welcome.html</name>
+    </file>
+    <file id="7">
+     <data>
+      <length>94</length>
+      <offset>514</offset>
+      <size>99</size>
+      <encoding style="application/x-gzip"/>
+      <extracted-checksum style="sha1">571800a3e0f4c3bca815f4e180fcaed4864e637d</extracted-checksum>
+      <archived-checksum style="sha1">0bc202f0930aba34788306b7d82dfab66ee94780</archived-checksum>
+     </data>
+     <type>file</type>
+     <name>conclusion.html</name>
+    </file>
+    <file id="8">
+     <data>
+      <length>42</length>
+      <offset>608</offset>
+      <size>34</size>
+      <encoding style="application/x-gzip"/>
+      <extracted-checksum style="sha1">5a3c2c83b86d64750c0fbbc1df5a4b525da412e6</extracted-checksum>
+      <archived-checksum style="sha1">a76490073e4277ba9ed53b64969439a3ee280ab5</archived-checksum>
+     </data>
+     <type>file</type>
+     <name>Localizable.strings</name>
+    </file>
+   </file>
+   <file id="9">
+    <ctime>1970-01-01T00:00:00Z</ctime>
+    <mtime>1970-01-01T00:00:00Z</mtime>
+    <atime>1970-01-01T00:00:00Z</atime>
+    <group>wheel</group>
+    <gid>0</gid>
+    <user>root</user>
+    <uid>0</uid>
+    <mode>0700</mode>
+    <deviceno>0</deviceno>
+    <inode>0</inode>
+    <type>directory</type>
+    <name>en.lproj</name>
+    <file id="10">
+     <data>
+      <length>78</length>
+      <offset>650</offset>
+      <size>85</size>
+      <encoding style="application/x-gzip"/>
+      <extracted-checksum style="sha1">aabd1c8b43e1ed7ec842fa63bd4012b691c1b999</extracted-checksum>
+      <archived-checksum style="sha1">55423f0ea2f41492ad9d025aafdfb2ac4a2469f2</archived-checksum>
+     </data>
+     <type>file</type>
+     <name>welcome.html</name>
+    </file>
+    <file id="11">
+     <data>
+      <length>76</length>
+      <offset>728</offset>
+      <size>83</size>
+      <encoding style="application/x-gzip"/>
+      <extracted-checksum style="sha1">80e5a257cb1c0b44cc393da90945c4cddf83014b</extracted-checksum>
+      <archived-checksum style="sha1">a6a1103c6da5b0806d6995bd21a63ef1eb3675fe</archived-checksum>
+     </data>
+     <type>file</type>
+     <name>conclusion.html</name>
+    </file>
+    <file id="12">
+     <data>
+      <length>39</length>
+      <offset>804</offset>
+      <size>31</size>
+      <encoding style="application/x-gzip"/>
+      <extracted-checksum style="sha1">a681a4afdaf992f7de27f6e53e5b858775ffbbbc</extracted-checksum>
+      <archived-checksum style="sha1">3722d2de993e0c3bc409c7aa56af2749bf79cc9c</archived-checksum>
+     </data>
+     <type>file</type>
+     <name>Localizable.strings</name>
+    </file>
+   </file>
+  </file>
+  <file id="1">
+   <ctime>1970-01-01T00:00:00Z</ctime>
+   <mtime>1970-01-01T00:00:00Z</mtime>
+   <atime>1970-01-01T00:00:00Z</atime>
+   <group>wheel</group>
+   <gid>0</gid>
+   <user>root</user>
+   <uid>0</uid>
+   <mode>0700</mode>
+   <deviceno>0</deviceno>
+   <inode>0</inode>
+   <type>directory</type>
+   <name>tsubame-uninstall.pkg</name>
+   <file id="2">
+    <data>
+     <length>111</length>
+     <encoding style="application/octet-stream"/>
+     <offset>20</offset>
+     <size>111</size>
+     <extracted-checksum style="sha1">9af5842324b83c58cdeb13f12d670938e892a8d4</extracted-checksum>
+     <archived-checksum style="sha1">9af5842324b83c58cdeb13f12d670938e892a8d4</archived-checksum>
+    </data>
+    <FinderCreateTime>
+     <nanoseconds>0</nanoseconds>
+     <time>1970-01-01T00:00:00</time>
+    </FinderCreateTime>
+    <ctime>1970-01-01T00:00:00Z</ctime>
+    <mtime>1970-01-01T00:00:00Z</mtime>
+    <atime>1970-01-01T00:00:00Z</atime>
+    <group>wheel</group>
+    <gid>0</gid>
+    <user>root</user>
+    <uid>0</uid>
+    <mode>0644</mode>
+    <deviceno>0</deviceno>
+    <inode>0</inode>
+    <type>file</type>
+    <name>Scripts</name>
+    <name>Scripts</name>
+   </file>
+   <file id="3">
+    <data>
+     <length>292</length>
+     <offset>131</offset>
+     <size>521</size>
+     <encoding style="application/x-gzip"/>
+     <extracted-checksum style="sha1">b9ec8d559b2ba61f5c9e6a0f355e7fc43cef8864</extracted-checksum>
+     <archived-checksum style="sha1">44fb53209877c415ace9141c1b9d1e98e73451a5</archived-checksum>
+    </data>
+    <type>file</type>
+    <name>PackageInfo</name>
+    <name>PackageInfo</name>
+   </file>
+  </file>
+ </toc>
+</xar>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<pkg-info overwrite-permissions="true" relocatable="false" identifier="io.github.tattsun.tsubame.uninstall" postinstall-action="none" version="0.5.1" format-version="2" generator-version="InstallCmds-1 (1A1)" auth="root" minimumSystemVersion="15.0">
+    <bundle-version/>
+    <upgrade-bundle/>
+    <update-bundle/>
+    <atomic-update-bundle/>
+    <strict-identifier/>
+    <relocate/>
+    <scripts>
+        <postinstall file="./postinstall" timeout="600"/>
+    </scripts>
+</pkg-info>

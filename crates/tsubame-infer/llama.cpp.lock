@@ -1,0 +1,19 @@
+# The llama.cpp revision tsubame builds against. Read by
+# scripts/fetch-llama.sh (which downloads and verifies it) and by build.rs
+# (which refuses to build a checkout that was not verified against it).
+#
+# To move to another revision: change `tag` and `commit`, run
+# `scripts/fetch-llama.sh --print-sha256`, review the upstream diff of
+# include/llama.h against native/tsubame_llama.cpp, and record the new hash.
+repository = https://github.com/ggml-org/llama.cpp.git
+tag = b13132
+commit = 756aea708a097e27c1aa437c4f1a2059c592ab8a
+# The files and directories of the repository that are fetched: what the
+# library is built from, and the licenses. Everything else (tools, examples,
+# tests, documentation, model files: four fifths of the repository) is left
+# out and cannot end up in a build.
+paths = CMakeLists.txt LICENSE cmake ggml include licenses src vendor
+# SHA-256 of `git archive --format=tar <commit> -- <paths>` (see the script
+# for the exact options): a second pin, independent of git's SHA-1 object
+# names, and what a cached copy is checked against.
+archive_sha256 = 4561dcf6f1771d9376bc85eb239acad0bc8cbb3cc905170685cf6b2a604b58d1

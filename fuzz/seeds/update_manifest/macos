@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "product": "tsubame",
+  "sequence": 1797800000,
+  "version": "0.6.0",
+  "minimum_version": "0.1.0",
+  "installers": [
+    {
+      "arch": "arm64",
+      "name": "tsubame-0.6.0-macos-arm64.pkg",
+      "url": "https://github.com/tattsun/tsubame/releases/download/v0.6.0/tsubame-0.6.0-macos-arm64.pkg",
+      "size": 96706048,
+      "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    }
+  ],
+  "authenticode": false,
+  "publisher": "",
+  "keys": {
+    "signing": "SHA256:xWlOaXBk+4ZoxdlQeIsyRh2lU/XtdaZo87K3N4vY78I",
+    "spare": "SHA256:2bsOnSEZBv0cKLwokN+elbFmilPMbbXwcfTIXdFZQBg"
+  }
+}

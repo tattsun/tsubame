@@ -1,0 +1,98 @@
+[package]
+name = "tsubame-settings"
+description = "What tsubame's settings window, word registration and dictionary tool show and do: a model without windows, tested on every platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io: the API is internal and may change at any time.
+publish = false
+
+# The library has no user interface and no operating-system calls. The
+# windows that show it (on Windows, Win32 windows in a program of its own)
+# are a thin layer over it, so a different toolkit or platform replaces only
+# that layer. Everything it changes, it changes through the engine host, as
+# the command-line tool does.
+
+# Embeds the application manifest (Common Controls 6, per-monitor DPI
+# awareness) into the Windows program. Nothing to do elsewhere.
+build = "build.rs"
+
+[[bin]]
+# The windows themselves: `tsubame-settings.exe` (Windows only; elsewhere it
+# says so and exits). The library above stays free of unsafe code and of
+# operating-system calls; all of that is in `src/win`.
+name = "tsubame-settings"
+path = "src/main.rs"
+
+[[bin]]
+# Opens each window as a user gets to it, checks what it shows and does
+# through the engine host, and takes screenshots. For CI on the Windows
+# runner; not in the package (it adds and removes made-up words, and may
+# change the display scale for a while).
+name = "tsubame-settings-check"
+path = "src/bin/check.rs"
+
+[dependencies]
+tsubame-core = { path = "../tsubame-core" }
+# The key table's reader, which the text service uses: a key table the
+# user chooses is described exactly as the text service will read it
+# (`tsubame keys import --dry-run` does the same).
+tsubame-frontend = { path = "../tsubame-frontend" }
+tsubame-ipc = { path = "../tsubame-ipc" }
+# The colours and shapes, shared with the text service's candidate window.
+tsubame-look = { path = "../tsubame-look" }
+
+[target.'cfg(windows)'.dependencies]
+# Microsoft's raw bindings, already used by tsubame-ipc and the text
+# service: plain Win32, nothing else.
+windows-sys = { version = "0.101", features = [
+    # The display configuration: for tsubame-settings-check only, which sets
+    # the display scale for its screenshots.
+    "Win32_Devices_Display",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    # Starting itself at medium integrity: tsubame-settings-check only.
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    # PrintWindow, for the screenshots of tsubame-settings-check.
+    "Win32_Storage_Xps",
+    # UI Automation's COM client, and which process started a window: for
+    # tsubame-settings-check only.
+    "Win32_System_Com",
+    "Win32_System_Console",
+    # A note of a crash, written only when tsubame-settings-check asks.
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    # A dump of a program that stopped answering: tsubame-settings-check
+    # only (MiniDumpWriteDump needs it).
+    "Win32_System_Memory",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    # Which process is in which session: the programs the Updates page
+    # names (win/older.rs).
+    "Win32_System_RemoteDesktop",
+    # Which programs still have an older text service loaded, as Windows'
+    # Restart Manager reports them (win/older.rs).
+    "Win32_System_RestartManager",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+# The tests work through a real engine host running inside the test process.
+tsubame-host = { path = "../tsubame-host" }
+
+[lints]
+workspace = true

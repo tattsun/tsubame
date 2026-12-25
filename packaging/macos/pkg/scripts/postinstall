@@ -1,0 +1,22 @@
+#!/bin/sh
+# The installer package, after its files are in place (as root): in every
+# graphical session, removes a per-user copy of tsubame in the user's own
+# Library, loads the agents of the engine host and of the updater from
+# /Library/LaunchAgents, and ends the input method, which macOS then starts
+# again from the new bundle when it is next needed. Users who are not
+# logged in get the agents at their next login. A failure here is logged
+# (/var/log/install.log) and does not fail the installation: the files are
+# in place, and the next login loads the agents.
+set -u
+here=$(dirname "$0")
+. "$here/ids.sh"
+. "$here/sessions.sh"
+on_this_mac "${3:-/}"
+for uid in $(gui_users); do
+  remove_old_for "$uid"
+  stop_for "$uid"
+  load_for "$uid" "$TSUBAME_HOST_LABEL"
+  load_for "$uid" "$TSUBAME_UPDATE_ID"
+  pkill -U "$uid" -f "$TSUBAME_IM_PROCESS" 2> /dev/null || true
+done
+exit 0

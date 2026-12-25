@@ -1,0 +1,1254 @@
+name: Release
+
+# Releases tsubame: for Windows the installer with the language model, for
+# macOS the installer and uninstaller packages, signed and notarized; for
+# both, checksums, software bills of materials and build provenance; and
+# the manifests the Windows and the macOS updaters read, each signed by the
+# CI key. docs/release.md says how to make a release, docs/release-ci.md
+# how this works and what guards it, docs/updater.md what the updaters
+# check.
+#
+# Started only by hand (workflow_dispatch):
+#
+#     gh workflow run release.yml --ref main -f version=<a.b.c> -f commit=<sha> -f publish=true
+#
+# with -f release-files-changed=true when a release file changed since the
+# release published last, and always while none is published.
+#
+# The first job, on-main, decides what the run may do (its `mode`):
+#   - a rehearsal, on any branch but main, with publish=false: the whole
+#     release with stand-in keys made in the run, no environment, no
+#     attestation, nothing published; the proof of a pull request;
+#   - a trial, on main or the version's tag, with publish=false: built,
+#     tested, attested and signed with the real credentials after the
+#     approval, nothing published, no tag. Its manifest is a trial's
+#     ("product": "tsubame-trial"), which every updater refuses;
+#   - a release, on main (a new version: the approved job makes the tag)
+#     or on the version's tag (to finish one), with publish=true.
+# Anything else stops there, and every other job needs it. The commit must
+# be on main for a trial or a release, so that only what was merged is
+# signed or published.
+#
+# Only windows-sign, macos-sign and macos-manifest are in the `release`
+# environment, which a maintainer approves on GitHub, and only they see its
+# secrets. Each part asks when it is ready; a part that is ready after the
+# other was approved asks again. macos-sign and macos-manifest wait for the
+# approval together, so that one approval covers both: macos-sign holds the
+# Apple credentials, macos-manifest the CI key, and no job holds both. They
+# are asked for only after macos-sign-runner, which holds nothing, has got a
+# runner of macos-sign's kind, so that nobody approves a job for which
+# GitHub has no runner. They build nothing: they take the files the build
+# jobs made, check their SHA-256 and their provenance in this run, and
+# sign. scripts/check-workflows.py keeps this layout. No Windows job needs a
+# macOS job: Windows is published as soon as its part is done.
+#
+# What is released is what was tested: on the same commit, without caches,
+# windows.yml builds the package and tests it whole and macos.yml runs
+# whole, and the Windows installer is built from the package windows.yml
+# built and tested. The workspace's own tests on Linux and Windows are in
+# main's runs, not here (docs/release.md, "Each release").
+
+# The name shows where the run is approved. on-main stops a run whose
+# release-files-changed input is not what changed since the release
+# published last, so the marker is always there when it should be.
+run-name: >-
+  tsubame ${{ inputs.version }}, ${{ inputs.part }}:
+  ${{ inputs.publish && 'publish' || 'publish nothing' }}${{ inputs.owner-signs && ', manifest signed by hand' || '' }}
+  (${{ github.ref_name }})${{ inputs.release-files-changed && ' [RELEASE FILES CHANGED: read the summary before approving]' || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to release (as in Cargo.toml)"
+        type: string
+        required: true
+      commit:
+        description: "The commit meant: the run's own, or the run stops"
+        type: string
+        required: true
+      part:
+        description: "Which part"
+        type: choice
+        options: [both, windows, macos]
+        default: both
+      publish:
+        description: "Publish (on main or the version's tag only); otherwise a trial or a rehearsal"
+        type: boolean
+        default: false
+      owner-signs:
+        description: "Leave the update manifest for a maintainer to sign by hand (docs/release.md)"
+        type: boolean
+        default: false
+      release-files-changed:
+        description: "Files that decide what the approved jobs run changed since the last release, or there is none yet (on-main checks it; the approval shows it)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Authenticode: "off", or "signpath" for signing through SignPath
+  # (docs/release.md, "Signing"). It is switched on by a change of this line
+  # together with REQUIRE_AUTHENTICODE in crates/tsubame-update/src/lib.rs.
+  SIGNING: "off"
+  # The publisher shown in Settings > Apps comes from the repository
+  # variable PUBLISHER_NAME. Empty: build-installer.ps1's default.
+  # With signing on, the updater is built with it (windows.yml's
+  # `publisher`) and requires it of every installer's Authenticode
+  # signature (docs/updater.md, "The Authenticode check").
+  #
+  # The oldest version that may update to a release (the manifest's
+  # minimum_version): an older updater that reads the manifest says to
+  # install by hand. The signing scripts check the manifest against this
+  # line.
+  MINIMUM_VERSION: "0.1.0"
+
+jobs:
+  # What this run may do. Every other job needs this one, itself or
+  # through the jobs it needs, and reads the mode from it.
+  on-main:
+    name: the inputs, the commit and the mode
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      signs: ${{ steps.mode.outputs.signs }}
+      version: ${{ steps.mode.outputs.version }}
+      tag: ${{ steps.mode.outputs.tag }}
+      tag-exists: ${{ steps.mode.outputs.tag-exists }}
+      windows: ${{ steps.mode.outputs.windows }}
+      macos: ${{ steps.mode.outputs.macos }}
+      ci-signs: ${{ steps.mode.outputs.ci-signs }}
+      owner-signs: ${{ steps.mode.outputs.owner-signs }}
+      latest: ${{ steps.mode.outputs.latest }}
+      signing: ${{ steps.mode.outputs.signing }}
+      release-files-changed: ${{ steps.mode.outputs.release-files-changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The commit is main or an ancestor of it, and the mode
+        id: mode
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+          PART: ${{ inputs.part }}
+          PUBLISH: ${{ inputs.publish }}
+          OWNER_SIGNS: ${{ inputs.owner-signs }}
+          RELEASE_FILES_CHANGED: ${{ inputs.release-files-changed }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-mode.sh
+
+  windows-test:
+    name: build and test (windows.yml)
+    needs: on-main
+    if: ${{ needs.on-main.outputs.windows == 'true' }}
+    uses: ./.github/workflows/windows.yml
+    with:
+      without-caches: true
+      # Signed releases' updaters require this name of the installers they
+      # install, whatever a manifest says.
+      publisher: ${{ needs.on-main.outputs.signing != 'off' && vars.PUBLISHER_NAME || '' }}
+    # At least what any job of windows.yml asks for: GitHub does not start
+    # a run in which a called job asks for more than this, even a job its
+    # `if:` skips. windows.yml's `read-dump` job, by hand only and skipped
+    # here, asks for `actions: read`. Its other jobs keep windows.yml's own
+    # `contents: read`, because a called workflow can only lower what is
+    # granted here. scripts/check-workflows.py checks this.
+    permissions:
+      contents: read
+      actions: read
+
+  # All the building of the Windows part, from the package windows-test
+  # built and tested: the installer's custom actions, the model, the MSI,
+  # the SBOM. Holds nothing: no secret, no OIDC token.
+  windows-package:
+    name: "Windows: the installer and its SBOM"
+    needs: [on-main, windows-test]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      msi-sha256: ${{ steps.hashes.outputs.msi }}
+      sbom-sha256: ${{ steps.hashes.outputs.sbom }}
+      msi-artifact-id: ${{ steps.msi-artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The version
+        id: version
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+        run: echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # The package windows.yml built and tested in this run.
+      - name: The tested package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tsubame-windows
+          path: release/sign/package
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: Build the installer's custom actions
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p tsubame-setup
+          mkdir -p release/sign/setup
+          cp target/x86_64-pc-windows-msvc/release/tsubame_setup.dll release/sign/setup/
+          python -I scripts/check-pe-imports.py release/sign/setup/tsubame_setup.dll
+      # From the address in models.lock (an immutable revision), checked
+      # against its SHA-256 before it is kept, and by build-installer.ps1
+      # again. The package's own fetch-model.ps1, which windows.yml tries,
+      # asks once; this script asks again when the server is out of reach.
+      - name: Fetch the model
+        run: scripts/fetch-model.sh
+      - name: Build the installer, with the model
+        shell: powershell
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PUBLISHER: ${{ vars.PUBLISHER_NAME }}
+        run: |
+          $models = @(Get-ChildItem -LiteralPath "$PWD\data\models" -Filter '*.gguf')
+          if ($models.Count -ne 1) { Write-Host "expected one model, found $($models.Count)"; exit 1 }
+          $publisher = @{}
+          if ($env:PUBLISHER) { $publisher['Manufacturer'] = $env:PUBLISHER }
+          & .\scripts\build-installer.ps1 -Package "$PWD\release\sign\package" `
+            -SetupDll "$PWD\release\sign\setup\tsubame_setup.dll" -Model $models[0].FullName `
+            -Version $env:VERSION -Output "$PWD\release\out\tsubame-$env:VERSION-x64.msi" `
+            -Work "$env:RUNNER_TEMP\installer" @publisher
+          exit $LASTEXITCODE
+      # The updater requires the installer's Authenticode signature exactly
+      # when releases are signed: REQUIRE_AUTHENTICODE in
+      # crates/tsubame-update/src/lib.rs is switched in the same change as
+      # SIGNING above (docs/release.md, "Signing").
+      - name: The updater's Authenticode switch agrees with SIGNING
+        run: |
+          set -euo pipefail
+          required="$(sed -n 's/^pub const REQUIRE_AUTHENTICODE: bool = \(true\|false\);$/\1/p' crates/tsubame-update/src/lib.rs)"
+          case "$SIGNING:$required" in
+            off:false) echo "unsigned: the updater checks the manifest's signature and the installer's size and SHA-256" ;;
+            off:* | *:false | *:) echo "::error::SIGNING is $SIGNING, REQUIRE_AUTHENTICODE is '$required'"; exit 1 ;;
+            *:true) echo "signed: the updater also requires the installer's Authenticode signature" ;;
+          esac
+
+      # A bill of materials of the installer: the Rust dependencies of every
+      # crate whose code is in it (cargo-cyclonedx, built from its crates.io
+      # source after checking that against a pinned SHA-256), and what Cargo
+      # does not know about (scripts/release-sbom.py).
+      - name: Software bill of materials
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tool_version=0.5.10
+          tool_sha256=705522d9b1837be5dfdd3829791140a85cbba18f64b9af577c932bbbe5dbdba7
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          crate="$temp/cargo-cyclonedx-$tool_version.crate"
+          . scripts/download.sh
+          download "https://static.crates.io/crates/cargo-cyclonedx/cargo-cyclonedx-$tool_version.crate" "$crate"
+          echo "$tool_sha256  $crate" | sha256sum -c -
+          mkdir -p "$temp/cyclonedx-src"
+          tar -xzf "$crate" -C "$temp/cyclonedx-src"
+          cargo install --locked --quiet --path "$temp/cyclonedx-src/cargo-cyclonedx-$tool_version" --root "$temp/cyclonedx"
+          PATH="$temp/cyclonedx/bin:$PATH" cargo cyclonedx --format json --all --spec-version 1.5 \
+            --target x86_64-pc-windows-msvc --features tsubame-infer/llama
+          edition="$(sed -n "s/^postal codes: Japan Post's edition of //p" release/sign/package/BUILD-INFO.txt)"
+          python -I scripts/release-sbom.py --version "$VERSION" \
+            --sbom-tool "$tool_version" "$tool_sha256" \
+            --installer "release/out/tsubame-$VERSION-x64.msi" --postal-edition "${edition:-unknown}" \
+            --output "release/out/tsubame-$VERSION-x64.cdx.json" \
+            crates/tsubame-host/tsubame-host.cdx.json crates/tsubame-tsf/tsubame-tsf.cdx.json \
+            crates/tsubame-infer/tsubame-infer.cdx.json crates/tsubame-settings/tsubame-settings.cdx.json \
+            crates/tsubame-cli/tsubame-cli.cdx.json crates/tsubame-update/tsubame-update.cdx.json \
+            packaging/windows/setup/tsubame-setup.cdx.json
+      - name: The files' SHA-256, for the jobs that check them
+        id: hashes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd release/out
+          echo "msi=$(sha256sum "tsubame-$VERSION-x64.msi" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "sbom=$(sha256sum "tsubame-$VERSION-x64.cdx.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          sha256sum -- *
+      - name: Upload the built files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-built
+          path: release/out
+          if-no-files-found: error
+          retention-days: 14
+      # With Authenticode on: the MSI alone, the artifact SignPath is given
+      # (packaging/windows/signpath.xml).
+      - name: Upload the MSI, for SignPath
+        id: msi-artifact
+        if: ${{ env.SIGNING == 'signpath' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-msi
+          path: release/out/tsubame-${{ steps.version.outputs.version }}-x64.msi
+          if-no-files-found: error
+          retention-days: 14
+
+  # Provenance: which workflow, on which commit, in which run, built the
+  # installer, signed with the workflow's identity and recorded in
+  # Sigstore's public transparency log; and the SBOM bound to the
+  # installer's digest. Checked with `gh attestation verify <file> --repo
+  # <owner>/<repo>`. Not in a rehearsal, whose records would be public and
+  # permanent for nothing.
+  windows-attest-built:
+    name: "Windows: provenance of what was built"
+    needs: [on-main, windows-package]
+    if: ${{ needs.on-main.outputs.signs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-built
+          path: built
+      - name: The files windows-package made
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          MSI_SHA256: ${{ needs.windows-package.outputs.msi-sha256 }}
+          SBOM_SHA256: ${{ needs.windows-package.outputs.sbom-sha256 }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n%s  %s\n' "$MSI_SHA256" "tsubame-$VERSION-x64.msi" "$SBOM_SHA256" "tsubame-$VERSION-x64.cdx.json" > want
+          (cd built && sha256sum -c ../want)
+      - name: Build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: built/*.msi
+      - name: The SBOM, attested
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: built/*.msi
+          sbom-path: built/tsubame-${{ needs.on-main.outputs.version }}-x64.cdx.json
+
+  # After the approval of the `release` environment. Builds nothing: checks
+  # what windows-package made (SHA-256, provenance in this run), writes the
+  # update manifest and signs it with the CI key
+  # (scripts/release-sign-windows.sh), and in a release makes the tag
+  # `v<version>` on the commit with the tag key (scripts/release-tag.sh).
+  # Each secret reaches only the step that uses it.
+  windows-sign:
+    name: >-
+      Windows: signed (after the approval)${{ needs.on-main.outputs.release-files-changed == 'true'
+      && ' [release files changed: read the summary]' || '' }}
+    needs: [on-main, windows-package, windows-attest-built]
+    if: ${{ needs.on-main.outputs.signs == 'true' && needs.on-main.outputs.windows == 'true' }}
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      manifest-sha256: ${{ steps.sign.outputs.manifest-sha256 }}
+      msi-sha256: ${{ steps.sign.outputs.msi-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-built
+          path: built
+      - name: The files windows-package made, in this run
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          MSI_SHA256: ${{ needs.windows-package.outputs.msi-sha256 }}
+          SBOM_SHA256: ${{ needs.windows-package.outputs.sbom-sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n%s  %s\n' "$MSI_SHA256" "tsubame-$VERSION-x64.msi" "$SBOM_SHA256" "tsubame-$VERSION-x64.cdx.json" > want
+          (cd built && sha256sum -c ../want)
+          scripts/release-provenance.sh "built/tsubame-$VERSION-x64.msi"
+      # With Authenticode on (SIGNING): the MSI and every program and DLL in
+      # it signed by SignPath (packaging/windows/signpath.xml), after the
+      # approval of the signing request in SignPath as well; the job waits
+      # for it. SignPath checks that the artifact comes from this run, on
+      # GitHub's runners. Skipped while SIGNING is "off"
+      # (docs/release-ci.md, "Authenticode through SignPath").
+      - name: Authenticode, through SignPath
+        if: ${{ env.SIGNING == 'signpath' }}
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ needs.windows-package.outputs.msi-artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 10800
+          output-artifact-directory: authenticode
+      # A trial's manifest is a trial's, which every updater refuses: the
+      # proof that the CI key signs, useless in a release.
+      - name: The update manifest, signed by the CI key
+        id: sign
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          MODE: ${{ needs.on-main.outputs.mode }}
+          CI_SIGNS: ${{ needs.on-main.outputs.ci-signs }}
+          UPDATE_CI_KEY: ${{ needs.on-main.outputs.ci-signs == 'true' && secrets.UPDATE_CI_KEY || '' }}
+          PUBLISHER: ${{ env.SIGNING != 'off' && vars.PUBLISHER_NAME || '' }}
+          AUTHENTICODE_DIR: ${{ env.SIGNING != 'off' && 'authenticode' || '' }}
+        run: >-
+          scripts/release-sign-windows.sh --version "$VERSION" --mode "$MODE" --ci-signs "$CI_SIGNS"
+          --built built --out signed
+      - name: The tag, made with the tag key
+        if: ${{ needs.on-main.outputs.mode == 'release' && needs.on-main.outputs.tag-exists == 'false' }}
+        env:
+          TAG: ${{ needs.on-main.outputs.tag }}
+          RELEASE_TAG_KEY: ${{ secrets.RELEASE_TAG_KEY }}
+        run: scripts/release-tag.sh "$TAG" "$GITHUB_SHA"
+      - name: Upload the signed files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signed
+          path: signed
+          if-no-files-found: error
+          retention-days: 14
+
+  # A rehearsal's stand-in for windows-sign: the same script, with a main
+  # key, a CI key and a statement made here and thrown away. No environment,
+  # no secret, no provenance (a rehearsal attests nothing), no tag.
+  windows-sign-standin:
+    name: "Windows: signed with stand-in keys (rehearsal)"
+    needs: [on-main, windows-package]
+    if: ${{ needs.on-main.outputs.mode == 'rehearsal' && needs.on-main.outputs.windows == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      manifest-sha256: ${{ steps.sign.outputs.manifest-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-built
+          path: built
+      - name: The files windows-package made
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          MSI_SHA256: ${{ needs.windows-package.outputs.msi-sha256 }}
+          SBOM_SHA256: ${{ needs.windows-package.outputs.sbom-sha256 }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n%s  %s\n' "$MSI_SHA256" "tsubame-$VERSION-x64.msi" "$SBOM_SHA256" "tsubame-$VERSION-x64.cdx.json" > want
+          (cd built && sha256sum -c ../want)
+      - name: The update manifest, signed by a stand-in CI key
+        id: sign
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+        run: |
+          set -euo pipefail
+          keys="$RUNNER_TEMP/stand-in"
+          scripts/release-stand-in-keys.sh "$keys" stand-in
+          UPDATE_CI_KEY="$(cat "$keys/ci")" scripts/release-sign-windows.sh --version "$VERSION" \
+            --mode rehearsal --ci-signs true --built built --out signed --stand-in stand-in
+          echo "the stand-in keys' public halves (stand-in/), for windows-verify; their private halves stay here"
+      - name: Upload the signed files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signed
+          path: signed
+          if-no-files-found: error
+          retention-days: 3
+      - name: Upload the stand-in keys' public halves
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-stand-in-keys
+          path: stand-in
+          if-no-files-found: error
+          retention-days: 3
+
+  # Holding nothing: the release's own updater (from the package
+  # windows-test tested) decides on the signed files as the updater of the
+  # latest published version would, offline (`tsubame-update
+  # verify-release`, docs/updater.md). In a rehearsal it cannot take part,
+  # since it trusts only the project's keys: ssh-keygen checks the stand-in
+  # signatures instead.
+  windows-verify:
+    name: "Windows: the signed files, as the updaters read them"
+    needs: [on-main, windows-test, windows-sign, windows-sign-standin]
+    if: >-
+      ${{ !cancelled() && needs.on-main.result == 'success' && needs.windows-test.result == 'success'
+      && (needs.windows-sign.result == 'success' || needs.windows-sign-standin.result == 'success') }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tsubame-windows
+          path: package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-signed
+          path: signed
+      - if: ${{ needs.on-main.outputs.mode == 'rehearsal' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-stand-in-keys
+          path: stand-in
+      - name: The signed files
+        env:
+          MODE: ${{ needs.on-main.outputs.mode }}
+          LATEST: ${{ needs.on-main.outputs.latest }}
+          VERSION: ${{ needs.on-main.outputs.version }}
+        run: scripts/release-verify-windows.sh signed package/tsubame-update.exe "${LATEST:-$MINIMUM_VERSION}"
+      # With Authenticode on, in a trial or a release: every signature in
+      # the MSI and on it (valid, timestamped, by the publisher), and the
+      # signed MSI installed and removed on this runner.
+      - name: The Authenticode signatures, and the signed MSI installed
+        if: ${{ env.SIGNING != 'off' && needs.on-main.outputs.mode != 'rehearsal' }}
+        shell: powershell
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          PUBLISHER: ${{ vars.PUBLISHER_NAME }}
+        run: |
+          & .\scripts\release-verify-authenticode.ps1 -Msi "signed\tsubame-$env:VERSION-x64.msi" -Publisher $env:PUBLISHER
+          exit $LASTEXITCODE
+
+  # Provenance of the update manifest this run wrote (the scripts that sign
+  # one by hand check it first). A release only: a trial's manifest is
+  # attested by nothing.
+  windows-attest-signed:
+    name: "Windows: provenance of the manifest"
+    needs: [on-main, windows-sign, windows-verify]
+    if: ${{ !cancelled() && needs.on-main.outputs.mode == 'release' && needs.windows-verify.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-signed
+          path: signed
+      - name: The manifest windows-sign wrote
+        env:
+          MANIFEST_SHA256: ${{ needs.windows-sign.outputs.manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$MANIFEST_SHA256" tsubame-update-2.json > want
+          (cd signed && sha256sum -c ../want)
+      - name: Provenance of the update manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: signed/tsubame-update-2.json
+      # With Authenticode on, the published MSI is another file than the one
+      # windows-package made: its provenance, and the SBOM bound to it.
+      - name: The MSI windows-sign signed
+        if: ${{ env.SIGNING != 'off' }}
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          MSI_SHA256: ${{ needs.windows-sign.outputs.msi-sha256 }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$MSI_SHA256" "tsubame-$VERSION-x64.msi" > want-msi
+          (cd signed && sha256sum -c ../want-msi)
+      - name: Provenance of the signed MSI
+        if: ${{ env.SIGNING != 'off' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: signed/*.msi
+      - name: The SBOM, attested to the signed MSI
+        if: ${{ env.SIGNING != 'off' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: signed/*.msi
+          sbom-path: signed/tsubame-${{ needs.on-main.outputs.version }}-x64.cdx.json
+
+  # A release only: the GitHub release, with the notes file the version's
+  # pull request added (packaging/release-notes/<version>.md) and every
+  # Windows file, marked latest. With owner-signs a draft instead, whose
+  # manifest a maintainer signs before publishing it (docs/release.md,
+  # "Owner-signed releases").
+  windows-publish:
+    name: "Windows: published"
+    needs: [on-main, windows-sign, windows-verify, windows-attest-signed]
+    if: >-
+      ${{ !cancelled() && needs.on-main.outputs.mode == 'release'
+      && needs.windows-sign.result == 'success' && needs.windows-verify.result == 'success'
+      && needs.windows-attest-signed.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-signed
+          path: signed
+      - name: The release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.on-main.outputs.tag }}
+          VERSION: ${{ needs.on-main.outputs.version }}
+          OWNER_SIGNS: ${{ needs.on-main.outputs.owner-signs }}
+          # Whether this run makes the Mac files too (macos-team's rule,
+          # read here: no Windows job needs a macOS job).
+          MACOS_FOLLOWS: ${{ needs.on-main.outputs.macos == 'true' && vars.APPLE_TEAM_ID != '' }}
+        run: scripts/release-publish-windows.sh signed
+
+  # Whether this release has macOS files: only when the repository
+  # variable APPLE_TEAM_ID holds the Team ID for which the bundle is built
+  # (docs/release.md, "macOS"). Without it the macOS jobs are
+  # skipped, with a warning in the run's summary; the Windows release goes
+  # on. A variable that is set but is not a Team ID stops the macOS part.
+  macos-team:
+    name: macOS, if the Team ID is set
+    needs: on-main
+    if: ${{ needs.on-main.outputs.macos == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      build: ${{ steps.team.outputs.build }}
+    steps:
+      - name: The Team ID
+        id: team
+        env:
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TEAM" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            message="No macOS files in this release: the repository variable APPLE_TEAM_ID is not set, so the macOS jobs are skipped (docs/release.md, macOS). The Windows release goes on."
+            echo "::warning title=No macOS files::$message"
+            printf '### No macOS files\n\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! [[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
+            echo "::error::the repository variable APPLE_TEAM_ID is set but is not a Team ID (ten upper-case letters and digits); see docs/release.md, macOS"
+            exit 1
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "APPLE_TEAM_ID is set: this release has macOS files"
+
+  macos-test:
+    name: build and test (macos.yml)
+    needs: [on-main, macos-team]
+    if: ${{ needs.macos-team.outputs.build == 'true' }}
+    uses: ./.github/workflows/macos.yml
+    with:
+      without-caches: true
+    # At least what any job of macos.yml asks for (as above): its `attest`
+    # job, for the nightly runs only and skipped here, asks for `id-token:
+    # write` and `attestations: write`. Its other jobs keep macos.yml's own
+    # `contents: read`.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+  # The macOS release files, from the commit macos.yml tested: the bundle
+  # built for the team, unsigned, as a tar file, in the installer package,
+  # and the uninstaller package, with their SBOM. The Team ID is the
+  # repository variable APPLE_TEAM_ID: it is compiled into the programs, so
+  # that the signed ones accept only each other. It is no credential (every
+  # signed program shows it). Nothing here can sign: macos-sign does, after
+  # the approval.
+  macos-package:
+    name: "macOS: the bundle and the packages, unsigned"
+    needs: [on-main, macos-team, macos-test]
+    if: ${{ needs.macos-team.outputs.build == 'true' }}
+    # macOS 15, the deployment target, and so are macos-sign and its
+    # stand-in: they make the installer package again around the signed
+    # bundle and compare it with this one (compare-pkg.py), so one macOS's
+    # pkgbuild and productbuild make both. macos.yml builds the testers'
+    # package on macOS 15 too. scripts/check-workflows.py keeps these jobs on
+    # one label.
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      sha256sums: ${{ steps.hashes.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The version and the Team ID
+        id: version
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          # macos-team checked it already; this job runs only with it.
+          if ! [[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
+            echo "::error::the repository variable APPLE_TEAM_ID is not a Team ID"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tsubame $VERSION for macOS from $GITHUB_SHA ($GITHUB_REF)"
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      # Each checked against its SHA-256 by the script that fetches it.
+      # Without the evaluation data, which nothing here reads: a release must
+      # not wait for the servers it is on.
+      - name: Fetch llama.cpp, the model and the dictionary data
+        run: |
+          set -euo pipefail
+          scripts/fetch-llama.sh
+          scripts/fetch-model.sh
+          scripts/fetch-data.sh --no-ajimee --no-knbc data
+      - name: The dictionary
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p tsubame-cli
+          target/release/tsubame dict build --mozc data/mozc \
+            --postal data/postal/utf_ken_all.csv --output data/tsubame.dic
+          target/release/tsubame dict info data/tsubame.dic --verify
+      # The bundle for the team, its licences and BUILD-INFO.txt, the import
+      # check, the tar file and both packages (packaging/macos/build-release.sh).
+      - name: The bundle and the packages, unsigned
+        env:
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+        run: packaging/macos/build-release.sh release --team "$TEAM" --data data
+      # As for Windows: the Rust dependencies of every crate build-bundle.sh
+      # builds into the bundle, and what Cargo does not know about.
+      - name: Software bill of materials
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tool_version=0.5.10
+          tool_sha256=705522d9b1837be5dfdd3829791140a85cbba18f64b9af577c932bbbe5dbdba7
+          crate="$RUNNER_TEMP/cargo-cyclonedx-$tool_version.crate"
+          . scripts/download.sh
+          download "https://static.crates.io/crates/cargo-cyclonedx/cargo-cyclonedx-$tool_version.crate" "$crate"
+          echo "$tool_sha256  $crate" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/cyclonedx-src"
+          tar -xzf "$crate" -C "$RUNNER_TEMP/cyclonedx-src"
+          cargo install --locked --quiet --path "$RUNNER_TEMP/cyclonedx-src/cargo-cyclonedx-$tool_version" --root "$RUNNER_TEMP/cyclonedx"
+          PATH="$RUNNER_TEMP/cyclonedx/bin:$PATH" cargo cyclonedx --format json --all --spec-version 1.5 \
+            --target aarch64-apple-darwin --features tsubame-infer/llama
+          # The crates the bundle is built from, as build-bundle.sh names them.
+          crates=$(grep -o -- '-p tsubame-[a-z0-9-]*' packaging/macos/build-bundle.sh | cut -c 4- | sort -u)
+          [ -n "$crates" ] || { echo "::error::build-bundle.sh names no crate"; exit 1; }
+          boms=()
+          for crate_name in $crates; do
+            bom="crates/$crate_name/$crate_name.cdx.json"
+            [ -f "$bom" ] || { echo "::error::no SBOM for $crate_name"; exit 1; }
+            boms+=("$bom")
+          done
+          echo "the bundle's crates: $(echo $crates)"
+          edition="$(cat data/postal/edition.txt)"
+          xcode="$(xcodebuild -version | sed -n '1s/^Xcode //p')"
+          python3 -I scripts/release-sbom.py --platform macos --xcode "$xcode" --version "$VERSION" \
+            --sbom-tool "$tool_version" "$tool_sha256" \
+            --installer "release/out/tsubame-$VERSION-macos-arm64-unsigned.pkg" --postal-edition "${edition:-unknown}" \
+            --output "release/out/tsubame-$VERSION-macos-arm64.cdx.json" "${boms[@]}"
+      - name: Checksums
+        id: hashes
+        run: |
+          set -euo pipefail
+          cd release/out
+          shasum -a 256 -- *.tar.gz *.pkg *.cdx.json > SHA256SUMS
+          cat SHA256SUMS
+          # One line of the job's outputs: the jobs after it check the files
+          # against these sums.
+          echo "sums=$(tr '\n' ';' < SHA256SUMS)" >> "$GITHUB_OUTPUT"
+          {
+            echo '### macOS release files, unsigned (macos-sign signs them)'
+            echo '```'
+            ls -l
+            echo
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the built files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-built
+          path: release/out
+          if-no-files-found: error
+          retention-days: 14
+
+  # Provenance of the three files the signing reads (the tar file and both
+  # packages), and the SBOM bound to the installer package: macos-sign
+  # verifies them before it signs anything.
+  macos-attest-built:
+    name: "macOS: provenance of what was built"
+    needs: [on-main, macos-package]
+    if: ${{ needs.on-main.outputs.signs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-built
+          path: built
+      - name: The files macos-package made
+        env:
+          SUMS: ${{ needs.macos-package.outputs.sha256sums }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$SUMS" | tr ';' '\n' > want
+          (cd built && sha256sum -c ../want && cmp SHA256SUMS ../want)
+      - name: Build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            built/*.tar.gz
+            built/*.pkg
+      - name: The SBOM, attested
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: built/tsubame-${{ needs.on-main.outputs.version }}-macos-arm64-unsigned.pkg
+          sbom-path: built/tsubame-${{ needs.on-main.outputs.version }}-macos-arm64.cdx.json
+
+  # A runner of the kind macos-sign asks for, found before anybody is asked
+  # to approve it. GitHub asks for an environment's approval before it looks
+  # for the job's runner, and a macOS job that gets none is cancelled after
+  # about 15 minutes. This job needs what macos-sign needs and holds
+  # nothing: no checkout, no token, no secret, no environment. When it gets
+  # no runner, macos-sign is skipped and nobody is asked. An approval for
+  # nothing becomes rarer, not impossible: this runner is gone before
+  # macos-sign asks for one. When macos-sign got no runner, re-run this job,
+  # not the failed ones: GitHub runs the jobs that need it again, and asks
+  # for the approval once this one has found a runner (docs/release.md,
+  # "Running the macOS part again").
+  macos-sign-runner:
+    name: "macOS: a runner for the signing, found before the approval"
+    needs: [on-main, macos-package, macos-attest-built]
+    if: ${{ needs.on-main.outputs.signs == 'true' && needs.on-main.outputs.macos == 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: A runner, as macos-sign will ask for
+        run: echo "a runner for macos-sign is there now ($ImageOS, image $ImageVersion)"
+
+  # After the approval of the `release` environment (one more, when the
+  # Windows part was approved before this was ready). Builds and runs
+  # nothing that was built: checks what macos-package made (SHA-256,
+  # provenance in this run), puts the Developer ID identities from the .p12
+  # (one with both, or one for each) into a keychain of its own, and signs,
+  # notarizes and staples (scripts/release-sign-macos.sh, which
+  # scripts/sign-macos.sh runs too). The keychain is deleted whatever
+  # happened. Each secret reaches only the step that uses it. The macOS
+  # update manifest is macos-manifest's.
+  macos-sign:
+    name: >-
+      macOS: signed and notarized (after the approval)${{ needs.on-main.outputs.release-files-changed == 'true'
+      && ' [release files changed: read the summary]' || '' }}
+    needs: [on-main, macos-package, macos-attest-built, macos-sign-runner]
+    if: ${{ needs.on-main.outputs.signs == 'true' && needs.on-main.outputs.macos == 'true' }}
+    environment: release
+    # As macos-package's (above).
+    runs-on: macos-15
+    # Apple's notary service usually answers in minutes, but not always.
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      sha256sums: ${{ steps.sign.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-built
+          path: built
+      - name: The files macos-package made, in this run
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          SUMS: ${{ needs.macos-package.outputs.sha256sums }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-check-macos.sh built --provenance
+      - name: The Developer ID identities, in a keychain of this job's
+        env:
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
+          APPLE_DEVELOPER_ID_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
+          # Set only when the Installer identity is in a .p12 of its own;
+          # empty otherwise.
+          APPLE_DEVELOPER_ID_INSTALLER_P12: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12 }}
+          APPLE_DEVELOPER_ID_INSTALLER_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_PASSWORD }}
+        run: scripts/release-keychain-macos.sh create "$RUNNER_TEMP/release.keychain-db" "$TEAM" "$RUNNER_TEMP/identities"
+      - name: Signed, notarized and stapled
+        id: sign
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: >-
+          scripts/release-sign-macos.sh --version "$VERSION" --team "$TEAM" --built built --out signed
+          --identities "$RUNNER_TEMP/identities" --notary-api
+      - name: The keychain, deleted
+        if: ${{ always() }}
+        run: scripts/release-keychain-macos.sh delete "$RUNNER_TEMP/release.keychain-db"
+      - name: Upload the signed files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-signed
+          path: signed
+          if-no-files-found: error
+          retention-days: 14
+
+  # The macOS update manifest, written for the signed and notarized
+  # package and signed by the CI key in the macOS manifest's own namespace
+  # (docs/updater.md, "macOS"), in a job of its own: macos-sign has the
+  # Apple credentials, this one the CI key, and no job has both. It needs
+  # what macos-sign needs, so the two wait for the approval together and one
+  # approval covers both; then it waits, holding the CI key in no step yet,
+  # for macos-sign to end and for its artifact
+  # (scripts/release-wait-macos-signed.sh), takes the package, checked
+  # against the SHA256SUMS beside it, and signs a manifest naming its size
+  # and SHA-256 (scripts/release-sign-macos-manifest.sh). A trial's is a
+  # trial's, which every updater refuses. Not with owner-signs: the macOS
+  # updaters then offer nothing from the release.
+  macos-manifest:
+    name: >-
+      macOS: the update manifest, signed by the CI key (after the approval)${{ needs.on-main.outputs.release-files-changed == 'true'
+      && ' [release files changed: read the summary]' || '' }}
+    needs: [on-main, macos-package, macos-attest-built, macos-sign-runner]
+    if: ${{ needs.on-main.outputs.signs == 'true' && needs.on-main.outputs.macos == 'true' && needs.on-main.outputs.ci-signs == 'true' }}
+    environment: release
+    runs-on: ubuntu-latest
+    # macos-sign's limit, and its wait for a runner.
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha256sums: ${{ steps.manifest.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The package macos-sign signed, once it is there
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          scripts/release-wait-macos-signed.sh "macOS: signed and notarized (after the approval)" macos-signed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-signed
+          path: signed
+      - name: The macOS update manifest, signed by the CI key
+        id: manifest
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          MODE: ${{ needs.on-main.outputs.mode }}
+          UPDATE_CI_KEY: ${{ secrets.UPDATE_CI_KEY }}
+        run: scripts/release-sign-macos-manifest.sh --version "$VERSION" --mode "$MODE" --signed signed --out manifest
+      - name: Upload the manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-manifest
+          path: manifest
+          if-no-files-found: error
+          retention-days: 14
+
+  # A rehearsal's stand-in for macos-sign: the same scripts, with
+  # self-signed stand-ins for the two Developer ID identities made here
+  # and thrown away (scripts/release-stand-in-apple.sh), one .p12 for each
+  # (macos.yml tries the other layout too, one .p12 with both). No
+  # environment, no secret, no provenance (a rehearsal attests nothing), and
+  # no notarization, which takes Apple's certificates only.
+  macos-sign-standin:
+    name: "macOS: signed with stand-in identities (rehearsal)"
+    needs: [on-main, macos-package]
+    if: ${{ needs.on-main.outputs.mode == 'rehearsal' && needs.on-main.outputs.macos == 'true' }}
+    # As macos-package's and macos-sign's.
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      sha256sums: ${{ steps.sign.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-built
+          path: built
+      - name: The files macos-package made
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          SUMS: ${{ needs.macos-package.outputs.sha256sums }}
+        run: scripts/release-check-macos.sh built
+      - name: Signed with stand-in identities
+        id: sign
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          keys="$RUNNER_TEMP/stand-in-apple"
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          scripts/release-stand-in-apple.sh "$keys" "$TEAM"
+          trap 'scripts/release-keychain-macos.sh delete "$keychain"' EXIT
+          APPLE_DEVELOPER_ID_P12="$(base64 < "$keys/application.p12")" \
+            APPLE_DEVELOPER_ID_PASSWORD="$(cat "$keys/application.password")" \
+            APPLE_DEVELOPER_ID_INSTALLER_P12="$(base64 < "$keys/installer.p12")" \
+            APPLE_DEVELOPER_ID_INSTALLER_PASSWORD="$(cat "$keys/installer.password")" \
+            scripts/release-keychain-macos.sh create "$keychain" "$TEAM" "$RUNNER_TEMP/identities"
+          scripts/release-sign-macos.sh --version "$VERSION" --team "$TEAM" --built built --out signed \
+            --identities "$RUNNER_TEMP/identities" --stand-in
+      - name: Upload the signed files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-signed
+          path: signed
+          if-no-files-found: error
+          retention-days: 3
+
+  # A rehearsal's stand-in for macos-manifest: the same wait for the
+  # stand-in-signed package and the same script, with a stand-in CI key
+  # and a statement made here (scripts/release-stand-in-keys.sh). No
+  # environment, no secret.
+  macos-manifest-standin:
+    name: "macOS: the update manifest, signed by a stand-in CI key (rehearsal)"
+    needs: [on-main, macos-package]
+    if: ${{ needs.on-main.outputs.mode == 'rehearsal' && needs.on-main.outputs.macos == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The package macos-sign-standin signed, once it is there
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          scripts/release-wait-macos-signed.sh "macOS: signed with stand-in identities (rehearsal)" macos-signed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-signed
+          path: signed
+      - name: The macOS update manifest, signed by a stand-in CI key
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          MODE: ${{ needs.on-main.outputs.mode }}
+        run: |
+          set -euo pipefail
+          keys="$RUNNER_TEMP/stand-in"
+          scripts/release-stand-in-keys.sh "$keys" stand-in
+          UPDATE_CI_KEY="$(cat "$keys/ci")" scripts/release-sign-macos-manifest.sh --version "$VERSION" \
+            --mode "$MODE" --signed signed --out manifest --stand-in stand-in
+      - name: Upload the manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-manifest
+          path: manifest
+          if-no-files-found: error
+          retention-days: 3
+
+  # Holding nothing, on two fresh runners at once: the signed package as a
+  # user gets it, with a download's quarantine mark, accepted by
+  # Gatekeeper, installed with macOS's installer, typed through, and
+  # removed with the uninstaller (packaging/macos/ci-try-release.sh). The
+  # release's programs accept only each other's team signatures, so this
+  # is the first place a release bundle runs. Not in a rehearsal: no
+  # stand-in signature meets those requirements or Gatekeeper.
+  macos-try:
+    name: "macOS: the signed package, installed and typed through (${{ matrix.runner }})"
+    needs: [on-main, macos-sign, macos-manifest]
+    if: >-
+      ${{ !cancelled() && needs.on-main.outputs.signs == 'true' && needs.macos-sign.result == 'success'
+      && (needs.macos-manifest.result == 'success'
+      || (needs.on-main.outputs.ci-signs == 'false' && needs.macos-manifest.result == 'skipped')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest macOS tsubame supports, and the newest, as macos.yml.
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-signed
+          path: signed
+      # Beside the packages, as the release has them.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.macos-manifest.result == 'success' }}
+        with:
+          name: macos-manifest
+          path: signed
+      - name: The files macos-sign and macos-manifest made
+        env:
+          SUMS: ${{ needs.macos-sign.outputs.sha256sums }}
+          MANIFEST_SUMS: ${{ needs.macos-manifest.outputs.sha256sums }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$SUMS" | tr ';' '\n' > want
+          (cd signed && shasum -a 256 -c ../want && cmp SHA256SUMS ../want)
+          if [ -n "$MANIFEST_SUMS" ]; then
+            printf '%s' "$MANIFEST_SUMS" | tr ';' '\n' > want-manifest
+            (cd signed && shasum -a 256 -c ../want-manifest)
+          fi
+      # Without the command-line tool: a release's host answers its socket
+      # with its status alone, and through its Mach service only programs
+      # its team signed, which no command-line tool is
+      # (docs/ipc-security.md). So the host's counts of what was learned
+      # are not compared here (ci-typing.sh); the package job of macos.yml
+      # compares them, with a development build of the same code.
+      # The installed updater also checks the release's own macOS manifest
+      # and package offline, as it would before opening them in Installer
+      # (pkgutil and Gatekeeper included): the proof that a real signed and
+      # notarized package passes its checks (docs/updater.md, "macOS").
+      - name: Installed, typed through and removed
+        timeout-minutes: 30
+        env:
+          VERSION: ${{ needs.on-main.outputs.version }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+          MODE: ${{ needs.on-main.outputs.mode }}
+        run: packaging/macos/ci-try-release.sh signed "$VERSION" "$TEAM" evidence
+      - name: Keep what the typing showed
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-try-${{ matrix.runner }}
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Provenance of the two signed packages, once both runners installed and
+  # typed through them. A release only: a trial publishes nothing.
+  macos-attest-signed:
+    name: "macOS: provenance of the signed packages"
+    needs: [on-main, macos-sign, macos-try]
+    if: ${{ !cancelled() && needs.on-main.outputs.mode == 'release' && needs.macos-sign.result == 'success' && needs.macos-try.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-signed
+          path: signed
+      - name: The files macos-sign made
+        env:
+          SUMS: ${{ needs.macos-sign.outputs.sha256sums }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$SUMS" | tr ';' '\n' > want
+          (cd signed && sha256sum -c ../want && cmp SHA256SUMS ../want)
+      - name: Build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: signed/*.pkg
+
+  # A release only: the macOS files added to the release windows-publish
+  # made (published, or with owner-signs a draft), or, in a run of the macOS
+  # part alone, to the version's release: the signed packages, the macOS
+  # update manifest and its signature (macos-manifest's; none with
+  # owner-signs), the unsigned files they were made from, the SBOM and
+  # SHA256SUMS-macos; and the line of the notes that said the Mac files
+  # would follow is removed. A failed Windows part gets nothing attached.
+  macos-attach:
+    name: "macOS: added to the release"
+    needs: [on-main, macos-package, macos-attest-built, macos-sign, macos-manifest, macos-try, macos-attest-signed, windows-publish]
+    if: >-
+      ${{ !cancelled() && needs.on-main.outputs.mode == 'release'
+      && needs.macos-package.result == 'success' && needs.macos-attest-built.result == 'success'
+      && needs.macos-sign.result == 'success' && needs.macos-try.result == 'success'
+      && (needs.macos-manifest.result == 'success'
+      || (needs.on-main.outputs.ci-signs == 'false' && needs.macos-manifest.result == 'skipped'))
+      && needs.macos-attest-signed.result == 'success'
+      && (needs.windows-publish.result == 'success'
+      || (needs.on-main.outputs.windows == 'false' && needs.windows-publish.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-built
+          path: built
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-signed
+          path: signed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.macos-manifest.result == 'success' }}
+        with:
+          name: macos-manifest
+          path: signed
+      - name: Added to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.on-main.outputs.tag }}
+          COMMIT: ${{ github.sha }}
+          BUILT_SUMS: ${{ needs.macos-package.outputs.sha256sums }}
+          SIGNED_SUMS: ${{ needs.macos-sign.outputs.sha256sums }}
+          MANIFEST_SUMS: ${{ needs.macos-manifest.outputs.sha256sums }}
+        run: scripts/release-attach-macos.sh built signed

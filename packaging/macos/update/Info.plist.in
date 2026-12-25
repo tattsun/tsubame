@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The updater's Info.plist, built into its program (a section of its own,
+  which its signature covers): App Sandbox names the program's container
+  by its bundle identifier (build-bundle.sh fills in @UPDATE_ID@ and
+  @VERSION@; build-update-test.sh another identifier for the test build).
+-->
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>@UPDATE_ID@</string>
+  <key>CFBundleName</key>
+  <string>tsubame-update</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+</dict>
+</plist>

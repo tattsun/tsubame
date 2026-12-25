@@ -1,0 +1,7 @@
+/target
+/data
+*.dic
+# The llama.cpp source fetched by scripts/fetch-llama.sh
+/third_party/
+# Python caches (scripts/ run with python3 -I still write them for imported modules)
+__pycache__/

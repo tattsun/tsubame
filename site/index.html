@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Nothing from anywhere else; one script of the site's own, which
+     sends nothing: docs/site.md. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>tsubame（つばめ）: 無料の日本語入力 for Windows・Mac</title>
+<meta name="description" content="tsubame（つばめ）は、Windows と Mac で使える無料の日本語入力です。打ったそばから漢字に変わり、パソコンの中の AI が変換のまちがいを直します。入力した文字はパソコンの外に出ません。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#e3f2fd" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121a3a" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="mark.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="download.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">本文へ移動</a>
+
+<header class="site-header">
+  <div class="wrap bar">
+    <a class="brand" href="./">
+      <img class="logo" src="mark.svg" alt="" width="48" height="48">
+      <span>tsubame</span>
+      <span class="beta">ベータ版</span>
+    </a>
+    <a class="pill" href="https://github.com/tattsun/tsubame/releases/latest">ダウンロード</a>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero-grid">
+      <div class="hero-text">
+        <h1 id="hero-title">打ったそばから、<br>かしこく漢字に。</h1>
+        <p class="lede">tsubame（つばめ）は Windows と Mac で使える日本語入力です。パソコンの中の AI が文の流れを見て、変換のまちがいを直します。入力した文字は、パソコンの外に出ません。</p>
+        <div class="get">
+          <a class="download" href="https://github.com/tattsun/tsubame/releases/latest">
+            <span class="download-label">無料でダウンロード</span>
+            <span class="download-sub" data-windows="Windows 11 用（ベータ版）" data-mac="Mac 用（ベータ版）">Windows 11・Mac 用（ベータ版）</span>
+          </a>
+          <p class="get-chosen" hidden></p>
+          <p class="get-note">ボタンを押すと GitHub（ソフトの置き場所）のページが開きます。そのページの下のほうにある「Assets」から、次のファイルをダウンロードしてください。まだないときは、公開の準備中です。</p>
+          <ul class="get-links">
+            <li>Windows 用は、名前が <span class="file">x64.msi</span> で終わるファイル</li>
+            <li>Mac 用は、名前が <span class="file">macos-arm64.pkg</span> で終わるファイル<span class="get-needs">Apple シリコン（M1 以降）・macOS 15 以降</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="hero-art">
+        <img class="mascot mascot-hero" src="mascot.svg" alt="" width="190" height="187">
+        <figure class="demo">
+          <div class="demo-window" role="img" aria-label="イラスト: 「きょうはいいてんき」と打って手を止めると、「今日はいい天気」に変わります。">
+            <div class="demo-bar" aria-hidden="true"><span class="demo-title">メモ</span><span class="demo-mode">あ</span></div>
+            <p class="demo-line" aria-hidden="true"><span class="demo-reading"><span>き</span><span>ょ</span><span>う</span><span>は</span><span>い</span><span>い</span><span>て</span><span>ん</span><span>き</span></span><span class="demo-arrow">↓</span><span class="demo-converted">今日はいい天気</span><span class="demo-caret"></span></p>
+          </div>
+          <figcaption>打って手を止めると、漢字に変わります（イラスト）</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="good" class="section" aria-labelledby="good-title">
+    <div class="wrap">
+      <h2 id="good-title">tsubame のいいところ</h2>
+      <ul class="cards">
+        <li class="card tint-lemon">
+          <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect class="i-paper i-line" x="5" y="18" width="22" height="22" rx="5"/><text class="i-text" x="16" y="34.5" text-anchor="middle">あ</text><path class="i-line i-none" d="M30 29h7m-3-4 4 4-4 4"/><rect class="i-sun i-line" x="38" y="12" width="22" height="34" rx="6"/><text class="i-text" x="49" y="35" text-anchor="middle">漢</text></svg>
+          <h3>打ちながら漢字に変わる</h3>
+          <p>Space を押さなくても、次の言葉を打ち始めるか手を止めると、漢字まじりの文に変わります。オフにもできます。</p>
+        </li>
+        <li class="card tint-sky">
+          <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect class="i-paper i-line" x="8" y="8" width="38" height="46" rx="6"/><path class="i-line i-none" d="M16 20h22M16 29h22M16 38h12"/><circle class="i-green i-line" cx="44" cy="46" r="11"/><path class="i-line i-none i-white-line" d="M39 46l3.5 3.5L50 42"/><path class="i-sun i-line" d="M50 6l2.4 5.6L58 14l-5.6 2.4L50 22l-2.4-5.6L42 14l5.6-2.4z"/></svg>
+          <h3>AI が変換のまちがいを直す</h3>
+          <p>まず辞書ですぐに変換し、そのあとパソコンの中の AI が文の流れを見てまちがいを直します。AI を待つために手を止めることはありません。自分で直した変換や登録した単語を、AI が勝手に戻すことはありません。</p>
+        </li>
+        <li class="card tint-mint">
+          <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path class="i-paper i-line" d="M6 14c7-3 14-3 20 1v34c-6-4-13-4-20-1z"/><path class="i-coral-soft i-line" d="M26 15c6-4 13-4 20-1v34c-7-3-14-3-20 1z"/><path class="i-line i-none" d="M11 23h10M11 30h10M31 23h10M31 30h10"/><circle class="i-sun i-line" cx="50" cy="46" r="10"/><path class="i-line i-none" d="M46 46h8m-3-3 3 3-3 3"/></svg>
+          <h3>いまの辞書を取り込める</h3>
+          <p>Microsoft IME、Google 日本語入力、Mozc で登録した単語を取り込めます。Mac 版では、Mac の日本語入力のユーザ辞書も取り込めます。</p>
+        </li>
+        <li class="card tint-lilac">
+          <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect class="i-paper i-line" x="5" y="12" width="16" height="16" rx="4"/><rect class="i-sun i-line" x="24" y="12" width="16" height="16" rx="4"/><rect class="i-paper i-line" x="43" y="12" width="16" height="16" rx="4"/><rect class="i-sky i-line" x="10" y="34" width="44" height="16" rx="4"/><path class="i-line i-none" d="M26 42h12"/></svg>
+          <h3>キー操作はいつもどおり</h3>
+          <p>キー操作は、Windows 版では Microsoft IME と同じ、Mac 版ではことえり風です。どちらも設定で、Microsoft IME 風、ATOK 風、ことえり風から選べます。</p>
+        </li>
+        <li class="card tint-peach">
+          <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect class="i-coral i-line" x="10" y="26" width="44" height="30" rx="5"/><rect class="i-sun i-line" x="7" y="16" width="50" height="11" rx="4"/><path class="i-line i-none" d="M32 16v40"/><path class="i-paper i-line" d="M32 16c-4-9-15-10-14-3 1 4 8 4 14 3zM32 16c4-9 15-10 14-3-1 4-8 4-14 3z"/></svg>
+          <h3>無料・オープンソース</h3>
+          <p>アカウント登録も月額料金もいりません。ネットにつながっていなくても使えます。中身（ソースコード）は公開されていて、だれでも確かめられます。</p>
+        </li>
+        <li class="card tint-pink">
+          <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path class="i-line i-none i-thick" d="M50 30a18 18 0 0 0-33-8"/><path class="i-line i-none i-thick" d="M14 34a18 18 0 0 0 33 8"/><path class="i-line i-sky" d="M12 12l5 11 11-4z"/><path class="i-line i-sky" d="M52 52l-5-11-11 4z"/><path class="i-sun i-line" d="M32 24l2.2 5.6L40 32l-5.8 2.4L32 40l-2.2-5.6L24 32l5.8-2.4z"/></svg>
+          <h3>自動で新しくなる</h3>
+          <p>1 日に 1 回、新しい版が出ていないか確かめます。Windows 版は、見つけた版を自動でインストールします。Mac 版は、ダウンロードしてインストーラーを開くので、あとは管理者のパスワードを入れて進めます。確認はオフにもできます。</p>
+        </li>
+        <li class="card card-wide tint-night">
+          <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect class="i-paper i-line" x="8" y="12" width="48" height="32" rx="4"/><path class="i-sky i-line" d="M3 48h58l-5 7H8z"/><path class="i-line i-none i-thick" d="M26 26v-4a6 6 0 0 1 12 0v4"/><rect class="i-sun i-line" x="22" y="26" width="20" height="14" rx="3"/><circle class="i-ink" cx="32" cy="33" r="2.2"/></svg>
+          <h3>打った文字は外に出ない</h3>
+          <p>変換はすべてパソコンの中で行い、入力した文字や変換の結果を外に送ることも、ログに残すこともありません。AI の部分は、Windows や macOS の仕組みを使ってネットにつながらない状態で動かしています。その状態にできないときは AI を使わず、辞書だけで変換します。登録した単語、覚えた変換、入力履歴は、パソコンの中にだけ保存します。パスワードの欄と、「プライベート モード」をオンにしている間は覚えません。インターネットを使うのは、新しい版の確認とダウンロードだけです。</p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="ai-mark" class="section" aria-labelledby="ai-mark-title">
+    <div class="wrap">
+      <h2 id="ai-mark-title">AI が手を入れたところがわかる</h2>
+      <p class="section-lede">この機能は Windows 版のみです。</p>
+      <div class="mark-grid">
+        <div class="mark-text">
+          <p>打ちながら変換しているとき、辞書の変換に AI が手を入れたところには、青い下線が付きます。この例では、辞書は「地」と変換し、AI は文の流れを見て「字」にしています。</p>
+          <p>変換候補の一覧では、AI が選んだ候補の右端に「✦」が付きます。</p>
+          <p>AI の変換がいつも正しいとは限りません。気になるところは、変換候補の一覧から選び直せます。</p>
+          <p>確定するか、自分で別の候補を選ぶと、青い線は消えます。</p>
+        </div>
+        <figure class="mark-demo">
+          <div class="mark-art" role="img" aria-label="イラスト: 「とてもきれいな字ですね」の「字」に青い下線が付いています。その下の変換候補の一覧では、1 番目の「字ですね」が選ばれていて、その右端に ✦ が付いています。">
+            <div class="demo-window" aria-hidden="true">
+              <div class="demo-bar"><span class="demo-title">メモ</span><span class="demo-mode">あ</span></div>
+              <p class="mark-typed"><span class="mark-plain">とても</span><span class="mark-plain">きれい</span><span class="mark-plain">な</span><span class="mark-ai">字</span><span class="mark-plain">ですね</span></p>
+            </div>
+            <div class="mark-list" aria-hidden="true">
+              <p class="mark-item mark-selected"><span class="mark-num">1</span><span>字ですね</span><svg class="mark-star" viewBox="-1 -1 2 2" focusable="false"><path d="M0-1Q.13-.13 1 0Q.13.13 0 1Q-.13.13-1 0Q-.13-.13 0-1z"/></svg></p>
+              <p class="mark-item"><span class="mark-num">2</span><span>地ですね</span></p>
+              <p class="mark-item"><span class="mark-num">3</span><span>辞ですね</span></p>
+            </div>
+          </div>
+          <figcaption>上は打っているところ、下は候補の一覧（イラスト）</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="install" class="section section-sky" aria-labelledby="install-title">
+    <div class="wrap">
+      <h2 id="install-title">Windows へのインストール</h2>
+      <ol class="steps">
+        <li class="step">
+          <div class="step-art" aria-hidden="true">
+            <svg viewBox="0 0 120 90" focusable="false"><rect class="i-paper i-line" x="34" y="8" width="52" height="66" rx="7"/><path class="i-line i-none" d="M44 22h32M44 31h22"/><rect class="i-sun i-line" x="42" y="44" width="36" height="18" rx="5"/><text class="i-text i-small" x="60" y="57" text-anchor="middle">MSI</text><circle class="i-coral i-line" cx="88" cy="66" r="15"/><path class="i-line i-none i-white-line i-thick" d="M88 58v15m-6-6 6 6 6-6"/></svg>
+          </div>
+          <h3>ダウンロードして開く</h3>
+          <p>「無料でダウンロード」から、名前が <span class="file">x64.msi</span> で終わるファイルをダウンロードして開きます。</p>
+        </li>
+        <li class="step">
+          <div class="step-art smartscreen" aria-hidden="true">
+            <div class="ss-window">
+              <p class="ss-title">WindowsによってPCが保護されました</p>
+              <p class="ss-link"><span class="ss-mark ss-first">詳細情報</span></p>
+              <p class="ss-buttons"><span class="ss-run ss-mark ss-second">実行</span><span class="ss-no">実行しない</span></p>
+            </div>
+          </div>
+          <h3>青い画面が出たら「詳細情報」→「実行」</h3>
+          <p>tsubame には発行元の署名がないので、Windows が念のため注意を出します。「<strong>詳細情報</strong>」を押し、出てきた「<strong>実行</strong>」を押せば進めます。発行元は「不明」と出ますが、そのまま進めてください。あとは画面の案内に沿ってインストールします。</p>
+        </li>
+        <li class="step">
+          <div class="step-art keys-art" aria-hidden="true">
+            <span class="key">⊞ Windows</span><span class="plus">+</span><span class="key key-wide">Space</span>
+            <span class="taskbar"><span class="tb-mode">あ</span></span>
+          </div>
+          <h3><kbd>Windows</kbd> キー + <kbd>Space</kbd> で選ぶ</h3>
+          <p>tsubame を選ぶと、タスクバーに「あ」か「A」が出ます。「あ」のときに日本語を入力できます。<kbd>半角/全角</kbd> キーで切り替わります。開いていたアプリでは、起動し直さないと使えないことがあります。</p>
+        </li>
+      </ol>
+      <aside class="note" aria-labelledby="sac-title">
+        <h3 id="sac-title">「スマート アプリ コントロール」がオンのパソコンには入れられません</h3>
+        <p>署名のないソフトを Windows が止めるためです。オンかどうかは「Windows セキュリティ」→「アプリとブラウザー コントロール」で見られます。「評価」なら入りますが、あとで Windows がオンにすると動かなくなります。tsubame のためにオフにはしないでください。</p>
+      </aside>
+    </div>
+  </section>
+
+  <section id="install-mac" class="section" aria-labelledby="install-mac-title">
+    <div class="wrap">
+      <h2 id="install-mac-title">Mac へのインストール</h2>
+      <p class="section-lede">Apple シリコン（M1 以降）の Mac で、macOS 15 以降に入れられます。</p>
+      <ol class="steps">
+        <li class="step">
+          <div class="step-art" aria-hidden="true">
+            <svg viewBox="0 0 120 90" focusable="false"><rect class="i-paper i-line" x="34" y="8" width="52" height="66" rx="7"/><path class="i-line i-none" d="M44 22h32M44 31h22"/><rect class="i-sun i-line" x="42" y="44" width="36" height="18" rx="5"/><text class="i-text i-small" x="60" y="57" text-anchor="middle">PKG</text><circle class="i-coral i-line" cx="88" cy="66" r="15"/><path class="i-line i-none i-white-line i-thick" d="M88 58v15m-6-6 6 6 6-6"/></svg>
+          </div>
+          <h3>ダウンロードして開く</h3>
+          <p>「無料でダウンロード」から、名前が <span class="file">macos-arm64.pkg</span> で終わるファイルをダウンロードして開き、案内に沿ってインストールします。Apple の確認を受けたインストーラーなので、そのまま開けます。途中で Mac の管理者のパスワードを入力します。</p>
+        </li>
+        <li class="step">
+          <div class="step-art menu-art" aria-hidden="true">
+            <div class="menu-window">
+              <p class="menu-row">システム設定…</p>
+              <p class="menu-row">画面をロック</p>
+              <p class="menu-row menu-mark">ログアウト…</p>
+            </div>
+          </div>
+          <h3>ログアウトして、もう一度ログイン</h3>
+          <p>画面の左上のアップルメニューから「<strong>ログアウト</strong>」を選び、もう一度ログインします。新しく入れた入力ソースは、ログインし直すと Mac が読み込みます。前の版から更新したときも、ここまでで新しい版が使えます。</p>
+        </li>
+        <li class="step">
+          <div class="step-art keys-art" aria-hidden="true">
+            <span class="key">英数</span><span class="plus">/</span><span class="key">かな</span>
+            <span class="taskbar"><span class="tb-mode">あ</span></span>
+          </div>
+          <h3>入力ソースに加えて選ぶ</h3>
+          <p>「システム設定」の「キーボード」を開き、「テキスト入力」の「入力ソース」にある「編集…」を押します。左下の「+」を押し、「日本語」の中から「tsubame」を選んで「追加」を押します。あとはメニューバーの入力メニューで「ひらがな (tsubame)」を選びます。日本語のキーボードなら、「かな」キーで日本語、「英数」キーで英字になります。設定は、入力メニューの「設定を開く…」から開けます。</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="faq" class="section" aria-labelledby="faq-title">
+    <div class="wrap narrow">
+      <h2 id="faq-title">よくある質問</h2>
+      <div class="faq">
+        <details>
+          <summary>ベータ版とは？</summary>
+          <p>まだ試している途中の版で、不具合が残っているかもしれません。おかしな動きに気づいたら、<a href="https://github.com/tattsun/tsubame/issues">GitHub の Issues</a> で知らせてもらえるとうれしいです（日本語で大丈夫です）。すぐに戻せるように、いま使っている IME も残しておいてください。</p>
+        </details>
+        <details>
+          <summary>無料ですか？</summary>
+          <p>はい、無料です。アカウント登録も月額料金もいりません。オープンソースのソフトで、中身（ソースコード）も公開しています。</p>
+        </details>
+        <details>
+          <summary>安全ですか？</summary>
+          <p>入力した文字や変換の結果を、パソコンの外に送ることはありません。AI の部分は、Windows や macOS の仕組みを使ってネットにつながらない状態で動かしています。その状態にできないときは AI を使わず、辞書だけで変換します。インターネットを使うのは新しい版の確認とダウンロードだけで、そのときもパソコンやあなたを見分けられる情報は送りません（GitHub には IP アドレス、時刻、tsubame のバージョンが伝わります）。確認は、設定の「更新」でオフにできます。登録した単語、覚えた変換、入力履歴はパソコンの中にだけ保存し、同じパソコンのほかのユーザーからは読めません（管理者は除きます）。ただ Windows では、あなたが動かすほかのプログラムからは読めます。</p>
+        </details>
+        <details>
+          <summary>Windows でインストールのとき警告が出ますが、大丈夫ですか？</summary>
+          <p>tsubame のインストーラーには発行元の署名がないため、Windows が「WindowsによってPCが保護されました」と注意を出します。このページや GitHub の tsubame のページから入手したものなら、「詳細情報」→「実行」で進めてください。</p>
+        </details>
+        <details>
+          <summary>前の IME に戻せますか？</summary>
+          <p>はい。Windows では <kbd>Windows</kbd> キー + <kbd>Space</kbd>、Mac ではメニューバーの入力メニューで、いつでもほかの IME に切り替えられます。tsubame を入れても、いま使っている IME はそのまま残ります。念のため、残しておくと安心です。</p>
+        </details>
+        <details>
+          <summary>消したいときは？</summary>
+          <p>「設定」→「アプリ」→「インストールされているアプリ」で tsubame の「…」を押し、「アンインストール」を選びます。登録した単語、覚えた変換、入力履歴、設定（<span class="file">%LOCALAPPDATA%\tsubame</span> のフォルダー）は残るので、要らなければそのフォルダーも消してください。</p>
+          <p>Mac では、<a href="https://github.com/tattsun/tsubame/releases/latest">GitHub の最新版のページ</a>から <span class="file">tsubame-uninstall.pkg</span> をダウンロードして開きます。管理者のパスワードが必要です。tsubame で入力している途中の文字は消えるので、先にほかの入力ソースに切り替えておいてください。登録した単語、覚えた変換、入力履歴、設定は、<span class="file">~/Library/Group Containers</span> の中の、名前が <span class="file">io.github.tattsun.tsubame</span> で終わるフォルダーに残ります（0.5.1 では <span class="file">~/Library/Application Support/tsubame</span>）。要らなければ、そのフォルダーも消してください。消すときに、macOS が確認の画面を出すことがあります。入力メニューに tsubame が残っていたら、「システム設定」の「キーボード」→「入力ソース」の「編集…」で tsubame を選んで「−」を押し、ログアウトしてもう一度ログインします。</p>
+        </details>
+        <details>
+          <summary>Mac で新しい版に入れかえるには？</summary>
+          <p>新しい版が見つかると、tsubame がダウンロードして、インストーラーを開きます。使っているウィンドウの後ろに開くので、Dock から出してください。管理者のパスワードを入れてインストールし、終わったらログアウトしてもう一度ログインします。登録した単語や覚えた変換は、そのまま使えます。</p>
+          <p>手で入れかえるときは、<a href="https://github.com/tattsun/tsubame/releases/latest">GitHub の最新版のページ</a>から <span class="file">macos-arm64.pkg</span> で終わるファイルをダウンロードして開きます。0.5.1 には自動の更新がないので、この方法で入れてください。</p>
+        </details>
+        <details>
+          <summary>動作環境は？</summary>
+          <p>Windows 11（64 ビット版、x64）で使えます。AI による変換には、AVX2 に対応した CPU が必要です。対応していない CPU では、辞書だけで変換します。ストアアプリの一部やスタートメニューの検索欄でも、辞書だけの変換になります。</p>
+          <p>Mac は、Apple シリコン（M1 以降）の Mac で、macOS 15 以降に対応しています。macOS 15 では、開いた直後のアプリで、最初の数文字が変換されずに入ることがあります。</p>
+        </details>
+        <details>
+          <summary>Windows のキーボードの一覧に tsubame が出てきません</summary>
+          <p>「設定」→「時刻と言語」→「言語と地域」→ 日本語の「…」→「言語のオプション」→「キーボードの追加」で加えてください。</p>
+        </details>
+        <details>
+          <summary>Mac の入力ソースの「+」に tsubame が出てきません</summary>
+          <p>インストールのあと、一度ログアウトしてもう一度ログインすると出てきます。「日本語」の中を探してください。</p>
+        </details>
+        <details>
+          <summary>困ったときや、要望があるときは？</summary>
+          <p><a href="https://github.com/tattsun/tsubame/issues">GitHub の Issues</a> に書いてください（日本語で大丈夫です）。安全にかかわる問題は公開の場に書かず、<a href="https://github.com/tattsun/tsubame/security/policy">こちらの方法</a>で知らせてください。</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <section class="cta" aria-labelledby="cta-title">
+    <div class="wrap cta-inner">
+      <img class="mascot mascot-cta" src="mascot.svg" alt="" width="190" height="187">
+      <h2 id="cta-title">さっそく使ってみませんか</h2>
+      <div class="get">
+        <a class="download" href="https://github.com/tattsun/tsubame/releases/latest">
+          <span class="download-label">無料でダウンロード</span>
+          <span class="download-sub" data-windows="Windows 11 用（ベータ版）" data-mac="Mac 用（ベータ版）">Windows 11・Mac 用（ベータ版）</span>
+        </a>
+        <p class="get-chosen" hidden></p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap foot">
+    <p class="foot-privacy">このサイトは Cookie やアクセス解析を使わず、ほかのサイトから何も読み込みません（置き場所の GitHub Pages は、見に来た方の IP アドレスを記録します）。JavaScript は、ダウンロードのボタンをお使いのパソコンに合わせるためだけに使い、どこにも何も送りません。</p>
+    <p>tsubame は <a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-MIT">MIT</a> と <a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-APACHE">Apache-2.0</a> のオープンソースです。同梱の AI モデル <a href="https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf">zenz-v3.2-small</a>（作者 Miwa-Keita）は <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.ja">CC BY-SA 4.0</a>、辞書は、Mozc の辞書データと日本郵便の郵便番号データに、Wikidata などの名前を足して作っています（<a href="https://github.com/tattsun/tsubame/blob/main/THIRD_PARTY_NOTICES">ライセンス表示</a>）。</p>
+    <p class="foot-dev"><a href="https://github.com/tattsun/tsubame">開発者の方へ（GitHub）</a></p>
+  </div>
+</footer>
+</body>
+</html>

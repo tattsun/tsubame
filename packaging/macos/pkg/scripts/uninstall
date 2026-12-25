@@ -1,0 +1,28 @@
+#!/bin/sh
+# The uninstaller package's only script (its postinstall; it has no files
+# of its own), as root: ends tsubame in every graphical session, deletes the
+# input method and the agents of the engine host and of the updater from
+# /Library, the updater's files in the Library of each user who is logged
+# in, and the receipt of the installer package. Keeps every user's own
+# words and what was learned.
+set -u
+here=$(dirname "$0")
+. "$here/ids.sh"
+. "$here/sessions.sh"
+on_this_mac "${3:-/}"
+if [ -z "$TSUBAME_INPUT_METHODS" ] || [ -z "$TSUBAME_LAUNCH_AGENTS" ] || [ -z "$TSUBAME_HOST_LABEL" ] ||
+  [ -z "$TSUBAME_UPDATE_ID" ] || [ -z "$TSUBAME_UPDATE_DOMAIN" ]; then
+  echo "tsubame uninstall: ids.sh names no folders" >&2
+  exit 1
+fi
+for uid in $(gui_users); do
+  stop_for "$uid"
+  remove_old_for "$uid"
+  remove_updates_for "$uid"
+  echo "tsubame uninstall: stopped tsubame for user $uid"
+done
+rm -f "$TSUBAME_LAUNCH_AGENTS/$TSUBAME_HOST_LABEL.plist" "$TSUBAME_LAUNCH_AGENTS/$TSUBAME_UPDATE_ID.plist"
+rm -rf "$TSUBAME_INPUT_METHODS/tsubame.app"
+pkgutil --forget "$TSUBAME_PKG_ID" > /dev/null 2>&1 || true
+echo "tsubame uninstall: removed $TSUBAME_INPUT_METHODS/tsubame.app, $TSUBAME_HOST_LABEL and $TSUBAME_UPDATE_ID"
+exit 0

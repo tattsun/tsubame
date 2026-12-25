@@ -1,0 +1,155 @@
+name: macOS checks
+
+# The macOS checks of pushes to main and of pull requests from branches of
+# this repository (docs/ci.md, "The macOS checks"). They run on the
+# self-hosted macOS runners of another repository, whose result comes back
+# as commit statuses; or on GitHub's runners (macos.yml) when those do not
+# answer or the switch says so. The repository variable MACOS_CHECKS is the
+# switch (scripts/macos-gate.sh; unset, no job runs). The secret
+# MACOS_CI_REPOSITORY names the repository that has the runners (unset,
+# nothing is asked there): a secret, so that the public logs do not show it.
+#
+# No job here runs on a self-hosted runner: this workflow only asks that
+# repository, with a token (the secret MACOS_CI_DISPATCH). One step gets
+# the two secrets. A pull request from a fork gets none, and the gate asks
+# nothing for it (check-workflows.py holds both).
+#
+# A pull request gets the jobs on macOS 26 (build + tests, the neural
+# lane, the frontend, the settings app); a push to main gets all of them.
+# Of these, only what has not passed there with the same contents is
+# asked for (scripts/macos-ci-plan.py): after a merge, main is mostly left
+# with the macOS 15 jobs. Once a night, all of them run whatever passed.
+on:
+  push:
+    branches: [main]
+  # `closed`: the runs of a pull request that nobody needs are cancelled.
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  schedule:
+    # Every night at 19:07 UTC, after macos.yml's own nightly run on
+    # GitHub's runners has begun.
+    - cron: "7 19 * * *"
+  workflow_dispatch:
+    inputs:
+      path:
+        description: "Where: as MACOS_CHECKS says; mac: the self-hosted runners (with GitHub's as fallback); hosted: GitHub's runners"
+        type: choice
+        options: [variable, mac, hosted]
+        default: variable
+      pull-request:
+        description: "The pull request whose head this branch is, for the self-hosted runners (empty for main)"
+        required: false
+        default: ""
+      fresh:
+        description: "Every job again on the self-hosted runners, whatever passed before with the same contents"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# A pull request's newer commit cancels the checks of the one before. On
+# main, only what still waits for a runner is cancelled (the job `ask`): the
+# newest commit asks at once, and the hosted fallback of an older one, once
+# it runs, is not lost.
+concurrency:
+  group: macos-gate-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # How long the self-hosted runners may take to take a run: since they
+  # were last at work on another, and in all. Then GitHub's runners. A
+  # queue that is being worked off gets there sooner than a second one on
+  # GitHub's few macOS runners, so BUSY_MINUTES is long.
+  IDLE_MINUTES: "30"
+  BUSY_MINUTES: "180"
+  CI_WORKFLOW: macos.yml
+
+jobs:
+  ask:
+    name: ask the self-hosted runners
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.path != 'variable' && inputs.path || vars.MACOS_CHECKS) != '' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: macos-gate-ask-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    # BUSY_MINUTES with room (a job's limit cannot read the workflow's env).
+    timeout-minutes: 195
+    permissions:
+      contents: read
+      # Whether the pull request of a run in progress is still open.
+      pull-requests: read
+      statuses: write
+    outputs:
+      path: ${{ steps.ask.outputs.path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      # A pull request that changes nothing the macOS jobs read
+      # (documentation, the site, what only Windows builds) is not tested;
+      # with an empty answer, it is.
+      - id: files
+        if: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
+        run: python3 -I -B scripts/macos-ci-plan.py --unaffected >> "$GITHUB_OUTPUT"
+      - id: ask
+        name: Ask
+        env:
+          SWITCH: ${{ inputs.path != 'variable' && inputs.path || vars.MACOS_CHECKS }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          PULL_REQUEST: ${{ github.event.pull_request.number || inputs.pull-request }}
+          JOBS: ${{ github.event_name == 'pull_request' && 'pull-request' || 'everything' }}
+          UNAFFECTED: ${{ steps.files.outputs.macos-unaffected }}
+          CLOSED: ${{ github.event.action == 'closed' }}
+          FRESH: ${{ inputs.fresh }}
+          NIGHTLY: ${{ github.event_name == 'schedule' }}
+          # The repository with the self-hosted runners, as owner/name.
+          # Without it, `mac` means GitHub's runners, and `trial` nothing.
+          CI_REPOSITORY: ${{ secrets.MACOS_CI_REPOSITORY }}
+          GH_TOKEN: ${{ secrets.MACOS_CI_DISPATCH }}
+          STATUS_TOKEN: ${{ github.token }}
+        run: scripts/macos-gate.sh ask
+
+  hosted:
+    name: GitHub's macOS runners
+    needs: ask
+    if: ${{ !cancelled() && needs.ask.outputs.path == 'hosted' }}
+    # What macos.yml's jobs ask for; its `attest` job, the only one that
+    # uses id-token and attestations, does not run on a call.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/macos.yml
+    with:
+      newest-only: ${{ github.event_name == 'pull_request' }}
+
+  result:
+    name: the macOS status
+    needs: [ask, hosted]
+    # Not always(): once a newer commit has cancelled this run, the job would
+    # still wait for a runner, and the newer commit's run waits for this one.
+    if: ${{ !cancelled() && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["mac", "hosted", "off"]'), inputs.path != 'variable' && inputs.path || vars.MACOS_CHECKS) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Post
+        env:
+          SWITCH: ${{ inputs.path != 'variable' && inputs.path || vars.MACOS_CHECKS }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          PATH_TAKEN: ${{ needs.ask.outputs.path }}
+          HOSTED: ${{ needs.hosted.result }}
+          ASK: ${{ needs.ask.result }}
+          STATUS_TOKEN: ${{ github.token }}
+        run: scripts/macos-gate.sh result

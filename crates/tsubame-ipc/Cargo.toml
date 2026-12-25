@@ -1,0 +1,61 @@
+[package]
+name = "tsubame-ipc"
+description = "IPC between tsubame frontends and the engine host: wire protocol, same-user local transport, client library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io: the API is internal and may change at any time.
+publish = false
+
+# No dependency on tsubame-core: a frontend that links this crate (on Windows,
+# a DLL loaded into every application) carries the protocol and the transport,
+# not the conversion engine.
+
+[target.'cfg(unix)'.dependencies]
+# Peer credentials of a Unix socket, the effective user id, and the advisory
+# lock that makes the host single-instance. std exposes none of these.
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Microsoft's own raw bindings: named pipes, security descriptors, tokens.
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    # The AppContainer profile each worker is started in.
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    # The engine host forgets standard handles that lead nowhere before it
+    # takes strict handle checks (`confine`).
+    "Win32_System_Console",
+    # One call: no error dialog for a worker that cannot be loaded.
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    # Job objects: a worker process cannot start others and ends with the host.
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    # The worker test looks at what the inference process can read of the
+    # user's registry.
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The worker test starts Windows's sockets library itself, to report what a
+# confined process gets when it asks; the access test looks up a function
+# that Windows exports without declaring it.
+windows-sys = { version = "0.101", features = [
+    "Win32_Networking_WinSock",
+    "Win32_System_LibraryLoader",
+] }
+
+# Both the tests and the worker process they start; see the file.
+[[test]]
+name = "worker"
+harness = false
+
+[lints]
+workspace = true

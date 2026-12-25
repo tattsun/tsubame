@@ -1,0 +1,30 @@
+[package]
+name = "tsubame-update-macos"
+description = "The core of tsubame's macOS updater: the checks of tsubame-update behind a small C interface for its Swift program, which fetches with URLSession and opens Installer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io; linked into the updater only.
+publish = false
+
+[lib]
+# A static library for the updater's Swift program (swift/), and a Rust
+# library for the tests, which run on every platform.
+crate-type = ["staticlib", "rlib"]
+
+# The Mac's updater is Unix-only code of tsubame-update (tested on Linux
+# too); on Windows this crate is empty.
+[target.'cfg(unix)'.dependencies]
+tsubame-update = { path = "../tsubame-update" }
+
+[features]
+# A test build (packaging/macos/build-update-test.sh): its configuration
+# from the text in the environment variable TSUBAME_UPDATE_TEST_CONFIG, a
+# local server in place of GitHub, keys made for the test. Never in the
+# bundle: check-release.sh and build-bundle.sh refuse a program that has it.
+test-config = ["tsubame-update/test-config"]
+
+[lints]
+workspace = true

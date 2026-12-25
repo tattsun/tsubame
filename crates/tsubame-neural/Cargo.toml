@@ -1,0 +1,18 @@
+[package]
+name = "tsubame-neural"
+description = "Neural verification lane of the tsubame Japanese input method: a small local model checks the dictionary lane's draft and corrects it through prefix constraints"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io: the API is internal and may change at any time.
+publish = false
+
+[dependencies]
+tsubame-core = { path = "../tsubame-core" }
+# For the pipe to the inference process (`channel`), nothing else.
+tsubame-ipc = { path = "../tsubame-ipc" }
+
+[lints]
+workspace = true

@@ -1,0 +1,12 @@
+# Keep LF line endings on every platform: shell scripts and data fixtures
+# must not be rewritten to CRLF on checkout.
+* text=auto eol=lf
+# Bytes that must stay exactly as they are: fuzz seeds (some are text with
+# CRLF on purpose) and the code page 932 table.
+fuzz/seeds/** binary
+*.bin binary
+# Signed files: the signature covers their exact bytes (the statement
+# naming the CI key, docs/updater.md).
+packaging/update/** binary
+# A package and a zlib stream the updater's tests read.
+crates/tsubame-update/src/package/** binary

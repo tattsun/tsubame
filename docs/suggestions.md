@@ -1,0 +1,361 @@
+# Suggestions while typing
+
+While the user types, a list under the composition offers what they may be
+about to type: phrases they committed before, their own dictionary words,
+and words of the system dictionary that begin with what is typed. Tab
+enters the list and Enter takes the selected entry, so a phrase typed every
+day takes three or four keys instead of twenty. The settings call this
+サジェスト.
+
+## What tsubame does
+
+**When the list appears.** From the first kana by default, and only
+
+* while typing hiragana (another input mode hides it);
+* with the cursor at the end of the composition;
+* outside a Latin run;
+* in an ordinary field ([below](#where-nothing-is-suggested)).
+
+The input history and the user dictionary suggest from the first kana. The
+system dictionary waits for the second, because from one kana it can only
+guess wildly. While a romaji key is pending, a suggestion must go on with a
+kana that key can still become: after `きょうt` only words that continue
+with た, ち, つ, て, と or っ are shown.
+
+In [live conversion](live-conversion.md) the list comes and goes by the
+same rules and has the same keys.
+
+**Where the entries come from**, in this order:
+
+1. The [input history](#the-input-history), heaviest first.
+2. The user dictionary, in the order of the readings. This includes the
+   entries marked `サジェストのみ`, which are offered only here and never as
+   a conversion; they are also offered when their reading is typed in full.
+3. The system dictionary: its best words whose reading begins with what was
+   typed and is longer than it. Words that never start a phrase (particles,
+   auxiliaries, suffixes) are left out.
+
+The history comes first because a phrase this user types every day belongs
+before a word the dictionary thinks likely. Each text is offered once.
+Nothing comes from a network: the engine has no network code.
+
+**How many.** Five by default, settable from 1 to 9.
+
+**Space is not affected.** Space converts what was typed, and its list of
+candidates holds conversions of that reading only. The two lists share a
+window but are never shown at the same time.
+
+### Keys
+
+The keys come from the key table, as every other key does
+([windows-frontend.md](windows-frontend.md#key-tables)), in two stages of
+their own:
+
+* `Suggestion`: the list is shown and nothing in it is selected. A key
+  without a line there does what it does at `Composition`.
+* `Prediction`: an entry is selected, and the composition shows it. A key
+  without a line there does what it does at `Conversion`: the keys that walk
+  the candidates walk the list, Enter commits the entry, and the keys that
+  end a conversion (`Cancel`, `StepBack`) go back to what was typed. Any
+  other key leaves the list and then does what it does with the list shown.
+
+Characters are not in the table. Once an entry is selected the entries are
+numbered: a digit commits that entry, and any other character commits the
+selected one and starts the next composition with it. A click on an entry
+commits it.
+
+The commands:
+
+| Command | What it does |
+|---|---|
+| `PredictAndConvert` | Selects the first entry; in the list (and while converting) the next |
+| `PredictAndConvertPrev` | Selects the last entry; in the list the previous |
+| `CommitFirstSuggestion` | Commits the first entry without selecting it |
+| `DeleteSelectedCandidate` | Removes the selected entry from the input history, if it came from there; dictionary words cannot be removed |
+
+`PredictAndConvertPrev` is tsubame's own; the other names, and the stages',
+are those of Google Japanese Input's keymap format, whose files can be
+imported.
+
+What the presets bind (`crates/tsubame-frontend/src/keymap/`):
+
+| Key | `ms-ime` (the default on Windows) | `atok` | `kotoeri` (the default on macOS) |
+|---|---|---|---|
+| Tab | enter at the first entry; next | the same | the same |
+| Shift+Tab | enter at the last entry; previous | in the list: previous | in the list: previous |
+| ↓ | enter at the first entry; next | the same; with Ctrl too | the same |
+| ↑ | enter at the last entry; previous | in the list: previous; with Ctrl too | in the list: previous |
+| Ctrl+N | — | — | enter at the first entry; next |
+| Space | converts; in the list: next | the same | the same |
+| Enter | commits what was typed; in the list: the entry | the same | the same |
+| Shift+Enter | commits what was typed; in the list: the entry | commits the first entry | commits the first entry |
+| Ctrl+Enter | commits what was typed; in the list: the entry | commits the first entry | — |
+| Ctrl+Delete | in the list: removes the entry | the same | the same |
+| Esc, Backspace | as without suggestions; in the list: back to what was typed | the same | the same |
+
+The lines of `atok` and `kotoeri` are Mozc's keymaps of the same name
+(`src/data/keymap/atok.tsv` and `kotoeri.tsv`; licence in
+[`THIRD_PARTY_NOTICES`](../THIRD_PARTY_NOTICES)). A user who wants
+Shift+Enter to take the first entry with `ms-ime` too adds the line
+`Suggestion	Shift Enter	CommitFirstSuggestion` to their key table.
+
+**Committing a suggestion.** The host takes the text for the suggestion's
+whole reading, not for the part that was typed. The converter learns from it
+as from a conversion, and the history records it again.
+
+### Where nothing is suggested
+
+* **Secure input and private fields.** Nothing at all, not even from the
+  system dictionary, when the frontend has switched *secure input* on for the
+  field ([user-data.md](user-data.md#secure-input)): a password field or, on
+  Windows, a field that declares itself private, such as those of a private
+  browser window. Nothing typed there is recorded. On macOS such a window is
+  not recognised: private mode is for that.
+* **Private mode** (the setting `private`,
+  [user-data.md](user-data.md#private-mode)) makes the same promise for every
+  application, so it has the same rule. The history kept before stays, and is
+  offered again once private mode is off.
+* **With learning off** the system dictionary still suggests. The history
+  and the user dictionary do not, and nothing is recorded.
+* **While the host restarts or loads.** The first key typed after the host
+  went away hides the list, and the next list is the new host's answer. An
+  Enter pressed while waiting commits what was typed, never a suggestion. A
+  key of the list pressed before any other key still works on the list shown:
+  it was given for exactly that text, and committing an entry needs no host.
+* **Sandboxed applications on Windows**, as follows.
+
+### Sandboxed applications
+
+On Windows, Store applications, the Start menu's search box, Settings and
+low-integrity processes reach the host through an endpoint of their own,
+under stricter rules ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)).
+There, tsubame shows no suggestions, and nothing committed there is recorded
+in the history.
+
+The reason is that the list is the history. A process in a sandbox may be
+hostile, and a process that gets suggestions can read what the user wrote in
+other applications. A list of the system dictionary's words alone would
+reveal nothing, but it would not be the list the user knows, so it is left
+out too. The text service does not ask for suggestions in a sandbox, and on a
+sandboxed connection the host refuses the request for them, every request
+that counts, lists or changes the history, and reading the `suggest.*`
+settings.
+
+On macOS, applications in App Sandbox get suggestions, and what is committed
+there is recorded, as in any other application. The input method is a process
+of its own there, not a part of the application, and Safari, Mail, Notes and
+everything from the App Store run in App Sandbox: the Windows rule would take
+suggestions away from most typing on a Mac. tsubame relies on macOS here and
+has no guard of its own
+([macos-frontend.md](macos-frontend.md#applications-in-app-sandbox)).
+
+## Settings
+
+The engine host keeps them with the user's other settings
+([user-data.md](user-data.md#settings)), and a change applies in every
+application from the next keystroke. They are on the settings window's
+サジェスト page, and on the command line
+(`tsubame settings set <NAME> <VALUE>`):
+
+| Name | Values | Default | What it does |
+|---|---|---|---|
+| `suggest.show` | `on`, `off` | `on` | Whether the list is shown at all. Also `tsubame suggest on`, `tsubame suggest off` |
+| `suggest.count` | `1` to `9` | `5` | How many entries at most |
+| `suggest.min-chars` | `1` to `9` | `1` | Kana typed before anything is suggested (the system dictionary never before the second) |
+| `suggest.history` | `on`, `off` | `on` | Suggest from the input history and the user dictionary. Off, the history is still kept. On macOS the input menu's 「発表中は履歴を出さない」 switches it off until it is chosen again ([macos-frontend.md](macos-frontend.md#the-input-menu)) |
+| `suggest.dictionary` | `on`, `off` | `on` | Suggest from the system dictionary |
+
+`tsubame suggest status` shows the settings and how many entries the history
+holds. A host without user data (the one that serves elevated programs on
+Windows) has the defaults, suggests from the system dictionary only, and
+changes none.
+
+A frontend asks the host for suggestions once per connection. They then come
+in the reply to each key, so that a key press stays one round trip
+([ipc-protocol.md](ipc-protocol.md)).
+
+## The input history
+
+The history ([`user/history.rs`](../crates/tsubame-core/src/user/history.rs))
+keeps (reading, text) pairs. **It is what the user wrote**: a commit of
+`お世話になっております` is kept as that text. With each pair it keeps a
+weight and the commit at which the pair was last used, and nothing else: no
+time of day, no application, no neighbouring text.
+
+**What is recorded.** Each commit that is a conversion of its reading adds
+
+* the whole commit;
+* each of its phrases (文節), if it has more than one, except phrases made
+  only of particles or auxiliaries (`は`, `ですね`).
+
+**What never is**, neither as a whole commit nor as a phrase:
+
+* a date or a time, the answer to a calculation, or an address from a postal
+  code ([special-conversions.md](special-conversions.md)). A date would be
+  wrong the next day, an answer is worked out again whenever it is asked for,
+  and an address would be put on disk;
+* a run of more than eight digits, typed or converted: it is more likely a
+  telephone or account number than something to suggest again. The rule looks
+  at unbroken runs of digits, so a number typed in groups with hyphens
+  between them is not recognised as one;
+* a single kana;
+* a reading or a text of more than 192 bytes (64 kana). The phrases of a
+  longer commit are still recorded;
+* anything committed under secure input, in private mode, with learning off,
+  or in a sandboxed application on Windows;
+* a live conversion committed as shown while part of it is still held back
+  in kana: the user did not choose that spelling.
+
+**Text that was not typed.** A [reconversion](reconversion.md) takes text back
+from the document, which may not be the user's own writing. Committed
+unchanged or cancelled, it records nothing; changed, only the phrases the
+user changed. Once the user types into it, it is recorded like any other
+composition.
+
+Taking a commit back takes back what it recorded.
+
+**Ranking and size.** A use adds one to a pair's weight, and the weight
+halves for every 1,000 commits after the pair was last used. A phrase typed
+every day stays on top, while one typed often a year ago falls behind one
+typed twice this morning. The store keeps 10,000 pairs: once it is a few
+hundred over, it drops the lightest. Nothing is dropped for its age alone.
+
+**Seeing and deleting it.**
+
+* Ctrl+Delete in the list, or `tsubame suggest forget <READING> <TEXT>`,
+  removes one entry.
+* The settings program's 覚えたこと page shows the whole history in a window
+  of its own when the user asks, the last used first, and deletes the entries
+  they select ([user-data.md](user-data.md#seeing-what-was-learned)).
+* `tsubame suggest clear`, or 入力履歴を消去 in the settings window (and in the
+  input menu on macOS), forgets all of it.
+* `tsubame learning clear` clears the history together with what was learned.
+
+What is deleted is deleted on disk too. On a Mac with a released tsubame the
+command-line tool does not reach the host ([user-data.md](user-data.md)); the
+settings app and the input menu do the same.
+
+**Why a store of its own.** The learning data ([learning.md](learning.md))
+keeps weights for single words, looked up by their exact reading.
+Suggestions need whole phrases, a lookup by the beginning of the reading, and
+a ranking of their own. The two also differ in what they reveal: the learning
+data shows which words were corrected, the history shows sentences. So the
+history has its own file (`input-history.tsv`) and its own ways to delete,
+and otherwise follows the rules of the learning data: the same directory and
+permissions, a checksum, an atomic replacement when it is written, a damaged
+file set aside ([user-data.md](user-data.md)).
+
+## Speed: does it slow a key press?
+
+`tsubame bench latency` types 200 sentences key by key, 48,985 keystrokes,
+with and without five suggestions. Through the engine host, two connections
+are timed in the same rounds, after every reading was committed once so that
+the history has something to offer. Version 0.5.2, in CI on GitHub's Linux
+runners ([benchmarks.md](benchmarks.md)):
+
+| One keystroke, p50 / p95 | without suggestions | with 5 |
+|---|---|---|
+| In process, no user data | 2.6 / 6.1 µs | 3.2 / 7.8 µs |
+| In process, with a user dictionary, lessons and a history | 3.0 / 6.8 µs | 3.9 / 8.4 µs |
+| Through the engine host | 38.8 / 48.8 µs | 39.4 / 49.9 µs |
+
+Through the host, suggestions came with 74% of the keystrokes and cost 0.6 µs
+at the median and 1.1 µs at p95. The goal is a p95 under 2 ms for readings of
+up to 30 kana.
+
+The search of the system dictionary by the beginning of a reading needs an
+index, which the host builds while it starts, in about 21 ms, beside the
+checks of the dictionary ([benchmarks.md](benchmarks.md#host-start-up)). So no
+keystroke waits for it.
+
+### Drawn after the key
+
+On Windows the list's window costs far more than the search. Finding out
+where the text is, measuring the entries, and moving and painting a window
+inside the key's handling would slow every key that shows a list. So the text
+service draws the list after the key, without a thread of its own
+([windows-frontend.md](windows-frontend.md#candidate-window)):
+
+* **The key** updates the composition and starts a timer on the text
+  service's hidden window. Windows delivers a timer message only once the
+  application's thread has no key, no posted message and nothing to paint
+  left, so the composition is on screen first, and a burst of keys is usually
+  drawn once, when it is over.
+* **The timer** asks the application for a read-only edit session, reads
+  where the composition is, and measures, places and shows the list. A layout
+  change while the list is shown starts the same timer again rather than a
+  session of its own. The window is moved only when its place or size
+  changes, and keeps its width while the composition grows from the same
+  place.
+* **Hiding is not delayed.** A key that leaves nothing to list hides the
+  window at once, and so does one that starts another composition or ends a
+  conversion.
+* **Keys do not wait for the drawing.** Tab, ↓, Enter and the digits work on
+  the list whether or not it has been drawn yet.
+* **An application that never delivers the timer** (its message loop fetches
+  only its own window's messages): the first key after the list has waited
+  100 ms draws it itself.
+
+The price is that the list appears a moment after the text: one tick of
+Windows' timer, at least 10 ms and about 16 ms at the default resolution.
+
+The candidate window of a conversion is drawn inside the key. The macOS
+input method asks the application where the text is only once the keys have
+paused ([macos-frontend.md](macos-frontend.md#the-candidate-window)).
+
+## Quality: is what the user wants in the list?
+
+`tsubame bench suggest` uses the dev half of the KNB corpus, never the held-out
+half ([evaluation.md](evaluation.md)). It plays each of the 39 authors as a
+user, going through their sentences in the order they were written:
+
+1. Before a sentence is committed, each of its phrases is typed on its own,
+   kana by kana.
+2. After every kana but the last, the bench checks whether the list holds the
+   whole phrase, or a beginning of it that is longer than what was typed.
+3. The author's text is committed, which adds it to the history.
+
+So no phrase is looked for in a history that holds its own sentence. The
+result is the same on every machine. CI fails if fewer than 22% of the phrases
+are offered whole before their last kana.
+
+With five suggestions, 14,399 phrases of 2,167 sentences (11 are skipped
+because the dictionaries cannot spell them), in 0.5.2:
+
+| Kana typed | Phrases longer than that | System dictionary alone: the whole phrase / that or a beginning of it | Every source: the same |
+|---|---|---|---|
+| 1 | 14,399 | 0.0% / 0.0% | 9.3% / 15.0% |
+| 2 | 13,382 | 11.2% / 43.4% | 18.5% / 48.2% |
+| 3 | 10,920 | 12.8% / 44.3% | 18.9% / 49.1% |
+| 4 | 7,456 | 6.1% / 28.4% | 11.4% / 32.2% |
+| 5 | 4,831 | 4.3% / 23.6% | 8.4% / 27.0% |
+
+* **Offered whole before the last kana:** 15.9% of the phrases with the system
+  dictionary alone, 24.2% with every source.
+* **Kana left untyped**, by taking the whole phrase the first time it was
+  offered: 5.1% of all phrase kana, and 10.2% with every source.
+* **Where the phrase first came from**, with every source: the history in
+  47.3% of cases, the system dictionary in 52.7% (the simulated users have no
+  user dictionary).
+* **The history helps more as it grows:** 21.4% of the phrases offered with 0
+  to 9 earlier sentences, 30.7% with 200 or more. The system dictionary alone
+  stays between 14.7% and 17.0%.
+
+It cannot tell whether a person would look at the list and take what is there,
+which costs a glance and two keys; what happens with several phrases in one
+composition, where the history suggests only at the start; anything beyond
+blog posts by university students; or what a history of months looks like,
+since the longest simulated user wrote a few hundred sentences.
+
+## Limits
+
+* The list only completes what is being typed. Nothing is suggested before
+  the first key, after a commit, or for the next words of a sentence: the
+  language model only judges conversions, and writing a continuation would
+  have to fit the time of a key press.
+* Dates, times and conversions (`きょう` to today's date) are not in this
+  list. Space offers them ([special-conversions.md](special-conversions.md)).
+* A spelling the user suppressed (`抑制単語` in the user dictionary) is
+  kept out of conversions, not out of the system dictionary's suggestions.
+* The history is not encrypted by tsubame. What it is protected from, and
+  what not: [user-data.md](user-data.md#who-can-read-it).
