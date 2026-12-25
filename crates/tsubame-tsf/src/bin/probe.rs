@@ -5398,6 +5398,9 @@ mod probe {
                     looks(&private_icon, &ended_icon)
                 ),
             );
+            // Ordinary, in private mode and with the mark, for the eye.
+            self.paint_icons();
+            marks_picture(self, self.frame, "private-icons");
             set_learning(false);
             let notes = counter("ended_notes_shown");
             self.clear(control);
@@ -7764,6 +7767,8 @@ mod probe {
                 let (applied, ticks) = (counter("updates_applied"), counter("ticks"));
                 type_text("nihongo");
                 press(VK_SPACE);
+                let converted = text_of(control);
+                let (engine, phase) = (diagnostic("engine").unwrap_or_default(), self.phase());
                 let arrived = wait_for(Duration::from_secs(3), || {
                     counter("updates_applied") > applied
                 });
@@ -7776,8 +7781,10 @@ mod probe {
                     &format!("{kind}/update-applied"),
                     arrived && committed && got != "日本語",
                     format!(
-                        "an update was applied to the untouched conversion: {arrived} (the \
-                         timer looked {} time(s)); the control has {}",
+                        "Space showed {} (engine {engine}, {phase}); an update was applied to \
+                         the untouched conversion: {arrived} (the timer looked {} time(s)); \
+                         the control has {}",
+                        code_points(&converted),
                         counter("ticks") - ticks,
                         code_points(&got)
                     ),
