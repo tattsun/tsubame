@@ -228,9 +228,17 @@ aside stays encrypted, and is not brought back by itself.
   administrator, or with a recovery tool), Windows no longer opens the key.
 * **A damaged file.**
 
-The host does not tell these cases apart. It sets the file aside as
-`input-history.tsv.damaged` and starts with an empty history; conversion, the
-dictionary and what was learned are as before. The settings program says so
+The host does not tell these cases apart. If Windows does not open the key,
+that may also pass: the host leaves the file where it is, starts with an
+empty history and tries again four times within two and a half seconds. This
+happens on the thread that saves, so neither the start nor a keystroke waits
+for it. If the key opens, the history goes under what was typed meanwhile. A
+host that stops before that leaves the file for the next start, and what was
+typed until then is not in the history.
+
+After the last try, or at once if the file itself is damaged, the host sets
+it aside as `input-history.tsv.damaged` and goes on with the new history;
+conversion, the dictionary and what was learned are as before. The settings program says so
 on its 覚えたこと page, under 保存場所, as long as that file is there.
 Clearing the input history deletes it.
 
@@ -442,7 +450,8 @@ seconds for changes and writes the files that changed:
   cannot replace a file that is mapped.
 
 A host that is killed loses at most the last two seconds, and more of the
-input history while Windows [cannot encrypt it](#when-it-cannot-be-opened-or-saved).
+input history while Windows
+[cannot open or encrypt it](#when-it-cannot-be-opened-or-saved).
 Clearing and changes of settings are written without waiting for them.
 
 ## Damaged files

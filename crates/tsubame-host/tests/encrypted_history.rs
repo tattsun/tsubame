@@ -42,9 +42,17 @@ fn user_dir(fixture: &Fixture) -> PathBuf {
 /// A host whose history is encrypted with `sealing`; `None` keeps it as
 /// version 0.5.2 did.
 fn host(fixture: &Fixture, sealing: Option<Arc<dyn Crypto>>) -> Host {
+    host_saving_every(fixture, sealing, INTERVAL)
+}
+
+fn host_saving_every(
+    fixture: &Fixture,
+    sealing: Option<Arc<dyn Crypto>>,
+    interval: Duration,
+) -> Host {
     let mut options = fixture.options();
     options.user_data.dir = Some(user_dir(fixture));
-    options.user_data.save_interval = INTERVAL;
+    options.user_data.save_interval = interval;
     options.user_data.sealing = sealing;
     fixture.host_with(options)
 }
@@ -253,7 +261,11 @@ fn a_history_that_cannot_be_opened_is_set_aside_and_cleared_with_the_rest() {
             file: HISTORY_FILE,
             set_aside: true,
         };
-        assert!(fixture.events().contains(&damaged), "{what}");
+        // At once, or after a few tries if it may be the system's fault.
+        assert!(
+            wait_for(WAIT, || fixture.events().contains(&damaged)),
+            "{what}"
+        );
         assert_eq!(files(&fixture)[DAMAGED_HISTORY_FILE], bytes, "{what}");
         let client = fixture.client();
         assert_eq!(count(&client), 0, "{what}");
@@ -270,6 +282,66 @@ fn a_history_that_cannot_be_opened_is_set_aside_and_cleared_with_the_rest() {
         second.shutdown();
         assert!(files(&fixture).is_empty(), "{what}");
     }
+}
+
+/// The system does not open the key when the host starts, and does a moment
+/// later. Nobody waits for it; what is typed meanwhile goes on top of the
+/// history, and nothing is set aside.
+#[test]
+fn a_history_that_opens_a_moment_later_is_not_lost() {
+    // It is tried again for ten seconds, the first time after one: time for
+    // this test on a busy machine.
+    const SLOW: Duration = Duration::from_secs(8);
+    let fixture = Fixture::new();
+    let first = host(&fixture, Some(crypto()));
+    let client = fixture.client();
+    type_text(&client, READING, TYPED);
+    let typed = count(&client);
+    drop(client);
+    first.shutdown();
+    let whole = files(&fixture).remove(HISTORY_FILE).unwrap();
+
+    let faulty = Faulty::new(Some(Fault::Unwrap));
+    let second = host_saving_every(&fixture, Some(faulty.clone()), SLOW);
+    let client = fixture.client();
+    assert_eq!(count(&client), 0);
+    type_text(&client, "ねこ", "ネコ");
+    assert_eq!(count(&client), 1);
+    assert_eq!(files(&fixture)[HISTORY_FILE], whole, "not written over");
+    faulty.set(None);
+    assert!(wait_for(WAIT, || count(&client) == typed + 1));
+    assert!(wait_for(WAIT, || files(&fixture)[HISTORY_FILE] != whole));
+    let text = saved(&fixture).unwrap();
+    assert!(text.contains(TYPED) && text.contains("ネコ"), "{text}");
+    assert_eq!(files(&fixture).len(), 1);
+    drop(client);
+    second.shutdown();
+
+    // A host that stops before it opens leaves the file as it is.
+    let whole = files(&fixture).remove(HISTORY_FILE).unwrap();
+    faulty.set(Some(Fault::Unwrap));
+    let third = host_saving_every(&fixture, Some(faulty.clone()), SLOW);
+    third.shutdown();
+    assert_eq!(files(&fixture).len(), 1);
+    assert_eq!(files(&fixture)[HISTORY_FILE], whole);
+
+    // Cleared while it does not open: gone at once, and it stays gone.
+    let fourth = host_saving_every(&fixture, Some(faulty.clone()), SLOW);
+    let client = fixture.client();
+    client.clear_history().unwrap();
+    assert!(wait_for(Duration::from_secs(5), || files(&fixture).is_empty()));
+    faulty.set(None);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(count(&client), 0);
+    drop(client);
+    fourth.shutdown();
+    assert!(files(&fixture).is_empty());
+    assert!(
+        !fixture
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::UserDataDamaged { .. }))
+    );
 }
 
 /// While the history cannot be encrypted, typing goes on as ever, the host

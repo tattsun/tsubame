@@ -126,6 +126,9 @@ pub struct History {
     len: usize,
     /// Commits recorded.
     clock: u32,
+    /// Set while an older history, on disk, is still to be read
+    /// ([`History::expect_older`]): the pairs forgotten meanwhile.
+    forgotten: Option<Vec<(String, String)>>,
 }
 
 impl fmt::Debug for History {
@@ -218,6 +221,9 @@ impl History {
                     items[at].weight = weight;
                     items[at].used = used;
                 }
+                // New then, and since then used by others or found in an
+                // older history: only this use goes.
+                None if items[at].weight > USE => items[at].weight -= USE,
                 None => {
                     items.remove(at);
                     self.len -= 1;
@@ -231,6 +237,9 @@ impl History {
 
     /// Forgets `text` for `reading`. Returns how many pairs went (0 or 1).
     pub fn forget(&mut self, reading: &str, text: &str) -> usize {
+        if let Some(forgotten) = &mut self.forgotten {
+            forgotten.push((reading.to_string(), text.to_string()));
+        }
         let Some(items) = self.items.get_mut(reading) else {
             return 0;
         };
@@ -261,6 +270,49 @@ impl History {
         self.items = BTreeMap::new();
         self.len = 0;
         self.clock = 0;
+        self.forgotten = None;
+    }
+
+    /// Whether there is an older history that cannot be read yet: until it
+    /// is given to [`History::put_on`], what is forgotten here is
+    /// remembered, to be forgotten there too.
+    pub(crate) fn expect_older(&mut self, expected: bool) {
+        self.forgotten = expected.then(Vec::new);
+    }
+
+    /// Continues `older` with this history, which was begun while `older`
+    /// could not be read, as if everything had been recorded in one.
+    /// Without [`History::expect_older`], or cleared since, there is nothing
+    /// to continue: `older` is not used.
+    pub(crate) fn put_on(&mut self, mut older: History) {
+        let Some(forgotten) = self.forgotten.take() else {
+            return;
+        };
+        for (reading, text) in forgotten {
+            older.forget(&reading, &text);
+        }
+        let newer = std::mem::replace(self, older);
+        let before = self.clock;
+        self.clock = before.saturating_add(newer.clock);
+        for (reading, items) in newer.items {
+            let known = self.items.entry(reading).or_default();
+            for mut item in items {
+                item.used = before.saturating_add(item.used);
+                match known.iter_mut().find(|old| old.text == item.text) {
+                    Some(old) => {
+                        item.weight = item.weight.saturating_add(old.effective(item.used));
+                        *old = item;
+                    }
+                    None => {
+                        known.push(item);
+                        self.len += 1;
+                    }
+                }
+            }
+        }
+        if self.len > MAX_ENTRIES + SLACK {
+            self.trim(MAX_ENTRIES);
+        }
     }
 
     /// The pairs whose reading begins with `prefix`, heaviest first, at most
@@ -454,9 +506,8 @@ impl History {
             None => return Err(HistoryFileError::InvalidLine),
         };
         let mut history = History {
-            items: BTreeMap::new(),
-            len: 0,
             clock,
+            ..History::default()
         };
         let mut lines_read = 0usize;
         for line in lines {
@@ -767,6 +818,71 @@ mod tests {
             ]
         );
         assert_eq!(h.drop_long_numbers(), 0);
+    }
+
+    /// What is recorded while the file cannot be read yet, put on what the
+    /// file has: the same as if it had been there from the start.
+    #[test]
+    fn a_history_read_late_is_continued() {
+        let mut whole = History::default();
+        let commit = |h: &mut History, pairs: &[(&str, &str)]| {
+            h.tick();
+            for (reading, text) in pairs {
+                h.record(reading, text);
+            }
+        };
+        let earlier: [&[(&str, &str)]; 3] = [
+            &[("あした", "明日"), ("てんき", "天気")],
+            &[("あした", "明日")],
+            &[("あした", "あした")],
+        ];
+        let later: [&[(&str, &str)]; 2] = [
+            &[("ねこ", "猫")],
+            &[("あした", "明日"), ("ねこ", "猫"), ("ねこ", "ネコ")],
+        ];
+        for pairs in earlier {
+            commit(&mut whole, pairs);
+        }
+        let on_disk = whole.file();
+        let mut late = History::default();
+        late.expect_older(true);
+        for pairs in later {
+            commit(&mut whole, pairs);
+            commit(&mut late, pairs);
+        }
+        late.put_on(History::parse(&on_disk).unwrap());
+        assert_eq!(late.file(), whole.file());
+        assert_eq!(late.len(), whole.len());
+
+        // Taken back afterwards, a commit takes back its own use only.
+        let mut late = History::default();
+        late.expect_older(true);
+        late.tick();
+        let taken_back: Vec<Recorded> = [("あした", "明日"), ("いぬ", "犬")]
+            .iter()
+            .filter_map(|(reading, text)| late.record(reading, text))
+            .collect();
+        late.put_on(History::parse(&on_disk).unwrap());
+        assert_eq!(late.len(), 4);
+        late.revert(&taken_back);
+        assert_eq!(texts(&late.predict("あ", None, 9)), ["明日", "あした"]);
+        assert!(late.predict("い", None, 9).is_empty());
+
+        // Forgotten meanwhile, a pair stays forgotten; cleared meanwhile,
+        // all of it does; and nobody else has the history replaced.
+        let mut late = History::default();
+        late.expect_older(true);
+        late.forget("あした", "明日");
+        late.put_on(History::parse(&on_disk).unwrap());
+        assert_eq!(texts(&late.predict("あ", None, 9)), ["あした"]);
+        late.put_on(History::parse(&on_disk).unwrap());
+        assert_eq!(late.len(), 2);
+        let mut late = History::default();
+        late.expect_older(true);
+        late.clear();
+        commit(&mut late, &[("ねこ", "猫")]);
+        late.put_on(History::parse(&on_disk).unwrap());
+        assert_eq!((late.len(), late.clock()), (1, 1));
     }
 
     #[test]

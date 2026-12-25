@@ -286,6 +286,8 @@ impl Store {
         };
         match history.load(&dir, load) {
             Ok(Found::Loaded) => {}
+            // Read by the saving thread, if it can be read in a moment.
+            Ok(Found::Locked) => user.expect_older_history(true),
             Ok(Found::Damaged { set_aside }) => shared.emit(&Event::UserDataDamaged {
                 file: HISTORY_FILE,
                 set_aside,
@@ -450,6 +452,16 @@ impl Store {
                 }
             }
         }
+        let load = |text: &str| self.user.load_older_history(text).is_ok();
+        if let Some(Found::Damaged { set_aside }) =
+            history.open_again(&self.dir, Instant::now(), last, load)
+        {
+            self.user.expect_older_history(false);
+            shared.emit(&Event::UserDataDamaged {
+                file: HISTORY_FILE,
+                set_aside,
+            });
+        }
         let current = Current {
             revision: self.user.history_revision(),
             empty: self.user.history_count() == 0,
@@ -479,6 +491,8 @@ impl Store {
 
 /// The saving thread: once the engine is warm, writes what changed, every
 /// `interval` or when asked to hurry, until the host stops; then once more.
+/// It also opens the input history if that could not be done at the start
+/// (`src/history_file.rs`).
 /// Ends at once if the host keeps no user data.
 pub(crate) fn run(shared: &Shared, interval: Duration) {
     let Some(store) = shared.store_when_warm() else {
@@ -492,11 +506,14 @@ pub(crate) fn run(shared: &Shared, interval: Duration) {
         if stopping {
             return;
         }
+        // Sooner than the next turn while the history is still to be opened.
+        let opens = lock(&store.history).opens_again_in(Instant::now());
+        let wait = opens.map_or(interval, |opens| opens.min(interval));
         let mut hurry = lock(&store.hurry);
         if !*hurry {
             hurry = store
                 .wake
-                .wait_timeout(hurry, interval)
+                .wait_timeout(hurry, wait)
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .0;
         }

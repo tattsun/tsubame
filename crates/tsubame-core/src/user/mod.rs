@@ -1435,6 +1435,24 @@ impl UserData {
         Ok(dropped > 0)
     }
 
+    /// Whether there is a history file that cannot be read yet. The input
+    /// history begins anew, until [`UserData::load_older_history`] brings
+    /// the file or this says that it will not come.
+    pub fn expect_older_history(&self, expected: bool) {
+        self.history().expect_older(expected);
+    }
+
+    /// [`UserData::load_history`], for the file that
+    /// [`UserData::expect_older_history`] was about: it goes under what was
+    /// recorded meanwhile, and is not used if the history was cleared since.
+    pub fn load_older_history(&self, text: &str) -> Result<(), HistoryFileError> {
+        let mut parsed = History::parse(text)?;
+        parsed.drop_long_numbers();
+        self.history().put_on(parsed);
+        self.history_changed();
+        Ok(())
+    }
+
     /// User-dictionary entries whose reading begins with `prefix`, longer
     /// than it unless the entry is one to suggest only (`サジェストのみ`,
     /// whose reading is what triggers it), and continuing with one of

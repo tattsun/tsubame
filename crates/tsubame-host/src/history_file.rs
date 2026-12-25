@@ -24,6 +24,19 @@
 //! run did. A plain file that is itself damaged is encrypted as it is, set
 //! aside, and then deleted; it, too, is there until its copy is.
 //!
+//! # When it cannot be opened
+//!
+//! That the system does not unwrap the key may pass, or not (a password
+//! that was reset, another PC), and which it is is not something it says.
+//! So the file stays where it is at first ([`Found::Locked`]), the host
+//! starts with an empty history, and the saving thread tries again
+//! [`TRIES`] times within a little more than one of its intervals
+//! ([`HistoryFile::open_again`]): two and a half seconds. What it then
+//! opens goes under what was typed meanwhile. Until then the history is
+//! not saved, because that would write over the file; a host that stops
+//! before leaves it for the next one. After the last try it is set aside,
+//! as a file that is damaged is at once.
+//!
 //! # When it cannot be encrypted
 //!
 //! The history is then not written at all: never in plain text instead.
@@ -44,6 +57,8 @@ use crate::userdata::{DAMAGED_HISTORY_FILE, HISTORY_FILE, HISTORY_UNSAVED_FILE, 
 
 /// The longest wait before saving the history is tried again.
 const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
+/// How often a file whose key the system did not unwrap is tried again.
+const TRIES: u32 = 4;
 /// Failures in a row after which the settings program is told. A file that
 /// a virus scanner has open for a moment is no reason to.
 const TELL_AFTER: u32 = 3;
@@ -90,6 +105,9 @@ pub(crate) struct Current<'a> {
 pub(crate) enum Found {
     /// No file, or one that was loaded.
     Loaded,
+    /// The system does not unwrap the key now. The file is where it was;
+    /// [`HistoryFile::open_again`] is to be called.
+    Locked,
     /// A file that could not be used; `set_aside` says whether it has been
     /// moved out of the way.
     Damaged { set_aside: bool },
@@ -134,6 +152,25 @@ impl From<StoreError> for Failed {
     }
 }
 
+/// A file whose key is tried again ([`HistoryFile::open_again`]).
+#[derive(Debug)]
+struct Locked {
+    bytes: Secret,
+    /// How often it was tried again.
+    tried: u32,
+    /// When it is next.
+    at: Instant,
+}
+
+/// Moves a file that cannot be used out of the way.
+fn set_aside(dir: &PrivateDir) -> Found {
+    Found::Damaged {
+        set_aside: dir
+            .set_aside(HISTORY_FILE, DAMAGED_HISTORY_FILE)
+            .unwrap_or(false),
+    }
+}
+
 /// The input history's file, and what is still to be done about it.
 #[derive(Debug)]
 pub(crate) struct HistoryFile {
@@ -147,6 +184,8 @@ pub(crate) struct HistoryFile {
     /// A damaged file in plain text that is still under its name: to be
     /// encrypted and set aside before anything takes its place.
     damaged: Option<Secret>,
+    /// An encrypted file whose key the system did not unwrap yet.
+    locked: Option<Locked>,
     /// Whether to look for what else is there in plain text.
     look_for_plain: bool,
     /// Whether [`HISTORY_UNSAVED_FILE`] may be there: from this run, or an
@@ -170,6 +209,7 @@ impl HistoryFile {
             saved: 0,
             in_plain: false,
             damaged: None,
+            locked: None,
             look_for_plain: sealing,
             told: sealing,
             saving: Backoff::default(),
@@ -206,8 +246,17 @@ impl HistoryFile {
                 match sealed::unseal(&**crypto, &bytes, MAX_FILE_BYTES) {
                     Ok(text) => load(&text),
                     Err(SealError::TooLarge) => return Err(StoreError::TooLarge),
-                    // Not told apart: which error Windows gives for a key it
-                    // does not unwrap is not something to rely on.
+                    // It may in a moment. Why it does not now is not told
+                    // apart: which error Windows gives is not something to
+                    // rely on.
+                    Err(SealError::Key) => {
+                        self.locked = Some(Locked {
+                            bytes,
+                            tried: 0,
+                            at: Instant::now() + self.try_after(0),
+                        });
+                        return Ok(Found::Locked);
+                    }
                     Err(_) => false,
                 }
             }
@@ -226,10 +275,48 @@ impl HistoryFile {
         if usable {
             return Ok(Found::Loaded);
         }
-        let set_aside = dir
-            .set_aside(HISTORY_FILE, DAMAGED_HISTORY_FILE)
-            .unwrap_or(false);
-        Ok(Found::Damaged { set_aside })
+        Ok(set_aside(dir))
+    }
+
+    /// The wait before a locked file is tried for the `tried + 1`st time:
+    /// with the host's interval of two seconds 250, 500, 750 and 1,000 ms.
+    fn try_after(&self, tried: u32) -> Duration {
+        self.interval * (tried + 1) / 8
+    }
+
+    /// How long from `now` until [`HistoryFile::open_again`] has something
+    /// to do; `None`: it has not.
+    pub(crate) fn opens_again_in(&self, now: Instant) -> Option<Duration> {
+        let locked = self.locked.as_ref()?;
+        Some(locked.at.saturating_duration_since(now))
+    }
+
+    /// Tries a locked file again if it is time, or if the host is stopping
+    /// (`last`). `load` is that of [`HistoryFile::load`], for a history that
+    /// was gone on with. `None`: nothing was found out.
+    pub(crate) fn open_again(
+        &mut self,
+        dir: &PrivateDir,
+        now: Instant,
+        last: bool,
+        load: impl FnOnce(&str) -> bool,
+    ) -> Option<Found> {
+        let crypto = self.crypto.clone()?;
+        let mut locked = self.locked.take_if(|locked| last || now >= locked.at)?;
+        let text = match sealed::unseal(&*crypto, &locked.bytes, MAX_FILE_BYTES) {
+            Err(SealError::Key) if last || locked.tried + 1 < TRIES => {
+                locked.tried += 1;
+                locked.at = now + self.try_after(locked.tried);
+                self.locked = Some(locked);
+                return None;
+            }
+            text => text.ok(),
+        };
+        if text.is_some_and(|text| std::str::from_utf8(&text).is_ok_and(load)) {
+            Some(Found::Loaded)
+        } else {
+            Some(set_aside(dir))
+        }
     }
 
     /// The history at `revision` is what was read from the disk.
@@ -259,6 +346,10 @@ impl HistoryFile {
             }
             self.saved = current.revision;
             return Ok(marked);
+        }
+        if self.locked.is_some() {
+            // Not over a file that may still open.
+            return Ok(true);
         }
 
         if changed && current.empty && self.damaged.is_none() {
@@ -300,12 +391,13 @@ impl HistoryFile {
         Ok(true)
     }
 
-    /// Forgets a damaged file, set aside or not yet: what it holds was
-    /// cleared.
+    /// Forgets a damaged file, set aside or not yet, and a locked one: what
+    /// it holds was cleared.
     pub(crate) fn forget_damaged(&mut self, dir: &PrivateDir) -> Result<(), StoreError> {
-        if self.damaged.is_some() {
+        if self.damaged.is_some() || self.locked.is_some() {
             dir.remove(HISTORY_FILE)?;
             self.damaged = None;
+            self.locked = None;
         }
         dir.remove(DAMAGED_HISTORY_FILE).map(|_| ())
     }
@@ -810,6 +902,21 @@ mod tests {
         assert_eq!(folder.readable(), [""; 0]);
     }
 
+    /// Tries a locked file until something is found out, on a clock of its
+    /// own: what that is, and when each try came.
+    fn try_again(folder: &Folder, file: &mut HistoryFile) -> (Option<Found>, Vec<Instant>) {
+        let (mut now, mut tried) = (Instant::now(), Vec::new());
+        while let Some(wait) = file.opens_again_in(now) {
+            now += wait;
+            tried.push(now);
+            let found = file.open_again(&folder.0, now, false, |text| History::parse(text).is_ok());
+            if found.is_some() {
+                return (found, tried);
+            }
+        }
+        (None, tried)
+    }
+
     /// An encrypted file that was cut short or changed, or whose key this
     /// user does not have, is set aside as it is.
     #[test]
@@ -828,11 +935,17 @@ mod tests {
         files.push(sealed::seal(&*crypto(), b"\xff\xfe").unwrap());
         files.push(sealed::seal(&*crypto(), &typed().as_bytes()[..40]).unwrap());
         files.push(sealed::seal(&sealing::StandIn { user: 1 }, typed().as_bytes()).unwrap());
+        let mut locked = 0;
         for bytes in files {
             let folder = Folder::new("unreadable");
             folder.plant(HISTORY_FILE, &bytes);
-            let (loaded, found, mut file) = folder.start(Some(crypto()), None);
+            let (loaded, mut found, mut file) = folder.start(Some(crypto()), None);
             assert_eq!(loaded, None);
+            if found == Found::Locked {
+                locked += 1;
+                assert_eq!(folder.files()[HISTORY_FILE], bytes);
+                found = try_again(&folder, &mut file).0.unwrap();
+            }
             assert_eq!(found, Found::Damaged { set_aside: true });
             folder
                 .save(&mut file, 1, None, Instant::now(), false)
@@ -841,6 +954,91 @@ mod tests {
             assert_eq!(files.len(), 1);
             assert_eq!(files[DAMAGED_HISTORY_FILE], bytes);
         }
+        // At least the one with a changed key and the other user's.
+        assert!((2..6).contains(&locked), "{locked}");
+    }
+
+    /// A key that the system does not unwrap is tried again four times in
+    /// two and a half seconds. The file is not touched meanwhile, whatever
+    /// is typed, and what it opens to at any of them is used.
+    #[test]
+    fn a_history_that_does_not_open_at_once_is_tried_again() {
+        let whole = sealed::seal(&*crypto(), typed().as_bytes()).unwrap();
+        let newer = history([("ねこ", "猫")]);
+        let locked = |name: &str| {
+            let folder = Folder::new(name);
+            folder.plant(HISTORY_FILE, &whole);
+            let faulty = Faulty::new(Some(Fault::Unwrap));
+            let (loaded, found, file) = folder.start(Some(faulty.clone()), None);
+            assert_eq!((loaded, found), (None, Found::Locked));
+            (folder, faulty, file)
+        };
+
+        let before = Instant::now();
+        let (folder, _, mut file) = locked("locked-for-good");
+        for last in [false, true] {
+            folder
+                .save(&mut file, 2, Some(&newer), Instant::now(), last)
+                .unwrap();
+            assert_eq!(folder.files()[HISTORY_FILE], whole);
+            assert_eq!(folder.files().len(), 1);
+        }
+        let (found, tried) = try_again(&folder, &mut file);
+        assert_eq!(found, Some(Found::Damaged { set_aside: true }));
+        assert_eq!(folder.files()[DAMAGED_HISTORY_FILE], whole);
+        let waits: Vec<Duration> = tried.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert_eq!(waits, [500, 750, 1000].map(Duration::from_millis));
+        assert!(tried[0] - before >= Duration::from_millis(250));
+        folder
+            .save(&mut file, 2, Some(&newer), Instant::now(), false)
+            .unwrap();
+        assert_eq!(folder.text(HISTORY_FILE).as_ref(), Some(&newer));
+
+        // It opens at the third try.
+        let (folder, faulty, mut file) = locked("locked-for-a-while");
+        let mut text = None;
+        let mut now = Instant::now();
+        for turn in 0..3 {
+            if turn == 2 {
+                faulty.set(None);
+            }
+            let mut load = |found: &str| {
+                text = Some(found.to_string());
+                true
+            };
+            // Not before its time.
+            assert_eq!(file.open_again(&folder.0, now, false, &mut load), None);
+            now += file.opens_again_in(now).unwrap();
+            let found = file.open_again(&folder.0, now, false, &mut load);
+            assert_eq!(found, (turn == 2).then_some(Found::Loaded));
+        }
+        assert_eq!(text, Some(typed()));
+        assert_eq!(file.opens_again_in(now), None);
+        folder
+            .save(&mut file, 2, Some(&typed()), now, false)
+            .unwrap();
+        assert_eq!(folder.text(HISTORY_FILE), Some(typed()));
+        assert_eq!(folder.files().len(), 1);
+
+        // The host stops: tried once more, and left for the next start.
+        let (folder, faulty, mut file) = locked("locked-at-the-end");
+        let now = Instant::now();
+        assert_eq!(file.open_again(&folder.0, now, true, |_| true), None);
+        folder.save(&mut file, 2, Some(&newer), now, true).unwrap();
+        assert_eq!(folder.files()[HISTORY_FILE], whole);
+        faulty.set(None);
+        assert_eq!(
+            file.open_again(&folder.0, now, true, |_| true),
+            Some(Found::Loaded)
+        );
+
+        // Cleared meanwhile: it goes, and is not tried again.
+        let (folder, _, mut file) = locked("locked-and-cleared");
+        file.forget_damaged(&folder.0).unwrap();
+        assert!(folder.files().is_empty());
+        assert_eq!(file.opens_again_in(now), None);
+        folder.save(&mut file, 2, Some(&newer), now, false).unwrap();
+        assert_eq!(folder.text(HISTORY_FILE).as_ref(), Some(&newer));
     }
 
     /// The limits of the plain text hold for the encrypted one: its size,
