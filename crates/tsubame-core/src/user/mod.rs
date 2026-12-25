@@ -1425,7 +1425,7 @@ impl UserData {
 
     /// Replaces the input history by the contents of a history file, but for
     /// long numbers that an earlier version kept
-    /// ([`History::drop_long_numbers`]). Returns whether there were any, so
+    /// (`History::drop_long_numbers`). Returns whether there were any, so
     /// that the file is to be written again. On error nothing changes.
     pub fn load_history(&self, text: &str) -> Result<bool, HistoryFileError> {
         let mut parsed = History::parse(text)?;
