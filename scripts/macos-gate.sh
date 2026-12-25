@@ -331,8 +331,8 @@ ask() {
   body=$(jq -n --arg commit "$COMMIT" --arg pull "$PULL_REQUEST" --arg asked "$GITHUB_RUN_ID" \
     --arg jobs "$jobs" --arg status "$status" --arg nightly "${NIGHTLY:-}" \
     '{ref: "main", return_run_details: true,
-      inputs: {commit: $commit, "pull-request": $pull, "asked-by": $asked, jobs: $jobs, status: $status} +
-        if $nightly == "true" then {nightly: "true"} else {} end}')
+      inputs: ({commit: $commit, "pull-request": $pull, "asked-by": $asked, jobs: $jobs, status: $status} +
+        if $nightly == "true" then {nightly: "true"} else {} end)}')
   if ! answer=$(patiently 4000 POST "actions/workflows/$CI_WORKFLOW/dispatches" --data "$body"); then
     if [ -n "$(limited)" ]; then
       echo "::warning::the self-hosted runners could not be asked: GitHub's API took no more calls for over an hour"
