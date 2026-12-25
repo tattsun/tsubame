@@ -328,8 +328,9 @@ With a release installed ([updater.md](updater.md#macos)):
 2. When a newer release is out (`"$updater" scheduled --now` does not wait
    a day): the package is downloaded, and Installer opens with it
    **behind** the window in use while typing goes on there. The settings
-   app's 更新 page says that the version waits to be installed. The next
-   day's check does not open Installer again.
+   app's 更新 page says that the version waits to be installed, and when it
+   was checked by the clock in the menu bar. The next day's check does not
+   open Installer again.
 3. Installing from there asks for an administrator's password, on a
    standard account for an administrator's name too. After logging out and
    in, the new version works and what was learned is still there.

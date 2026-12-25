@@ -29,6 +29,7 @@
 //! named by its `id` in the calls back.
 
 use tsubame_ipc::client::Client;
+use tsubame_ipc::clock::LocalTime;
 use tsubame_ipc::transport::Endpoint;
 use tsubame_settings::host::{self, HostError};
 use tsubame_settings::learned::List;
@@ -36,6 +37,7 @@ use tsubame_settings::settings::{
     Action, Count, Item, LaneSummary, LastCheck, Safety, Settings, System, Updates, items_on, pages,
 };
 use tsubame_settings::text::{self, Lang, T};
+use tsubame_settings::updating::seconds;
 
 use crate::importing::Importing;
 use crate::json::Object;
@@ -140,14 +142,31 @@ impl App {
     /// them from its preferences (docs/updater.md, "macOS"): `on`, the
     /// user's (absent: on) or the organisation's; `forced`, whether a
     /// configuration profile decides; `last`, the lines of `LastCheck`;
-    /// `now`, the clock, in seconds since 1970.
+    /// `now`, the clock, in seconds since 1970, and `local`, which tells
+    /// such a moment by the Mac's time zone.
     /// The updater is in every bundle, so it is always there to switch.
-    pub fn set_updates(&mut self, on: bool, forced: bool, last: Option<&str>, now: u64) {
+    pub fn set_updates(
+        &mut self,
+        on: bool,
+        forced: bool,
+        last: Option<&str>,
+        now: u64,
+        local: impl Fn(u64) -> Option<LocalTime>,
+    ) {
+        let last = last.and_then(LastCheck::parse).map(|last| LastCheck {
+            local: seconds(&last.checked).and_then(local).map(|time| {
+                format!(
+                    "{:04}-{:02}-{:02} {:02}:{:02}",
+                    time.year, time.month, time.day, time.hour, time.minute
+                )
+            }),
+            ..last
+        });
         self.settings.set_updates(Updates {
             answer: Some(on),
             policy: forced.then_some(on),
             installed: true,
-            last: last.and_then(LastCheck::parse),
+            last,
             older: Vec::new(),
             now: Some(now),
         });
@@ -431,7 +450,19 @@ mod tests {
         let last = "checked 2026-12-22T10:00:00Z\noutcome offered\nversion 0.6.0\nresult opened\n";
         // An hour after that check.
         let now = 1_797_937_200;
-        app.set_updates(true, false, Some(last), now);
+        // Nine hours ahead of UTC.
+        let japan = |seconds| {
+            assert_eq!(seconds, now - 60 * 60);
+            Some(LocalTime {
+                year: 2026,
+                month: 12,
+                day: 22,
+                hour: 19,
+                minute: 0,
+                second: 0,
+            })
+        };
+        app.set_updates(true, false, Some(last), now, japan);
         let view = app.view();
         let switch = item_of(&view);
         assert!(switch.contains("\"kind\":\"toggle\""), "{switch}");
@@ -448,19 +479,30 @@ mod tests {
             "{view}"
         );
         assert!(!view.contains("2 週間以上"), "{view}");
+        // By the Mac's clock; as it was written where that is not known.
+        assert!(
+            view.contains("最後の確認: 2026-12-22 19:00\\n0.6.0"),
+            "{view}"
+        );
+        app.set_updates(true, false, Some(last), now, |_| None);
+        let view = app.view();
+        assert!(
+            view.contains("最後の確認: 2026-12-22 10:00 (UTC)\\n0.6.0"),
+            "{view}"
+        );
         // Two weeks without another check.
-        app.set_updates(true, false, Some(last), now + 14 * 24 * 60 * 60);
+        app.set_updates(true, false, Some(last), now + 14 * 24 * 60 * 60, japan);
         let view = app.view();
         assert!(
             view.contains("2 週間以上、更新を確認できていません。"),
             "{view}"
         );
         // Switched off by the user, and by an organisation.
-        app.set_updates(false, false, None, now);
+        app.set_updates(false, false, None, now, japan);
         let view = app.view();
         assert!(item_of(&view).contains("\"on\":false"));
         assert!(view.contains("最後の確認: まだありません"), "{view}");
-        app.set_updates(false, true, None, now);
+        app.set_updates(false, true, None, now, japan);
         let view = app.view();
         assert!(item_of(&view).contains("\"enabled\":false"));
         assert!(view.contains("組織の設定でオフになっています。"), "{view}");
