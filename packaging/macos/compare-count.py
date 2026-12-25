@@ -30,7 +30,7 @@ for folder in sys.argv[1:]:
             mark = (m[2], c[2])
             if mark not in seen:
                 seen.add(mark)
-                keys.append((at(m[1]), c[1], int(c[3]), int(c[4])))
+                keys.append((at(m[1]) - datetime.timedelta(microseconds=int(c[4])), c[1], int(c[3]), int(c[4])))
         else:
             other[re.sub(r"\d+", "N", m[3])[:110]] += 1
     handed = []
@@ -45,16 +45,20 @@ for folder in sys.argv[1:]:
     for row in csv.DictReader(open(os.path.join(folder, "results.tsv"), encoding="utf-8"), delimiter="\t", quoting=csv.QUOTE_NONE):
         begin, end = at(row["from"]), at(row["to"])
         came = [k for k in keys if begin <= k[0] <= end]
-        given = sum(begin <= h <= end for h in handed)
+        gave = [h for h in handed if begin <= h <= end]
+        given = len(gave)
+        # How long after macOS handed a key to the application it came;
+        # where one was lost, which one is not known.
+        late = [round((k[0] - h).total_seconds() * 1000) for k, h in zip(came, gave)] if len(came) == given else []
         wrong += sum(k[1] != row["build"] for k in came)
         group = (row["kind"], row["load"], row["build"])
         page = re.match(r"typing: \d+\|.*?\|(\d+)\|", row["title"] or "")
         groups[group].append((row["result"], given, len(came), int(page[1]) if page else None))
-        delays[group] += [k[2] for k in came]
+        delays[group] += late
         took[group] += [k[3] for k in came]
         if row["result"] != "whole" or len(came) < POSTED:
             print(f'{os.path.basename(folder)} round {row["n"]} {" ".join(group)}: {row["result"]}; handed over {given}, came {len(came)} of {POSTED}; '
-                  f'after {[k[2] for k in came]} ms; {row["title"]}')
+                  f'stopped {row["stopped"]}; handed at {[round((h - begin).total_seconds() * 1000) for h in gave]}, came at {[round((k[0] - begin).total_seconds() * 1000) for k in came]}; {row["title"]}')
 
 
 def share(values, part):
@@ -63,13 +67,13 @@ def share(values, part):
 
 
 print("keys logged by the wrong build:", wrong)
-print(f'{"kind":6}{"load":6}{"build":6}{"rounds":>7}{"not whole":>10}{"keys lost":>10}{"rounds with a loss":>19}'
+print(f'{"kind":6}{"load":12}{"build":6}{"rounds":>7}{"not whole":>10}{"keys lost":>10}{"rounds with a loss":>19}'
       f'{"handed<9":>9}{"key late, ms: 50% 95% 99% max":>32}{"handled, us: 50% 95% 99% max":>32}')
 for group in sorted(groups):
     rows = groups[group]
     lost = [max(0, POSTED - r[2]) for r in rows]
     late, spent = delays[group], took[group]
-    print(f"{group[0]:6}{group[1]:6}{group[2]:6}{len(rows):7}{sum(r[0] != 'whole' for r in rows):10}{sum(lost):10}{sum(x > 0 for x in lost):19}"
+    print(f"{group[0]:6}{group[1]:12}{group[2]:6}{len(rows):7}{sum(r[0] != 'whole' for r in rows):10}{sum(lost):10}{sum(x > 0 for x in lost):19}"
           f"{sum(r[1] < POSTED for r in rows):9}"
           f"{share(late, .5):14}{share(late, .95):6}{share(late, .99):6}{max(late, default=0):6}"
           f"{share(spent, .5):14}{share(spent, .95):6}{share(spent, .99):6}{max(spent, default=0):6}")

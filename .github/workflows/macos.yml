@@ -13,12 +13,9 @@ on:
       minutes:
         type: string
         default: "6"
-      fresh:
+      rounds:
         type: string
-        default: "2"
-      warm:
-        type: string
-        default: "5"
+        default: "1 2 2 4 3"
       limit:
         description: "Minutes after which the typing is stopped"
         type: string
@@ -109,8 +106,8 @@ jobs:
         env:
           TRY_SAY: ${{ inputs.say }}
           TRY_MINUTES: ${{ inputs.minutes }}
-          TRY_FRESH: ${{ inputs.fresh }}
-          TRY_WARM: ${{ inputs.warm }}
+          TRY_ROUNDS: ${{ inputs.rounds }}
+          TRY_SEED: ${{ matrix.job[2] }}
           TRY_FIRST: ${{ matrix.job[1] }}
         run: |
           mkdir -p "$RUNNER_TEMP/both"

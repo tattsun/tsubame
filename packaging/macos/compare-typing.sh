@@ -7,8 +7,12 @@
 #   compare-typing.sh <folder with old/ and new/> <evidence folder>
 #
 # TRY_MINUTES: how long. TRY_FIRST: old or new, which begins.
-# TRY_FRESH, TRY_WARM: rounds of each kind in a block, with the processors
-# free and busy each.
+# TRY_ROUNDS: rounds in a block: into a Chrome just opened, the same with
+# the disk's cache thrown away and the processors busy, into one open
+# already, the same with Chrome stopped for a moment in the word, and with
+# the input method stopped.
+# TRY_SEED: a number; when and how long they are stopped is the same for
+# both builds.
 set -u
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "for a runner of CI alone: it removes the user's data of tsubame"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
@@ -17,14 +21,15 @@ builds=$(cd "$1" && pwd)
 evidence=$2
 mkdir -p "$evidence"
 evidence=$(cd "$evidence" && pwd)
-minutes=${TRY_MINUTES:-30} first=${TRY_FIRST:-old} fresh=${TRY_FRESH:-5} warm=${TRY_WARM:-15}
+minutes=${TRY_MINUTES:-30} first=${TRY_FIRST:-old} seed=${TRY_SEED:-1}
+read -r fresh cold warm app_stopped im_stopped <<< "${TRY_ROUNDS:-3 8 10 20 10}"
 installed="$TSUBAME_INPUT_METHODS/tsubame.app"
 own="$HOME/Library/Input Methods/tsubame.app"
 tools=$(mktemp -d /tmp/typing.XXXXXX)
 results="$evidence/results.tsv"
 log="$evidence/log.txt"
 : > "$log"
-printf 'n\tblock\tbuild\tkind\tload\tfrom\tto\tresult\ttitle\n' > "$results"
+printf 'n\tblock\tbuild\tkind\tload\tfrom\tto\tresult\tstopped\ttitle\n' > "$results"
 end=$((SECONDS + minutes * 60))
 
 wait_for() {
@@ -141,7 +146,7 @@ close_chrome() {
 workers=""
 busy() {
   local _
-  for _ in $(seq $((2 * $(sysctl -n hw.ncpu)))); do
+  for _ in $(seq $((8 * $(sysctl -n hw.ncpu)))); do
     yes > /dev/null &
     workers="$workers $!"
   done
@@ -155,13 +160,31 @@ free() {
 }
 
 n=0 failures=0
+# stop_for_a_moment <pid>: stops it 0.1 to 1.2 s from now for 0.3 to 1.8 s.
+stopper="" stopped=-
+stop_for_a_moment() {
+  local after=$((100 + RANDOM % 1100)) long=$((300 + RANDOM % 1500))
+  stopped="$after+$long"
+  (
+    sleep "$(awk -v t="$after" 'BEGIN { print t / 1000 }')"
+    kill -STOP "$1"
+    sleep "$(awk -v t="$long" 'BEGIN { print t / 1000 }')"
+    kill -CONT "$1"
+  ) &
+  stopper=$!
+}
 # round <kind> <load>: one word. fresh: as ci-typing.sh types into Chrome,
 # with its pauses, a picture and questions between; warm: all keys in a row.
 round() {
   local from to had got result now
   n=$((n + 1))
   had=$(words)
+  stopped=- stopper=""
   from=$(clock)
+  case "$1 $2" in
+    "warm app-stopped") stop_for_a_moment "$(pgrep -o -f "user-data-dir=$profile")" ;;
+    "warm im-stopped") stop_for_a_moment "$(pgrep -x tsubame | head -n 1)" ;;
+  esac
   "$tools/type-keys" nihongo
   if [ "$1" = fresh ]; then
     sleep 1
@@ -174,6 +197,7 @@ round() {
   else
     "$tools/type-keys" space return
   fi
+  [ -z "$stopper" ] || wait "$stopper"
   more() { got=$(words); [ -n "$got" ] && [ "$got" -gt "${had:-0}" ]; }
   if wait_for 100 more; then :; fi
   now=$(title)
@@ -182,11 +206,11 @@ round() {
     "typing: "*"|日本語|"*"|") result=whole ;;
     *) result=not ;;
   esac
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$block" "$label" "$1" "$2" "$from" "$to" "$result" "$now" >> "$results"
-  [ "${TRY_SAY:-}" = 1 ] && echo "    $(date +%T) round $n, $label, $1, $2: $result: $now"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$block" "$label" "$1" "$2" "$from" "$to" "$result" "$stopped" "$now" >> "$results"
+  [ "${TRY_SAY:-}" = 1 ] && echo "    $(date +%T) round $n, $label, $1, $2 $stopped: $result: $now"
   if [ "$result" = not ]; then
     failures=$((failures + 1))
-    echo "    round $n, $label, $1, $2: $now"
+    echo "    round $n, $label, $1, $2 $stopped: $now"
     if [ "$failures" -le 12 ]; then
       cp "$tools/now.png" "$evidence/not-whole-$n.png" 2> /dev/null
       sleep 2
@@ -239,19 +263,25 @@ while [ "$SECONDS" -lt "$end" ]; do
     # One round that is not compared: the first of a new process.
     if open_chrome; then round first idle; fi
     close_chrome
-    for load in idle busy; do
-      [ "$load" = busy ] && busy
-      for _ in $(seq "$fresh"); do
-        if open_chrome; then round fresh "$load"; fi
-        close_chrome
-      done
-      if open_chrome; then
-        round first "$load"
-        for _ in $(seq "$warm"); do round warm "$load"; done
-      fi
+    for _ in $(seq "$fresh"); do
+      if open_chrome; then round fresh idle; fi
       close_chrome
-      free
     done
+    for _ in $(seq "$cold"); do
+      sudo purge
+      busy
+      if open_chrome; then round fresh cold; fi
+      free
+      close_chrome
+    done
+    if open_chrome; then
+      round first idle
+      RANDOM=$(((block + 1) / 2 * 100 + seed))
+      for _ in $(seq "$warm"); do round warm idle; done
+      for _ in $(seq "$app_stopped"); do round warm app-stopped; done
+      for _ in $(seq "$im_stopped"); do round warm im-stopped; done
+    fi
+    close_chrome
     sleep 1
     log show --start "${began%.*}" --style compact \
       --predicate 'process == "tsubame" AND eventMessage BEGINSWITH "tsubame: "' >> "$log" 2> /dev/null
