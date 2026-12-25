@@ -999,6 +999,45 @@ fn live_keys_follow_the_key_table() {
     assert_eq!(format!("{}^", rig.document), shown);
 }
 
+/// Enter with a `n` still pending commits it as `ん`. The host does not have
+/// it in the reading yet, but it is what was shown: it teaches nothing,
+/// though a suggestion on the list is spelled the same, whichever way Enter
+/// is set. (`tests/live.rs` of the host has the same without a frontend;
+/// here the text is the one the frontend makes.)
+#[test]
+fn enter_after_a_pending_n_teaches_nothing() {
+    for enter in [EnterMode::Shown, EnterMode::Convert, EnterMode::Twice] {
+        let mut rig = live_with_suggestions(EAGER, enter);
+        rig.add_word("にほん", "にほん");
+        rig.type_keys("nihon");
+        assert_eq!(rig.typing(), "にほn^");
+        assert_eq!(listed(&rig), ["にほん", "日本", "日本語"]);
+        rig.key(Key::Enter);
+        if rig.machine.is_live() {
+            assert_eq!(enter, EnterMode::Twice);
+            rig.key(Key::Enter);
+        }
+        assert_eq!(rig.document, "にほん", "{enter:?}");
+        assert_eq!(rig.lessons(), 0, "{enter:?}");
+
+        // The caret in the middle, behind a number.
+        rig.document.clear();
+        rig.type_keys("3nihowotaberu");
+        for _ in 0..4 {
+            rig.key(Key::Left);
+        }
+        rig.type_keys("n");
+        let shown = rig.preedit().replace('|', "");
+        assert!(shown.starts_with('３') && shown.contains('n'), "{shown}");
+        rig.key(Key::Enter);
+        if rig.machine.is_live() {
+            rig.key(Key::Enter);
+        }
+        assert_eq!(rig.document, shown.replace('n', "ん"), "{enter:?}");
+        assert_eq!(rig.lessons(), 0, "{enter:?}");
+    }
+}
+
 /// The suggestions on screen, with the selected one in brackets.
 fn listed(rig: &Rig) -> Vec<String> {
     let Some(list) = rig.machine.suggestions() else {

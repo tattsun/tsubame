@@ -442,7 +442,9 @@ that every frontend shows the same thing. The messages are in
   that the policy would have converted, teaches the learner nothing
   ([learning.md](learning.md#with-the-neural-lane)). Nor is the width of
   typed digits a correction: a frontend shows and commits them full-width,
-  and the host compares them in its own width, half-width.
+  and the host compares them in its own width, half-width. Nor are keys still
+  pending: Enter commits the `n` of `にほn` as `ん`, and the host, whose
+  reading ends before it, counts it as part of what was shown.
 * **Marks.** With `live.unsure` on and a frontend of protocol 10 or later the
   display marks unsure pieces, and the candidates of a phrase that holds one
   start with the model's alternative. With protocol 11 or later it also marks

@@ -33,7 +33,9 @@ same rules and has the same keys.
    a conversion; they are also offered when their reading is typed in full.
 3. The system dictionary: its best words whose reading begins with what was
    typed and is longer than it. Words that never start a phrase (particles,
-   auxiliaries, suffixes) are left out.
+   auxiliaries, suffixes) are left out, and so are the ones the user took
+   away: the reading and spelling of an entry marked `抑制単語` in the user
+   dictionary. The next best words take their places.
 
 The history comes first because a phrase this user types every day belongs
 before a word the dictionary thinks likely. Each text is offered once.
@@ -392,8 +394,9 @@ since the longest simulated user wrote a few hundred sentences.
   have to fit the time of a key press.
 * Dates, times and conversions (`きょう` to today's date) are not in this
   list. Space offers them ([special-conversions.md](special-conversions.md)).
-* A spelling the user suppressed (`抑制単語` in the user dictionary) is
-  kept out of conversions, not out of the system dictionary's suggestions.
+* `抑制単語` takes a word from the system dictionary, not from what the user
+  wrote: a phrase in their history with that reading and spelling is still
+  suggested, until they delete it from the list.
 * The history is encrypted on Windows, and a text file on macOS and Linux.
   What it is protected from, and what not:
   [user-data.md](user-data.md#encryption).
