@@ -19,6 +19,13 @@ on:
       warm:
         type: string
         default: "5"
+      limit:
+        description: "Minutes after which the typing is stopped"
+        type: string
+        default: "15"
+      say:
+        type: string
+        default: "0"
       built:
         description: "A run of this workflow whose two bundles are used again (empty: build them)"
         type: string
@@ -98,7 +105,9 @@ jobs:
           run-id: ${{ inputs.built || github.run_id }}
           github-token: ${{ github.token }}
       - name: Type
+        timeout-minutes: ${{ fromJSON(inputs.limit) }}
         env:
+          TRY_SAY: ${{ inputs.say }}
           TRY_MINUTES: ${{ inputs.minutes }}
           TRY_FRESH: ${{ inputs.fresh }}
           TRY_WARM: ${{ inputs.warm }}

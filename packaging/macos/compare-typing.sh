@@ -147,7 +147,9 @@ busy() {
   done
 }
 free() {
-  [ -z "$workers" ] || kill $workers 2> /dev/null
+  # `wait` with nothing named would wait for the key counter too.
+  [ -n "$workers" ] || return 0
+  kill $workers 2> /dev/null
   wait $workers 2> /dev/null
   workers=""
 }
@@ -181,6 +183,7 @@ round() {
     *) result=not ;;
   esac
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$block" "$label" "$1" "$2" "$from" "$to" "$result" "$now" >> "$results"
+  [ "${TRY_SAY:-}" = 1 ] && echo "    $(date +%T) round $n, $label, $1, $2: $result: $now"
   if [ "$result" = not ]; then
     failures=$((failures + 1))
     echo "    round $n, $label, $1, $2: $now"
