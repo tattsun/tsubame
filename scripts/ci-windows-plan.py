@@ -68,7 +68,7 @@ NOT_INPUTS = (
     r"|deny\.toml|\.gitignore"
     # Scripts of the other checks, of the plan, and generators.
     r"|scripts/(?:check-com-vtables|check-links|check-workflows|ci-build-cache|ci-docs-only|ci-measured"
-    r"|ci-download-test|ci-thresholds|ci-windows-plan|contention-summary|gen-cp932-table|macos-ci-plan|make-icon|release-sbom)\.py"
+    r"|ci-download-test|ci-macos-manifest-test|ci-thresholds|ci-windows-plan|contention-summary|gen-cp932-table|macos-ci-plan|make-icon|release-sbom)\.py"
     r"|scripts/(?:ci-cargo-deny|ci-measure)\.sh"
 )
 # These go into the package: that they are there counts, their text does not.

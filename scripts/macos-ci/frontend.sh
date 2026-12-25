@@ -449,6 +449,7 @@ step_release_sign() {
   rm -rf "$RUNNER_TEMP/stand-in-update" target/release-try/stand-in-update target/release-try/manifest
   scripts/release-stand-in-keys.sh "$RUNNER_TEMP/stand-in-update" target/release-try/stand-in-update
   MINIMUM_VERSION=0.1.0 UPDATE_CI_KEY="$(cat "$RUNNER_TEMP/stand-in-update/ci")" \
+    SUMS="$(tr '\n' ';' < target/release-try/signed/SHA256SUMS)" \
     scripts/release-sign-macos-manifest.sh --version "$version" --mode rehearsal \
     --signed target/release-try/signed --out target/release-try/manifest --stand-in target/release-try/stand-in-update
   grep -F "\"name\": \"tsubame-$version-macos-arm64.pkg\"" target/release-try/manifest/tsubame-update-macos.json
