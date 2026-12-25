@@ -15,6 +15,8 @@ program does, and checks:
 - the symbols it imports (the undefined symbols of the symbol table and the
   imports of the chained fixups) against NETWORK_SYMBOLS, and against
   PROCESS_SYMBOLS and LAUNCHERS, the ways to start another program;
+- the imports also against LOOKED_UP, names of Apple's that a program looks
+  up when it needs them, so that it still starts on a macOS without them;
 - its bytes against NETWORK_NAMES: frameworks and libraries that talk to
   other machines, and the classes and functions of Apple's frameworks that
   do. One program is let through for one way: the updater
@@ -331,6 +333,13 @@ LAUNCHERS_ALLOWED_FOR = {
     UPDATER: {"NSWorkspace"},
 }
 
+# Gatekeeper's part of the Security framework, which Apple's published source
+# partly calls internal. A program that imports a name does not start on a
+# macOS without it; the updater, the only program to ask Gatekeeper, looks
+# them up with dlsym instead, and takes a missing one for a check that could
+# not be made (crates/tsubame-update/src/mac/mod.rs). For every program.
+LOOKED_UP = re.compile(r"^_k?SecAssessment")
+
 LC_SYMTAB = 0x2
 LC_LOAD_DYLIB = 0xC
 LC_LAZY_LOAD_DYLIB = 0x20
@@ -581,6 +590,11 @@ def problems(path, data, minos=None):
                     f"  error: imports {symbol}: starts a program or loads code at run time, "
                     f"which {program} may not (see PROCESS_SYMBOLS)"
                 )
+        for symbol in sorted(filter(LOOKED_UP.match, image.symbols)):
+            errors.append(
+                f"  error: imports {symbol}: without it the program would not start; "
+                "it is to be looked up at run time (see LOOKED_UP)"
+            )
         for symbol in network_symbols(image.weak_definitions, program):
             errors.append(f"  error: defines {symbol} weakly: networking (see NETWORK_SYMBOLS)")
         if minos and (image.minos is None or image.minos > minos):
@@ -888,6 +902,13 @@ def self_test():
     fetching += b"URLSessionDidFinishEventsForBackgroundURLSession:\0_symbolic So12NSURLSessionCSg\0"
     fetching += b"LLSo12NSURLSessionCSgvpWvd\0"
     assert problems(UPDATER_PATH, macho(frameworks, fetcher, []) + fetching)[1] == []
+    # Gatekeeper's names are looked up, not imported; as text they may be there.
+    for symbol in ("_SecAssessmentCreate", "_kSecAssessmentAssessmentAuthorityOverride"):
+        for image in (macho(frameworks, [symbol], []), macho(frameworks, [], [symbol])):
+            _, errors = problems(UPDATER_PATH, image)
+            assert len(errors) == 1 and "LOOKED_UP" in errors[0], (symbol, errors)
+        named = macho(frameworks, ["_dlsym"], []) + b"\0" + symbol[1:].encode() + b"\0"
+        assert problems(UPDATER_PATH, named)[1] == [], symbol
     # The selector twice in a row is still the selector, and so is the
     # linker's stub that sends it.
     twice = b"\0openURLs:withApplicationAtURL:configuration:completionHandler:" * 2 + b"\0"
