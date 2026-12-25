@@ -218,6 +218,10 @@ struct Reconverted {
     /// The text that was in the document. Held only while the reconversion
     /// lasts; never logged, never learned from as such.
     original: String,
+    /// Whether the text may become left context when the reconversion is
+    /// cancelled: not if it was read in secure input or private mode, even
+    /// if that is switched off by then.
+    may_keep: bool,
 }
 
 /// A conversion the neural lane has verified.
@@ -1634,7 +1638,7 @@ impl State {
             }
             Request::Commit { text } => {
                 // A reconversion teaches only what the user changed in the
-                // text (and nothing in secure input).
+                // text (and nothing in secure input or private mode).
                 if let Some(reconverted) = self.reconverted.take()
                     && reconverted.revision == self.revision
                     && let Some(core) = &mut self.core
@@ -2101,10 +2105,12 @@ impl State {
             Request::Cancel => {
                 // A reconversion that is cancelled puts the text that was
                 // there back, before the cursor: it is left context again,
-                // as if committed, but it teaches nothing.
+                // as if committed, but it teaches nothing. Where nothing may
+                // be kept it is not: neither now nor when the text was read.
                 if let Some(reconverted) = self.reconverted.take()
                     && reconverted.revision == self.revision
-                    && !self.secure
+                    && reconverted.may_keep
+                    && !keeps_nothing
                 {
                     let context = format!("{}{}", self.left_context, reconverted.original);
                     self.set_left_context(conn, &context);
@@ -2157,9 +2163,10 @@ impl State {
                     return Outcome::error(ErrorCode::LimitExceeded);
                 }
                 self.base = found.reading;
-                // In secure input the text around is not kept, as a commit
-                // there is not: the reconversion has no left context.
-                if self.secure {
+                // In secure input and private mode the text around is not
+                // kept, as a commit there is not: the reconversion has no
+                // left context.
+                if keeps_nothing {
                     core.session.set_left_context("");
                 }
                 self.left_context.clear();
@@ -2168,7 +2175,11 @@ impl State {
                 // The reading is new, and so is what is before it.
                 self.touch(conn);
                 let revision = self.renumber(conn);
-                self.reconverted = Some(Reconverted { revision, original });
+                self.reconverted = Some(Reconverted {
+                    revision,
+                    original,
+                    may_keep: !keeps_nothing,
+                });
                 Outcome::reply(Reply::Reconversion(Reconversion {
                     revision,
                     found: true,

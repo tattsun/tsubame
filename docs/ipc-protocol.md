@@ -233,7 +233,8 @@ instead.
 * **`CANCEL`** clears the composition and leaves the left context alone. If
   the composition is a reconversion (4) whose reading has not changed, the
   text it was made from is back in the document, and the host appends it to
-  the left context, except in secure input. Nothing is learned.
+  the left context, unless secure input or private mode is on or was when
+  the reconversion was made. Nothing is learned.
 
 The composition is limited to 4096 bytes. An `INPUT` that would exceed it is
 refused with `LimitExceeded` and changes nothing. Only the first 1000
@@ -328,13 +329,14 @@ characters).
   digit of any script (kana and kanji are letters) and the one after has; at
   the start of the text, the one after.
 
-The text before what was taken becomes the left context, except in secure
-input. The host reads the text back to its reading, makes that the
-composition, and answers with the text in phrases, each written exactly as
-in `text`. From then on the composition is like any other: `PHRASES`,
-`PHRASE_CANDIDATES`, `CANDIDATES` and `SET_READING` work on it, and a commit
-or `CANCEL` ends it. A frontend shows the phrases as the conversion, which
-looks exactly like the document until the user changes something.
+The text before what was taken becomes the left context; in secure input and
+private mode the left context is emptied instead. The host reads the text
+back to its reading, makes that the composition, and answers with the text
+in phrases, each written exactly as in `text`. From then on the composition
+is like any other: `PHRASES`, `PHRASE_CANDIDATES`, `CANDIDATES` and
+`SET_READING` work on it, and a commit or `CANCEL` ends it. A frontend shows
+the phrases as the conversion, which looks exactly like the document until
+the user changes something.
 
 ### The user's data
 
@@ -402,10 +404,9 @@ defaults are in [user-data.md](user-data.md#settings), and in the code in
   the setting is unchanged.
 * `private` (private mode) is kept in the host's memory only and is `off`
   whenever the host starts. While it is `on`, every ordinary connection is
-  served as if it had secure input on, from its next request, with one
-  difference: a reconversion still puts the text around it in the
-  connection's left context. It changes nothing for a sandboxed connection,
-  which teaches nothing in any case.
+  served as if it had [secure input](#secure-input) on, from its next
+  request, the left context included. It changes nothing for a sandboxed
+  connection, which teaches nothing in any case.
 * A host that keeps no user data answers `GET_SETTING` with the default
   (`off` for `live`) and generation 0, and refuses `SET_SETTING` with
   `UserDataUnavailable`.
@@ -437,6 +438,8 @@ to disk:
 * commits teach nothing and cannot be taken back;
 * a commit empties the left context instead of adding to it, and the host
   remembers no word class;
+* a reconversion empties the left context too, and cancelling it adds
+  nothing, even if secure input is off by then;
 * nothing is suggested, and nothing is given to the language model: no
   update is sent, and a live composition is displayed from the dictionary.
 
