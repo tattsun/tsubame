@@ -14,12 +14,16 @@
 //! ```
 //!
 //! The last four lines are also written to `updates\status.txt`
-//! ([`State::render_status`]), the one file there users may read: the
-//! settings program, which must not link this crate, reads it and words
-//! the outcome (one word of [`Outcome`]) in the user's language. Nothing
-//! the updater decides by is in it.
+//! ([`State::render_status`]), which users may read: the settings program,
+//! which must not link this crate, reads it and words the outcome (one word
+//! of [`Outcome`]) in the user's language. A check or an update that came
+//! to nothing may have two lines more, `reason` (a word of [`Reason`]) and
+//! `code` (the number of the error). Nothing the updater decides by is in
+//! it.
 
 #![forbid(unsafe_code)]
+
+use crate::trouble::Reason;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
@@ -37,6 +41,9 @@ pub struct State {
     pub outcome: Option<Outcome>,
     /// The version the outcome is about (the latest, or the one installed).
     pub version: Option<String>,
+    /// Why it came to nothing, in a word, and the number of the error.
+    pub reason: Option<Reason>,
+    pub code: Option<u32>,
     /// What it found, in a sentence.
     pub result: Option<String>,
 }
@@ -155,6 +162,8 @@ impl State {
                 "checked" => state.checked = Some(value.to_string()),
                 "outcome" => state.outcome = Outcome::from_word(value),
                 "version" => state.version = Some(value.to_string()),
+                "reason" => state.reason = Reason::from_word(value),
+                "code" => state.code = value.parse().ok(),
                 "result" => state.result = Some(value.to_string()),
                 _ => {}
             }
@@ -187,6 +196,12 @@ impl State {
         }
         if let Some(version) = &self.version {
             text.push_str(&format!("version {version}\n"));
+        }
+        if let Some(reason) = self.reason {
+            text.push_str(&format!("reason {}\n", reason.word()));
+        }
+        if let Some(code) = self.code {
+            text.push_str(&format!("code {code}\n"));
         }
         if let Some(result) = &self.result {
             // One line, whatever the sentence holds.
@@ -235,6 +250,8 @@ mod tests {
             checked: Some(utc(0)),
             outcome: Some(Outcome::InstallFailed),
             version: Some("0.2.0".into()),
+            reason: Some(Reason::Disk),
+            code: Some(112),
             result: Some("failed:\nline".into()),
         };
         let back = State::parse(&state.render()).unwrap();
@@ -245,6 +262,7 @@ mod tests {
         assert_eq!(back.result.as_deref(), Some("failed: line"));
         assert_eq!(back.outcome, Some(Outcome::InstallFailed));
         assert_eq!(back.version.as_deref(), Some("0.2.0"));
+        assert_eq!((back.reason, back.code), (Some(Reason::Disk), Some(112)));
         for outcome in Outcome::ALL {
             assert_eq!(Outcome::from_word(outcome.word()), Some(outcome));
         }
@@ -260,7 +278,10 @@ mod tests {
                 && !status.contains("serial")
                 && !status.contains("failures")
         );
-        assert!(status.starts_with("checked 1970-01-01T00:00:00Z\noutcome install-failed\n"));
+        assert_eq!(
+            status,
+            "checked 1970-01-01T00:00:00Z\noutcome install-failed\nversion 0.2.0\nreason disk\ncode 112\nresult failed: line\n"
+        );
     }
 
     /// `state.txt` as a released Windows updater writes it, read whole and
@@ -276,6 +297,8 @@ mod tests {
                 checked: Some("2026-12-20T10:00:00Z".into()),
                 outcome: Some(outcome),
                 version: version.map(str::to_string),
+                reason: None,
+                code: None,
                 result: Some(result.into()),
             };
         for (text, read) in [

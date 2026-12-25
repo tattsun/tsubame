@@ -15,12 +15,16 @@
 //! (`WH_MSGFILTER`), which Windows calls for the messages of that loop
 //! before the dialog manager handles them.
 
+use std::cell::Cell;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
+
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_TAB,
+    EnableWindow, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_AUTOCHECKBOX, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
@@ -39,6 +43,7 @@ use tsubame_settings::settings::{
 };
 use tsubame_settings::table::Table;
 use tsubame_settings::text::{self, T};
+use tsubame_settings::updating::Now;
 use tsubame_settings::word::WordForm;
 
 use super::dialog::{self, BUTTON, COMBOBOX, EDIT, Handler, LIST_BOX, Look, STATIC, Template};
@@ -65,6 +70,12 @@ const FIRST_ITEM: u16 = 100;
 /// them.
 const FIRST_LABEL: u16 = 300;
 const REFRESH_TIMER: usize = 1;
+/// How often the values are read again, in milliseconds, and while the
+/// updater runs.
+const REFRESH: u32 = 2000;
+const REFRESH_RUN: u32 = 1000;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// One icon per page of `PAGES`, from Segoe Fluent Icons (Segoe MDL2
 /// Assets on Windows 10, which has the same code points).
@@ -127,6 +138,13 @@ struct Window {
     shown: Vec<Shown>,
     /// The identifiers of each page's controls.
     pages: Vec<Vec<u16>>,
+    /// Whether Windows has started the check asked for.
+    asked: Option<Receiver<Result<(), String>>>,
+    /// How often the values are read: [`REFRESH`] or [`REFRESH_RUN`].
+    pace: Cell<u32>,
+    /// Whether the focus was taken from *Check now*, which waits, and is
+    /// to be given back.
+    focus_waits: Cell<bool>,
 }
 
 pub fn show(ui: &Ui) {
@@ -137,6 +155,9 @@ pub fn show(ui: &Ui) {
         settings: Settings::new(),
         shown: Vec::new(),
         pages: Vec::new(),
+        asked: None,
+        pace: Cell::new(REFRESH),
+        focus_waits: Cell::new(false),
     };
     window.refresh(ui);
     let how_to = matches!(window.settings.lane(), LaneSummary::NoModel)
@@ -523,16 +544,16 @@ impl Window {
                 texts.push((at, h));
             }
             Item::UpdateStatus => {
-                let state = text::updates_state(
-                    ui.lang,
-                    self.settings.updates(),
-                    env!("CARGO_PKG_VERSION"),
-                );
-                // Five lines at least: the version, who decides, when the
-                // last check was, and what it found, which can take two.
-                let h = m
-                    .height(TextKind::Body, &state, text_width)
-                    .max(5 * m.line(TextKind::Body));
+                let state = self.update_state(ui, self.settings.watch().now());
+                // The text changes while a run goes on: room for the
+                // longest that is to be seen here, of an installation.
+                let version = Some(VERSION.to_string());
+                let longest = self.update_state(ui, &Now::Installing { version });
+                let h = m.height(TextKind::State, &state, text_width).max(m.height(
+                    TextKind::State,
+                    &longest,
+                    text_width,
+                ));
                 let at = t.add(
                     STATIC,
                     &state,
@@ -543,6 +564,7 @@ impl Window {
                     text_width,
                     h,
                 );
+                t.controls[at].look = Look::Text(TextKind::State);
                 texts.push((at, h));
             }
             Item::Action(_) => {}
@@ -624,11 +646,22 @@ impl Window {
         height
     }
 
+    /// What the 更新 page says of `now`.
+    fn update_state(&self, ui: &Ui, now: &Now) -> String {
+        text::updates_page(ui.lang, self.settings.updates(), now, VERSION)
+    }
+
     fn refresh(&mut self, ui: &Ui) {
         // The machine's answer about updates, whether or not the host
-        // answers.
-        self.settings
-            .set_updates(super::updates::read(ui.install_dir.as_deref()));
+        // answers. What a run is doing is read before what it came to: the
+        // updater writes them the other way round.
+        let dir = ui.install_dir.as_deref();
+        let run = super::updates::run(dir);
+        self.settings.set_updates(super::updates::read(dir));
+        if let Some(Ok(Err(_))) = self.asked.as_ref().map(Receiver::try_recv) {
+            self.settings.check_refused();
+        }
+        self.settings.set_run(run, VERSION, Instant::now());
         // Where the host keeps the user's data, once it has made it.
         self.settings.set_data_dir(
             tsubame_ipc::store::PrivateDir::default_path()
@@ -652,7 +685,11 @@ impl Window {
     /// Makes the controls show the values.
     fn update(&self, ui: &Ui, dialog: HWND) {
         for shown in &self.shown {
-            enable(dialog, shown.id, self.settings.enabled(shown.item));
+            let enabled = self.settings.enabled(shown.item);
+            if shown.item == Item::Action(Action::CheckForUpdates) {
+                self.keep_focus(dialog, shown.id, enabled);
+            }
+            enable(dialog, shown.id, enabled);
             match shown.item {
                 Item::Toggle(toggle) => {
                     set_checked(dialog, shown.id, self.settings.toggle(toggle) == Some(true));
@@ -688,15 +725,8 @@ impl Window {
                     set_checked(dialog, shown.id, on);
                 }
                 Item::UpdateStatus => {
-                    set_text(
-                        dialog,
-                        ID_UPDATE_STATE,
-                        &text::updates_state(
-                            ui.lang,
-                            self.settings.updates(),
-                            env!("CARGO_PKG_VERSION"),
-                        ),
-                    );
+                    let state = self.update_state(ui, self.settings.watch().now());
+                    set_text(dialog, ID_UPDATE_STATE, &state);
                 }
                 Item::Learned => {
                     set_text(
@@ -721,6 +751,39 @@ impl Window {
             .map(|e| text::host_error(ui.lang, e))
             .unwrap_or("");
         set_text(dialog, ID_ERROR, error);
+        // More often while there is something to see.
+        let pace = if self.settings.watch().busy() {
+            REFRESH_RUN
+        } else {
+            REFRESH
+        };
+        if self.pace.replace(pace) != pace {
+            // SAFETY: the timer set in `init`, with another interval.
+            unsafe { SetTimer(dialog, REFRESH_TIMER, pace, None) };
+        }
+    }
+
+    /// A control that has the focus and is disabled leaves the keyboard
+    /// nowhere: while *Check now* waits for the updater, the list of pages
+    /// has the focus instead, and gives it back if it still has it.
+    fn keep_focus(&self, dialog: HWND, button: u16, enabled: bool) {
+        // SAFETY: a query of this thread's focus.
+        let focused = unsafe { GetFocus() };
+        let button = item(dialog, button);
+        let nav = item(dialog, ID_NAV);
+        if !enabled && focused == button {
+            // SAFETY: a control of this dialog, on this thread.
+            unsafe { SetFocus(nav) };
+            self.focus_waits.set(true);
+        } else if enabled && self.focus_waits.replace(false) && focused == nav {
+            // SAFETY: as above; it is enabled first, to take the focus.
+            unsafe {
+                EnableWindow(button, 1);
+                if IsWindowVisible(button) != 0 {
+                    SetFocus(button);
+                }
+            }
+        }
     }
 
     fn item(&self, id: u16) -> Option<Item> {
@@ -765,7 +828,7 @@ impl Handler for Window {
         }
         self.update(ui, dialog);
         // SAFETY: a timer of this dialog, killed when it ends.
-        unsafe { SetTimer(dialog, REFRESH_TIMER, 2000, None) };
+        unsafe { SetTimer(dialog, REFRESH_TIMER, self.pace.get(), None) };
         true
     }
 
@@ -880,12 +943,21 @@ impl Handler for Window {
                 self.refresh(ui);
             }
             Item::Action(Action::CheckForUpdates) => {
-                let said = match super::updates::check_now() {
-                    Ok(()) => ui.t(T::CheckStarted).to_string(),
-                    Err(why) => format!("{}\n{why}", ui.t(T::CheckNotStarted)),
-                };
-                tell(ui, dialog, ui.t(T::SettingsTitle), &said);
-                self.refresh(ui);
+                // The page says at once that it checks, and then what
+                // comes of it. Windows is asked on a thread of its own:
+                // starting `schtasks` can take a moment.
+                self.settings.check_pressed(Instant::now());
+                let (answer, asked) = channel();
+                self.asked = Some(asked);
+                let asking =
+                    std::thread::Builder::new()
+                        .name("check now".into())
+                        .spawn(move || {
+                            let _ = answer.send(super::updates::check_now());
+                        });
+                if asking.is_err() {
+                    self.settings.check_refused();
+                }
             }
             Item::Action(Action::ShowLearned(list)) => {
                 super::learned::show(ui, dialog, list);

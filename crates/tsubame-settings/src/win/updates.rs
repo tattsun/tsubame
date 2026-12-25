@@ -1,7 +1,7 @@
 //! Automatic updates, as the settings window sees them (docs/updater.md):
 //! the machine's answer in `HKLM\SOFTWARE\tsubame\Update` (whose access
 //! list lets users set its values), an organisation's policy, what the
-//! updater last found, and *Check now*.
+//! updater last found, what a run of it is doing, and *Check now*.
 //!
 //! Nothing here goes on the network, and nothing of the updater is linked:
 //! *Check now* asks Windows' task scheduler to run the updater's task
@@ -9,11 +9,15 @@
 //! a request in the same key that lets that run go ahead even after three
 //! failed installations. The task takes no argument from here.
 
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, ERROR_SUCCESS, SYSTEMTIME};
+use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_DWORD,
     RRF_RT_REG_DWORD, RRF_SUBKEY_WOW6464KEY, RegCloseKey, RegGetValueW, RegOpenKeyExW,
@@ -21,8 +25,10 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
 
 use tsubame_settings::settings::{LastCheck, Updates};
+use tsubame_settings::updating::{Phase, Progress, Seen, is_time};
 
 use super::wide;
 
@@ -76,7 +82,11 @@ pub fn read(install_dir: Option<&Path>) -> Updates {
     let installed = answer.is_ok() || key_exists();
     let last = install_dir
         .and_then(|dir| std::fs::read_to_string(dir.join("updates").join("status.txt")).ok())
-        .and_then(|text| LastCheck::parse(&text));
+        .and_then(|text| LastCheck::parse(&text))
+        .map(|last| LastCheck {
+            local: local_time(&last.checked),
+            ..last
+        });
     // The programs that still have an older text service loaded: asked
     // of Windows only when an update set one aside (win/older.rs).
     let older = install_dir
@@ -90,6 +100,85 @@ pub fn read(install_dir: Option<&Path>) -> Updates {
         last,
         older,
     }
+}
+
+/// The updater's `YYYY-MM-DDTHH:MM:SSZ` by the machine's clock, as
+/// `YYYY-MM-DD HH:MM`; `None` for anything else.
+fn local_time(utc: &str) -> Option<String> {
+    if !is_time(utc) {
+        return None;
+    }
+    let part = |from: usize, to: usize| utc[from..to].parse::<u16>().ok();
+    let utc = SYSTEMTIME {
+        wYear: part(0, 4)?,
+        wMonth: part(5, 7)?,
+        wDay: part(8, 10)?,
+        wHour: part(11, 13)?,
+        wMinute: part(14, 16)?,
+        wSecond: part(17, 19)?,
+        ..Default::default()
+    };
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: both times are valid for the call; no time zone given: the
+    // machine's.
+    let known =
+        unsafe { SystemTimeToTzSpecificLocalTime(core::ptr::null(), &utc, &mut local) } != 0;
+    known.then(|| {
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute
+        )
+    })
+}
+
+/// What a run of the updater is doing, or how the last one left its file
+/// (docs/updater.md, "What a run is doing"); `None` without a file that
+/// can be read. Every file is closed again at once: the updater opens it
+/// anew at its next start.
+pub fn run(install_dir: Option<&Path>) -> Option<Seen> {
+    let file = install_dir?.join("updates").join("progress.txt");
+    let progress = progress(&file)?;
+    if progress.phase == Phase::Ended {
+        return Some(Seen {
+            progress,
+            running: false,
+        });
+    }
+    if held(&file) {
+        return Some(Seen {
+            progress,
+            running: true,
+        });
+    }
+    // Nobody writes it: the run was cut off, unless it ended, or another
+    // began, since it was read. (One that began is looked at again.)
+    let now = self::progress(&file)?;
+    let running = now != progress && now.phase != Phase::Ended;
+    Some(Seen {
+        progress: now,
+        running,
+    })
+}
+
+/// The file's content, if it is what the updater writes: 256 bytes, of
+/// which no more than a few times as many are read.
+fn progress(file: &Path) -> Option<Progress> {
+    let mut text = String::new();
+    // Shared with everyone, for everything, as `File::open` does.
+    let opened = std::fs::File::open(file).ok()?;
+    opened.take(1024).read_to_string(&mut text).ok()?;
+    Progress::parse(&text)
+}
+
+/// Whether someone has the file open for writing, which only the updater
+/// can (users may read it, no more): opened for a moment in a way that
+/// does not go together with a writer.
+fn held(file: &Path) -> bool {
+    let opened = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .open(file);
+    matches!(opened, Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
 }
 
 /// Whether the installer's key is there: opening it for nothing but
@@ -192,4 +281,123 @@ pub fn check_now() -> Result<(), String> {
     } else {
         format!("schtasks: {said}")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+    use std::io::Write;
+
+    /// A directory of its own, removed when dropped.
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Dir {
+            let dir = std::env::temp_dir().join(format!("tsubame-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("updates")).unwrap();
+            Dir(dir)
+        }
+
+        /// The file as the updater has it: open for writing, others read.
+        fn hold(&self, text: &str) -> File {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(self.0.join("updates").join("progress.txt"))
+                .unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+            file
+        }
+    }
+
+    /// Opens a file no other handle to which may be there: a scanner of
+    /// new files may have it for a moment.
+    fn alone(options: &mut OpenOptions, file: &Path) -> File {
+        for _ in 0..200 {
+            match options.share_mode(0).open(file) {
+                Ok(file) => return file,
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        }
+        panic!("{} stays in use", file.display());
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const CHECKING: &str = "started 2026-12-25T01:23:45Z\nphase checking\nend\n";
+    const ENDED: &str = "started 2026-12-25T01:23:45Z\nphase ended\nend\n";
+
+    /// A run goes on for as long as its file is open, and no longer,
+    /// whatever it says.
+    #[test]
+    fn a_run_goes_on_while_its_file_is_held() {
+        let dir = Dir::new("updates-held");
+        assert_eq!(run(Some(&dir.0)), None);
+        assert_eq!(run(None), None);
+        let updater = dir.hold(CHECKING);
+        let seen = run(Some(&dir.0)).unwrap();
+        assert!(seen.running);
+        assert_eq!(seen.progress.phase, Phase::Checking);
+        // The updater is gone, without a word.
+        drop(updater);
+        let seen = run(Some(&dir.0)).unwrap();
+        assert!(!seen.running);
+        assert_eq!(seen.progress.phase, Phase::Checking);
+        // It ended, and closes the file a moment later.
+        let updater = dir.hold(ENDED);
+        assert!(!run(Some(&dir.0)).unwrap().running);
+        drop(updater);
+        assert!(!run(Some(&dir.0)).unwrap().running);
+    }
+
+    /// Looking leaves nothing open: the updater can put a new file in its
+    /// place at once.
+    #[test]
+    fn looking_leaves_the_file_free() {
+        let dir = Dir::new("updates-free");
+        drop(dir.hold(CHECKING));
+        let file = dir.0.join("updates").join("progress.txt");
+        for _ in 0..50 {
+            run(Some(&dir.0)).unwrap();
+            drop(alone(OpenOptions::new().write(true), &file));
+        }
+    }
+
+    /// Another program that reads the file is not taken for the updater.
+    #[test]
+    fn a_reader_is_not_taken_for_the_updater() {
+        let dir = Dir::new("updates-reader");
+        drop(dir.hold(CHECKING));
+        let file = dir.0.join("updates").join("progress.txt");
+        for share in [FILE_SHARE_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 7] {
+            let reader = OpenOptions::new()
+                .read(true)
+                .share_mode(share)
+                .open(&file)
+                .unwrap();
+            assert!(!run(Some(&dir.0)).unwrap().running, "{share}");
+            drop(reader);
+        }
+        // One that shares it with nobody: nothing can be read.
+        let reader = alone(OpenOptions::new().read(true), &file);
+        assert_eq!(run(Some(&dir.0)), None);
+        drop(reader);
+    }
+
+    #[test]
+    fn times_are_the_machines() {
+        let local = local_time("2026-12-25T01:23:45Z").unwrap();
+        assert_eq!(local.len(), "2026-12-25 10:23".len(), "{local}");
+        assert!(local.starts_with("2026-12-2"), "{local}");
+        assert_eq!(local_time("2026-13-25T01:23:45Z"), None);
+        assert_eq!(local_time("soon"), None);
+    }
 }

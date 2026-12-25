@@ -21,6 +21,7 @@
 //!                        [--integrity medium]
 //!                        [--repeat-delete <attempts> [--input tsubame|us]]
 //!                        [--updates-page <application>]
+//!                        [--update-states <dir>]
 //! tsubame-settings-check --older-apps <install dir> [--integrity medium]
 //! ```
 //!
@@ -37,6 +38,14 @@
 //! photographs it in the light and the dark look. The installer's upgrade
 //! check runs both while programs hold the earlier build's text service
 //! (`scripts/ci-installer-checks.ps1`).
+//!
+//! `--update-states` shows the 更新 page every state of a run of the
+//! updater, and photographs each, in the light and the dark look, and
+//! again at `--scale`. Only an administrator can write the updater's two
+//! files, so the checker says in `<dir>` what they are to be, and the
+//! script puts them in place (`Check::update_states`). Last it presses
+//! *Check now* and follows the real updater, which the script has cut off
+//! from the network, to its end.
 //!
 //! The settings program gets only a few named variables of the checker's
 //! environment (`check/environment.rs`), never the workflow step's others;
@@ -101,10 +110,11 @@ mod check {
     use tsubame_settings::host::{UserDataHost, connect};
     use tsubame_settings::learned::List;
     use tsubame_settings::settings::{
-        Action, Choice, Count, Item, PAGES, Safety, Settings, Toggle, items,
+        Action, Choice, Count, Item, LastCheck, PAGES, Safety, Settings, Toggle, Updates, items,
     };
     use tsubame_settings::table::{self, InUse, Preview, Table};
     use tsubame_settings::text::{self, Lang, T};
+    use tsubame_settings::updating::Now;
     use windows_sys::Win32::Devices::Display::{
         DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
         DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes,
@@ -153,12 +163,13 @@ mod check {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BM_GETCHECK, BM_SETCHECK, CB_GETCOUNT, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
         CreateWindowExW, DestroyWindow, EnumChildWindows, EnumWindows, FindWindowExW,
-        GetClassNameW, GetDlgCtrlID, GetDlgItem, GetForegroundWindow, GetWindowRect,
-        GetWindowTextW, GetWindowThreadProcessId, IDCANCEL, IDOK, IsWindowVisible, LB_GETCOUNT,
-        LB_GETCURSEL, LB_SETCURSEL, LBN_SELCHANGE, PW_RENDERFULLCONTENT, PostMessageW,
-        SMTO_ABORTIFHUNG, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE,
-        SendMessageTimeoutW, SetForegroundWindow, SystemParametersInfoW, WM_CLOSE, WM_COMMAND,
-        WM_GETTEXT, WM_GETTEXTLENGTH, WM_INPUTLANGCHANGEREQUEST, WM_KEYDOWN, WM_KEYUP, WM_SETTEXT,
+        GUITHREADINFO, GetClassNameW, GetDlgCtrlID, GetDlgItem, GetForegroundWindow,
+        GetGUIThreadInfo, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IDCANCEL, IDOK,
+        IsWindowVisible, LB_GETCOUNT, LB_GETCURSEL, LB_SETCURSEL, LBN_SELCHANGE,
+        PW_RENDERFULLCONTENT, PostMessageW, SMTO_ABORTIFHUNG, SPI_GETHIGHCONTRAST,
+        SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SendMessageTimeoutW, SetForegroundWindow,
+        SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH,
+        WM_INPUTLANGCHANGEREQUEST, WM_KEYDOWN, WM_KEYUP, WM_NEXTDLGCTL, WM_SETTEXT,
         WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
@@ -166,6 +177,7 @@ mod check {
     use crate::hang;
 
     const LANG: Lang = Lang::Ja;
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
 
     /// List view: the number of rows.
     const LVM_GETITEMCOUNT: u32 = 0x1004;
@@ -1094,6 +1106,9 @@ mod check {
     }
 
     // -- The checks -------------------------------------------------------------
+
+    /// A pass over windows in a look, at a scale (`Check::at_scale`).
+    type Pictures<'a> = dyn Fn(&mut Check, Option<&'static str>, Option<u32>) + 'a;
 
     struct Opened {
         child: Child,
@@ -2666,8 +2681,9 @@ mod check {
             let _ = std::fs::remove_file(&file);
         }
 
-        /// The windows again at another display scale, for the pictures.
-        fn at_scale(&mut self, percent: u32) {
+        /// `pictures`, in the light and the dark look, at another display
+        /// scale.
+        fn at_scale(&mut self, percent: u32, pictures: &Pictures<'_>) {
             let before = current_scale();
             let mut restore = DisplayRestore {
                 scale: None,
@@ -2746,9 +2762,9 @@ mod check {
                 return;
             }
             self.suffix = format!("-{percent}");
-            self.pictures(None, Some(percent));
+            pictures(self, None, Some(percent));
             self.suffix = format!("-{percent}-dark");
-            self.pictures(Some("dark"), None);
+            pictures(self, Some("dark"), None);
             self.suffix.clear();
             drop(restore);
         }
@@ -2757,10 +2773,6 @@ mod check {
         /// names `application` among the programs that still run an older
         /// version (`text::older_programs`), and is photographed.
         fn updates_page(&mut self, application: &str) {
-            let index = PAGES
-                .iter()
-                .position(|page| page.title == T::PageUpdates)
-                .unwrap_or(PAGES.len() - 1);
             let older = text::older_programs(LANG, &[application.to_string()]);
             let (Some(first), Some(second)) = (older.first(), older.get(1)) else {
                 return;
@@ -2773,18 +2785,9 @@ mod check {
                     String::new()
                 };
                 let name = format!("updates-older{}", self.suffix);
-                let Some(opened) = self.open(&name, &["--theme", theme], None, t(T::SettingsTitle))
-                else {
+                let Some(opened) = self.open_updates_page(&name, theme) else {
                     continue;
                 };
-                let class = wide("ListBox");
-                // SAFETY: a lookup among the window's children.
-                let list =
-                    unsafe { FindWindowExW(opened.window, null_mut(), class.as_ptr(), null()) };
-                if !list.is_null() {
-                    choose_page(opened.window, list, index);
-                    sleep(Duration::from_millis(500));
-                }
                 let state = text_of(item(opened.window, SETTINGS_UPDATE_STATE));
                 let line = state
                     .lines()
@@ -2793,10 +2796,8 @@ mod check {
                     .to_string();
                 self.check(
                     &format!("{name}/names"),
-                    !list.is_null()
-                        && line
-                            .split_once(": ")
-                            .is_some_and(|(_, names)| names.split('、').any(|n| n == application))
+                    line.split_once(": ")
+                        .is_some_and(|(_, names)| names.split('、').any(|n| n == application))
                         && state.contains(second.as_str()),
                     format!(
                         "the 更新 page names {application} among the programs that run the \
@@ -2808,6 +2809,251 @@ mod check {
                 self.close(opened, &name);
             }
             self.suffix.clear();
+        }
+
+        /// Opens the settings window at its 更新 page.
+        fn open_updates_page(&mut self, name: &str, theme: &str) -> Option<Opened> {
+            let opened = self.open(name, &["--theme", theme], None, t(T::SettingsTitle))?;
+            let class = wide("ListBox");
+            // SAFETY: a lookup among the window's children.
+            let list = unsafe { FindWindowExW(opened.window, null_mut(), class.as_ptr(), null()) };
+            let index = PAGES.iter().position(|p| p.title == T::PageUpdates);
+            if let (false, Some(index)) = (list.is_null(), index) {
+                choose_page(opened.window, list, index);
+                sleep(Duration::from_millis(500));
+            }
+            Some(opened)
+        }
+
+        /// Asks the script, through `dir`, for the updater's two files: with
+        /// these lines, `progress.txt` held open as a run that goes on does,
+        /// or closed. Empty lines: no file.
+        fn ask_for_files(dir: &Path, status: &str, progress: &str, held: bool) {
+            let one_line = |text: &str| text.trim_end().replace('\n', ";");
+            let text = format!(
+                "{}\n{}\n{}\n",
+                if held { "held" } else { "closed" },
+                one_line(status),
+                one_line(progress)
+            );
+            // In one step, so that no half of it is read.
+            let new = dir.join("request.new");
+            if std::fs::write(&new, text).is_ok() {
+                let _ = std::fs::rename(&new, dir.join("request.txt"));
+            }
+        }
+
+        /// `--update-states`: the 更新 page in every state of a run
+        /// (docs/updater.md, "What the user is told").
+        fn update_states(&mut self, dir: &Path, theme: Option<&str>) {
+            const STARTED: &str = "started 2026-12-25T01:23:45Z\n";
+            const BEFORE: &str = "checked 2026-12-24T05:05:00Z\noutcome up-to-date\n";
+            // The version after this one.
+            let next = match VERSION.rsplit_once('.') {
+                Some((start, patch)) => {
+                    format!("{start}.{}", patch.parse::<u32>().unwrap_or(0) + 1)
+                }
+                None => "99.0.0".to_string(),
+            };
+            let version = || Some(next.clone());
+            // The run: its phase, and whether it goes on.
+            let going = |phase: &str| (BEFORE.to_string(), format!("{STARTED}{phase}end\n"), true);
+            let over = |outcome: &str| {
+                (
+                    format!("checked 2026-12-25T01:24:00Z\n{outcome}"),
+                    format!("{STARTED}phase ended\nend\n"),
+                    false,
+                )
+            };
+            let (status, progress, _) = going("phase checking\n");
+            let cut_off = (status, progress, false);
+            let states = [
+                (
+                    "checking",
+                    going("phase checking\n"),
+                    Now::Checking { slow: false },
+                ),
+                (
+                    "downloading",
+                    going(&format!("phase downloading\nversion {next}\npercent 45\n")),
+                    Now::Downloading {
+                        version: version(),
+                        percent: Some(45),
+                        slow: false,
+                    },
+                ),
+                (
+                    "installing",
+                    going(&format!("phase installing\nversion {next}\n")),
+                    Now::Installing { version: version() },
+                ),
+                (
+                    "updated",
+                    over(&format!("outcome updated\nversion {VERSION}\n")),
+                    Now::Quiet,
+                ),
+                ("up-to-date", over("outcome up-to-date\n"), Now::Quiet),
+                (
+                    "unreachable",
+                    over("outcome check-failed\nreason unreachable\ncode 12007\n"),
+                    Now::Quiet,
+                ),
+                (
+                    "unverified",
+                    over(&format!(
+                        "outcome not-installed\nversion {next}\nreason unverified\n"
+                    )),
+                    Now::Quiet,
+                ),
+                (
+                    "install-failed",
+                    over(&format!(
+                        "outcome install-failed\nversion {next}\ncode 1603\n"
+                    )),
+                    Now::Quiet,
+                ),
+                ("cut-off", cut_off, Now::CutOff),
+            ];
+            let theme = theme.unwrap_or("light");
+            let name = format!("update-states{}", self.suffix);
+            let Some(opened) = self.open_updates_page(&name, theme) else {
+                return;
+            };
+            let button = settings_item(opened.window, Item::Action(Action::CheckForUpdates));
+            for (state, (status, progress, held), now) in states {
+                Self::ask_for_files(dir, &status, &progress, held);
+                let updates = Updates {
+                    answer: Some(true),
+                    policy: None,
+                    installed: true,
+                    last: LastCheck::parse(&status),
+                    older: Vec::new(),
+                };
+                // All of the page's lines but the time of the last check,
+                // which the page has by the machine's clock.
+                let expected = text::updates_page(LANG, Some(&updates), &now, VERSION);
+                let expected: Vec<&str> = expected
+                    .lines()
+                    .filter(|line| !line.starts_with("最後の確認"))
+                    .collect();
+                let mut said = String::new();
+                let there = wait_for(Duration::from_secs(20), || {
+                    said = text_of(item(opened.window, SETTINGS_UPDATE_STATE)).replace('\r', "");
+                    let lines: Vec<&str> = said.lines().collect();
+                    lines.first() == expected.first()
+                        && expected.iter().all(|line| lines.contains(line))
+                        // The button waits while a run goes on, and only then.
+                        && is_enabled(button) != held
+                });
+                self.check(
+                    &format!("update-{state}{}", self.suffix),
+                    there && !said.contains("(UTC)"),
+                    format!(
+                        "the page says: {} | Check now is enabled: {}",
+                        said.replace('\n', " / "),
+                        is_enabled(button)
+                    ),
+                );
+                self.shoot(&opened, &format!("update-{state}"));
+            }
+            self.close(opened, &name);
+        }
+
+        /// *Check now* pressed, with the updater there and no way to
+        /// GitHub: no message box, the page says at once that it checks,
+        /// and then why it could not.
+        fn check_now(&mut self, dir: &Path) {
+            Self::ask_for_files(dir, "", "", false);
+            let Some(opened) = self.open_updates_page("check-now", "light") else {
+                return;
+            };
+            let button = settings_item(opened.window, Item::Action(Action::CheckForUpdates));
+            let page = || text_of(item(opened.window, SETTINGS_UPDATE_STATE)).replace('\r', "");
+            let never = "まだ一度も確認していません。";
+            let ready = wait_for(Duration::from_secs(20), || {
+                page().starts_with(never) && is_enabled(button)
+            });
+            self.check(
+                "check-now/before",
+                ready,
+                format!("before: {}", page().replace('\n', " / ")),
+            );
+            // As the Tab key does, the focus on the button.
+            send(opened.window, WM_NEXTDLGCTL, button as usize, 1);
+            let focus = || {
+                let mut info = GUITHREADINFO {
+                    cbSize: size_of::<GUITHREADINFO>() as u32,
+                    ..Default::default()
+                };
+                // SAFETY: queries on a window handle, with a structure of
+                // the size it says.
+                unsafe {
+                    let thread = GetWindowThreadProcessId(opened.window, null_mut());
+                    GetGUIThreadInfo(thread, &mut info);
+                    GetDlgCtrlID(info.hwndFocus)
+                }
+            };
+            // SAFETY: a query on a window handle.
+            let button_id = unsafe { GetDlgCtrlID(button) };
+            let before = focus();
+            let pressed = Instant::now();
+            send(
+                opened.window,
+                WM_COMMAND,
+                button_id as u16 as usize,
+                button as LPARAM,
+            );
+            let said = page();
+            let took = pressed.elapsed();
+            self.check(
+                "check-now/at-once",
+                said.starts_with("新しいバージョンがあるか確認しています…")
+                    && !is_enabled(button)
+                    && took < Duration::from_secs(1),
+                format!(
+                    "{} ms after the button was pressed: {}",
+                    took.as_millis(),
+                    said.replace('\n', " / ")
+                ),
+            );
+            let during = focus();
+            // The page tells it itself: the updater ran, and ended.
+            let mut seen = vec![said];
+            let ended = wait_every(Duration::from_millis(100), Duration::from_secs(150), || {
+                let said = page();
+                if seen.last() != Some(&said) {
+                    seen.push(said.clone());
+                }
+                is_enabled(button)
+            });
+            let said = page();
+            self.check(
+                "check-now/result",
+                ended && said.starts_with("github.com ") && said.contains("(エラー "),
+                format!(
+                    "after {} ms, one after the other: {}",
+                    pressed.elapsed().as_millis(),
+                    seen.join(" => ").replace('\n', " / ")
+                ),
+            );
+            let after = focus();
+            self.check(
+                "check-now/focus",
+                before != button_id || (during != button_id && after == button_id),
+                format!(
+                    "the control with the focus: {before} before, {during} while the button \
+                     waits, {after} after (the button is {button_id})"
+                ),
+            );
+            // SAFETY: a query on a window handle.
+            let free = unsafe { IsWindowEnabled(opened.window) } != 0;
+            self.check(
+                "check-now/no-message",
+                free,
+                "no message box was opened over the window",
+            );
+            self.shoot(&opened, "update-check-now");
+            self.close(opened, "check-now");
         }
 
         /// Pictures of every window (the welcome aside), each page of the
@@ -3056,6 +3302,7 @@ mod check {
         let mut high_contrast = false;
         let mut repeat_delete = None;
         let mut updates_page = None;
+        let mut update_states = None;
         let mut older_apps = None;
         let mut input = Input::AsIs;
         let mut passed_on = Vec::new();
@@ -3076,6 +3323,7 @@ mod check {
                     Err(_) => return usage(),
                 },
                 "--updates-page" => updates_page = Some(value.clone()),
+                "--update-states" => update_states = Some(PathBuf::from(value)),
                 "--older-apps" => older_apps = Some(PathBuf::from(value)),
                 "--input" => {
                     input = match value.as_str() {
@@ -3149,6 +3397,20 @@ mod check {
             return check.summary();
         }
 
+        if let Some(dir) = update_states {
+            check.update_states(&dir, None);
+            check.suffix = "-dark".to_string();
+            check.update_states(&dir, Some("dark"));
+            check.suffix.clear();
+            if let Some(percent) = scale {
+                check.at_scale(percent, &|check, theme, _| {
+                    check.update_states(&dir, theme);
+                });
+            }
+            check.check_now(&dir);
+            return check.summary();
+        }
+
         if let Some(attempts) = repeat_delete {
             check.teach();
             check.repeat_delete(attempts, input);
@@ -3172,7 +3434,9 @@ mod check {
         check.pictures(Some("dark"), None);
         check.suffix.clear();
         if let Some(percent) = scale {
-            check.at_scale(percent);
+            check.at_scale(percent, &|check, theme, percent| {
+                check.pictures(theme, percent);
+            });
         }
         if high_contrast {
             check.high_contrast();
@@ -3252,7 +3516,8 @@ mod check {
         eprintln!(
             "usage: tsubame-settings-check --program <tsubame-settings.exe> --out <dir> \
              [--scale <percent>] [--high-contrast on] [--integrity medium] \
-             [--repeat-delete <attempts> [--input tsubame|us]] [--updates-page <application>]\n       \
+             [--repeat-delete <attempts> [--input tsubame|us]] [--updates-page <application>] \
+             [--update-states <dir>]\n       \
              tsubame-settings-check --older-apps <install dir> [--integrity medium]"
         );
         2

@@ -1688,6 +1688,7 @@ fn keeps_its_state_in_the_windows_form_and_when_it_checked() {
             outcome: Some(Outcome::Offered),
             version: Some("0.6.0".into()),
             result: Some("opened".into()),
+            ..State::default()
         },
         checked_at: Some(NOW),
         failed_sequence: Some(5),
