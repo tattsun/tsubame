@@ -80,6 +80,21 @@ fn files(fixture: &Fixture) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
+/// Checks that nothing of the history is on disk, in any form, whole or in
+/// the making: of its files there is at most the one that says that it is
+/// not saved. That one is empty. The host writes it again after each
+/// failure, so the temporary file that takes its place may be next to it.
+fn nothing_but_the_sign(fixture: &Fixture) {
+    let in_the_making = format!(".{HISTORY_UNSAVED_FILE}.{}.tmp", std::process::id());
+    for (name, bytes) in files(fixture) {
+        assert!(
+            name == HISTORY_UNSAVED_FILE || name == in_the_making,
+            "{name} is there"
+        );
+        assert!(bytes.is_empty(), "{name} holds {} bytes", bytes.len());
+    }
+}
+
 fn holds(bytes: &[u8], needle: &[u8]) -> bool {
     bytes.windows(needle.len()).any(|window| window == needle)
 }
@@ -126,15 +141,23 @@ fn nothing_typed_can_be_read_on_disk_and_it_is_back_at_the_next_start() {
     let first = host(&fixture, Some(crypto()));
     let client = fixture.client();
     type_text(&client, READING, TYPED);
-    // Looked at all the while it is written, again and again.
-    let mut looked = 0;
-    let deadline = Instant::now() + Duration::from_millis(500);
-    while Instant::now() < deadline {
+    // Looked at all the while it is written, again and again: for half a
+    // second at least, and on a busy machine until it has been written,
+    // and written over twice. (Each time it is encrypted anew, so that no
+    // two files are the same.)
+    let started = Instant::now();
+    let mut last = None;
+    let mut written = 0;
+    while written < 3 || started.elapsed() < Duration::from_millis(500) {
+        assert!(started.elapsed() < WAIT, "written {written} times");
         type_text(&client, "ねこ", "猫");
         assert_eq!(readable(&fixture), [""; 0]);
-        looked += usize::from(files(&fixture).contains_key(HISTORY_FILE));
+        let now = files(&fixture).remove(HISTORY_FILE);
+        if now.is_some() && now != last {
+            written += 1;
+            last = now;
+        }
     }
-    assert!(looked > 0);
     let typed = count(&client);
     assert!(typed > 0);
     drop(client);
@@ -313,9 +336,9 @@ fn a_history_that_opens_a_moment_later_is_not_lost() {
     assert!(wait_for(WAIT, || files(&fixture)[HISTORY_FILE] != whole));
     let text = saved(&fixture).unwrap();
     assert!(text.contains(TYPED) && text.contains("ネコ"), "{text}");
-    assert_eq!(files(&fixture).len(), 1);
     drop(client);
     second.shutdown();
+    assert_eq!(files(&fixture).keys().collect::<Vec<_>>(), [HISTORY_FILE]);
 
     // A host that stops before it opens leaves the file as it is.
     let whole = files(&fixture).remove(HISTORY_FILE).unwrap();
@@ -367,6 +390,8 @@ fn a_history_that_cannot_be_encrypted_waits_and_typing_does_not() {
         client.commit(TYPED).unwrap();
         slowest = slowest.max(at.elapsed());
         turns += 1;
+        // All the while, not only at the end.
+        nothing_but_the_sign(&fixture);
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(turns > 20, "{turns} commits, the slowest in {slowest:?}");
@@ -375,7 +400,7 @@ fn a_history_that_cannot_be_encrypted_waits_and_typing_does_not() {
     let tried = faulty.begun();
     assert!((3..=8).contains(&tried), "tried {tried} times");
     assert!(unsaved());
-    assert_eq!(files(&fixture).len(), 1, "{:?}", files(&fixture).keys());
+    nothing_but_the_sign(&fixture);
     // What else there is to save is saved, and it is logged once.
     type_text(&client, "ねこ", "ネコ");
     assert!(wait_for(WAIT, || {
