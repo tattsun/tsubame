@@ -394,10 +394,10 @@ since the longest simulated user wrote a few hundred sentences.
   list. Space offers them ([special-conversions.md](special-conversions.md)).
 * A spelling the user suppressed (`抑制単語` in the user dictionary) is
   kept out of conversions, not out of the system dictionary's suggestions.
+* The history is encrypted on Windows, and a text file on macOS and Linux.
+  What it is protected from, and what not:
+  [user-data.md](user-data.md#encryption).
 * A [long number](#long-numbers) is not recognised if something else is
   between its groups (`090.0000.0000`, `090の0000の0000`), if it is written in
   kanji numerals and was not typed in digits, or if it was committed piece by
   piece.
-* The history is encrypted on Windows, and a text file on macOS and Linux.
-  What it is protected from, and what not:
-  [user-data.md](user-data.md#encryption).
