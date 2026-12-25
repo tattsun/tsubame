@@ -199,7 +199,14 @@ pub struct Ui {
     /// The engine host's file this window has started, once: an update
     /// brings another.
     started_host: Cell<Option<FileId>>,
+    /// When the last connection was made.
+    connected: Cell<Option<Instant>>,
 }
+
+/// How long the engine host must have answered for a window to start it
+/// once more: one that ends right after its start is not started again and
+/// again.
+const HOST_LASTED: Duration = Duration::from_secs(10);
 
 impl std::fmt::Debug for Ui {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -223,6 +230,7 @@ impl Ui {
             own: Own::now(),
             host: RefCell::new(None),
             started_host: Cell::new(None),
+            connected: Cell::new(None),
         }
     }
 
@@ -264,6 +272,7 @@ impl Ui {
         };
         let client = Rc::new(client);
         *self.host.borrow_mut() = Some(Rc::clone(&client));
+        self.connected.set(Some(Instant::now()));
         Ok(client)
     }
 
@@ -276,11 +285,18 @@ impl Ui {
     }
 
     /// Whether the engine host that is installed now has not been started
-    /// from here yet; from then on it has.
+    /// from here yet; from then on it has. One that answered for a while may
+    /// be started again: an installer that failed has stopped it and put
+    /// the same one back.
     fn may_start_host(&self) -> bool {
         let Some(dir) = &self.install_dir else {
             return false;
         };
+        if let Some(connected) = self.connected.take()
+            && connected.elapsed() >= HOST_LASTED
+        {
+            self.started_host.set(None);
+        }
         let host = FileId::of(&dir.join(replaced::HOST));
         host.is_some() && self.started_host.replace(host) != host
     }

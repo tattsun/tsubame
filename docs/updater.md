@@ -432,7 +432,8 @@ of it, in the version before
   a newer version, and the installer must be done: it keeps the old engine
   host's file, under another name, for as long as it might have to put it
   back. After an installation that failed, the program has its own name again
-  and nothing is said but that it failed.
+  and nothing is said but that it failed; the windows start the engine host,
+  which the installer had stopped, again.
 - *What stays on the disk* until Windows next starts is the program file the
   open windows run, `tsubame-settings.exe.old-…`, as with every file that was
   in use.

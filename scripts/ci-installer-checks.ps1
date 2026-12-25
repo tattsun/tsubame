@@ -434,6 +434,8 @@ public static extern int WerRemoveExcludedApplication(string exeName, bool allUs
 public static extern IntPtr CreateRemoteThread(IntPtr process, IntPtr security, UIntPtr stack, IntPtr start, IntPtr parameter, uint flags, IntPtr id);
 [DllImport("kernel32.dll")]
 public static extern bool CloseHandle(IntPtr handle);
+[DllImport("kernel32.dll")]
+public static extern uint SetErrorMode(uint mode);
 '@
 # HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)
 $AlreadyExists = -2147024713
@@ -470,28 +472,87 @@ $Excluded = @('tsubame-host.exe', 'tsubame-infer.exe', 'tsubame-settings.exe', '
 # must look like it.
 $WerCanary = 'tsubame-ci-canary.exe'
 
-# Makes a program crash (a thread that starts where no code is) and returns
-# what Windows Error Reporting made of it: the reports it wrote, and the
-# events that name the program's file. Nothing for one it leaves out.
-function Get-CrashReports($Process, [string]$What) {
-    $started = Get-Date
-    $path = $Process.Path
-    $places = @((Join-Path $env:ProgramData 'Microsoft\Windows\WER'), (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\WER'))
-    $thread = [TsubameInstaller.Native]::CreateRemoteThread($Process.Handle, [IntPtr]::Zero, [UIntPtr]::Zero, [IntPtr]16, [IntPtr]::Zero, 0, [IntPtr]::Zero)
-    Check ($thread -ne [IntPtr]::Zero) "${What}: made to crash"
-    [void][TsubameInstaller.Native]::CloseHandle($thread)
-    Check ($Process.WaitForExit(60000)) "${What}: ended by it"
-    Start-Sleep -Seconds 10
-    $found = @()
-    foreach ($place in $places) {
-        $found += @(Get-ChildItem -LiteralPath $place -Recurse -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.CreationTime -ge $started -and $_.Name -like '*_*_*' } | ForEach-Object { "report $($_.Name)" })
+# Where Windows Error Reporting keeps its reports, and its settings.
+$WerPlaces = @((Join-Path $env:ProgramData 'Microsoft\Windows\WER'), (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\WER'))
+$WerSettings = @('HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting', 'HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting',
+    'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting')
+
+# Has Windows Error Reporting report the programs that this shell starts
+# from now on, into the queue of this computer and never to Microsoft, and
+# write a small dump of each into $Dumps. What it is told by who started a
+# program (the error mode, which a program inherits) comes from the
+# runner's programs otherwise. Returns what Disable-CrashReports puts back.
+function Enable-CrashReports([string]$Dumps) {
+    $before = @{ Mode = [TsubameInstaller.Native]::SetErrorMode(0); Entries = @() }
+    $wanted = @(@($WerSettings[0], 'Disabled', 0), @($WerSettings[0], 'DontShowUI', 1), @($WerSettings[0], 'ForceQueue', 1),
+        @($WerSettings[1], 'Disabled', 0), @("$($WerSettings[0])\LocalDumps", 'DumpFolder', $Dumps), @("$($WerSettings[0])\LocalDumps", 'DumpType', 1))
+    foreach ($place in $WerSettings) {
+        $said = @(Get-ItemProperty -LiteralPath $place -ErrorAction SilentlyContinue | ForEach-Object { $_.PSObject.Properties } |
+            Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Name)=$($_.Value)" })
+        Write-Host "  ${place}: $($said -join ', ')"
     }
-    $found += @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $started; Id = 1000, 1001 } -ErrorAction SilentlyContinue |
-        ForEach-Object { "event $($_.Id) of $($_.ProviderName): $((("$($_.Message)" -split "`n") | Select-Object -First 3) -join ' ')" })
-    Write-Host "${What}: exit code $('0x{0:x8}' -f $Process.ExitCode), $path"
+    Write-Host "  WerSvc: $((Get-Service -Name WerSvc -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Status), $($_.StartType)" })); error mode: $($before.Mode)"
+    New-Item -ItemType Directory -Force -Path $Dumps | Out-Null
+    foreach ($one in $wanted) {
+        $path, $name, $value = $one
+        if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -Force | Out-Null }
+        $before.Entries += , @($path, $name, (Get-Item -LiteralPath $path).GetValue($name, $null))
+        Set-ItemProperty -LiteralPath $path -Name $name -Value $value
+    }
+    return $before
+}
+
+function Disable-CrashReports($Before) {
+    foreach ($one in $Before.Entries) {
+        $path, $name, $value = $one
+        if ($null -eq $value) { Remove-ItemProperty -LiteralPath $path -Name $name -ErrorAction SilentlyContinue }
+        else { Set-ItemProperty -LiteralPath $path -Name $name -Value $value }
+    }
+    [void][TsubameInstaller.Native]::SetErrorMode($Before.Mode)
+}
+
+# Makes each of the programs ($Programs, by what it is) crash (a thread that
+# starts where no code is) and returns what Windows Error Reporting made of
+# it: a line for each report, dump and event, with the program's name in it.
+# It waits for the report of a program whose name begins with $Expected.
+function Get-CrashReports($Programs, [string]$Expected, [string]$Dumps) {
+    $started = Get-Date
+    foreach ($what in $Programs.Keys) {
+        $process = $Programs[$what]
+        $thread = [TsubameInstaller.Native]::CreateRemoteThread($process.Handle, [IntPtr]::Zero, [UIntPtr]::Zero, [IntPtr]16, [IntPtr]::Zero, 0, [IntPtr]::Zero)
+        Check ($thread -ne [IntPtr]::Zero) "${what}: made to crash"
+        [void][TsubameInstaller.Native]::CloseHandle($thread)
+    }
+    foreach ($what in $Programs.Keys) {
+        $process = $Programs[$what]
+        Check ($process.WaitForExit(60000)) "${what}: ended by it"
+        Write-Host "  ${what}: process $($process.Id), exit code $('0x{0:x8}' -f $process.ExitCode)"
+    }
+    $look = {
+        foreach ($place in $WerPlaces) {
+            Get-ChildItem -LiteralPath $place -Recurse -Directory -Force -ErrorAction SilentlyContinue |
+                Where-Object { $_.CreationTime -ge $started -and $_.Name -like '*_*_*' } | ForEach-Object { "report $($_.Name)" }
+        }
+        Get-ChildItem -LiteralPath $Dumps -File -ErrorAction SilentlyContinue | ForEach-Object { "dump $($_.Name)" }
+        Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $started; Id = 1000, 1001 } -ErrorAction SilentlyContinue |
+            ForEach-Object { "event $($_.Id) of $($_.ProviderName): $("$($_.Message)" -replace '\s+', ' ')" }
+    }
+    $deadline = (Get-Date).AddSeconds(60)
+    do {
+        Start-Sleep -Seconds 5
+        $found = @(& $look)
+    } while ((Get-Date) -lt $deadline -and @($found | Where-Object { Test-Reported $_ $Expected }).Count -eq 0)
+    # The others have had as long as it, and some more.
+    Start-Sleep -Seconds 10
+    $found = @(& $look)
     $found | ForEach-Object { Write-Host "  $(Get-Plain $_)" }
-    return , @($found | Where-Object { $_ -like 'report *' })
+    return $found
+}
+
+# Whether a line of Get-CrashReports is a report of a program whose name
+# begins with $Name (event 1000 is only a note that the program crashed).
+function Test-Reported([string]$Line, [string]$Name) {
+    return $Line -match "^(report|event 1001).*$([regex]::Escape($Name))"
 }
 
 # Every value on that list, as "kind:data" by name.
@@ -2273,11 +2334,20 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
         $left = @()
         $process = $null
         $doomed = $null
+        $dumps = Join-Path $folder 'dumps'
+        $reporting = $null
+        # What the steps before left, which programs of the runner still hold.
+        $older = @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force | Where-Object { $_.Name -like '*.old-*' } | ForEach-Object { $_.FullName })
         try {
             New-Item -ItemType Directory -Force -Path $folder, $asked | Out-Null
             Copy-Item -LiteralPath $Broken -Destination (Join-Path $folder 'broken.msi') -Force
             Copy-Item -LiteralPath $Msi -Destination (Join-Path $folder 'good.msi') -Force
+            # Updates on, so that the page says what one came to; the task
+            # has the package here to install before, never a release.
+            Check (Set-UpdateTaskFile (Join-Path $folder 'broken.msi')) 'the task is set to install a package from here'
+            Set-UpdateAnswer 1
             # For the crash reports, below: one that is to be set aside.
+            $reporting = Enable-CrashReports $dumps
             $doomed = Start-Process -FilePath $settings -ArgumentList 'word' -PassThru
             [void]$doomed.Handle
             $process = Start-Process -FilePath $checker -PassThru -NoNewWindow -RedirectStandardOutput $output -ArgumentList @(
@@ -2314,7 +2384,8 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
                     Check (@($install | Where-Object { $_ -match 'tsubame-settings\.exe[^:]*: stopped' }).Count -eq 0) 'and stopped none'
                     $products = @(Get-Products)
                     $hash = Get-Sha256 $settings
-                    $aside = @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force | Where-Object { $_.Name -like '*.old-*' })
+                    $aside = @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force |
+                        Where-Object { $_.Name -like '*.old-*' -and $older -notcontains $_.FullName })
                     $pending = @(Get-PendingDeletes)
                     $left += "after the $what package:"
                     $left += @($aside | ForEach-Object {
@@ -2333,14 +2404,23 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
                         # Windows Error Reporting leaves the settings program
                         # out by its file's name, which the one set aside
                         # does not have any more; a copy with another name
-                        # shows that it reports here at all.
+                        # and a program of Windows' show that it reports
+                        # here at all.
                         $copy = Join-Path $folder 'reported.exe'
                         Copy-Item -LiteralPath $OlderSettings -Destination $copy -Force
-                        $control = Start-Process -FilePath $copy -ArgumentList 'word' -PassThru
-                        [void]$control.Handle
+                        $other = Join-Path $folder 'reported-too.exe'
+                        Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\cmd.exe') -Destination $other -Force
+                        $programs = [ordered]@{
+                            'a copy with another name' = Start-Process -FilePath $copy -ArgumentList 'word' -PassThru
+                            'a program of Windows' = Start-Process -FilePath $other -ArgumentList '/k' -PassThru
+                            'the settings program set aside' = $doomed
+                        }
+                        foreach ($one in $programs.Values) { [void]$one.Handle }
                         Start-Sleep -Seconds 3
-                        Check ((Get-CrashReports $control 'a copy with another name').Count -gt 0) 'a crash of a program that is not left out is reported'
-                        Check ((Get-CrashReports $doomed 'the settings program set aside').Count -eq 0) 'a crash of the settings program that was set aside is not reported'
+                        $found = @(Get-CrashReports $programs 'reported' $dumps)
+                        Check (@($found | Where-Object { Test-Reported $_ 'reported' }).Count -gt 0) 'a crash of a program that is not left out is reported'
+                        # (A report's name may have only the start of a long one.)
+                        Check (@($found | Where-Object { Test-Reported $_ 'tsubame-se' }).Count -eq 0) 'a crash of the settings program that was set aside is not reported'
                         Check (@($aside | Where-Object { $_.Name -like 'tsubame-host.exe.old-*' }).Count -eq 0) 'nothing is left of the engine host before'
                         Check (@($aside | Where-Object { $pending -notcontains $_.FullName }).Count -eq 0) 'what is left is deleted when Windows next starts'
                         Test-KeptAtRestart 'after the update'
@@ -2364,6 +2444,7 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
                 })
             Check (@($rest | Where-Object { $pending -notcontains $_.FullName }).Count -eq 0) 'no file stays after Windows next starts'
         } finally {
+            if ($reporting) { Disable-CrashReports $reporting }
             foreach ($one in $process, $doomed) {
                 if ($one -and -not $one.HasExited) { Stop-Process -Id $one.Id -Force -ErrorAction SilentlyContinue }
             }
