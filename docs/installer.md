@@ -266,7 +266,8 @@ has the steps:
 | What it installed | every file is the staged package's, byte for byte; what AppContainers may read; shortcuts, icons, Settings > Apps, `diagnose.ps1` |
 | Pictures | screenshots for a person to look at; they fail nothing |
 | Updater | no answer: no network; who may start, change and read what; a failing check; a policy of no; one check on the network, which installs nothing |
-| An update (not on pull requests) | the installed updater installs a newer build through its own task |
+| The 更新 page | what it says in every state of the updater, photographed, light and dark, at two scales; the button that checks now, with the real updater offline |
+| An update (not on pull requests) | the installed updater installs a newer build through its own task, and says so in the file the settings read |
 | Type through it | the probes in an ordinary program, an AppContainer, and at low integrity in 64-bit and 32-bit programs |
 | Uninstall | no directory, registration, keyboard, sign-in entry, task, exclusion, left-over profile or entry in Settings > Apps of tsubame's is left; another program's exclusion is |
 | Pages | pressed through with UI Automation in both languages: cancel, install, upgrade, remove |

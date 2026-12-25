@@ -972,11 +972,11 @@ is in [user-data.md](user-data.md#settings).
 | 覚えたこと | the lists of what was learned, and where the data is kept |
 | 安全のしくみ | what keeps the data safe, as it stands now: whether the language model runs without network, files or other programs (as the host reports it), that checking for updates and downloading them is the only communication, where nothing is learned |
 | 言語モデル | the state of the language model and, without one, how to get it |
-| 更新 | automatic updates, the version, a button that checks now, and the programs that still run an older text service ([updater.md](updater.md)) |
+| 更新 | automatic updates, what the updater is doing or last found, the version, a button that checks now, and the programs that still run an older text service ([updater.md](updater.md#installing-while-the-text-service-is-loaded)) |
 
 One setting for Windows has no control here: `live.policy`, set with `tsubame
-live policy`. The window asks the host again every two seconds, so a change
-made elsewhere shows. Ctrl+Tab and Ctrl+Shift+Tab (and Ctrl+PageDown and
+live policy`. The window asks the host again every two seconds (every second
+while the updater runs), so a change made elsewhere shows. Ctrl+Tab and Ctrl+Shift+Tab (and Ctrl+PageDown and
 Ctrl+PageUp) change the page.
 
 * **Word registration**: word, reading, part of speech, comment. It stays
