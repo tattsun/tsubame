@@ -56,7 +56,7 @@ pub use windows_sys::Win32::Foundation::{
     E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, E_UNEXPECTED, HWND, LPARAM, POINT, RECT, S_FALSE, S_OK,
     WPARAM,
 };
-use windows_sys::Win32::System::Com::SAFEARRAY;
+use windows_sys::Win32::System::Com::{FORMATETC, SAFEARRAY};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::System::Variant::VARIANT;
 use windows_sys::Win32::UI::Accessibility::{
@@ -65,7 +65,8 @@ use windows_sys::Win32::UI::Accessibility::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows_sys::Win32::UI::TextServices::{
     TF_DISPLAYATTRIBUTE, TF_HALTCOND, TF_INPUTPROCESSORPROFILE, TF_LANGBARITEMINFO,
-    TF_PRESERVEDKEY, TF_SELECTION, TS_STATUS,
+    TF_PRESERVEDKEY, TF_SELECTION, TS_ATTRVAL, TS_RUNINFO, TS_SELECTION_ACP, TS_STATUS,
+    TS_TEXTCHANGE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
 pub use windows_sys::core::{BOOL, BSTR, GUID, HRESULT};
@@ -292,10 +293,12 @@ interface!(ITfThreadMgr, ITfThreadMgrVtbl, 0xaa80e801_2021_11d2_93e0_0060b067b86
     skip GetGlobalCompartment;
 );
 
+// A document is made (`CreateContext`, `Push`, `Pop`) by the test probe
+// only, for the text field of its own.
 interface!(ITfDocumentMgr, ITfDocumentMgrVtbl, 0xaa80e7f4_2021_11d2_93e0_0060b067b86e;
-    skip CreateContext;
-    skip Push;
-    skip Pop;
+    fn CreateContext(tidowner: u32, dwflags: u32, punk: *mut c_void, ppic: *mut *mut c_void, pectextstore: *mut u32) -> HRESULT;
+    fn Push(pic: *mut c_void) -> HRESULT;
+    fn Pop(dwflags: u32) -> HRESULT;
     fn GetTop(ppic: *mut *mut c_void) -> HRESULT;
     skip GetBase;
     skip EnumContexts;
@@ -712,6 +715,58 @@ interface!(IInvokeProvider, IInvokeProviderVtbl, 0x54fcb24b_e18e_47a2_b4d3_eccbe
 );
 
 // -- Objects tsubame implements -----------------------------------------------
+
+// -- Interfaces the test probe implements ------------------------------------
+//
+// An application's side of the framework: a text field with a text engine
+// of its own (crates/tsubame-tsf/src/bin/probe/field.rs). The text service
+// uses none of them.
+
+interface!(ITextStoreACP, ITextStoreACPVtbl, 0x28888fe3_c2a0_483a_a3ea_8cb1ce51ff3d;
+    fn AdviseSink(riid: *const GUID, punk: *mut c_void, dwmask: u32) -> HRESULT;
+    fn UnadviseSink(punk: *mut c_void) -> HRESULT;
+    fn RequestLock(dwlockflags: u32, phrsession: *mut HRESULT) -> HRESULT;
+    fn GetStatus(pdcs: *mut TS_STATUS) -> HRESULT;
+    fn QueryInsert(acpteststart: i32, acptestend: i32, cch: u32, pacpresultstart: *mut i32, pacpresultend: *mut i32) -> HRESULT;
+    fn GetSelection(ulindex: u32, ulcount: u32, pselection: *mut TS_SELECTION_ACP, pcfetched: *mut u32) -> HRESULT;
+    fn SetSelection(ulcount: u32, pselection: *const TS_SELECTION_ACP) -> HRESULT;
+    fn GetText(acpstart: i32, acpend: i32, pchplain: *mut u16, cchplainreq: u32, pcchplainret: *mut u32, prgruninfo: *mut TS_RUNINFO, cruninforeq: u32, pcruninforet: *mut u32, pacpnext: *mut i32) -> HRESULT;
+    fn SetText(dwflags: u32, acpstart: i32, acpend: i32, pchtext: *const u16, cch: u32, pchange: *mut TS_TEXTCHANGE) -> HRESULT;
+    fn GetFormattedText(acpstart: i32, acpend: i32, ppdataobject: *mut *mut c_void) -> HRESULT;
+    fn GetEmbedded(acppos: i32, rguidservice: *const GUID, riid: *const GUID, ppunk: *mut *mut c_void) -> HRESULT;
+    fn QueryInsertEmbedded(pguidservice: *const GUID, pformatetc: *const FORMATETC, pfinsertable: *mut BOOL) -> HRESULT;
+    fn InsertEmbedded(dwflags: u32, acpstart: i32, acpend: i32, pdataobject: *mut c_void, pchange: *mut TS_TEXTCHANGE) -> HRESULT;
+    fn InsertTextAtSelection(dwflags: u32, pchtext: *const u16, cch: u32, pacpstart: *mut i32, pacpend: *mut i32, pchange: *mut TS_TEXTCHANGE) -> HRESULT;
+    fn InsertEmbeddedAtSelection(dwflags: u32, pdataobject: *mut c_void, pacpstart: *mut i32, pacpend: *mut i32, pchange: *mut TS_TEXTCHANGE) -> HRESULT;
+    fn RequestSupportedAttrs(dwflags: u32, cfilterattrs: u32, pafilterattrs: *const GUID) -> HRESULT;
+    fn RequestAttrsAtPosition(acppos: i32, cfilterattrs: u32, pafilterattrs: *const GUID, dwflags: u32) -> HRESULT;
+    fn RequestAttrsTransitioningAtPosition(acppos: i32, cfilterattrs: u32, pafilterattrs: *const GUID, dwflags: u32) -> HRESULT;
+    fn FindNextAttrTransition(acpstart: i32, acphalt: i32, cfilterattrs: u32, pafilterattrs: *const GUID, dwflags: u32, pacpnext: *mut i32, pffound: *mut BOOL, plfoundoffset: *mut i32) -> HRESULT;
+    fn RetrieveRequestedAttrs(ulcount: u32, paattrvals: *mut TS_ATTRVAL, pcfetched: *mut u32) -> HRESULT;
+    fn GetEndACP(pacp: *mut i32) -> HRESULT;
+    fn GetActiveView(pvcview: *mut u32) -> HRESULT;
+    fn GetACPFromPoint(vcview: u32, ptscreen: *const POINT, dwflags: u32, pacp: *mut i32) -> HRESULT;
+    fn GetTextExt(vcview: u32, acpstart: i32, acpend: i32, prc: *mut RECT, pfclipped: *mut BOOL) -> HRESULT;
+    fn GetScreenExt(vcview: u32, prc: *mut RECT) -> HRESULT;
+    fn GetWnd(vcview: u32, phwnd: *mut HWND) -> HRESULT;
+);
+
+interface!(ITextStoreACPSink, ITextStoreACPSinkVtbl, 0x22d44c94_a419_4542_a272_ae26093ececf;
+    fn OnTextChange(dwflags: u32, pchange: *const TS_TEXTCHANGE) -> HRESULT;
+    fn OnSelectionChange() -> HRESULT;
+    skip OnLayoutChange;
+    skip OnStatusChange;
+    skip OnAttrsChange;
+    fn OnLockGranted(dwlockflags: u32) -> HRESULT;
+    skip OnStartEditTransaction;
+    skip OnEndEditTransaction;
+);
+
+interface!(ITfContextOwnerCompositionSink, ITfContextOwnerCompositionSinkVtbl, 0x5f20aa40_b57a_4f34_96ab_3576f377cc79;
+    fn OnStartComposition(pcomposition: *mut c_void, pfok: *mut BOOL) -> HRESULT;
+    fn OnUpdateComposition(pcomposition: *mut c_void, prangenew: *mut c_void) -> HRESULT;
+    fn OnEndComposition(pcomposition: *mut c_void) -> HRESULT;
+);
 
 /// A COM class with a single interface (besides `IUnknown`), implemented
 /// by a Rust value.
