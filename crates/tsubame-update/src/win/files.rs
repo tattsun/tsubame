@@ -716,6 +716,21 @@ mod tests {
         fs::remove_dir_all(&updates).unwrap();
     }
 
+    /// [`Shown`], and word that the display's thread is done with it.
+    struct Watched(Shown, #[allow(dead_code)] std::sync::mpsc::Sender<()>);
+
+    impl progress::Files for Watched {
+        fn open(&mut self) -> Result<(), String> {
+            self.0.open()
+        }
+        fn write(&mut self, bytes: &[u8], lasting: bool) -> Result<(), String> {
+            self.0.write(bytes, lasting)
+        }
+        fn status(&mut self, text: &str) -> Result<(), String> {
+            self.0.status(text)
+        }
+    }
+
     /// A program that keeps the files open from before the run to after it,
     /// in any way there is, delays the run by no more than it waits at its
     /// very end; the next run without it is shown again.
@@ -727,7 +742,9 @@ mod tests {
             let progress = read_as(&updates.join(progress::FILE), share).unwrap();
             let status = read_as(&updates.join("status.txt"), share).unwrap();
             let start = Instant::now();
-            let mut display = Display::start(STARTED.into(), Shown::new(&updates));
+            let (over, wait) = std::sync::mpsc::channel();
+            let shown = Watched(Shown::new(&updates), over);
+            let mut display = Display::start(STARTED.into(), shown);
             for percent in 0..=100 {
                 display.show(Phase::Downloading, Some("0.5.4"), Some(percent));
             }
@@ -741,6 +758,11 @@ mod tests {
                 took < PATIENCE + Duration::from_secs(2),
                 "{share}: {took:?}"
             );
+            // The updater's process, and its display with it, is gone by the
+            // time another starts.
+            let gone = wait.recv_timeout(Duration::from_secs(20));
+            let ended = Err(std::sync::mpsc::RecvTimeoutError::Disconnected);
+            assert_eq!(gone, ended, "{share}");
             drop((progress, status));
 
             let mut display = Display::start(STARTED.into(), Shown::new(&updates));

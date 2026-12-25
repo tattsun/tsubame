@@ -25,7 +25,7 @@
 #![forbid(unsafe_code)]
 
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The file's name in the download directory.
 pub const FILE: &str = "progress.txt";
@@ -115,8 +115,12 @@ enum Message {
 /// The settings program looks at the files for a moment, every second
 /// while a run goes on: what fails is tried again this often...
 const AGAIN: Duration = Duration::from_millis(50);
-/// ...and this many times, a second and a half in all.
-const ATTEMPTS: u32 = 30;
+/// ...and for this long, however long an attempt takes: twice this, for
+/// the two files, is well within [`PATIENCE`].
+const TRYING: Duration = Duration::from_millis(1500);
+/// How often a file that could not be opened when the run started is tried
+/// again while a phase goes on.
+const LATER: Duration = Duration::from_secs(1);
 
 /// How long the run waits, at its very end, for the last words to be
 /// written.
@@ -182,15 +186,12 @@ impl Display {
     }
 }
 
-/// Runs `attempt` until it succeeds, a second and a half at most.
+/// Runs `attempt` until it succeeds, for [`TRYING`] at most.
 fn again(mut attempt: impl FnMut() -> Result<(), String>) -> Result<(), String> {
-    let mut tries = 1;
+    let start = Instant::now();
     loop {
         match attempt() {
-            Err(_) if tries < ATTEMPTS => {
-                tries += 1;
-                std::thread::sleep(AGAIN);
-            }
+            Err(_) if start.elapsed() < TRYING => std::thread::sleep(AGAIN),
             result => return result,
         }
     }
@@ -203,6 +204,7 @@ fn write(
     finished: &Sender<Result<(), String>>,
 ) {
     let mut open = again(|| files.open()).is_ok();
+    let mut tried = Instant::now();
     let mut phase = None;
     for message in messages {
         let (now, status) = match message {
@@ -212,11 +214,15 @@ fn write(
         // First what the run came to, then that it has ended: whoever sees
         // the end finds the result.
         let result = status.map(|status| again(|| files.status(&status)));
+        let mut lasting = phase != Some(now.phase);
+        phase = Some(now.phase);
         // A file that was in use when the run started may be free by now.
-        open = open || files.open().is_ok();
+        if !open && (lasting || tried.elapsed() >= LATER) {
+            open = files.open().is_ok();
+            tried = Instant::now();
+            lasting = open;
+        }
         if open {
-            let lasting = phase != Some(now.phase);
-            phase = Some(now.phase);
             let _ = files.write(&now.render(), lasting);
         }
         if let Some(result) = result {
@@ -232,7 +238,6 @@ fn write(
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
-    use std::time::Instant;
 
     fn progress(phase: Phase, version: Option<&str>, percent: Option<u8>) -> Progress {
         Progress {
@@ -293,17 +298,22 @@ mod tests {
     }
 
     /// Files that a reader keeps in use for the first `refused` attempts,
-    /// or whose writer is `stuck`.
+    /// or whose writer is `stuck`. With `slow`, every attempt takes that
+    /// long, and `status.txt` is in use too.
     struct Fake {
         said: Arc<Mutex<Said>>,
         refused: u32,
         stuck: bool,
+        slow: Option<Duration>,
     }
 
     impl Files for Fake {
         fn open(&mut self) -> Result<(), String> {
             if self.stuck {
                 std::thread::sleep(Duration::from_secs(3600));
+            }
+            if let Some(slow) = self.slow {
+                std::thread::sleep(slow);
             }
             if self.refused > 0 {
                 self.refused -= 1;
@@ -330,6 +340,10 @@ mod tests {
         }
 
         fn status(&mut self, text: &str) -> Result<(), String> {
+            if let Some(slow) = self.slow {
+                std::thread::sleep(slow);
+                return Err("in use".into());
+            }
             self.said
                 .lock()
                 .unwrap()
@@ -351,6 +365,7 @@ mod tests {
             said: Arc::clone(&said),
             refused,
             stuck,
+            slow: None,
         };
         (said, files)
     }
@@ -408,6 +423,22 @@ mod tests {
         a_run(&mut display);
         assert_eq!(display.end("updated".into(), PATIENCE), Ok(()));
         assert_eq!(said.lock().unwrap().lines, ["status updated", "closed"]);
+    }
+
+    /// The same on a computer where every attempt takes long, with the
+    /// result's file in use as well: the run hears of it, in time.
+    #[test]
+    fn files_in_use_throughout_on_a_slow_computer() {
+        let (said, mut files) = fake(u32::MAX, false);
+        files.slow = Some(Duration::from_millis(150));
+        let started = Instant::now();
+        let mut display = Display::start("2026-12-25T01:23:45Z".into(), files);
+        for percent in 0..=100 {
+            display.show(Phase::Downloading, Some("0.5.4"), Some(percent));
+        }
+        let ended = display.end("updated".into(), PATIENCE);
+        assert_eq!(ended, Err("in use".into()), "{:?}", started.elapsed());
+        assert_eq!(said.lock().unwrap().lines, ["closed"]);
     }
 
     /// Even a writer that never comes back does not keep the run waiting.
