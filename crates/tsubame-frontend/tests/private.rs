@@ -306,6 +306,9 @@ fn the_host_is_asked_only_when_the_settings_may_have_changed() {
 }
 
 /// A sandboxed application is not told, and shows nothing.
+// On Windows only a host that is not elevated serves the sandboxed endpoint,
+// and the tests may run elevated (see `tests/sandboxed.rs` of the host).
+#[cfg(unix)]
 #[test]
 fn a_sandboxed_application_shows_nothing() {
     let mut rig = Rig::sandboxed();
