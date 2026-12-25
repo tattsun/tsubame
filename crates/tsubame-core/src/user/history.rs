@@ -37,6 +37,7 @@
 //! typed are one range of that order: a lookup costs a logarithmic search
 //! and a walk over the matches, no more. A recording costs the same.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Bound;
@@ -301,54 +302,33 @@ impl History {
         found
     }
 
-    /// Drops the lightest pairs until at most `keep` are left.
+    /// Drops the lightest pairs until at most `keep` are left: among equally
+    /// light ones the least recently used, and among those (the phrases of
+    /// one commit) the last in reading order.
     fn trim(&mut self, keep: usize) {
+        if self.len <= keep {
+            return;
+        }
         let clock = self.clock;
-        let mut weights: Vec<(u32, u32)> = self
-            .items
-            .values()
-            .flatten()
-            .map(|item| (item.effective(clock), item.used))
-            .collect();
-        // The `keep`-th heaviest (by weight, then recency) is the threshold.
-        let threshold = if weights.len() > keep && keep > 0 {
-            let at = weights.len() - keep;
-            let (_, &mut threshold, _) = weights.select_nth_unstable(at);
-            Some(threshold)
-        } else if keep == 0 {
-            Some((u32::MAX, u32::MAX))
-        } else {
-            None
-        };
-        let mut len = 0;
+        let rank = |item: &Item| (item.effective(clock), item.used);
+        let mut ranks: Vec<(u32, u32)> = self.items.values().flatten().map(rank).collect();
+        // The first `keep` stay; the next is the best that goes. Of the
+        // pairs that rank just as it does, as many stay as there is room
+        // for.
+        let (stay, &mut best_out, _) = ranks.select_nth_unstable_by(keep, |a, b| b.cmp(a));
+        let mut room = stay.iter().filter(|&&rank| rank == best_out).count();
         self.items.retain(|_, items| {
-            items.retain(|item| {
-                let key = (item.effective(clock), item.used);
-                threshold.is_none_or(|threshold| key >= threshold)
+            items.retain(|item| match rank(item).cmp(&best_out) {
+                Ordering::Greater => true,
+                Ordering::Equal if room > 0 => {
+                    room -= 1;
+                    true
+                }
+                _ => false,
             });
-            len += items.len();
             !items.is_empty()
         });
-        self.len = len;
-        if self.len > keep {
-            // More than `keep` are left when pairs tie at the threshold: the
-            // first in reading order go, whatever their weight.
-            let mut over = self.len - keep;
-            self.items.retain(|_, items| {
-                while over > 0 && !items.is_empty() {
-                    let lightest = items
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, item)| (item.effective(clock), item.used))
-                        .map(|(at, _)| at)
-                        .expect("not empty");
-                    items.remove(lightest);
-                    over -= 1;
-                }
-                !items.is_empty()
-            });
-            self.len = keep;
-        }
+        self.len = keep;
     }
 
     /// The history as a file.
@@ -603,6 +583,40 @@ mod tests {
         assert!(!can_keep(&"あ".repeat(MAX_FIELD_BYTES), "x"));
         assert!(h.record("", "x").is_none());
         assert!(h.record("あ", "a\nb").is_none());
+    }
+
+    /// The phrases of one commit weigh the same and were used at the same
+    /// time. Where the limit falls among them, only they go.
+    #[test]
+    fn a_pair_used_often_outlives_the_ties_at_the_limit() {
+        let mut h = History::default();
+        h.tick();
+        for _ in 0..5 {
+            h.record("ああ", "often");
+            h.record("ん", "often too");
+        }
+        h.record("い", "once");
+        for i in 0..MAX_ENTRIES + SLACK - 2 {
+            h.record(&format!("よみ{i:05}"), &format!("読み{i}"));
+        }
+        assert_eq!(h.len(), MAX_ENTRIES);
+        assert_eq!(texts(&h.predict("ああ", None, 1)), ["often"]);
+        assert_eq!(texts(&h.predict("ん", None, 1)), ["often too"]);
+        assert_eq!(h.predict("よみ", None, usize::MAX).len(), MAX_ENTRIES - 3);
+        assert_eq!(h.pairs().count(), h.len());
+
+        // Where there are no ties, the lightest and oldest go.
+        let mut h = History::default();
+        for reading in ["あ", "い", "う", "え", "お"] {
+            h.tick();
+            h.record(reading, "x");
+        }
+        h.record("あ", "x");
+        h.trim(3);
+        let kept: Vec<&str> = h.pairs().map(|(reading, ..)| reading).collect();
+        assert_eq!(kept, ["あ", "え", "お"]);
+        h.trim(0);
+        assert!(h.is_empty() && h.pairs().next().is_none());
     }
 
     #[test]
