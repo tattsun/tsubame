@@ -288,10 +288,10 @@ pub(crate) struct Composing {
     pub(crate) deferred: bool,
     /// The display the frontend was last given.
     pub(crate) shown: Option<Display>,
-    /// The text of the display that a push replaced, and when: for a
-    /// moment the frontend may still show it ([`Composing::displayed_as`]).
-    /// Cleared by a reply, which the frontend shows at once.
-    pub(crate) replaced: Option<(String, Instant)>,
+    /// The display that a push replaced, and when: for a moment the
+    /// frontend may still show it ([`Composing::displayed_as`]). Cleared by
+    /// a reply, which the frontend shows at once.
+    pub(crate) replaced: Option<(Display, Instant)>,
     /// The suggestions of the last edit, which every display of the
     /// composition carries until the next one.
     pub(crate) suggestions: Vec<Suggestion>,
@@ -322,21 +322,33 @@ impl Composing {
         }
     }
 
-    /// The display of this composition that `is` accepts, if one does: the
-    /// one the frontend was last given, or, for [`LATE_PUSH`] after a push
-    /// replaced it, the display before (a frontend looks for pushes every so
-    /// often, and a commit may leave before it has drawn the last one).
-    pub(crate) fn displayed_as(&self, is: impl Fn(&str) -> bool, now: Instant) -> Option<String> {
-        let shown = self.shown.as_ref().map(Display::text);
+    /// The displays the frontend may have on screen: the one it was last
+    /// given, and, for [`LATE_PUSH`] after a push replaced it, the one before
+    /// (a frontend looks for pushes every so often, and a commit may leave
+    /// before it has drawn the last one).
+    fn on_screen(&self, now: Instant) -> impl Iterator<Item = &Display> {
         let replaced = self
             .replaced
             .as_ref()
             .filter(|(_, at)| now.saturating_duration_since(*at) < LATE_PUSH)
-            .map(|(old, _)| old.clone());
-        [shown, replaced]
-            .into_iter()
-            .flatten()
-            .find(|text| is(text))
+            .map(|(old, _)| old);
+        self.shown.iter().chain(replaced)
+    }
+
+    /// The text of a display that may be on screen and that `is` accepts, if
+    /// there is one.
+    pub(crate) fn displayed_as(&self, is: impl Fn(&str) -> bool, now: Instant) -> Option<String> {
+        self.on_screen(now).map(Display::text).find(|text| is(text))
+    }
+
+    /// If `text` is what the frontend shows and keys are still pending in
+    /// it: the reading and the text of that, with those keys
+    /// ([`with_pending`]).
+    pub(crate) fn unfinished_as(&self, text: &str, now: Instant) -> Option<(String, String)> {
+        self.on_screen(now)
+            .filter(|display| !display.pending.is_empty())
+            .map(with_pending)
+            .find(|(reading, shown)| in_our_width(reading, text, shown) == *shown)
     }
 
     /// An order went out at `at`.
@@ -413,6 +425,43 @@ fn typed_digits(reading: &[char], text: &[char]) -> Vec<Option<Range<usize>>> {
         .collect()
 }
 
+/// The reading and the text of `display` with its pending keys at the caret,
+/// as a frontend shows them and commits them on Enter: a trailing `n` is
+/// `ん`, which every romaji table agrees on, and other keys stay as typed.
+/// (The reading of a display, and of the session, is without them.)
+fn with_pending(display: &Display) -> (String, String) {
+    let pending = match display.pending.as_str() {
+        "n" => "ん",
+        pending => pending,
+    };
+    let (before, after) = display.split_reading();
+    let reading = format!("{before}{pending}{after}");
+    let caret = usize::from(display.caret);
+    let mut text = String::new();
+    let mut at = 0;
+    let mut placed = false;
+    for piece in &display.pieces {
+        let end = at + usize::from(piece.chars);
+        if !placed && caret < end {
+            // Inside a piece only where that is kana, a character for a
+            // character.
+            let split = piece.text.char_indices().nth(caret - at);
+            let split = split.map_or(piece.text.len(), |(at, _)| at);
+            text.push_str(&piece.text[..split]);
+            text.push_str(pending);
+            text.push_str(&piece.text[split..]);
+            placed = true;
+        } else {
+            text.push_str(&piece.text);
+        }
+        at = end;
+    }
+    if !placed {
+        text.push_str(pending);
+    }
+    (reading, text)
+}
+
 /// `text`, which a frontend committed for `reading`, with the digits that
 /// were typed in the width that `ours`, this host's text for the reading,
 /// has them in.
@@ -439,7 +488,56 @@ pub(crate) fn in_our_width(reading: &str, text: &str, ours: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use tsubame_ipc::proto::{DisplayPiece, PieceState};
+
     use super::*;
+
+    #[test]
+    fn pending_keys_are_put_where_they_are_shown() {
+        let piece = |chars, state, text: &str| DisplayPiece {
+            chars,
+            state,
+            settled: false,
+            unsure: false,
+            model_changed: false,
+            text: text.to_string(),
+        };
+        let display = |caret, pending: &str| Display {
+            revision: 1,
+            live: true,
+            changed: true,
+            more: false,
+            caret,
+            reading: "ねこがみかを".to_string(),
+            pending: pending.to_string(),
+            pieces: vec![
+                piece(3, PieceState::Draft, "猫が"),
+                piece(3, PieceState::Kana, "みかを"),
+            ],
+            suggestions: Vec::new(),
+        };
+        for (caret, pending, reading, text) in [
+            (0, "n", "んねこがみかを", "ん猫がみかを"),
+            (3, "n", "ねこがんみかを", "猫がんみかを"),
+            (5, "n", "ねこがみかんを", "猫がみかんを"),
+            (6, "n", "ねこがみかをん", "猫がみかをん"),
+            // Other keys are committed as typed.
+            (6, "ky", "ねこがみかをky", "猫がみかをky"),
+            (5, "", "ねこがみかを", "猫がみかを"),
+        ] {
+            assert_eq!(
+                with_pending(&display(caret, pending)),
+                (reading.to_string(), text.to_string()),
+                "{pending} at {caret}"
+            );
+        }
+        let empty = Display {
+            reading: String::new(),
+            pieces: Vec::new(),
+            ..display(0, "n")
+        };
+        assert_eq!(with_pending(&empty), ("ん".to_string(), "ん".to_string()));
+    }
 
     #[test]
     fn typed_digits_are_compared_in_our_width() {

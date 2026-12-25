@@ -9,7 +9,8 @@
 //! 2. **the user dictionary**: their own words that begin with it, among
 //!    them the words marked to be suggested only (`サジェストのみ`);
 //! 3. **the system dictionary** ([`crate::dict::predict`]): the best words
-//!    whose reading begins with it and is longer.
+//!    whose reading begins with it and is longer, but for those the user
+//!    took away (`抑制単語`).
 //!
 //! History first is what makes suggestions personal: a phrase the user types
 //! every day comes before a word the dictionary thinks likely. A text
@@ -139,7 +140,13 @@ impl Session {
         {
             // A few more than needed: some may repeat what is offered.
             let wanted = options.count - out.len() + 2;
-            for found in self.dict.predict(typed, next, wanted) {
+            // What the user took away (`抑制単語`) is not suggested either,
+            // whatever else of the user data is in use.
+            let user = self.user.as_deref();
+            let allowed = |reading: &str, surface: &str| {
+                user.is_none_or(|user| !user.suppresses(reading, surface))
+            };
+            for found in self.dict.predict_if(typed, next, wanted, allowed) {
                 let text = self.dict.surface(found.id).to_string();
                 offer(&mut out, found.reading, text, SuggestionSource::Dictionary);
             }
@@ -305,6 +312,81 @@ mod tests {
             ..options
         };
         assert!(session.suggest("きょう", None, &none).is_empty());
+    }
+
+    #[test]
+    fn a_suppressed_word_is_not_suggested_from_the_dictionary() {
+        let dict = mini_dict();
+        let user = UserData::new(Arc::clone(&dict));
+        let mut session = Session::with_user_data(Arc::clone(&user));
+        let options = SuggestOptions {
+            count: 2,
+            ..SuggestOptions::default()
+        };
+        let before = session.suggest("とう", None, &options);
+        assert_eq!(
+            texts(&before),
+            [
+                ("東京", SuggestionSource::Dictionary),
+                ("東京都", SuggestionSource::Dictionary)
+            ]
+        );
+        let suppress = |reading: &str, word: &str| {
+            let entry = UserEntry::new(reading, word, "抑制単語").unwrap();
+            assert_eq!(user.add_entry(entry), Ok(true));
+        };
+
+        // The word goes, and the ones after it move up. A longer word that
+        // begins with it, and the same spelling for another reading, are
+        // other words.
+        suppress("とうきょう", "東京");
+        suppress("とうきょうと", "東京と");
+        suppress("ひがしきょうと", "東京都");
+        for learning in [true, false] {
+            user.set_learning(learning);
+            for history in [true, false] {
+                let options = SuggestOptions { history, ..options };
+                assert_eq!(
+                    texts(&session.suggest("とうき", None, &options)),
+                    [("東京都", SuggestionSource::Dictionary)],
+                    "learning {learning}, history {history}"
+                );
+            }
+        }
+        user.set_learning(true);
+        assert_eq!(session.suggest("きょ", None, &options).len(), 2);
+
+        // However many go, what is left fills the list.
+        for (reading, word) in [("とうきょうと", "東京都"), ("とり", "鳥"), ("とう", "十")]
+        {
+            suppress(reading, word);
+        }
+        let one = SuggestOptions {
+            dictionary_min_chars: 1,
+            ..options
+        };
+        assert_eq!(
+            texts(&session.suggest("と", None, &one)),
+            [
+                ("塔", SuggestionSource::Dictionary),
+                ("取り", SuggestionSource::Dictionary)
+            ]
+        );
+
+        // What the user committed themselves is theirs, like a word of
+        // theirs with the same reading and spelling.
+        user.record_history(&[("とうきょう".to_string(), "東京".to_string())]);
+        assert_eq!(
+            texts(&session.suggest("とうき", None, &options)),
+            [("東京", SuggestionSource::History)]
+        );
+        // Taken off the list of suppressed words, it is back.
+        user.clear_history();
+        assert!(user.remove_entry("とうきょう", "東京") > 0);
+        assert_eq!(
+            texts(&session.suggest("とうき", None, &options)),
+            [("東京", SuggestionSource::Dictionary)]
+        );
     }
 
     #[test]

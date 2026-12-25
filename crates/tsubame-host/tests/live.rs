@@ -740,6 +740,72 @@ fn a_reading_too_short_to_convert_committed_as_shown_teaches_nothing() {
     assert!(client.user_data().unwrap().lessons > 0);
 }
 
+/// Enter with a `n` still pending commits it as `ん`, which the reading the
+/// host has does not include. That is a commit of what was shown all the
+/// same: it teaches nothing and is not recorded, also when a suggestion that
+/// was offered is spelled the same, and the next word goes on from it.
+#[test]
+fn a_pending_n_committed_as_shown_teaches_nothing() {
+    let fixture = Fixture::new();
+    common::build_dictionary_with(
+        &fixture.dictionary,
+        "みかん\t1\t1\t2500\t蜜柑\nみかん\t1\t1\t3000\tみかん\n\
+         みか\t1\t1\t2500\t美香\n",
+    );
+    let _host = host(&fixture);
+    let client = fixture.client();
+    client.set_suggestions(9).unwrap();
+    let nothing_kept = |what: &str| {
+        assert_eq!(client.user_data().unwrap().lessons, 0, "{what}");
+        assert_eq!(client.suggestion_status().unwrap().history, 0, "{what}");
+    };
+
+    // The word still in kana, then what is converted already, then as typed
+    // with live conversion off.
+    for (policy, shown) in [
+        ("steady,burst=off,pause=5000", "みか"),
+        ("steady,burst=off,hold=0", "美香"),
+        ("off", "みか"),
+    ] {
+        if policy == "off" {
+            client.set_setting("live", "off").unwrap();
+        } else {
+            enable(&client, policy);
+        }
+        let display = typed(&client, "mikan");
+        assert_eq!(
+            (display.text().as_str(), display.pending.as_str()),
+            (shown, "n"),
+            "{policy}"
+        );
+        assert_eq!(suggested(&display), ["蜜柑", "みかん"], "{policy}");
+        client.commit(&format!("{shown}ん")).unwrap();
+        nothing_kept(policy);
+    }
+
+    // With the caret inside the composition the `n` is there. The digits are
+    // shown and committed full-width.
+    enable(&client, "steady,burst=off,pause=5000");
+    typed(&client, "3mikawotaberu");
+    client.edit(Edit::Caret(3)).unwrap();
+    let display = typed(&client, "n");
+    assert_eq!(
+        (display.reading.as_str(), display.caret),
+        ("3みかをたべる", 3)
+    );
+    let at = display.text().find('を').expect("the particle is shown");
+    let text = display.text();
+    let committed = format!("{}ん{}", &text[..at], &text[at..]).replace('3', "３");
+    client.commit(&committed).unwrap();
+    nothing_kept(&committed);
+
+    // Another suggestion is not what was shown: it was picked, and is
+    // learned for its whole reading and recorded.
+    typed(&client, "mikan");
+    client.commit("蜜柑").unwrap();
+    assert_eq!(client.suggestion_status().unwrap().history, 1);
+}
+
 /// Digits the user typed. A frontend shows them full-width and commits them
 /// so, where the host has them as typed. Asking for phrases gives the
 /// display's text whole, and the commit is one of what was shown: the host

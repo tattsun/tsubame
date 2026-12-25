@@ -251,6 +251,10 @@ characters of a reading are converted; the rest stays as it was typed.
     from now on ([learning.md](learning.md)). Nothing is learned if learning
     is off, the connection is in secure input, private mode is on, or `text`
     is not a conversion of the reading.
+  * In a live composition (7), a `text` that is the display teaches nothing
+    ([learning.md](learning.md#with-the-neural-lane)). The display includes
+    its pending keys, at the caret, a lone `n` as `ん`: a frontend can commit
+    what it shows without settling them first.
   * If `text` is what the language model wrote, lessons that would have
     written it differently are dropped, except those the user chose more
     than once.

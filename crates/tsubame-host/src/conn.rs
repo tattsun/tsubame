@@ -1098,7 +1098,7 @@ impl State {
         if let Some(old) = &composing.shown
             && old.text() != display.text()
         {
-            composing.replaced = Some((old.text(), Instant::now()));
+            composing.replaced = Some((old.clone(), Instant::now()));
         }
         composing.shown = Some(Display {
             changed: true,
@@ -1650,6 +1650,27 @@ impl State {
                         core.session
                             .commit_reconversion(&text, &reconverted.original);
                     }
+                    self.left_context.clear();
+                    self.left_context.push_str(core.session.left_context());
+                    let revision = self.clear_composition(conn);
+                    return Outcome::reply(Reply::Ack { revision });
+                }
+                // Enter in a live composition with keys still pending (the
+                // `n` of `にほn`) commits them with what is shown. The
+                // session's reading is without them, so the text would look
+                // like something else than what was on screen: like a
+                // suggestion of the same spelling, if one was offered, and
+                // that would teach it. The user accepted a word they had
+                // not even finished: it teaches nothing and is not
+                // recorded; the next word goes on from it.
+                let unfinished = self
+                    .live
+                    .as_ref()
+                    .filter(|_| !chosen)
+                    .and_then(|composing| composing.unfinished_as(&text, Instant::now()));
+                if let (Some(core), Some((reading, shown))) = (&mut self.core, unfinished) {
+                    core.session.set_reading(&reading);
+                    core.session.commit_written(&text, &shown, Made::Unlearned);
                     self.left_context.clear();
                     self.left_context.push_str(core.session.left_context());
                     let revision = self.clear_composition(conn);
