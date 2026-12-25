@@ -72,6 +72,21 @@ fn files(fixture: &Fixture) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
+/// Checks that nothing of the history is on disk, in any form, whole or in
+/// the making: of its files there is at most the one that says that it is
+/// not saved. That one is empty. The host writes it again after each
+/// failure, so the temporary file that takes its place may be next to it.
+fn nothing_but_the_sign(fixture: &Fixture) {
+    let in_the_making = format!(".{HISTORY_UNSAVED_FILE}.{}.tmp", std::process::id());
+    for (name, bytes) in files(fixture) {
+        assert!(
+            name == HISTORY_UNSAVED_FILE || name == in_the_making,
+            "{name} is there"
+        );
+        assert!(bytes.is_empty(), "{name} holds {} bytes", bytes.len());
+    }
+}
+
 fn holds(bytes: &[u8], needle: &[u8]) -> bool {
     bytes.windows(needle.len()).any(|window| window == needle)
 }
@@ -274,6 +289,8 @@ fn a_history_that_cannot_be_encrypted_waits_and_typing_does_not() {
         client.commit(TYPED).unwrap();
         slowest = slowest.max(at.elapsed());
         turns += 1;
+        // All the while, not only at the end.
+        nothing_but_the_sign(&fixture);
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(turns > 20, "{turns} commits, the slowest in {slowest:?}");
@@ -282,7 +299,7 @@ fn a_history_that_cannot_be_encrypted_waits_and_typing_does_not() {
     let tried = faulty.begun();
     assert!((3..=8).contains(&tried), "tried {tried} times");
     assert!(unsaved());
-    assert_eq!(files(&fixture).len(), 1, "{:?}", files(&fixture).keys());
+    nothing_but_the_sign(&fixture);
     // What else there is to save is saved, and it is logged once.
     type_text(&client, "ねこ", "ネコ");
     assert!(wait_for(WAIT, || {
