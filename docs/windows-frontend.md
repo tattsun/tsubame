@@ -271,8 +271,9 @@ the application's window while it is on screen. It shows nine entries a page.
   lines under it (`notice.rs`):
   「このアプリでは前のバージョンの tsubame が動いています。」
   「アプリを開き直すと新しいバージョンになります。」
-  They go with that list, and the process never shows them again. A screen
-  reader is told the note once, as a UI Automation notification (activity
+  They go with that list, and the process never shows them again. The note
+  that [private mode](#private-mode) ended is shown in the same way and goes
+  first. A screen reader is told a note once, as a UI Automation notification (activity
   `tsubame.older-version`, Windows 10 version 1709 and later). In UI-less
   mode the note waits for a list tsubame draws. The settings program's 更新
   page names the programs that still run an older version
@@ -638,7 +639,8 @@ would override the user there.
 language bar button whose identifier is `GUID_LBI_INPUTMODE`
 (`modebar.rs`): the mode's glyph, drawn at run time in the size Windows asks
 for, white with a thin dark outline. Its tooltip names the mode
-(`tsubame: 全角カタカナ`). A click switches between direct input and the mode
+(`tsubame: 全角カタカナ`). In [private mode](#private-mode) both look
+different. A click switches between direct input and the mode
 Japanese input was last in; a right click opens a menu
 ([From the text service](#from-the-text-service)). It is Windows' own pop-up
 menu, dark only in applications that made their own menus dark.
@@ -778,7 +780,8 @@ with any other key it is the application's.
 * tsubame's own, most of them for what Microsoft's template does and the
   export format has no name for: `ToggleAlphanumericWidth`,
   `CycleAlphanumericMode`, `IMEOnAndReconvertSelection`,
-  `PredictAndConvertPrev`, `ToggleKanaInput`, `FocusUnsurePhrase`;
+  `PredictAndConvertPrev`, `ToggleKanaInput`, `FocusUnsurePhrase`,
+  `TogglePrivateMode` ([Private mode](#private-mode));
 * `None` removes a binding.
 
 A line that names a command or a stage tsubame does not have
@@ -800,7 +803,8 @@ setting ([user-data.md](user-data.md#settings)):
 The tables for ATOK and Kotoeri come from the Mozc source (BSD licence,
 attributed in `THIRD_PARTY_NOTICES`). Each table's header lists the lines
 that are left out. tsubame cannot commit one phrase alone, so ATOK's ↓ while
-converting walks the candidates.
+converting walks the candidates. All three add one key of tsubame's own,
+Ctrl+Shift+F10 with nothing typed, for private mode.
 
 **The user's table** (the `keys.table` setting) is laid over the preset: each
 of its lines replaces the preset's binding of that key at that stage, or adds
@@ -915,8 +919,9 @@ writes the host's files.
 ### From the text service
 
 * **The menu.** A right click on the taskbar's input indicator opens
-  単語の登録, 辞書ツール and 設定 (`TrackPopupMenu` on the application's
-  thread, owned by the window that has the focus).
+  プライベート モード ([Private mode](#private-mode)), 単語の登録, 辞書ツール
+  and 設定 (`TrackPopupMenu` on the application's thread, owned by the window
+  that has the focus).
 * **Ctrl+F7** opens word registration. The selected text becomes the word,
   and the reading too if it is kana. The key is taken only in Japanese input,
   with nothing being composed, in a field that is not disabled; anywhere else
@@ -932,14 +937,17 @@ writes the host's files.
   program inherits; without a selection it inherits none.
 * **Where it may be started from.** Only from an ordinary program (medium
   integrity, not in an AppContainer, no restricted token). Everywhere else
-  the three items are greyed, a last greyed line says why, and Ctrl+F7 is
-  left to the application:
-  * **elevated programs** (「管理者として実行中のアプリからは開けません」):
+  the items are greyed, private mode with them, a last greyed line says why,
+  and Ctrl+F7 is left to the application:
+  * **elevated programs**
+    (「管理者として実行中のアプリからは使えません（入力した内容は覚えません）」):
     the settings program would run elevated too, without the user's data and
     with file dialogs that have an administrator's rights;
-  * **sandboxed programs and system processes** (「このアプリからは開けません」):
-    a program started from a sandbox stays in it;
-  * **no program to start** (「設定プログラムが見つかりません」).
+  * **sandboxed programs and system processes**
+    (「このアプリからは使えません（入力した内容は覚えません）」): a program
+    started from a sandbox stays in it;
+  * **no program to start** (「設定プログラムが見つかりません」). Private mode
+    is not greyed then: it needs no program.
 * **The welcome.** The first time the text service is activated in an
   ordinary program, it reads `HKCU\Software\tsubame\WelcomeShown` and, if it
   is not set, starts `tsubame-settings first-run` (once per process). The
@@ -994,11 +1002,57 @@ one is open brings that one forward. It must belong to a process running the
 same program file at no lower integrity level; another program's window with
 the same title is passed over. Word registration may be open several times.
 
-**Private mode** (`private`) holds for every program but elevated ones, whose
-own host keeps no user data in any case: nothing is learned or recorded,
-nothing is suggested, and the language model is not used. Unlike the other
-settings it is kept in the host's memory only and is off whenever the host
-starts.
+**Private mode** (`private`) is on the 全般 page as well as in the menu
+([below](#private-mode)). If it ended without being switched off, the page
+says so on its card
+(「前にオンにしたプライベート モードは終わりました。いまはオフです。」) for as long as
+the window that found it is open. Then the user has seen it, and nothing says
+it any more.
+
+### Private mode
+
+What it does and how long it lasts is in
+[user-data.md](user-data.md#private-mode). In a program it is switched, shown
+and watched by the text service (`private.rs` in `crates/tsubame-frontend`):
+
+* **Switched** with プライベート モード in the menu of the input indicator, and
+  with Ctrl+Shift+F10, which is a line of the [key tables](#key-tables)
+  (`TogglePrivateMode`) and so can be changed or taken away. The key is taken
+  only in Japanese input with nothing being composed. In direct input it is
+  the application's (Shift+F10 opens a context menu in many programs, and
+  some development tools use it with Ctrl), and with something typed it does
+  what it did before. The menu shows the key only if the user's table has it.
+  If the host cannot be told, nothing changes, and Windows' warning sound says
+  so.
+* **Shown** by the indicator: while it is on, the letter is dark on a white
+  box with rounded corners, which can be told from the ordinary white letter
+  on a light and on a dark taskbar (`icon.rs`), and the tooltip ends in
+  「（プライベート モード）」. The menu's item has a check mark. The text
+  service asks the host with the settings: when the focus arrives and after a
+  key is released, at most once a second, and each time the menu opens. So a
+  switch in one program shows in another when it gets the focus.
+* **Watched.** The text service remembers that private mode was on with a
+  host. If the next host has it off and has no record of it, private mode was
+  lost although the user is still signed in. The text service tells the host
+  (`private.ended`, [ipc-protocol.md](ipc-protocol.md#the-users-settings)), so
+  that every program shows it.
+
+| It ended | The indicator | Under the first list | The settings window |
+|---|---|---|---|
+| with the sign-in, or when the machine was started again | as always | a note, once | says so once |
+| in the same sign-in | a small mark (!), and 「（プライベート モードは終わりました）」 in the tooltip, until its menu or the settings window was opened | a note, once | says so once |
+
+The note is in the place of the one of an older version
+([Candidate window](#candidate-window)):
+「プライベート モードは終わりました。」
+「続けるときは、「あ / A」を右クリックして選んでください。」
+
+Two kinds of program do not have it. **Elevated programs** use a host of
+their own, which keeps nothing in any case. **Sandboxed programs** are not
+told whether it is on ([ipc-security.md](ipc-security.md#sandboxed-processes));
+nothing typed there is kept either. In both the item is greyed, the key is the
+application's, and the indicator is the ordinary one even while private mode
+is on elsewhere.
 
 ### Windows' controls, drawn in Windows 11's look
 
@@ -1285,7 +1339,8 @@ MSI installed:
 * typing, converting, reconversion, live conversion, suggestions, the input
   modes, kana input through Windows' Japanese layout, a user's key and romaji
   tables, taking a commit back; password, read-only and private fields; a
-  host that dies in the middle of a composition: in a rich edit control, much
+  host that dies in the middle of a composition; private mode, over a host
+  that is ended and one that finds no record of it: in a rich edit control, much
   of it in a plain edit control too, and typing and converting in Edge;
 * the candidate window's place, look and mouse, its UI Automation events as a
   screen reader's client sees them, and UI-less mode, with the probe in the
@@ -1357,6 +1412,3 @@ No automatic check covers:
   that long.
 * **Another program of the same user can delay a window or make it open
   twice**, two dictionary tools among them, or keep the welcome from showing.
-* **Private mode ends when the host restarts**, after a crash or an update or
-  at sign-in. The settings window then shows it off; nothing else tells the
-  user.

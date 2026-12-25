@@ -405,6 +405,90 @@ fn the_host_program_keeps_user_data_where_it_is_told_and_logs_none_of_it() {
     host.kill();
 }
 
+/// Private mode with the program itself, killed as Task Manager or an
+/// installer ends it, and the sign-in this test runs in. What is typed
+/// before the next host has read that private mode is on is not kept
+/// either. (`tests/private.rs` has the rest of it, everywhere.)
+#[cfg(windows)]
+#[test]
+fn private_mode_goes_on_when_the_host_is_killed_and_ends_with_the_sign_in() {
+    use tsubame_ipc::logon::Logon;
+    use tsubame_ipc::proto::ErrorCode;
+    use tsubame_ipc::settings::{PRIVATE, PRIVATE_ENDED};
+
+    let fixture = Fixture::new();
+    let dir = fixture.dir.join("user data");
+    let data = ["--user-data-dir", dir.to_str().unwrap()];
+    let record = dir.join("private.session");
+    let value = |client: &Client, name: &str| client.setting(name).unwrap().value;
+
+    let mut host = HostProcess::spawn(&fixture, &data);
+    let client = connect_when_ready(&fixture);
+    assert_eq!(value(&client, PRIVATE), "off");
+    client.set_setting(PRIVATE, "on").unwrap();
+    drop(client);
+    host.kill();
+
+    // The next host, held before it reads anything.
+    let mut child = host_command(&fixture, "serve")
+        .arg("--dict")
+        .arg(&fixture.dictionary)
+        .args(data)
+        .arg("--hold-warm-up")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the host binary starts");
+    let release = child.stdin.take().expect("standard input is a pipe");
+    let mut host = HostProcess(Some(child));
+    let mut early = None;
+    assert!(wait_for(Duration::from_secs(30), || {
+        early = Client::connect(&fixture.endpoint, client_options()).ok();
+        early.is_some()
+    }));
+    let early = early.unwrap();
+    assert!(matches!(
+        early.setting(PRIVATE),
+        Err(ClientError::Host(ErrorCode::NotReady))
+    ));
+    early.commit("ひみつ").unwrap();
+    drop(release);
+    let client = connect_when_ready(&fixture);
+    assert_eq!(value(&client, PRIVATE), "on");
+    assert_eq!(value(&client, PRIVATE_ENDED), "no");
+    client.set_reading("ねこ", Want::BEST).unwrap();
+    client.commit("ネコ").unwrap();
+    assert_eq!(client.user_data().unwrap().lessons, 0);
+    assert_eq!(client.suggestion_status().unwrap().history, 0);
+    // Longer than the host waits before it saves.
+    std::thread::sleep(Duration::from_secs(3));
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains("learning") || name.contains("history"))
+        .collect();
+    assert!(names.is_empty(), "{names:?}");
+    // The record says which sign-in, and nothing else.
+    let logon = Logon::current().expect("this sign-in has a number");
+    let text = std::fs::read_to_string(&record).unwrap();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    assert_eq!(words[..2], ["on", &format!("{:016x}", logon.id)], "{text}");
+    assert_eq!(words.len(), 3, "{text}");
+    drop((early, client));
+    host.kill();
+
+    // The record as it would be found in the user's next sign-in.
+    let other = format!("on {:016x} {}\n", logon.id ^ 1, words[2]);
+    std::fs::write(&record, other).unwrap();
+    let mut host = HostProcess::spawn(&fixture, &data);
+    let client = connect_when_ready(&fixture);
+    assert_eq!(value(&client, PRIVATE), "off");
+    assert_eq!(value(&client, PRIVATE_ENDED), "signed-out");
+    drop(client);
+    host.kill();
+}
+
 /// The host program hands the converter a clock, which a host inside a test
 /// does not have: `きょう` offers the date, the same one as a session in
 /// this process that is given the same moment, at the same place in the

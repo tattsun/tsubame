@@ -2286,7 +2286,7 @@ impl State {
                 {
                     return Outcome::error(ErrorCode::InvalidSetting);
                 }
-                match store.settings.set(&name, &value) {
+                match store.set_setting(&name, &value) {
                     Ok(()) => {
                         if name == ROMAJI_TABLE {
                             // Checked above; the built-in table otherwise.

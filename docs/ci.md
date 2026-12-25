@@ -552,7 +552,7 @@ Visual C++ runtime):
 | `failed installations, type through it: elevated, sandboxed, strict (Windows)` | The installations that must fail, then installs the package. The probe in an AppContainer, at low integrity, elevated (64-bit) and in strict mode (Control Flow Guard and shadow stacks); the diagnostics script; the host's start-up; the IPC round trip; on request, keys timed. |
 | `type through it: elevated 32-bit programs, the model (Windows)` | Installs the package. The probe elevated, 32-bit; then the model, fetched as a tester does, and typing timed through the elevated programs' engine host. |
 | `uninstalling, the installer (Windows)` | Installs the package. The probe at low integrity; the note of an application that runs an older version of the text service; the model, and the marks under what the model was unsure of or changed; then uninstalling while files are in use and the inference process runs, then the installer's tests. |
-| `type through what the installer installed (Windows)` | Installs the earlier installer's package, upgrades it, and types through what that leaves. |
+| `type through what the installer installed (Windows)` | Installs the earlier installer's package, upgrades it, and types through what that leaves; then private mode over another sign-in. |
 
 Two more jobs need no package, and a release does not run them:
 

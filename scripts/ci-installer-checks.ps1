@@ -28,7 +28,8 @@
 #                                   through the package's probe) are what
 #                                   Restart Manager names for the files set
 #                                   aside, and the settings window's Updates
-#                                   page names them, until they end
+#                                   page names them, until they end; private
+#                                   mode, switched on before, is on after
 #   -Step repair    -Msi <package>  a repair puts back a missing file and
 #                                   cleans up nothing
 #   -Step installed -Package <dir>  what is installed is the staged package,
@@ -61,6 +62,13 @@
 #                                   is installed: an ordinary program, an
 #                                   AppContainer, low integrity, and a
 #                                   32-bit program at low integrity
+#   -Step sign-out  -Package <dir>  private mode in what is installed: on in
+#                                   the next engine host after the first was
+#                                   killed, off in one that the same user
+#                                   starts in another sign-in (a scheduled
+#                                   task gives one: Windows numbers it as
+#                                   it does any other), which says how it
+#                                   ended
 #   -Step uninstall                 silent uninstallation leaves what the
 #                                   uninstallation by uninstall.ps1 must
 #                                   leave (the same checks), and no
@@ -114,7 +122,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('script-uninstall', 'rollback', 'install', 'upgrade', 'repair', 'installed', 'pictures', 'updater', 'type',
-        'uninstall', 'pages', 'self-update')]
+        'sign-out', 'uninstall', 'pages', 'self-update')]
     [string]$Step,
     [string]$Msi = '',
     [string]$Earlier = '',
@@ -316,6 +324,32 @@ Start-Sleep -Seconds 900
             -PassThru -WindowStyle Hidden
     }
     return Start-Process -FilePath $PowerShell -ArgumentList $arguments -PassThru -WindowStyle Hidden
+}
+
+# The installed engine host as an ordinary program starts it, through the
+# probe's `ordinary`: the host of the programs a user types in, which keeps
+# the user's data. The process returned is the probe's, which ends when the
+# host does.
+function Start-OrdinaryHost([string]$Probe) {
+    return Start-Process -FilePath $Probe -PassThru -WindowStyle Hidden -ArgumentList @(
+        'ordinary', ('"' + (Join-Path $Dir 'tsubame-host.exe') + '"'),
+        'serve', '--dict', ('"' + (Join-Path $Dir 'tsubame.dic') + '"'), '--quiet')
+}
+
+# Private mode as the host Start-OrdinaryHost started has it, set first if
+# $Value says to what: "<on or off> <how it ended>", or '' if the host does
+# not answer within half a minute (it is starting).
+function Get-OrdinaryPrivate([string]$Probe, [string]$Tool, [string]$Value = '') {
+    for ($try = 0; $try -lt 60; $try++) {
+        if ($Value) { [void](& $Probe ordinary $Tool settings set private $Value) }
+        $said = @()
+        foreach ($name in 'private', 'private.ended') {
+            $said += @(& $Probe ordinary $Tool settings get $name | Where-Object { $_ -match '^[a-z-]+$' })
+        }
+        if ($said.Count -eq 2 -and (-not $Value -or $said[0] -eq $Value)) { return ($said -join ' ') }
+        Start-Sleep -Milliseconds 500
+    }
+    return ''
 }
 
 # The process id in a marker that says "loaded <id>", or 0.
@@ -1339,9 +1373,11 @@ switch ($Step) {
         # The settings program's checker, built beside the package
         # (crates/tsubame-settings/src/bin/check.rs).
         $checker = Join-Path (Get-Location).Path 'target\x86_64-pc-windows-msvc\release\tsubame-settings-check.exe'
+        $tool = Join-Path $Package 'tools\tsubame.exe'
         $holders = @()
         $holding = @()
         $engine = $null
+        $ordinary = $null
         $other = $null
         try {
             $links = Set-Canary
@@ -1364,6 +1400,10 @@ switch ($Step) {
                 -ArgumentList @('serve', '--dict', ('"' + (Join-Path $Dir 'tsubame.dic') + '"'), '--quiet')
             Start-Sleep -Seconds 3
             Check (-not $engine.HasExited) 'the engine host runs from the installation'
+            # And the one ordinary programs type through, in private mode.
+            $ordinary = Start-OrdinaryHost $probe
+            $private = Get-OrdinaryPrivate $probe $tool 'on'
+            Check ($private -eq 'on no') "private mode is on before the upgrade ($private)"
 
             # A user answered no since (as in the settings program): the
             # upgrade, given no UPDATES, keeps that.
@@ -1380,6 +1420,16 @@ switch ($Step) {
                 'the programs that had the text service loaded still run'
             $engine.Refresh()
             Check $engine.HasExited 'the engine host of the earlier version was stopped'
+            $ordinary.WaitForExit(10000) | Out-Null
+            Check $ordinary.HasExited 'so was the one of ordinary programs'
+            $ordinary = Start-OrdinaryHost $probe
+            $private = Get-OrdinaryPrivate $probe $tool
+            Check ($private -eq 'on no') "private mode is on in the host of the newer version ($private)"
+            $private = Get-OrdinaryPrivate $probe $tool 'off'
+            Check ($private -eq 'off no') "and is switched off there ($private)"
+            Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -eq (Join-Path $Dir 'tsubame-host.exe') } | Stop-Process -Force
+            $ordinary.WaitForExit(10000) | Out-Null
             Test-Registered 'upgraded'
             Check (Test-Enabled) "tsubame is still among the user's keyboards"
             Check ([bool](Get-RunEntry)) 'the sign-in entry is there'
@@ -1437,6 +1487,10 @@ switch ($Step) {
             foreach ($holder in $holders) { try { Stop-Process -Id $holder.Id -Force -ErrorAction SilentlyContinue } catch { } }
             Remove-Item -LiteralPath $markers -Recurse -Force -ErrorAction SilentlyContinue
             if ($engine) { try { Stop-Process -Id $engine.Id -Force -ErrorAction SilentlyContinue } catch { } }
+            if ($ordinary) {
+                Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Path -eq (Join-Path $Dir 'tsubame-host.exe') } | Stop-Process -Force
+            }
             if ($other) { try { Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue } catch { } }
         }
     }
@@ -1882,6 +1936,79 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
             }
         } finally {
             Remove-Item -LiteralPath $tools -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    'sign-out' {
+        # The host and the command-line tool with an instance name and a
+        # data directory of their own, so that both sign-ins have the same
+        # data and neither touches the user's. The runner's directories
+        # have no spaces in their names; Program Files has.
+        $folder = Join-Path $env:RUNNER_TEMP 'sign-out'
+        $data = Join-Path $folder 'data'
+        $ask = Join-Path $folder 'ask.ps1'
+        $answer = Join-Path $folder 'answer.txt'
+        $task = 'tsubame-ci-sign-in'
+        if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        # Starts the host, sets private mode if told to, writes what the
+        # host says, and kills it. Run here, and by the task.
+        Set-Content -LiteralPath $ask -Encoding ASCII -Value @"
+param([string]`$Set = '')
+`$options = @('--instance', 'ci-sign-out')
+`$engine = Start-Process -FilePath '$(Join-Path $Dir 'tsubame-host.exe')' -PassThru -WindowStyle Hidden -ArgumentList (@('serve',
+    '--dict', '"$(Join-Path $Dir 'tsubame.dic')"', '--quiet', '--user-data-dir', '$data') + `$options)
+`$tool = '$(Join-Path $Package 'tools\tsubame.exe')'
+`$said = @()
+for (`$try = 0; `$try -lt 60 -and `$said.Count -ne 2; `$try++) {
+    Start-Sleep -Milliseconds 500
+    if (`$Set) { & `$tool settings set private `$Set @options | Out-Null }
+    `$said = @()
+    foreach (`$name in 'private', 'private.ended') { `$said += @(& `$tool settings get `$name @options) }
+}
+Stop-Process -Id `$engine.Id -Force
+Set-Content -LiteralPath '$answer' -Encoding ASCII -Value (`$said -join ' ')
+"@
+        $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $ask)
+        function Get-Answer {
+            $said = ''
+            if (Test-Path -LiteralPath $answer) {
+                $said = "$(Get-Content -LiteralPath $answer -Raw)".Trim()
+                Remove-Item -LiteralPath $answer -Force
+            }
+            return $said
+        }
+        try {
+            Start-Process -FilePath $powershell -ArgumentList ($arguments + @('-Set', 'on')) -Wait -WindowStyle Hidden
+            $said = Get-Answer
+            Check ($said -eq 'on no') "private mode is switched on ($said)"
+            Start-Process -FilePath $powershell -ArgumentList $arguments -Wait -WindowStyle Hidden
+            $said = Get-Answer
+            Check ($said -eq 'on no') "the next host has it on after the first was killed ($said)"
+            # S4U: Windows signs this user in for the task, without a
+            # password.
+            $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+            $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Highest
+            $action = New-ScheduledTaskAction -Execute $powershell -Argument ($arguments -join ' ')
+            Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Force | Out-Null
+            Start-ScheduledTask -TaskName $task
+            $deadline = (Get-Date).AddMinutes(2)
+            while ((Get-Date) -lt $deadline -and
+                (-not (Test-Path -LiteralPath $answer) -or (Get-ScheduledTask -TaskName $task).State -eq 'Running')) {
+                Start-Sleep -Milliseconds 500
+            }
+            $result = (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult
+            $said = Get-Answer
+            Check ($said -eq 'off signed-out') "in another sign-in of the same user it is off, and the host says how it ended ($said; the task's result: $result)"
+            # Nothing typed, no name, no account: the word and two numbers.
+            $record = ''
+            $file = Join-Path $data 'private.session'
+            if (Test-Path -LiteralPath $file) { $record = "$(Get-Content -LiteralPath $file -Raw)".Trim() }
+            Check ($record -match '^[a-z-]+ [0-9a-f]{16} [0-9a-f]{16}$') 'the record is a word and two numbers'
+        } finally {
+            Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 

@@ -247,6 +247,11 @@ pub enum Action {
     /// is ([`crate::kana_input`]); a choice the platform layer keeps as
     /// the user's setting.
     ToggleKanaInput,
+    /// Private mode on if it is off, off if it is on
+    /// ([`crate::private`]), where the platform layer has a key for that
+    /// ([`Machine::set_private_mode_key`](crate::Machine::set_private_mode_key)).
+    /// What is being typed stays.
+    TogglePrivateMode,
     /// With suggestions shown: select the first. While converting, and in
     /// the list: as [`Action::ConvertNext`].
     PredictAndConvert,
@@ -403,6 +408,7 @@ const ACTIONS: &[(Action, &str, &[&str], u8)] = &[
         ANY,
     ),
     (Action::ToggleKanaInput, "ToggleKanaInput", &[], ANY),
+    (Action::TogglePrivateMode, "TogglePrivateMode", &[], ANY),
     // The list of suggestions: the format's commands, and one of tsubame's
     // for the keys of Microsoft IME that enter the list from its end.
     (

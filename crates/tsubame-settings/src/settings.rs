@@ -37,9 +37,9 @@ use std::collections::BTreeMap;
 
 use tsubame_ipc::proto::NeuralState;
 use tsubame_ipc::settings::{
-    self as user_settings, INPUT_METHOD, KEYS_PRESET, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET,
-    LIVE_UNSURE, PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_HISTORY, SUGGEST_MIN_CHARS,
-    SUGGEST_SHOW,
+    self as user_settings, Ended, INPUT_METHOD, KEYS_PRESET, LIVE, LIVE_ENTER, LIVE_POLICY,
+    LIVE_PRESET, LIVE_UNSURE, PRIVATE, PRIVATE_ENDED, SUGGEST_COUNT, SUGGEST_DICTIONARY,
+    SUGGEST_HISTORY, SUGGEST_MIN_CHARS, SUGGEST_SHOW,
 };
 use tsubame_ipc::worker::restriction;
 
@@ -580,6 +580,7 @@ pub fn items() -> impl Iterator<Item = Item> {
 /// tables are not among them: their window reads them.
 const SHOWN: &[&str] = &[
     PRIVATE,
+    PRIVATE_ENDED,
     INPUT_METHOD,
     KEYS_PRESET,
     LIVE,
@@ -765,6 +766,19 @@ impl Settings {
     /// Whether private mode is on; `None` while not known.
     pub fn private_mode(&self) -> Option<bool> {
         self.toggle(Toggle::PrivateMode)
+    }
+
+    /// Whether private mode ended without the user switching it off, and
+    /// they have not seen it said here yet.
+    pub fn private_mode_ended(&self) -> bool {
+        let ended = self.value(PRIVATE_ENDED).and_then(Ended::parse);
+        self.private_mode() == Some(false) && ended.is_some_and(|ended| ended != Ended::No)
+    }
+
+    /// The window has said that private mode ended: nothing else says it any
+    /// more. If the host does not hear it, it is said again.
+    pub fn private_mode_end_seen(&self, host: &dyn UserDataHost) {
+        let _ = host.set_setting(PRIVATE_ENDED, Ended::No.word());
     }
 
     /// The host could not be reached at all: nothing is known.
@@ -1088,8 +1102,9 @@ mod tests {
         // here, a table with a window of its own, or named as left out.
         let tables = [user_settings::KEYS_TABLE, user_settings::ROMAJI_TABLE];
         // The list of applications in direct input is changed from the
-        // macOS input menu.
-        let left_out = [LIVE_POLICY, user_settings::DIRECT_APPS];
+        // macOS input menu. How private mode ended is said beside its
+        // switch.
+        let left_out = [LIVE_POLICY, user_settings::DIRECT_APPS, PRIVATE_ENDED];
         for spec in user_settings::ALL {
             let shown = items().any(|item| match item {
                 Item::Toggle(toggle) => toggle.setting() == Some(spec.name),

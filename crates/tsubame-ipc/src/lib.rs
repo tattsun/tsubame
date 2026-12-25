@@ -29,6 +29,9 @@
 //! * [`clock`]: the local date and time, which the standard library cannot
 //!   tell. One more call into the operating system, for the host and the
 //!   command-line tool to hand to the engine core.
+//! * [`logon`]: which sign-in of the user's this process runs in, for the
+//!   host, whose private mode lasts as long as that. `unsafe` code, for the
+//!   same reason.
 //! * [`worker`]: a helper process with fewer rights than the host, for the
 //!   language model, and the private pipe to it. Another place with
 //!   `unsafe` code, for the same reason.
@@ -41,13 +44,14 @@
 //! `docs/ipc-security.md`.
 
 // The exceptions are the operating-system calls in `transport`, `store`,
-// `clock`, `worker` and `confine`.
+// `clock`, `logon`, `worker` and `confine`.
 #![deny(unsafe_code)]
 
 pub mod client;
 pub mod clock;
 pub mod confine;
 pub mod inline;
+pub mod logon;
 pub mod proto;
 pub mod settings;
 pub mod store;

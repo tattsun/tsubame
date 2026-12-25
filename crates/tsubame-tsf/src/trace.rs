@@ -254,14 +254,20 @@ pub enum Counter {
     /// A list got the note that this application runs an older version
     /// than the engine host (`notice`): at most once per process.
     NotesShown,
-    /// That note was announced to UI Automation's clients.
+    /// That note, or that private mode has ended, was announced to UI
+    /// Automation's clients.
     NotesAnnounced,
     /// The candidate window showed a page with entries of the block of
     /// forms at the end of the list (all hiragana, all katakana, ...).
     FormsListed,
+    /// A list got the note that private mode has ended (`notice`).
+    EndedNotesShown,
+    /// The user switched private mode on or off with the key or the menu
+    /// of the mode button, and the host took it.
+    PrivateSwitches,
 }
 
-const COUNTERS: usize = Counter::FormsListed as usize + 1;
+const COUNTERS: usize = Counter::PrivateSwitches as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -348,6 +354,8 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "notes_shown",
     "notes_announced",
     "forms_listed",
+    "ended_notes_shown",
+    "private_switches",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];

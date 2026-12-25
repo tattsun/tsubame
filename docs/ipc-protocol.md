@@ -402,11 +402,30 @@ defaults are in [user-data.md](user-data.md#settings), and in the code in
   setting does not take, a `romaji.table` that cannot be typed with and a
   `live.policy` that does not parse are refused with `InvalidSetting`, and
   the setting is unchanged.
-* `private` (private mode) is kept in the host's memory only and is `off`
-  whenever the host starts. While it is `on`, every ordinary connection is
-  served as if it had [secure input](#secure-input) on, from its next
-  request, the left context included. It changes nothing for a sandboxed
-  connection, which teaches nothing in any case.
+* `private` (private mode) lasts until the user signs out on Windows, and
+  elsewhere is `off` whenever the host starts
+  ([user-data.md](user-data.md#private-mode)). While it is `on`, every
+  ordinary connection is served as if it had [secure input](#secure-input)
+  on, from its next request, the left context included. It changes nothing
+  for a sandboxed connection, which teaches nothing in any case. A host that
+  starts on Windows serves in the same way until it has read whether it is
+  on; until then, as until its dictionary is loaded, `GET_SETTING` is
+  answered with `NotReady`.
+* `private.ended` says how private mode ended without being switched off:
+  `no` (it did not), `signed-out`, or `lost`, when it could not go on although
+  the user is still signed in; with `-noted` once a list has said so. Older
+  hosts refuse the name with `Unsupported`. A host finds `signed-out` by
+  itself. A frontend sets it:
+  * to `lost`, when the host before had private mode on and this one has it
+    off. The host takes that only if it has no record of private mode in this
+    sign-in; otherwise it knows better (the user switched it off somewhere
+    else), and nothing changes;
+  * to the same word with `-noted`, when it has shown the note under a list;
+  * to `no`, when the user has seen it where it is shown until then.
+
+  Nothing else changes it, so that several frontends may do this at a time.
+  A value that would is taken without effect. Switching private mode on or
+  off sets it to `no`.
 * A host that keeps no user data answers `GET_SETTING` with the default
   (`off` for `live`) and generation 0, and refuses `SET_SETTING` with
   `UserDataUnavailable`.

@@ -60,6 +60,7 @@ const ID_FETCH_COMMAND: u16 = 92;
 const ID_NAV: u16 = 93;
 const ID_NAV_LABEL: u16 = 94;
 const ID_UPDATE_STATE: u16 = 95;
+const ID_PRIVATE_ENDED: u16 = 96;
 const FIRST_ITEM: u16 = 100;
 /// Labels get identifiers from here, so that a page can show and hide
 /// them.
@@ -124,6 +125,9 @@ struct Shown {
 
 struct Window {
     settings: Settings,
+    /// Private mode had ended when the window opened: it says so for as long
+    /// as it is open.
+    private_ended: bool,
     shown: Vec<Shown>,
     /// The identifiers of each page's controls.
     pages: Vec<Vec<u16>>,
@@ -135,10 +139,12 @@ pub fn show(ui: &Ui) {
     };
     let mut window = Window {
         settings: Settings::new(),
+        private_ended: false,
         shown: Vec::new(),
         pages: Vec::new(),
     };
     window.refresh(ui);
+    window.private_ended = window.settings.private_mode_ended();
     let how_to = matches!(window.settings.lane(), LaneSummary::NoModel)
         || window
             .settings
@@ -473,6 +479,13 @@ impl Window {
                 let h = m.height(TextKind::Body, &shown, text_width);
                 let at = t.add(STATIC, &shown, 0, label_style(), 0, 0, text_width, h);
                 texts.push((at, h));
+                if item == Item::Toggle(Toggle::PrivateMode) && self.private_ended {
+                    let said = ui.t(T::PrivateModeEnded);
+                    let h = m.height(TextKind::Body, said, text_width);
+                    let id = ID_PRIVATE_ENDED;
+                    let at = t.add(STATIC, said, id, label_style(), 0, 0, text_width, h);
+                    texts.push((at, h));
+                }
             }
             Item::Count(_) => {
                 let h = m.line(TextKind::Body);
@@ -715,6 +728,12 @@ impl Window {
                 Item::Action(_) => {}
             }
         }
+        if self.private_ended {
+            // Until the user switches it on again.
+            let on = self.settings.private_mode() == Some(true);
+            let said = if on { "" } else { ui.t(T::PrivateModeEnded) };
+            set_text(dialog, ID_PRIVATE_ENDED, said);
+        }
         let error = self
             .settings
             .error()
@@ -764,6 +783,12 @@ impl Handler for Window {
             }
         }
         self.update(ui, dialog);
+        // On the first page, the one the window opens with.
+        if self.private_ended
+            && let Ok(host) = ui.host()
+        {
+            self.settings.private_mode_end_seen(&*host);
+        }
         // SAFETY: a timer of this dialog, killed when it ends.
         unsafe { SetTimer(dialog, REFRESH_TIMER, 2000, None) };
         true

@@ -197,6 +197,17 @@ pub(super) fn write_file(path: &Path, bytes: &[u8], unbacked: bool) -> Result<bo
     Ok(marked)
 }
 
+/// [`write_file`] without waiting for the disk.
+pub(super) fn write_file_soon(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    Ok(file.write_all(bytes)?)
+}
+
 pub(super) fn replace(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }

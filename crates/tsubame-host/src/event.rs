@@ -244,6 +244,9 @@ pub enum Event {
         /// Whether moving it aside worked.
         set_aside: bool,
     },
+    /// The record of private mode (`src/private.rs`) could not be used:
+    /// private mode is on until the user switches it off.
+    PrivateRecordDamaged,
     /// The user dictionary file had lines that are not entries. They were
     /// skipped.
     UserDictionaryRepaired {
@@ -479,6 +482,11 @@ impl fmt::Display for Event {
                 } else {
                     ""
                 }
+            ),
+            Event::PrivateRecordDamaged => write!(
+                f,
+                "{} could not be used; private mode is on until it is switched off",
+                crate::private::RECORD_FILE
             ),
             Event::UserDictionaryRepaired {
                 skipped_lines,

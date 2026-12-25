@@ -292,6 +292,10 @@ pub struct Outcome {
     /// ([`Machine::kana_input`]). The platform layer keeps the choice as
     /// the user's setting.
     pub kana_input_changed: bool,
+    /// The user pressed the key that switches private mode
+    /// ([`Action::TogglePrivateMode`]). The platform layer switches it
+    /// ([`crate::private`]).
+    pub toggle_private_mode: bool,
     /// The last commit is taken back (Ctrl+Backspace): this is the text
     /// it put into the document. If it is still right in front of the
     /// cursor, the platform layer makes it the composition again, showing
@@ -461,6 +465,7 @@ impl fmt::Debug for Outcome {
             .field("changed", &self.changed)
             .field("mode_changed", &self.mode_changed)
             .field("kana_input_changed", &self.kana_input_changed)
+            .field("toggle_private_mode", &self.toggle_private_mode)
             .field("retract", &self.retract.as_deref().map(Size))
             .field("reconvert", &self.reconvert)
             .field("reconverted", &self.reconverted)
@@ -1878,6 +1883,8 @@ pub struct Machine {
     keymap: Arc<Keymap>,
     /// Keys type the kana printed on them, not romaji.
     kana_input: bool,
+    /// There is a private mode that a key can switch here.
+    private_mode_key: bool,
 }
 
 /// What a key press comes to, decided before anything is done with it.
@@ -1998,6 +2005,7 @@ impl Machine {
             stats: Stats::default(),
             keymap: Preset::default().keymap(),
             kana_input: false,
+            private_mode_key: false,
         }
     }
 
@@ -2017,6 +2025,14 @@ impl Machine {
         let changed = self.kana_input != on;
         self.kana_input = on;
         changed
+    }
+
+    /// Whether [`Action::TogglePrivateMode`] is to be reported
+    /// ([`Outcome::toggle_private_mode`]) from the next key on. False at
+    /// first, and where private mode cannot be switched (a sandboxed or
+    /// elevated program, macOS): its key then belongs to the application.
+    pub fn set_private_mode_key(&mut self, on: bool) {
+        self.private_mode_key = on;
     }
 
     /// The user's settings in the host are at `generation` (as
@@ -2123,6 +2139,13 @@ impl Machine {
                 Action::InsertSpace if !self.composes() => Input::Pass,
                 // Nor is there anything to reconvert with.
                 Action::Reconvert if stage == Stage::Idle && !self.engine_ok => Input::Pass,
+                // Where private mode cannot be switched the key is the
+                // application's.
+                Action::TogglePrivateMode
+                    if !self.private_mode_key && matches!(stage, Stage::Direct | Stage::Idle) =>
+                {
+                    Input::Pass
+                }
                 action => Input::Act(action),
             };
         }
@@ -2534,6 +2557,7 @@ impl Machine {
                 out.kana_input_changed = true;
                 out.mode_changed = true;
             }
+            Input::Act(Action::TogglePrivateMode) => out.toggle_private_mode = true,
             Input::Act(Action::CancelAndImeOff) => {
                 if self.state != State::Idle {
                     self.state = State::Idle;

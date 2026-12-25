@@ -44,6 +44,8 @@ pub use crate::proto::Protections;
 mod windows;
 
 #[cfg(windows)]
+pub(crate) use windows::logon_id;
+#[cfg(windows)]
 pub use windows::{Inspection, inspect};
 
 #[cfg(target_os = "macos")]

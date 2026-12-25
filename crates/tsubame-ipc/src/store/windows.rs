@@ -272,6 +272,12 @@ pub(super) fn write_file(path: &Path, bytes: &[u8], _unbacked: bool) -> Result<b
     Ok(true)
 }
 
+/// [`write_file`] without waiting for the disk.
+pub(super) fn write_file_soon(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    Ok(file.write_all(bytes)?)
+}
+
 /// Nothing to mark on Windows (see [`write_file`]).
 pub(super) fn exclude_from_backups(path: &Path) -> Result<bool, StoreError> {
     Ok(path.is_file())

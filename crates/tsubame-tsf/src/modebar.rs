@@ -15,17 +15,21 @@
 //! The icon is drawn when it is asked for, with the system's own font, so
 //! the DLL carries no image: a white glyph with a thin dark outline, which
 //! is what Microsoft's guidelines for mode icons describe, at the size the
-//! system uses for small icons in the calling process.
+//! system uses for small icons in the calling process. In private mode the
+//! icon is the other way round, dark on a white box, and it has a mark once
+//! private mode was lost ([`crate::icon`]); the tooltip says so in words.
 //!
-//! The right button opens a menu of the settings program's windows (word
-//! registration, the dictionary tool, the settings): `OnClick` with the
+//! The right button opens a menu: private mode, on or off, and the settings
+//! program's windows (word registration, the dictionary tool, the
+//! settings). `OnClick` with the
 //! right button shows a popup menu on the application's thread that returns
 //! the chosen item (`TPM_RETURNCMD`), owned by the window that has the
-//! focus. Where the program may not be started (`crate::tools`), the items
+//! focus. Where the items cannot be used (`crate::tools`), they
 //! are greyed and a last line says why.
 //!
-//! The button knows nothing about the state machine. It is told the mode
-//! ([`ModeButton::show`]) and reports clicks through a callback.
+//! The button knows nothing about the state machine. It is told what to
+//! show ([`ModeButton::show`]) and reports clicks through a callback, which
+//! also hears that the menu opens, so that what it shows is up to date.
 
 use core::ffi::c_void;
 use core::mem::offset_of;
@@ -49,11 +53,12 @@ use windows_sys::Win32::UI::TextServices::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetSystemMetrics,
-    HICON, ICONINFO, MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenuEx,
+    HICON, ICONINFO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
 };
 
 use tsubame_frontend::InputMode;
+use tsubame_frontend::private::Shown;
 
 use crate::com::{
     BOOL, BSTR, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, E_UNEXPECTED,
@@ -63,6 +68,7 @@ use crate::com::{
 };
 use crate::guard;
 use crate::guids::CLSID_TSUBAME;
+use crate::icon;
 use crate::tools::{self, Tool, Unavailable};
 use crate::trace::{self, Timer};
 
@@ -84,14 +90,39 @@ const DESCRIPTION: &str = "tsubame input mode";
 pub enum Action {
     /// A left click: the other mode.
     ToggleMode,
+    /// A right click: the menu is about to open.
+    MenuOpens,
+    /// An item of the menu: private mode on or off.
+    SetPrivate(bool),
     /// An item of the menu: a window of the settings program.
     Open(Tool),
+}
+
+/// What the button shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Face {
+    /// The input mode; `None`: direct input.
+    pub mode: Option<InputMode>,
+    /// Private mode.
+    pub private: Shown,
+    /// Whether [`PRIVATE_KEY`] switches private mode with this user's key
+    /// table, which the menu then says.
+    pub private_key: bool,
 }
 
 /// What a click is reported to.
 pub type Callback = Rc<dyn Fn(Action)>;
 
-/// The menu: identifier (never 0, which means nothing was chosen), text,
+/// The first item of the menu: identifier and text. Private mode is called
+/// what the settings program and the Mac input method call it.
+pub const PRIVATE_ITEM: (usize, &str) = (4, "プライベート モード(&P)");
+
+/// The key that switches private mode with tsubame's own key tables, as
+/// the menu shows it.
+pub const PRIVATE_KEY: &str = "Ctrl+Shift+F10";
+
+/// The menu's other items, after a line: identifier (never 0, which means
+/// nothing was chosen), text,
 /// and the window it opens. The texts follow tsubame-settings' window
 /// titles.
 pub const MENU: [(usize, &str, Tool); 3] = [
@@ -103,8 +134,10 @@ pub const MENU: [(usize, &str, Tool); 3] = [
 /// The last, greyed line of the menu where its items cannot be used.
 pub fn unavailable_text(reason: Unavailable) -> &'static str {
     match reason {
-        Unavailable::Elevated => "管理者として実行中のアプリからは開けません",
-        Unavailable::Sandboxed => "このアプリからは開けません",
+        Unavailable::Elevated => {
+            "管理者として実行中のアプリからは使えません（入力した内容は覚えません）"
+        }
+        Unavailable::Sandboxed => "このアプリからは使えません（入力した内容は覚えません）",
         Unavailable::Missing => "設定プログラムが見つかりません",
     }
 }
@@ -119,6 +152,16 @@ fn labels(shown: Option<InputMode>) -> (&'static str, &'static str) {
         Some(InputMode::HalfKatakana) => ("ｶ", "tsubame: 半角カタカナ"),
         Some(InputMode::FullAlphanumeric) => ("Ａ", "tsubame: 全角英数"),
         Some(InputMode::HalfAlphanumeric) => ("A", "tsubame: 半角英数"),
+    }
+}
+
+/// The text and tooltip of the button.
+fn tooltip(face: Face) -> String {
+    let (_, mode) = labels(face.mode);
+    match face.private {
+        Shown::Off => mode.to_string(),
+        Shown::On => format!("{mode}（プライベート モード）"),
+        Shown::Ended => format!("{mode}（プライベート モードは終わりました）"),
     }
 }
 
@@ -142,8 +185,8 @@ struct Button {
     references: AtomicU32,
     /// The thread the button belongs to; calls from others are refused.
     thread: u32,
-    /// The mode shown; `None`: direct input.
-    shown: Cell<Option<InputMode>>,
+    /// What is shown.
+    shown: Cell<Face>,
     /// Where the system wants to hear that the icon changed.
     sink: RefCell<Option<ITfLangBarItemSink>>,
     /// Called for a click; `None` once the service is deactivated.
@@ -369,14 +412,14 @@ unsafe extern "system" fn item_show(_this: *mut c_void, _show: BOOL) -> HRESULT 
 unsafe extern "system" fn item_tooltip(this: *mut c_void, out: *mut BSTR) -> HRESULT {
     // SAFETY: COM's contract for `this`; `out` is checked by the callee.
     unsafe {
-        Button::from_item(this).guarded(|button| give_string(labels(button.shown.get()).1, out))
+        Button::from_item(this).guarded(|button| give_string(&tooltip(button.shown.get()), out))
     }
 }
 
 unsafe extern "system" fn item_text(this: *mut c_void, out: *mut BSTR) -> HRESULT {
     // SAFETY: COM's contract for `this`; `out` is checked by the callee.
     unsafe {
-        Button::from_item(this).guarded(|button| give_string(labels(button.shown.get()).1, out))
+        Button::from_item(this).guarded(|button| give_string(&tooltip(button.shown.get()), out))
     }
 }
 
@@ -388,25 +431,25 @@ unsafe extern "system" fn item_click(
 ) -> HRESULT {
     // SAFETY: COM's contract for `this`.
     unsafe { Button::from_item(this) }.guarded(|button| {
-        let action = if click == TF_LBI_CLK_LEFT {
-            Some(Action::ToggleMode)
-        } else if click == TF_LBI_CLK_RIGHT {
-            menu(point)
-        } else {
-            None
-        };
-        let Some(action) = action else {
-            return S_OK;
-        };
         // Taken out of the cell before it is called: the callback changes
         // the mode, which comes back here through `show`.
-        let callback = button
-            .click
-            .try_borrow()
-            .ok()
-            .and_then(|click| click.clone());
-        if let Some(callback) = callback {
-            callback(action);
+        let tell = |action| {
+            let callback = button
+                .click
+                .try_borrow()
+                .ok()
+                .and_then(|click| click.clone());
+            if let Some(callback) = callback {
+                callback(action);
+            }
+        };
+        if click == TF_LBI_CLK_LEFT {
+            tell(Action::ToggleMode);
+        } else if click == TF_LBI_CLK_RIGHT {
+            tell(Action::MenuOpens);
+            if let Some(action) = menu(point, button.shown.get()) {
+                tell(action);
+            }
         }
         S_OK
     })
@@ -416,8 +459,9 @@ unsafe extern "system" fn item_click(
 /// to choose, as menus do. Nothing of the service is borrowed meanwhile:
 /// the menu's loop lets the application's messages, and the framework's
 /// calls, through.
-fn menu(point: POINT) -> Option<Action> {
+fn menu(point: POINT, face: Face) -> Option<Action> {
     let available = tools::availability();
+    let private_on = face.private == Shown::On;
     // SAFETY: plain menu calls on a menu created and destroyed here; the
     // strings outlive the calls that copy them. The owner window is one of
     // this thread's, as the call requires.
@@ -432,6 +476,20 @@ fn menu(point: POINT) -> Option<Action> {
         let menu = CreatePopupMenu();
         if menu.is_null() {
             return None;
+        }
+        {
+            let mut state = if private_on { MF_CHECKED } else { 0 };
+            if !tools::has_private_mode() {
+                state |= MF_GRAYED;
+            }
+            let text = private_text(face.private_key);
+            AppendMenuW(
+                menu,
+                MF_STRING | state,
+                PRIVATE_ITEM.0,
+                wide(&text).as_ptr(),
+            );
+            AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
         }
         let state = if available.is_ok() { 0 } else { MF_GRAYED };
         for (id, text, _) in MENU {
@@ -453,9 +511,20 @@ fn menu(point: POINT) -> Option<Action> {
         );
         DestroyMenu(menu);
         let chosen = usize::try_from(chosen).ok()?;
+        if chosen == PRIVATE_ITEM.0 {
+            return Some(Action::SetPrivate(!private_on));
+        }
         MENU.iter()
             .find(|(id, _, _)| *id == chosen)
             .map(|(_, _, tool)| Action::Open(*tool))
+    }
+}
+
+/// The text of private mode's item, with its key if it has that.
+pub fn private_text(key: bool) -> String {
+    match key {
+        true => format!("{}\t{PRIVATE_KEY}", PRIVATE_ITEM.1),
+        false => PRIVATE_ITEM.1.to_string(),
     }
 }
 
@@ -475,7 +544,7 @@ unsafe extern "system" fn item_icon(this: *mut c_void, out: *mut HICON) -> HRESU
             return E_INVALIDARG;
         }
         let started = Instant::now();
-        let icon = mode_icon(button.shown.get());
+        let icon = face_icon(button.shown.get());
         trace::time(Timer::Icon, started.elapsed());
         // The caller owns the icon and destroys it.
         // SAFETY: `out` was checked.
@@ -556,9 +625,9 @@ impl core::fmt::Debug for Button {
 }
 
 impl ModeButton {
-    /// A button that shows `shown` (`None`: direct input) and calls
+    /// A button that shows `shown` and calls
     /// `click` with what the user asked for.
-    pub fn create(shown: Option<InputMode>, click: Callback) -> ModeButton {
+    pub fn create(shown: Face, click: Callback) -> ModeButton {
         let button = Box::new(Button {
             item: &ITEM_VTBL,
             source: &SOURCE_VTBL,
@@ -584,11 +653,12 @@ impl ModeButton {
         self.button.as_ptr().cast()
     }
 
-    /// Makes the button show this mode (`None`: direct input), and has
+    /// Makes the button show this, and has
     /// the system fetch the icon again if it changed.
-    pub fn show(&self, shown: Option<InputMode>) {
+    pub fn show(&self, shown: Face) {
         let button = self.object();
-        if button.shown.replace(shown) == shown {
+        let before = button.shown.replace(shown);
+        if (before.mode, before.private) == (shown.mode, shown.private) {
             return;
         }
         // Cloned out of the cell: the system may come back for the icon
@@ -644,9 +714,14 @@ impl Drop for ModeButton {
 /// waits for them: the first drawing of a glyph is slow on a system that
 /// has not drawn it yet (see `CandidateWindow::warm`), and the icon of
 /// another mode is otherwise first drawn by the key that switches to it.
-pub fn warm() {
-    for shown in SHOWN {
-        let icon = mode_icon(shown);
+/// As private mode is shown now: switching it is rare.
+pub fn warm(private: Shown) {
+    for mode in SHOWN {
+        let icon = face_icon(Face {
+            mode,
+            private,
+            private_key: false,
+        });
         if !icon.is_null() {
             // SAFETY: the icon was just created here and nobody else has
             // it.
@@ -657,10 +732,18 @@ pub fn warm() {
     }
 }
 
-/// Draws the icon of a mode. The caller owns the result; null if the
+/// Draws the icon. The caller owns the result; null if the
 /// system would not make one.
-fn mode_icon(shown: Option<InputMode>) -> HICON {
-    let glyph: Vec<u16> = labels(shown).0.encode_utf16().collect();
+fn face_icon(face: Face) -> HICON {
+    let glyph: Vec<u16> = labels(face.mode).0.encode_utf16().collect();
+    // How large the glyph is drawn, how far from the middle, and what its
+    // coverage becomes.
+    type Paint = fn(&mut [u32], &[u32], usize);
+    let (percent, shift, paint): (i32, (i32, i32), Paint) = match face.private {
+        Shown::Off => (100, (0, 0), icon::outline),
+        Shown::On => (icon::BOXED_PERCENT, (0, 0), icon::boxed),
+        Shown::Ended => (icon::MARKED_PERCENT, icon::MARKED_SHIFT, icon::marked),
+    };
     // SAFETY: plain GDI on objects created here. Every object is released
     // before returning, selected out of the device context first. The
     // pixel buffer belongs to the bitmap and is only touched while the
@@ -691,7 +774,7 @@ fn mode_icon(shown: Option<InputMode>) -> HICON {
         let mask = CreateBitmap(size, size, 1, 1, ptr::null());
         let face = wide("Yu Gothic UI");
         let font = CreateFontW(
-            -(size * 13 / 16),
+            -(size * 13 * percent / 1600),
             0,
             0,
             0,
@@ -714,11 +797,13 @@ fn mode_icon(shown: Option<InputMode>) -> HICON {
             let old_font = SelectObject(dc, font);
             SetBkMode(dc, TRANSPARENT as i32);
             SetTextColor(dc, 0x00FF_FFFF);
+            // (In 1/256 of the icon, rounded.)
+            let (left, up) = ((size * shift.0 + 128) / 256, (size * shift.1 + 128) / 256);
             let mut area = RECT {
-                left: 0,
-                top: 0,
-                right: size,
-                bottom: size,
+                left: -left,
+                top: -up,
+                right: size - left,
+                bottom: size - up,
             };
             // White on the zeroed (black) bitmap: afterwards each pixel's
             // brightness is how much of it the glyph covers.
@@ -736,7 +821,7 @@ fn mode_icon(shown: Option<InputMode>) -> HICON {
             let side = size as usize;
             let pixels = core::slice::from_raw_parts_mut(bits.cast::<u32>(), side * side);
             let coverage: Vec<u32> = pixels.iter().map(|pixel| pixel & 0xFF).collect();
-            outline(pixels, &coverage, side);
+            paint(pixels, &coverage, side);
 
             let info = ICONINFO {
                 fIcon: 1,
@@ -757,49 +842,9 @@ fn mode_icon(shown: Option<InputMode>) -> HICON {
     }
 }
 
-/// Turns the coverage of a glyph into the pixels of the icon: the glyph in
-/// white, and around it one pixel of black at half opacity so that it can
-/// be read on a light taskbar as well as on a dark one. `pixels` are
-/// 32-bit BGRA with straight alpha, `side` by `side`.
-fn outline(pixels: &mut [u32], coverage: &[u32], side: usize) {
-    for y in 0..side {
-        for x in 0..side {
-            let glyph = coverage[y * side + x];
-            // The most any neighbour is covered.
-            let mut around = 0;
-            for ny in y.saturating_sub(1)..=(y + 1).min(side - 1) {
-                for nx in x.saturating_sub(1)..=(x + 1).min(side - 1) {
-                    around = around.max(coverage[ny * side + nx]);
-                }
-            }
-            let alpha = glyph.max(around / 2);
-            // White where the glyph is, black where only the outline is.
-            let grey = (255 * glyph).checked_div(alpha).unwrap_or(0).min(255);
-            pixels[y * side + x] = (alpha << 24) | (grey << 16) | (grey << 8) | grey;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_outline_is_dark_and_half_transparent_and_the_glyph_white() {
-        // One covered pixel in the middle of 3 by 3.
-        let mut coverage = vec![0u32; 9];
-        coverage[4] = 255;
-        let mut pixels = vec![0u32; 9];
-        outline(&mut pixels, &coverage, 3);
-        assert_eq!(pixels[4], 0xFFFF_FFFF);
-        for index in [0, 1, 2, 3, 5, 6, 7, 8] {
-            assert_eq!(pixels[index], 0x7F00_0000, "{index}");
-        }
-        // Nothing covered: nothing drawn.
-        let mut pixels = vec![1u32; 4];
-        outline(&mut pixels, &[0; 4], 2);
-        assert_eq!(pixels, [0; 4]);
-    }
 
     #[test]
     fn each_mode_shows_its_glyph_and_name() {
@@ -813,25 +858,67 @@ mod tests {
     }
 
     #[test]
+    fn the_tooltip_says_what_the_icon_shows_of_private_mode() {
+        let face = |private| Face {
+            mode: Some(InputMode::Hiragana),
+            private,
+            private_key: true,
+        };
+        assert_eq!(tooltip(face(Shown::Off)), "tsubame: ひらがな");
+        assert_eq!(
+            tooltip(face(Shown::On)),
+            "tsubame: ひらがな（プライベート モード）"
+        );
+        assert_eq!(
+            tooltip(face(Shown::Ended)),
+            "tsubame: ひらがな（プライベート モードは終わりました）"
+        );
+    }
+
+    #[test]
+    fn every_icon_can_be_drawn() {
+        for mode in SHOWN {
+            for private in [Shown::Off, Shown::On, Shown::Ended] {
+                let icon = face_icon(Face {
+                    mode,
+                    private,
+                    private_key: false,
+                });
+                assert!(!icon.is_null(), "{mode:?} {private:?}");
+                // SAFETY: the icon was just made here.
+                unsafe {
+                    DestroyIcon(icon);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_description_fits_the_structure() {
         assert!(DESCRIPTION.encode_utf16().count() <= 31);
     }
 
     #[test]
     fn menu_items_have_distinct_identifiers_and_access_keys() {
-        let mut ids: Vec<usize> = MENU.iter().map(|(id, _, _)| *id).collect();
-        ids.dedup();
-        assert_eq!(ids.len(), MENU.len());
-        assert!(!ids.contains(&0));
-        let mut keys: Vec<char> = MENU
+        let items: Vec<(usize, &str)> = MENU
             .iter()
-            .map(|(_, text, _)| {
+            .map(|(id, text, _)| (*id, *text))
+            .chain([PRIVATE_ITEM])
+            .collect();
+        let mut ids: Vec<usize> = items.iter().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), items.len());
+        assert!(!ids.contains(&0));
+        let mut keys: Vec<char> = items
+            .iter()
+            .map(|(_, text)| {
                 let at = text.find('&').expect("an access key");
                 text[at + 1..].chars().next().unwrap()
             })
             .collect();
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), MENU.len());
+        assert_eq!(keys.len(), items.len());
     }
 }

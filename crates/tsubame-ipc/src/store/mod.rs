@@ -245,6 +245,29 @@ impl PrivateDir {
         self.write_file(name, bytes, false).map(|_| ())
     }
 
+    /// [`PrivateDir::write`] without waiting until the disk has it, for a
+    /// change that a request waits for. A process that is killed right
+    /// after this has written the file all the same: the system has it. A
+    /// machine that stops then may not have, so the caller writes it again
+    /// with [`PrivateDir::write`] once nobody waits.
+    pub fn write_soon(&self, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        check_name(name)?;
+        let temporary = self.temporary(name);
+        let _ = std::fs::remove_file(&temporary);
+        let result = sys::write_file_soon(&temporary, bytes)
+            .and_then(|()| sys::replace(&temporary, &self.path.join(name)).map_err(StoreError::Io));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
+    }
+
+    /// Where a file is written before it takes the place of `name`.
+    fn temporary(&self, name: &str) -> PathBuf {
+        self.path
+            .join(format!(".{name}.{}.tmp", std::process::id()))
+    }
+
     /// [`PrivateDir::write`], for a file that backups are to leave out: on
     /// macOS the new file is marked as Time Machine's own exclusion does it
     /// (`tmutil addexclusion`, the attribute
@@ -284,9 +307,7 @@ impl PrivateDir {
     fn write_file(&self, name: &str, bytes: &[u8], unbacked: bool) -> Result<bool, StoreError> {
         check_name(name)?;
         let target = self.path.join(name);
-        let temporary = self
-            .path
-            .join(format!(".{name}.{}.tmp", std::process::id()));
+        let temporary = self.temporary(name);
         // Left behind by a run that was killed in the middle of this.
         let _ = std::fs::remove_file(&temporary);
         let result = sys::write_file(&temporary, bytes, unbacked).and_then(|marked| {

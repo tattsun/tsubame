@@ -475,7 +475,8 @@ change none. A name that is not readable is refused the same way whether or not
 such a setting exists. The count of changes that comes with a readable setting
 (`generation`) counts changes of the readable settings only, and private mode
 does not change how a sandboxed connection converts, so a sandbox is not told
-when the user switches private mode on.
+when the user switches private mode on, or that it ended. The input indicator
+of a sandboxed application therefore never shows it.
 
 **Paging through a list and reconversion are typing.** The candidate window is
 drawn inside the application, so `PHRASE_PAGE` has to work there. It reveals no

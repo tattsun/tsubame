@@ -261,13 +261,14 @@ has the steps:
 | Build | Windows Installer's validation (ICE); no custom action or binary but tsubame's DLL, `regsvr32`, `schtasks.exe` and property settings; actions in a user's profile run as the user; no directory can be set from outside; the three properties are secure; no control on the pages runs code, and every text has its Japanese; the only access list set is the update key's; a model is in the package exactly when one was given |
 | A failed installation | a package whose DLL cannot be loaded ends with 1603 and leaves nothing behind |
 | Install | silent, into Program Files whatever the command line says: registration, keyboard, sign-in entry, exclusions, update key, scheduled task, left-over profiles, canary |
-| Upgrade | a 64-bit and a 32-bit program keep the DLL they hold, and the settings name both until they end; the answer about updates is kept |
+| Upgrade | a 64-bit and a 32-bit program keep the DLL they hold, and the settings name both until they end; the answer about updates is kept; private mode, on before, is on in the new host |
 | Repair | what was deleted is back; nothing is cleaned up |
 | What it installed | every file is the staged package's, byte for byte; what AppContainers may read; shortcuts, icons, Settings > Apps, `diagnose.ps1` |
 | Pictures | screenshots for a person to look at; they fail nothing |
 | Updater | no answer: no network; who may start, change and read what; a failing check; a policy of no; one check on the network, which installs nothing |
 | An update (not on pull requests) | the installed updater installs a newer build through its own task |
 | Type through it | the probes in an ordinary program, an AppContainer, and at low integrity in 64-bit and 32-bit programs |
+| Another sign-in | private mode is on in the next host after one was killed, and off in a host the same user starts in another sign-in (a scheduled task's), which says how it ended |
 | Uninstall | no directory, registration, keyboard, sign-in entry, task, exclusion, left-over profile or entry in Settings > Apps of tsubame's is left; another program's exclusion is |
 | Pages | pressed through with UI Automation in both languages: cancel, install, upgrade, remove |
 

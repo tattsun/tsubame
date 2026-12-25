@@ -10,10 +10,12 @@ use tsubame_core::{DictionarySource, MozcSource, UserEntry, build_to_file};
 use tsubame_frontend::keymap::Preset;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientOptions};
+use tsubame_ipc::logon::Logon;
 use tsubame_ipc::proto::{EngineState, Want};
 use tsubame_ipc::settings::{
     DEFAULT_KEYS_PRESET, INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY,
-    LIVE_PRESET, PRIVATE, ROMAJI_TABLE, SUGGEST_COUNT, SUGGEST_HISTORY, SUGGEST_SHOW,
+    LIVE_PRESET, PRIVATE, PRIVATE_ENDED, ROMAJI_TABLE, SUGGEST_COUNT, SUGGEST_HISTORY,
+    SUGGEST_SHOW,
 };
 use tsubame_ipc::transport::Endpoint;
 use tsubame_settings::dictionary::{Column, DictionaryTool, EditError};
@@ -40,6 +42,11 @@ impl Rig {
     }
 
     fn with_user_data(user_data: bool) -> Rig {
+        Rig::with(user_data, None)
+    }
+
+    /// `logon`: the sign-in the host runs in, which it knows on Windows.
+    fn with(user_data: bool, logon: Option<Logon>) -> Rig {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let pid = std::process::id();
         let dir = socket_base().join(format!("tss{pid}x{n}"));
@@ -58,6 +65,7 @@ impl Rig {
             options.user_data.dir = Some(dir.join("user"));
             options.user_data.save_interval = Duration::from_millis(20);
         }
+        options.logon = logon;
         let host = Host::start(options).expect("the host starts");
         assert_eq!(
             host.wait_until_warm(Duration::from_secs(30)),
@@ -119,6 +127,42 @@ fn words(host: &Client) -> Vec<(String, String, String, String)> {
         .collect();
     all.sort();
     all
+}
+
+/// Private mode that ended without the user switching it off is said until
+/// the window has said it; what the user does with it says enough itself.
+#[test]
+fn the_settings_say_once_that_private_mode_ended() {
+    let rig = Rig::with(
+        true,
+        Some(Logon {
+            id: 1,
+            started: 1_766_406_720,
+        }),
+    );
+    let host = rig.client();
+    let typist = rig.typist();
+    let mut settings = Settings::new();
+    settings.refresh(&host);
+    assert!(!settings.private_mode_ended());
+    let ended = || typist.setting(PRIVATE_ENDED).unwrap().value;
+
+    // An application that had it on with the host before says so.
+    typist.set_setting(PRIVATE_ENDED, "lost").unwrap();
+    settings.refresh(&host);
+    assert!(settings.private_mode_ended());
+    typist.set_setting(PRIVATE_ENDED, "lost-noted").unwrap();
+    settings.refresh(&host);
+    assert!(settings.private_mode_ended(), "seen in a list, not here");
+    settings.private_mode_end_seen(&host);
+    assert_eq!(ended(), "no");
+    settings.refresh(&host);
+    assert!(!settings.private_mode_ended());
+
+    settings.set(&host, Toggle::PrivateMode, true).unwrap();
+    assert!(!settings.private_mode_ended());
+    settings.unreachable(HostError::NotRunning);
+    assert!(!settings.private_mode_ended());
 }
 
 #[test]
