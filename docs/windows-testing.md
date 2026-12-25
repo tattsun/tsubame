@@ -770,5 +770,8 @@ replaces it. To remove it:
 powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\uninstall.ps1"
 ```
 
-The extracted package has the same script and `diagnose.ps1`, for an
-installation that failed half-way.
+It deletes what it can and names the files it leaves: those that running
+programs have loaded, which Windows deletes when it restarts, and any that a
+program has open in a way that lets nobody rename them. Close that program
+and run the script again. The extracted package has the same script and
+`diagnose.ps1`, for an installation that failed half-way.

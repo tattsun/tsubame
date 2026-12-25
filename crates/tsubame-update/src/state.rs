@@ -44,6 +44,11 @@ pub struct State {
     /// Why it came to nothing, in a word, and the number of the error.
     pub reason: Option<Reason>,
     pub code: Option<u32>,
+    /// The Mac's updater: when the first ended of the checks in a row that
+    /// did not come to what they are for ([`Outcome::settled`]), in the form
+    /// of `checked`; `None` after one that did. The Windows updater writes no
+    /// such line.
+    pub failing_since: Option<String>,
     /// What it found, in a sentence.
     pub result: Option<String>,
 }
@@ -84,10 +89,14 @@ pub enum Outcome {
     /// The Mac's updater: what it remembered cannot be read, and it stops
     /// until tsubame is installed again.
     StateUnreadable,
+    /// The Mac's updater: the release is checked, and this version may not
+    /// be updated to it (other keys than this version trusts, or too far
+    /// ahead of it): a person installs it by hand.
+    InstallByHand,
 }
 
 impl Outcome {
-    pub const ALL: [Outcome; 14] = [
+    pub const ALL: [Outcome; 15] = [
         Outcome::UpToDate,
         Outcome::Updated,
         Outcome::Available,
@@ -102,6 +111,7 @@ impl Outcome {
         Outcome::Broken,
         Outcome::CannotCheck,
         Outcome::StateUnreadable,
+        Outcome::InstallByHand,
     ];
 
     pub fn word(self) -> &'static str {
@@ -120,7 +130,21 @@ impl Outcome {
             Outcome::Broken => "broken",
             Outcome::CannotCheck => "cannot-check",
             Outcome::StateUnreadable => "state-unreadable",
+            Outcome::InstallByHand => "install-by-hand",
         }
+    }
+
+    /// Whether the check came to what it is for: the latest release is
+    /// known and checked, and the user has it or is told how to get it.
+    pub fn settled(self) -> bool {
+        matches!(
+            self,
+            Outcome::UpToDate
+                | Outcome::Updated
+                | Outcome::Available
+                | Outcome::Offered
+                | Outcome::InstallByHand
+        )
     }
 
     pub fn from_word(word: &str) -> Option<Outcome> {
@@ -164,6 +188,7 @@ impl State {
                 "version" => state.version = Some(value.to_string()),
                 "reason" => state.reason = Reason::from_word(value),
                 "code" => state.code = value.parse().ok(),
+                "failing-since" => state.failing_since = Some(value.to_string()),
                 "result" => state.result = Some(value.to_string()),
                 _ => {}
             }
@@ -202,6 +227,9 @@ impl State {
         }
         if let Some(code) = self.code {
             text.push_str(&format!("code {code}\n"));
+        }
+        if let Some(since) = &self.failing_since {
+            text.push_str(&format!("failing-since {since}\n"));
         }
         if let Some(result) = &self.result {
             // One line, whatever the sentence holds.
@@ -252,6 +280,7 @@ mod tests {
             version: Some("0.2.0".into()),
             reason: Some(Reason::Disk),
             code: Some(112),
+            failing_since: Some(utc(0)),
             result: Some("failed:\nline".into()),
         };
         let back = State::parse(&state.render()).unwrap();
@@ -263,6 +292,7 @@ mod tests {
         assert_eq!(back.outcome, Some(Outcome::InstallFailed));
         assert_eq!(back.version.as_deref(), Some("0.2.0"));
         assert_eq!((back.reason, back.code), (Some(Reason::Disk), Some(112)));
+        assert_eq!(back.failing_since, Some(utc(0)));
         for outcome in Outcome::ALL {
             assert_eq!(Outcome::from_word(outcome.word()), Some(outcome));
         }
@@ -280,7 +310,7 @@ mod tests {
         );
         assert_eq!(
             status,
-            "checked 1970-01-01T00:00:00Z\noutcome install-failed\nversion 0.2.0\nreason disk\ncode 112\nresult failed: line\n"
+            "checked 1970-01-01T00:00:00Z\noutcome install-failed\nversion 0.2.0\nreason disk\ncode 112\nfailing-since 1970-01-01T00:00:00Z\nresult failed: line\n"
         );
     }
 
@@ -299,6 +329,7 @@ mod tests {
                 version: version.map(str::to_string),
                 reason: None,
                 code: None,
+                failing_since: None,
                 result: Some(result.into()),
             };
         for (text, read) in [

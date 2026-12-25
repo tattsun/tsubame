@@ -1550,12 +1550,13 @@ jobs:
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
-          # uninstall.ps1 itself, with a profile of the inference process
-          # left behind (as a host killed between registering and deleting
-          # it leaves one) and the installer checks' canary planted in other
-          # users' profiles: scripts/ci-installer-checks.ps1 says what it
-          # checks.
-          & .\scripts\ci-installer-checks.ps1 -Step script-uninstall
+          # uninstall.ps1 itself, while a program has the text service
+          # loaded and another file is open, with a profile of the
+          # inference process left behind (as a host killed between
+          # registering and deleting it leaves one) and the installer
+          # checks' canary planted in other users' profiles:
+          # scripts/ci-installer-checks.ps1 says what it checks.
+          & .\scripts\ci-installer-checks.ps1 -Step script-uninstall -Package "$PWD\dist\tsubame-windows"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Through cmd: Windows PowerShell turns what a program writes to
           # its standard error into an error of its own, and here "not found"

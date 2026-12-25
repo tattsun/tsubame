@@ -522,6 +522,9 @@ pub struct Updates {
     /// than the one installed, by name, each once: they had it loaded
     /// when tsubame was updated (docs/updater.md).
     pub older: Vec<String>,
+    /// The clock when this was read, in seconds since 1970, where the
+    /// window says how long the updater has come to nothing (on the Mac).
+    pub now: Option<u64>,
 }
 
 impl Updates {
@@ -547,6 +550,9 @@ pub struct LastCheck {
     pub outcome: String,
     /// The version that is about.
     pub version: Option<String>,
+    /// When the first ended of the checks in a row that came to nothing,
+    /// this one the last, in the form of `checked` (the Mac's updater).
+    pub failing_since: Option<String>,
     /// The updater's sentence, in English: for its log, never shown.
     pub result: String,
     /// Why it came to nothing, in a word (`unreachable`, `timeout`, ...),
@@ -568,6 +574,7 @@ impl LastCheck {
                 "checked" => last.checked = value.to_string(),
                 "outcome" => last.outcome = value.to_string(),
                 "version" => last.version = Some(value.to_string()),
+                "failing-since" => last.failing_since = Some(value.to_string()),
                 "result" => last.result = value.to_string(),
                 "reason" => last.reason = Some(value.to_string()),
                 "code" => last.code = value.parse().ok(),
@@ -1097,6 +1104,7 @@ mod tests {
             installed: true,
             last: None,
             older: Vec::new(),
+            now: None,
         };
         assert!(!updates.on() && updates.changeable());
         updates.answer = Some(true);

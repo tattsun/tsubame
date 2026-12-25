@@ -5,10 +5,15 @@
 # own directories).
 #
 #   -Step script-uninstall          uninstall.ps1 removes install.ps1's
-#                                   installation (windows.yml checks the
+#     -Package <dir>                installation (windows.yml checks the
 #                                   rest): the running user's AppContainer
 #                                   profile left behind goes, the canary
-#                                   (below) stays intact
+#                                   (below) stays intact. With a text
+#                                   service loaded and another file open it
+#                                   asks nothing, deletes the rest and says
+#                                   what stays; what a junction in the
+#                                   directory leads to stays; run again
+#                                   once the file is closed, it finishes
 #   -Step rollback  -Msi <package>  an installation that fails (its text
 #                                   service cannot be loaded) fails with
 #                                   Windows Installer's error and leaves
@@ -322,6 +327,29 @@ Start-Sleep -Seconds 900
             -PassThru -WindowStyle Hidden
     }
     return Start-Process -FilePath $PowerShell -ArgumentList $arguments -PassThru -WindowStyle Hidden
+}
+
+# Runs an uninstall.ps1 with a standard input that stays open and never
+# says anything, as a console nobody sits at: if the script asks something,
+# it waits for ever. (The steps of the workflow have no such input: there a
+# question fails at once, and is not noticed.) Returns whether it ended by
+# itself, its exit code and its lines.
+function Invoke-Uninstall([string]$Script) {
+    $start = New-Object Diagnostics.ProcessStartInfo (Join-Path $PSHOME 'powershell.exe')
+    $start.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $Script + '"'
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $process = [Diagnostics.Process]::Start($start)
+    $output = $process.StandardOutput.ReadToEndAsync()
+    $ended = $process.WaitForExit(60000)
+    if (-not $ended) { $process.Kill() }
+    $lines = @()
+    if ($output.Wait(10000)) { $lines = @($output.Result -split "`r?`n" | Where-Object { $_ }) }
+    $lines | ForEach-Object { Write-Host "  $(Get-Plain $_)" }
+    $code = $null
+    if ($ended) { $code = $process.ExitCode }
+    return @{ Ended = $ended; Code = $code; Lines = $lines }
 }
 
 # The process id in a marker that says "loaded <id>", or 0.
@@ -1265,24 +1293,75 @@ switch ($Step) {
         # custom actions do, and must keep to the same rule: the running
         # user's own profiles left behind go, through Windows; nothing in
         # another user's profile is touched, and no junction is followed.
+        if (-not $Package) { throw '-Step script-uninstall needs -Package' }
         $links = Set-Canary
         New-LeftProfile 'tsubame.inference.1.0'
-        & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Dir 'uninstall.ps1')
-        $code = $LASTEXITCODE
-        Check ($code -eq 0) "uninstall.ps1 succeeded (exit code $code)"
-        Check (-not (Test-LeftProfile 'tsubame.inference.1.0')) "the running user's profile left behind is gone, folder and registration"
-        Test-Canary 'after uninstall.ps1' $links
-        # A file still in use is renamed aside before its deletion is
-        # scheduled: a deletion scheduled under its own name would delete
-        # what the next installation puts there (the MSI's install step
-        # below checks that too).
+
+        # In use meanwhile: the text service, which a program has loaded
+        # (Windows lets such a file be renamed), and a file that this
+        # script has open and lets nobody rename or delete.
+        $dll = Join-Path $Dir 'x64\tsubame_tsf.dll'
+        $marker = Join-Path $Logs 'uninstall-holder.txt'
+        Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+        $holder = Start-Holder (Join-Path $PSHOME 'powershell.exe') $dll $marker
+        $answer = Wait-Marker $marker
+        Check ((Get-HolderId $answer) -ne 0) "a program has the text service loaded ($answer)"
+        $busy = @(Get-ChildItem -LiteralPath (Join-Path $Dir 'docs') -File)[0].FullName
+        $open = [IO.File]::Open($busy, 'Open', 'Read', 'Read')
+        # And a junction in the directory that leads out of it.
+        $beyond = Join-Path $CanaryRoot 'beyond'
+        New-Item -ItemType Directory -Force -Path (Join-Path $beyond 'deep') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $beyond 'deep\f.txt'), 'canary beyond')
+        $junction = Join-Path $Dir 'x64\beyond'
+        New-Item -ItemType Junction -Path $junction -Value $beyond | Out-Null
+
+        try {
+            $run = Invoke-Uninstall (Join-Path $Dir 'uninstall.ps1')
+            Check $run.Ended 'uninstall.ps1 asked nothing while files were in use: it ended by itself'
+            Check ($run.Code -eq 0) "uninstall.ps1 succeeded (exit code $($run.Code))"
+            Check (-not (Test-LeftProfile 'tsubame.inference.1.0')) "the running user's profile left behind is gone, folder and registration"
+            Test-Canary 'after uninstall.ps1' $links
+            Check (-not (Test-Junction $junction)) 'the junction in the directory is gone'
+            $intact = Join-Path $beyond 'deep\f.txt'
+            Check ((Test-Path -LiteralPath $intact) -and ([IO.File]::ReadAllText($intact) -eq 'canary beyond')) `
+                'what the junction leads to is intact'
+
+            # What it says stays: each under the line that says how long.
+            $restart = [array]::IndexOf($run.Lines, 'Still in use, deleted when Windows restarts:')
+            $not = [array]::IndexOf($run.Lines, 'Not deleted, also not when Windows restarts, because a program has it open:')
+            Check ($restart -ge 0 -and [array]::IndexOf($run.Lines, "  $dll") -gt $restart -and [array]::IndexOf($run.Lines, "  $dll") -lt $not) `
+                'it said that the loaded text service is deleted when Windows restarts'
+            Check ($not -ge 0 -and [array]::IndexOf($run.Lines, "  $busy") -gt $not) 'it said that the open file stays'
+
+            # A file still in use is renamed aside before its deletion is
+            # scheduled: a deletion scheduled under its own name would delete
+            # what the next installation puts there (the MSI's install step
+            # below checks that too). So the open file, which cannot be
+            # renamed, is not scheduled at all.
+            $left = @(Get-ChildItem -LiteralPath $Dir -Recurse -Force -File | ForEach-Object { $_.FullName })
+            $pending = @(Get-PendingDeletes)
+            Check ($left -contains $busy -and $pending -notcontains $busy) 'the open file is there, and not deleted when Windows next starts'
+            Check (@($left | Where-Object { $_ -like "$dll.old-*" }).Count -ge 1) 'the loaded text service is renamed aside'
+            $wrong = @($left | Where-Object { $_ -ne $busy -and ($_ -notlike '*.old-*' -or $pending -notcontains $_) })
+            Check ($wrong.Count -eq 0) "after uninstall.ps1, every other file left is renamed aside and deleted when Windows next starts ($($left.Count - 1) left; not so: $($wrong -join ', '))"
+        } finally {
+            $open.Dispose()
+            try { $holder | Stop-Process -Force; [void]$holder.WaitForExit(5000) } catch { }
+        }
+
+        # Nothing of this script's is in use any more: the package's copy of
+        # uninstall.ps1 finishes. Programs of the steps before may still
+        # have a text service loaded.
+        $run = Invoke-Uninstall (Join-Path $Package 'uninstall.ps1')
+        Check ($run.Ended -and $run.Code -eq 0) "run again, uninstall.ps1 succeeded (exit code $($run.Code))"
         $left = @()
         if (Test-Path -LiteralPath $Dir) {
             $left = @(Get-ChildItem -LiteralPath $Dir -Recurse -Force -File | ForEach-Object { $_.FullName })
         }
         $pending = @(Get-PendingDeletes)
         $wrong = @($left | Where-Object { $_ -notlike '*.old-*' -or $pending -notcontains $_ })
-        Check ($wrong.Count -eq 0) "after uninstall.ps1, every file left is renamed aside and deleted when Windows next starts ($($left.Count) left; not so: $($wrong -join ', '))"
+        Check ($wrong.Count -eq 0) "run again, it left only what programs still have loaded ($($left.Count) left; not so: $($wrong -join ', '))"
+        Remove-Item -LiteralPath (Join-Path $beyond 'deep\f.txt') -Force
     }
 
     'rollback' {

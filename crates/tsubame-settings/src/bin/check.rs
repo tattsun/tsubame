@@ -2928,6 +2928,7 @@ mod check {
                     installed: true,
                     last: LastCheck::parse(&status),
                     older: Vec::new(),
+                    now: None,
                 };
                 // All of the page's lines but the time of the last check,
                 // which the page has by the machine's clock.
