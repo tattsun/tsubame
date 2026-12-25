@@ -1,19 +1,22 @@
 //! Reconversion (再変換, protocol 4) through the host: text of the document
 //! made a composition again, what a commit of it teaches, what a cancel
-//! does, and what secure input and older frontends get. Runs on every
-//! platform.
+//! does, what is context afterwards, and what secure input, private mode
+//! and older frontends get. Runs on every platform.
 
 mod common;
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{Fixture, wait_for};
 use tsubame_host::HostOptions;
+use tsubame_host::late::{LateJob, LateSource};
 use tsubame_host::userdata::LEARNING_FILE;
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
-use tsubame_ipc::proto::{ErrorCode, FixedPhrase, Reconversion, Want};
+use tsubame_ipc::proto::{ErrorCode, FixedPhrase, Reconversion, Setting, UpdateSource, Want};
+use tsubame_ipc::settings::PRIVATE;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -45,6 +48,64 @@ fn phrases(found: &Reconversion) -> Vec<(&str, &str)> {
 
 fn text(found: &Reconversion) -> String {
     found.phrases.iter().map(|p| p.text.as_str()).collect()
+}
+
+/// A source of late updates that publishes nothing and notes what it is
+/// given: each reading, with the text before the cursor.
+#[derive(Default)]
+struct Contexts(Mutex<Vec<(String, String)>>);
+
+impl LateSource for Contexts {
+    fn kind(&self) -> UpdateSource {
+        UpdateSource::Stub
+    }
+
+    fn refine(&self, job: &mut LateJob<'_>) {
+        let seen = (job.reading().to_string(), job.left_context().to_string());
+        self.0.lock().unwrap().push(seen);
+    }
+}
+
+impl Contexts {
+    /// The left context `client`'s next conversion has. Takes the place of
+    /// what is being composed, and leaves nothing composed.
+    fn next(&self, client: &Client) -> String {
+        self.0.lock().unwrap().clear();
+        client.set_reading("ねこ", Want::BEST).unwrap();
+        let mut found = None;
+        assert!(
+            wait_for(WAIT, || {
+                found = self.0.lock().unwrap().pop();
+                found.is_some()
+            }),
+            "the conversion never reached the source"
+        );
+        client.cancel().unwrap();
+        let (reading, context) = found.unwrap();
+        assert_eq!(reading, "ねこ");
+        context
+    }
+}
+
+/// The two ways to have the host keep nothing, which are to be the same
+/// for the connection that types.
+#[derive(Debug, Clone, Copy)]
+enum KeepNothing {
+    /// Its frontend says that it is in such a place.
+    SecureInput,
+    /// The user switches private mode on, from another program.
+    PrivateMode,
+}
+
+impl KeepNothing {
+    fn switch(self, typing: &Client, settings: &Client, on: bool) {
+        match self {
+            KeepNothing::SecureInput => typing.set_secure_input(on).unwrap(),
+            KeepNothing::PrivateMode => settings
+                .set_setting(PRIVATE, if on { "on" } else { "off" })
+                .unwrap(),
+        }
+    }
 }
 
 #[test]
@@ -206,6 +267,142 @@ fn in_secure_input_a_reconversion_keeps_nothing() {
     assert!(!user_dir(&fixture).join(LEARNING_FILE).exists());
 
     drop(client);
+    host.shutdown();
+}
+
+/// What the conversions after a reconversion have as left context: the text
+/// around it, unless nothing is kept. Then none of it is, not even once
+/// the switch is off again, when the language model is asked as before.
+#[test]
+fn text_reconverted_where_nothing_is_kept_is_no_context_afterwards() {
+    const LINE: &str = "猫が肴を食べる";
+    let fixture = Fixture::new();
+    let contexts = Arc::new(Contexts::default());
+    let mut options = options(&fixture);
+    options.late_source = Some(Arc::clone(&contexts) as Arc<dyn LateSource>);
+    let host = fixture.host_with(options);
+    let settings = fixture.client();
+    let client = fixture.client();
+    client.configure(Setting::LateUpdates(Want::BEST)).unwrap();
+    // Takes 肴, whose text before is 猫が.
+    let reconvert = || assert!(client.reconvert(LINE, 2, 3).unwrap().found);
+
+    // As a rule the text before is context, and so is the text itself once
+    // it is back in the document, committed or cancelled.
+    let kept = || {
+        reconvert();
+        assert_eq!(contexts.next(&client), "猫が");
+        reconvert();
+        client.cancel().unwrap();
+        assert_eq!(contexts.next(&client), "猫が肴");
+        reconvert();
+        client.commit("肴").unwrap();
+        assert_eq!(contexts.next(&client), "猫が肴");
+    };
+    kept();
+
+    for how in [KeepNothing::SecureInput, KeepNothing::PrivateMode] {
+        let switch = |on| how.switch(&client, &settings, on);
+
+        // Cancelled, while it is on.
+        client.set_left_context("").unwrap();
+        switch(true);
+        reconvert();
+        client.cancel().unwrap();
+        assert_eq!(contexts.next(&client), "", "{how:?}");
+        switch(false);
+        assert_eq!(contexts.next(&client), "", "{how:?}");
+
+        // Typed over, and committed.
+        switch(true);
+        reconvert();
+        assert_eq!(contexts.next(&client), "", "{how:?}");
+        reconvert();
+        client.commit("魚").unwrap();
+        switch(false);
+        assert_eq!(contexts.next(&client), "", "{how:?}");
+
+        // Switched off before the reconversion ends.
+        switch(true);
+        reconvert();
+        switch(false);
+        client.cancel().unwrap();
+        assert_eq!(contexts.next(&client), "", "{how:?}");
+        switch(true);
+        reconvert();
+        switch(false);
+        assert_eq!(contexts.next(&client), "", "{how:?}");
+
+        // Committed only then, it is a commit like any other: the text the
+        // frontend says it inserted, and not what was read around it.
+        switch(true);
+        reconvert();
+        switch(false);
+        client.commit("肴").unwrap();
+        assert_eq!(contexts.next(&client), "肴", "{how:?}");
+
+        // Switched on before the reconversion ends: the text before was
+        // context already, and the cancel adds nothing to it.
+        reconvert();
+        switch(true);
+        client.cancel().unwrap();
+        switch(false);
+        assert_eq!(contexts.next(&client), "猫が", "{how:?}");
+
+        // Afterwards everything is as it was.
+        kept();
+    }
+    assert_eq!(client.user_data().unwrap().lessons, 0);
+
+    drop((client, settings));
+    host.shutdown();
+}
+
+/// The left context there is when private mode is switched on is from
+/// before it. It is treated as in secure input: conversions go on from it
+/// until something takes its place, and what does is not kept.
+#[test]
+fn context_from_before_stays_until_the_first_commit_where_nothing_is_kept() {
+    let fixture = Fixture::new();
+    let contexts = Arc::new(Contexts::default());
+    let mut options = options(&fixture);
+    options.late_source = Some(Arc::clone(&contexts) as Arc<dyn LateSource>);
+    let host = fixture.host_with(options);
+    let settings = fixture.client();
+    let client = fixture.client();
+    client.configure(Setting::LateUpdates(Want::BEST)).unwrap();
+
+    for how in [KeepNothing::SecureInput, KeepNothing::PrivateMode] {
+        let switch = |on| how.switch(&client, &settings, on);
+        let before = || {
+            client.set_left_context("").unwrap();
+            client.set_reading("ねこ", Want::BEST).unwrap();
+            client.commit("猫").unwrap();
+        };
+
+        // Nothing committed while it is on.
+        before();
+        switch(true);
+        assert_eq!(contexts.next(&client), "猫", "{how:?}");
+        switch(false);
+        assert_eq!(contexts.next(&client), "猫", "{how:?}");
+
+        // A commit empties it, and so does a reconversion.
+        switch(true);
+        client.set_reading("さかな", Want::BEST).unwrap();
+        client.commit("魚").unwrap();
+        assert_eq!(contexts.next(&client), "", "{how:?}");
+        switch(false);
+        assert_eq!(contexts.next(&client), "", "{how:?}");
+        before();
+        switch(true);
+        client.reconvert("猫が肴を食べる", 2, 3).unwrap();
+        client.cancel().unwrap();
+        switch(false);
+        assert_eq!(contexts.next(&client), "", "{how:?}");
+    }
+
+    drop((client, settings));
     host.shutdown();
 }
 
