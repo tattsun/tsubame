@@ -75,7 +75,7 @@ The folder holds:
 | `user-dictionary.tsv` | The user dictionary ([format](#format)). |
 | `learning.tsv` | What was learned: one line per reading and spelling with its weight, and for a learned word its word class. It shows **which words the user corrected**, not what they wrote with them. At most 20,000 pairs. |
 | `learning.off` | Empty. It is there while learning is switched off. |
-| `input-history.tsv` | The input history: one line per reading and text with its weight. **This is what the user wrote**: whole commits and their phrases, at most 10,000 pairs. No times, and never dates, calculated answers, postal addresses, or numbers of more than eight digits ([suggestions.md](suggestions.md#the-input-history)). On Windows it is [encrypted](#encryption). |
+| `input-history.tsv` | The input history: one line per reading and text with its weight. **This is what the user wrote**: whole commits and their phrases, at most 10,000 pairs. No times, and never dates, calculated answers, postal addresses, or numbers of more than eight digits, also in groups ([suggestions.md](suggestions.md#long-numbers)). On Windows it is [encrypted](#encryption). |
 | `input-history.unsaved` | Windows. Empty. It is there while the input history cannot be saved ([Encryption](#when-it-cannot-be-opened-or-saved)). |
 | `settings.tsv` | The settings the user changed, one `name<TAB>value` line each. |
 | `keys.tsv`, `romaji.tsv` | The user's own key table and romaji table, if they have one. |
@@ -229,9 +229,17 @@ aside stays encrypted, and is not brought back by itself.
   administrator, or with a recovery tool), Windows no longer opens the key.
 * **A damaged file.**
 
-The host does not tell these cases apart. It sets the file aside as
-`input-history.tsv.damaged` and starts with an empty history; conversion, the
-dictionary and what was learned are as before. The settings program says so
+The host does not tell these cases apart. If Windows does not open the key,
+that may also pass: the host leaves the file where it is, starts with an
+empty history and tries again four times within two and a half seconds. This
+happens on the thread that saves, so neither the start nor a keystroke waits
+for it. If the key opens, the history goes under what was typed meanwhile. A
+host that stops before that leaves the file for the next start, and what was
+typed until then is not in the history.
+
+After the last try, or at once if the file itself is damaged, the host sets
+it aside as `input-history.tsv.damaged` and goes on with the new history;
+conversion, the dictionary and what was learned are as before. The settings program says so
 on its 覚えたこと page, under 保存場所, as long as that file is there.
 Clearing the input history deletes it.
 
@@ -469,7 +477,8 @@ seconds for changes and writes the files that changed:
   cannot replace a file that is mapped.
 
 A host that is killed loses at most the last two seconds, and more of the
-input history while Windows [cannot encrypt it](#when-it-cannot-be-opened-or-saved).
+input history while Windows
+[cannot open or encrypt it](#when-it-cannot-be-opened-or-saved).
 Clearing and changes of settings are written without waiting for them.
 `private.session` is written before the host answers, once without waiting
 for the disk and then again by that thread, flushed. A request to switch
