@@ -273,9 +273,10 @@ the application's window while it is on screen. It shows nine entries a page.
   「アプリを開き直すと新しいバージョンになります。」
   They go with that list, and the process never shows them again. The note
   that [private mode](#private-mode) ended is shown in the same way and goes
-  first. A screen reader is told a note once, as a UI Automation notification (activity
-  `tsubame.older-version`, Windows 10 version 1709 and later). In UI-less
-  mode the note waits for a list tsubame draws. The settings program's 更新
+  first. A screen reader is told a note once, as a UI Automation
+  notification (activity `tsubame.older-version`, or
+  `tsubame.private-mode-ended`; Windows 10 version 1709 and later). In
+  UI-less mode the note waits for a list tsubame draws. The settings program's 更新
   page names the programs that still run an older version
   ([updater.md](updater.md)).
 * **The mouse.** A click on a candidate takes it as its digit does (the
@@ -1195,7 +1196,8 @@ that is not on an explicit list of DLLs of Windows itself:
 | | |
 |---|---|
 | Any file | `advapi32`, `api-ms-win-core-synch-l1-2-0`, `bcryptprimitives`, `combase`, `comctl32`, `comdlg32`, `dwmapi`, `gdi32`, `kernel32`, `ntdll`, `ole32`, `oleaut32`, `user32`, `userenv`, `uxtheme` |
-| `tsubame-update.exe` only | `bcrypt`, `crypt32`, `winhttp`, `wintrust` |
+| `tsubame-update.exe` only | `winhttp`, `wintrust` |
+| `tsubame-update.exe` and `tsubame-host.exe` only | `bcrypt`, `crypt32` (the host: only the two functions that encrypt and decrypt a key for the user, `CryptProtectData` and `CryptUnprotectData`; [user-data.md](user-data.md#encryption)) |
 | `tsubame-settings.exe` only | `rstrtmgr`, `version` |
 | `tsubame_setup.dll` only | `msi` |
 

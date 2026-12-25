@@ -622,14 +622,15 @@ not read, please report what `--dry-run` prints: counts and names of parts
 of speech, not your words. More in [user-data.md](user-data.md).
 
 **What tsubame keeps, and deleting it.** Everything is in
-`%LOCALAPPDATA%\tsubame`, not encrypted. Other accounts without
-administrator's rights cannot read it; the programs you run can:
+`%LOCALAPPDATA%\tsubame`. Other accounts without administrator's rights
+cannot read it; the programs you run can. Only the input history is
+encrypted ([what that protects from](user-data.md#encryption)):
 
 | File | Contents |
 |---|---|
 | `user-dictionary.tsv` | your words |
 | `learning.tsv` | the conversions you corrected, and words you committed that no dictionary has: readings and spellings, not your sentences |
-| `input-history.tsv` | the phrases you committed, for the suggestions. **This is what you wrote** |
+| `input-history.tsv` | the phrases you committed, for the suggestions. **This is what you wrote**. Encrypted: only your Windows account can open it |
 | `learning.off` | present while learning is switched off |
 | `settings.tsv`, `keys.tsv`, `romaji.tsv` | your settings, key table and romaji table |
 

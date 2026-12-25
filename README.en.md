@@ -119,9 +119,12 @@ what tsubame learned.
   administrator, cannot read them: in
   `%LOCALAPPDATA%\tsubame` on Windows, and on the Mac in the folder in
   `~/Library/Group Containers` whose name ends in
-  `io.github.tattsun.tsubame`. On Windows, other programs that you run can
-  read them. On the Mac, macOS asks you before another program opens that
-  folder (except programs you gave Full Disk Access).
+  `io.github.tattsun.tsubame`. On Windows the input history is also
+  encrypted: it cannot be read from a copy of the folder, nor from the disk
+  once it is taken out, unless somebody knows your Windows password. Other
+  programs that you run can still read all of them, the input history too.
+  On the Mac, macOS asks you before another program opens that folder
+  (except programs you gave Full Disk Access).
 - **In password fields tsubame converts nothing and learns nothing.** A field
   that its program does not mark as one looks like any other, and is treated
   so. On the Mac tsubame also does not convert anywhere else while macOS
@@ -131,9 +134,8 @@ what tsubame learned.
   input menu on the Mac. On Windows あ / A is a white box while it is on, and
   it is off again once you sign out or restart the PC; tsubame tells you so
   when you next use it. On the Mac it is off again when the engine restarts
-  (when you log in again, for example). A browser's
-  private window is recognised on Windows but not on the Mac: switch private
-  mode on there.
+  (when you log in again, for example). A browser's private window is
+  recognised on Windows but not on the Mac: switch private mode on there.
 - On Windows, tsubame's programs are **excluded from Windows Error
   Reporting**, so that a crash does not send their memory, with what was
   being typed, to Microsoft. The programs you type into are not: a report of

@@ -86,6 +86,10 @@ SIGNING = (
     r"|packaging/update/.+|packaging/github-known-hosts|packaging/windows/signpath\.xml"
 )
 
+# The one file of a crate's tests that a crate's source names, for its own
+# tests: it counts wherever the source does.
+NAMED_TEST = r"common/sealing\.rs$"
+
 # Each unit: what else its jobs do not read, and its jobs, all of which
 # succeed when it passed. The first is the one the plan leaves out; the
 # others need it.
@@ -95,7 +99,7 @@ UNITS = {
     # macOS programs (their manifests are the workspace's). Every .ps1
     # counts: a step parses them all.
     "package": (
-        r"crates/[^/]+/tests/(?!fixtures/).+"
+        rf"crates/[^/]+/tests/(?!fixtures/|{NAMED_TEST}).+"
         r"|crates/tsubame-(?:imk|settings-macos|update-macos)/(?!Cargo\.toml$).+"
         r"|scripts/ci-test\.py|" + SIGNING,
         (
@@ -116,7 +120,7 @@ UNITS = {
     # tool and the host built with it.
     "neural": (
         r"crates/tsubame-(?:tsf|look|settings|update|imk|settings-macos|update-macos)/(?!Cargo\.toml$).+"
-        r"|crates/tsubame-(?:frontend|host|ipc)/tests/.+"
+        rf"|crates/tsubame-(?:frontend|host|ipc)/tests/(?!{NAMED_TEST}).+"
         r"|packaging/windows/setup/(?!Cargo\.toml$).+|(?:[^/]+/)*[^/]+\.ps1"
         r"|\.github/workflows/release\.yml"
         r"|scripts/ci-test\.py|scripts/release-manifest\.py|" + PACKAGING + "|" + SIGNING,

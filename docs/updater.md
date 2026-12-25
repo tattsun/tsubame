@@ -35,9 +35,12 @@ CI checks this: [`check-pe-imports.py`](../scripts/check-pe-imports.py)
 fails any program in the package that imports a networking DLL, or that
 contains the name of one, the name of one of Windows' HTTP objects, or the
 class id of a COM object that fetches from the network (WinHTTP's, BITS's
-and others). The updater alone may name `winhttp`, and import `bcrypt`,
-`crypt32` and `wintrust` (hashes, RSA, Authenticode). The check is a
-tripwire, not a proof: it cannot see every way of reaching the network.
+and others). The updater alone may name `winhttp`, and import `wintrust`
+(Authenticode). `bcrypt` and `crypt32` (hashes, RSA, a signer's name) it
+shares with the engine host, which may import the two functions of `crypt32`
+that [encrypt the input history's key](user-data.md#encryption) and no
+other. The check is a tripwire, not a proof: it cannot see every way of
+reaching the network.
 
 The updater uses WinHTTP for TLS, certificates and the system's proxy, and
 Windows' cryptography (CNG) for hashes and signatures. Its only dependency

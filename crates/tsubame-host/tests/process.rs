@@ -3,6 +3,8 @@
 //! supervisor bring it back. Runs on every platform.
 
 mod common;
+#[path = "../../tsubame-ipc/tests/common/sealing.rs"]
+mod sealing;
 
 use std::io::Read;
 use std::process::{Child, Command, Output, Stdio};
@@ -487,6 +489,100 @@ fn private_mode_goes_on_when_the_host_is_killed_and_ends_with_the_sign_in() {
     assert_eq!(value(&client, PRIVATE_ENDED), "signed-out");
     drop(client);
     host.kill();
+}
+
+/// The program itself, killed at one moment after another while it takes
+/// over the plain text of version 0.5.2: at each the history is there
+/// whole, in one form or the other, and the start that is left alone
+/// finishes it. On Windows with everything the host takes away from itself
+/// at its start, which its cryptography has to do without. (Where the
+/// history stays in plain text, killing it changes nothing.)
+#[test]
+fn a_host_killed_while_it_encrypts_the_history_loses_none_of_it() {
+    use sealing::{plain_history, text_of};
+    use tsubame_host::userdata::{DAMAGED_HISTORY_FILE, HISTORY_FILE};
+    use tsubame_ipc::store::sealed;
+
+    const TYPED: &str = "お世話になっております";
+    const LEFT_OVER: &str = ".input-history.tsv.17.tmp";
+    let fixture = Fixture::new();
+    let dir = fixture.dir.join("user data");
+    let dir_arg = dir.to_str().unwrap();
+    // As many pairs as there can be, so that writing them takes a while.
+    let readings: Vec<String> = (0..10_000).map(|n| format!("ご{n:05}")).collect();
+    let plain = plain_history(readings.iter().map(|reading| (reading.as_str(), TYPED)));
+    let plant = || {
+        // The host makes the folder private when it opens it.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(HISTORY_FILE), &plain).unwrap();
+        std::fs::write(dir.join(DAMAGED_HISTORY_FILE), &plain[..plain.len() / 2]).unwrap();
+        std::fs::write(dir.join(LEFT_OVER), &plain).unwrap();
+    };
+    let readable = || -> Vec<String> {
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| {
+                let bytes = std::fs::read(entry.path()).unwrap_or_default();
+                let typed = TYPED.as_bytes();
+                bytes.windows(typed.len()).any(|window| window == typed)
+            })
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect()
+    };
+    let start = || HostProcess::spawn(&fixture, &["--no-neural", "--user-data-dir", dir_arg]);
+    // Read through a handle that lets the host replace the file meanwhile.
+    let history = || std::fs::read(dir.join(HISTORY_FILE)).expect("there is a history");
+
+    if sealed::system().is_none() {
+        plant();
+        let mut host = start();
+        drop(connect_when_ready(&fixture));
+        host.kill();
+        assert_eq!(history(), plain.as_bytes());
+        assert_eq!(readable().len(), 3);
+        return;
+    }
+
+    // How long it takes, left alone.
+    plant();
+    let started = Instant::now();
+    let mut host = start();
+    assert!(wait_for(Duration::from_secs(30), || readable().is_empty()));
+    let whole = started.elapsed();
+    let client = connect_when_ready(&fixture);
+    assert_eq!(client.suggestion_status().unwrap().history, 10_000);
+    drop(client);
+    let log = host.kill();
+    assert!(!log.contains("failed") && !log.contains(TYPED), "{log}");
+    assert_eq!(text_of(&history()).unwrap(), plain.as_bytes());
+
+    let (mut before, mut after) = (0, 0);
+    for step in 0..16 {
+        plant();
+        let mut host = start();
+        // From well before the host has loaded it to when it is done.
+        std::thread::sleep(whole * (8 + step) / 24);
+        host.kill();
+        let found = history();
+        if sealed::is_sealed(&found) {
+            after += 1;
+        } else {
+            before += 1;
+        }
+        assert_eq!(text_of(&found).unwrap(), plain.as_bytes(), "step {step}");
+        // The next start has all of it, and leaves nothing that can be read.
+        if step % 4 == 3 {
+            let mut host = start();
+            let client = connect_when_ready(&fixture);
+            assert_eq!(client.suggestion_status().unwrap().history, 10_000);
+            drop(client);
+            assert!(wait_for(Duration::from_secs(30), || readable().is_empty()));
+            host.kill();
+            assert_eq!(text_of(&history()).unwrap(), plain.as_bytes());
+        }
+    }
+    println!("{whole:?} for one; killed {before} times before the rename, {after} after it");
 }
 
 /// The host program hands the converter a clock, which a host inside a test

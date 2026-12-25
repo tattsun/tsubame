@@ -1076,7 +1076,10 @@ tsubame does not protect against:
   On macOS a release keeps to what macOS protects
   ([The rule](#the-rule), [The user's data](#the-users-data)).
 * **An administrator, root, or somebody with the disk or a backup.** The user's data
-  is protected by the file system's permissions and is not encrypted.
+  is protected by the file system's permissions. Only the input history on Windows is
+  encrypted, which keeps it from somebody with the disk or a copy, not from an
+  administrator's program while the user is signed in
+  ([user-data.md](user-data.md#encryption)).
 * **Being kept from converting.** Another user of a Windows machine, or a less
   privileged program, can block the host's endpoint
   ([Name squatting](#name-squatting)), and sandboxed applications can get in each

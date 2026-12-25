@@ -27,6 +27,9 @@
 //! the engine host allows no `unsafe` code of its own. There is no network
 //! code here either.
 //!
+//! [`sealed`] is the form of a file that is encrypted for the user as well,
+//! which the host uses for the input history on Windows.
+//!
 //! What the checks do not cover is in `docs/ipc-security.md`.
 
 #[cfg(unix)]
@@ -39,6 +42,11 @@ use unix as sys;
 mod windows;
 #[cfg(windows)]
 use windows as sys;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod cng;
+pub mod sealed;
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
@@ -224,6 +232,54 @@ impl PrivateDir {
         }
     }
 
+    /// Deletes the temporary copies of the file `name` (see
+    /// [`PrivateDir::write`]) that a killed process left in plain text,
+    /// however young: those that begin with something else than a
+    /// [`sealed`] file does. For a file that is written sealed: another
+    /// host's write that is under way is either sealed as well or, so far,
+    /// too short to tell, and stays.
+    pub fn remove_plain_leftovers(&self, name: &str) -> Result<(), StoreError> {
+        check_name(name)?;
+        for entry in std::fs::read_dir(&self.path)? {
+            let entry = entry?;
+            let temporary = entry.file_name();
+            let Some(temporary) = temporary.to_str() else {
+                continue;
+            };
+            let of_this_file = is_leftover(temporary)
+                && temporary[1..]
+                    .strip_suffix(".tmp")
+                    .and_then(|rest| rest.rsplit_once('.'))
+                    .is_some_and(|(file, _)| file == name);
+            if !of_this_file {
+                continue;
+            }
+            let start = match read_start(&entry.path(), sealed::MAGIC.len()) {
+                Ok(Some(start)) => start,
+                Ok(None) | Err(StoreError::Untrusted(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            if start.len() < sealed::MAGIC.len() || sealed::is_sealed(&start) {
+                continue;
+            }
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(StoreError::Io(e)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the file `name` is in plain text: whether it holds something
+    /// and does not begin as a [`sealed`] file does. `false` if there is no
+    /// such file.
+    pub fn is_plain(&self, name: &str) -> Result<bool, StoreError> {
+        check_name(name)?;
+        let start = read_start(&self.path.join(name), sealed::MAGIC.len())?;
+        Ok(start.is_some_and(|start| !start.is_empty() && !sealed::is_sealed(&start)))
+    }
+
     /// The directory.
     pub fn path(&self) -> &Path {
         &self.path
@@ -406,6 +462,26 @@ impl PrivateDir {
         check_name(name)?;
         Ok(sys::lock_file(&self.path.join(name), wait)?.map(|file| DirLock { _file: file }))
     }
+}
+
+/// The first `len` bytes of the file at `path`, or all of a shorter one.
+/// `None` if there is no such file.
+fn read_start(path: &Path, len: usize) -> Result<Option<Vec<u8>>, StoreError> {
+    use std::io::Read as _;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(StoreError::Untrusted("the file is not a regular file")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(StoreError::Io(e)),
+    }
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(StoreError::Io(e)),
+    };
+    let mut start = Vec::with_capacity(len);
+    file.take(len as u64).read_to_end(&mut start)?;
+    Ok(Some(start))
 }
 
 /// Puts the file `aside` back under `path` (see
