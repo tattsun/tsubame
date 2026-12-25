@@ -26,7 +26,8 @@
 # one with secure input on gets every key as it was typed, with nothing
 # composed or learned, no key event that an application makes itself
 # reaches the input method, in App Sandbox or outside it, while the host
-# learns and suggests in both, every key typed at once
+# learns and suggests in both, what is composed stays in its own window
+# when the one before says late that it was left, every key typed at once
 # into a new window or one brought back to the front is composed, and so
 # is every key typed into a new application after its wait (how long
 # macOS took to connect it to the input method is measured and
@@ -192,6 +193,29 @@ typed_log() {
     --predicate "process == \"tsubame\" OR process == \"$typed_process\"" > "$log" 2> /dev/null || true
   round_log "$log" "$typed_from" "$to" "$typed_process"
 }
+# probe_log <from>: for a step in text-probe that went wrong, what happened
+# since then: what the window got (text-probe's .keys), what TextEdit
+# behind it holds (what is composed in one window must never go into
+# another), which windows are on the screen, and what was logged. Of the
+# input method these are its own lines and InputMethodKit's, which never
+# hold what is typed (docs/macos-frontend.md, "What the log says"); the
+# window's record holds what this script typed into it.
+probe_logs=0
+probe_log() {
+  local to log
+  to=$(clock)
+  probe_logs=$((probe_logs + 1))
+  log="$evidence/probe-log-$probe_logs.txt"
+  echo "    now, $("$tools/ax" windows 2>&1)"
+  echo "    TextEdit, behind it, holds: $(textedit)"
+  echo "    what the window got since $1:"
+  awk -v from="$1" '($1 " " $2) >= from' "$state.keys" | sed 's/^/      /'
+  # The log arrives a moment late.
+  sleep 2
+  log show --start "${1%.*}" --style compact \
+    --predicate 'process == "tsubame" OR process == "text-probe" OR process == "TextEdit"' > "$log" 2> /dev/null || true
+  round_log "$log" "$1" "$to" "text-probe|TextEdit"
+}
 show() {
   echo "    text-probe:"
   sed 's/^/      /' "$state" 2> /dev/null || echo "      (nothing written)"
@@ -263,13 +287,16 @@ cat > "$probe/Contents/Info.plist" << PLIST
 PLIST
 codesign --force --sign - "$probe"
 # The secure input windows are applications of their own (see below), and
-# so are the windows typed into as soon as they come to the front.
+# so are the windows typed into as soon as they come to the front, and the
+# two of which one is left for the other.
 secure_app="$tools/text-probe-secure.app"
 secure_later_app="$tools/text-probe-secure-later.app"
 first_app="$tools/text-probe-first.app"
 back_app="$tools/text-probe-back.app"
 windows_app="$tools/text-probe-windows.app"
-for copy in "$secure_app" "$secure_later_app" "$first_app" "$back_app" "$windows_app"; do
+left_app="$tools/text-probe-left.app"
+next_app="$tools/text-probe-next.app"
+for copy in "$secure_app" "$secure_later_app" "$first_app" "$back_app" "$windows_app" "$left_app" "$next_app"; do
   cp -R "$probe" "$copy"
   plutil -replace CFBundleIdentifier -string "$TSUBAME_BUNDLE_ID.$(basename "$copy" .app)" \
     "$copy/Contents/Info.plist"
@@ -410,6 +437,7 @@ in_textedit=$?
 [ "$in_textedit" -eq 0 ] || typed_log
 
 step "text-probe"
+step_from=$(clock)
 open -n "$probe" --args "$state"
 wait_for 100 probe_has "key=true" || echo "text-probe's window did not become the key window"
 sleep 0.5
@@ -432,6 +460,15 @@ show
 shot probe-committed
 probe_has "text=日本語" && probe_has "marked="
 in_probe=$?
+# TextEdit, in front until now, must have got nothing of it.
+behind=$(textedit)
+case "$behind" in
+  "$text"?*)
+    echo "    TextEdit, left with $text in it, now holds $behind"
+    in_probe=1
+    ;;
+esac
+[ "$in_probe" -eq 0 ] || probe_log "$step_from"
 
 # What text-probe holds and has marked, and what it held when a step began:
 # each step below is checked against what it added, so that one step that
@@ -459,6 +496,7 @@ fi
 # second, ネコ in the test dictionary, is whatever the window selected in
 # another (ねこ in Mozc's), but not the first.
 candidate_shown() { grep -q '^candidate=[0-9-]' "$state"; }
+step_from=$(clock)
 before=$(held_text)
 "$tools/type-keys" neko space
 wait_for 30 probe_has "marked=猫"
@@ -504,10 +542,12 @@ wait_for 30 window_done
 show
 [ "$chosen_right" -eq 0 ] && window_done && [ "$placed" -eq 0 ]
 in_window=$?
+[ "$in_window" -eq 0 ] || probe_log "$step_from"
 
 step "modes: 英数, abc, かな, neko, Space, Return"
 # 英数 switches Japanese input off (the keys reach the window as they
 # are), かな on again.
+step_from=$(clock)
 before=$(held_text)
 "$tools/type-keys" eisu
 sleep 0.3
@@ -526,12 +566,14 @@ wait_for 30 modes_done
 show
 modes_done
 in_modes=$?
+[ "$in_modes" -eq 0 ] || probe_log "$step_from"
 
 step "the block of character forms: neko, Space, Up, Up, Return"
 # Up from the first candidate goes round to the end of the list: the block
 # of character forms at its bottom (docs/candidate-list.md), すべて小文字
 # last, 先頭だけ大文字 above it. Photographed with the window open on it.
 converted() { [ "$(marked_text)" = "$first" ] || [ "$(marked_text)" = "$second" ]; }
+step_from=$(clock)
 before=$(held_text)
 "$tools/type-keys" neko space
 wait_for 30 converted
@@ -551,6 +593,7 @@ wait_for 30 forms_done
 show
 [ "$forms_listed" -eq 0 ] && forms_done
 in_forms=$?
+[ "$in_forms" -eq 0 ] || probe_log "$step_from"
 
 # Applications other than tsubame's own window: nihongo, Space, Return
 # into the field that has the focus, read back through the Accessibility
@@ -1371,6 +1414,127 @@ bounded $((40 + 12 * first_rounds)) first_keys
 in_first=$?
 pkill -f "$tools/first-" || true
 
+# A window left for another keeps what was composed in it, and gets nothing
+# of what is composed in the other, however late its application says that
+# it was left (ClientInUse.swift). Every application says that on its own,
+# so one that is busy as the user turns to another says it when that one is
+# typed into already. Two applications, each a text-probe:
+#   - in time: neko in the first, then the second to the front;
+#   - late, with nothing composed in the first, then with neko: the first
+#     is stopped (SIGSTOP) as the second comes to the front, and goes on
+#     (SIGCONT) once nihongo is composed there. Space and Return must give
+#     日本語 in the second, and the first must hold its own text alone.
+left_state="$tools/left-probe.txt"
+next_state="$tools/next-probe.txt"
+left_value() { sed -n "s/^$2=//p" "$1" 2> /dev/null; }
+left_has() { grep -qxF "$2" "$1" 2> /dev/null; }
+left_marked() { [ -n "$(left_value "$1" marked)" ]; }
+# left_neko <text before>: the first window holds what neko was composed to
+# besides, with live conversion or without, and nothing is marked.
+left_neko() {
+  local added
+  added=$(left_value "$left_state" text)
+  added=${added#"$1"}
+  left_has "$left_state" "marked=" && { [ "$added" = ねこ ] || [ "$added" = 猫 ] || [ "$added" = ネコ ]; }
+}
+# left_front <app> <state>: brings the application's window to the front.
+left_front() {
+  open "$1"
+  wait_for 50 left_has "$2" "key=true" || { echo "    $(basename "$1" .app) did not come to the front"; return 1; }
+  sleep "$new_app_wait"
+}
+# left_turn <what is composed in the first: neko, or nothing>
+left_turn() {
+  local pid before other failed=0
+  left_front "$left_app" "$left_state" || return 1
+  before=$(left_value "$left_state" text)
+  if [ -n "$1" ]; then
+    "$tools/type-keys" "$1"
+    wait_for 30 left_marked "$left_state" || { echo "    $1 was not composed in the first window"; return 1; }
+  fi
+  # The input method's question of where the text is, answered.
+  sleep 0.5
+  pid=$(pgrep -f "$left_state" | head -n 1)
+  other=$(left_value "$next_state" text)
+  kill -STOP "$pid"
+  if left_front "$next_app" "$next_state"; then
+    "$tools/type-keys" nihongo
+    wait_for 30 left_marked "$next_state" || echo "    nihongo was not composed in the second window"
+  else
+    failed=1
+  fi
+  echo "    the second window before the first says that it was left: marked $(left_value "$next_state" marked)"
+  kill -CONT "$pid"
+  wait_for 50 left_has "$left_state" "key=false" || echo "    the first window is still the key window"
+  sleep 1
+  "$tools/type-keys" space return
+  wait_for 30 left_has "$next_state" "text=${other}日本語"
+  echo "    the second window holds $(left_value "$next_state" text) (before: ${other:-nothing}); the first, $(left_value "$left_state" text) (before: ${before:-nothing})"
+  left_has "$next_state" "text=${other}日本語" && left_has "$next_state" "marked=" ||
+    { echo "    the second window does not hold what was composed in it"; failed=1; }
+  if [ -n "$1" ]; then
+    wait_for 30 left_neko "$before" || { echo "    the first window does not hold what was composed in it, and that alone"; failed=1; }
+  else
+    left_has "$left_state" "text=$before" && left_has "$left_state" "marked=" ||
+      { echo "    the first window got what was not composed in it"; failed=1; }
+  fi
+  return "$failed"
+}
+left_probe() {
+  local from to before failed=0 log="$evidence/left-log.txt"
+  from=$(clock)
+  open -n "$next_app" --args "$next_state"
+  wait_for 100 left_has "$next_state" "key=true" || echo "    the second window did not open"
+  open -n "$left_app" --args "$left_state"
+  wait_for 100 left_has "$left_state" "key=true" || echo "    the first window did not open"
+  sleep "$new_app_wait"
+
+  echo "    left in time, with neko composed"
+  before=$(left_value "$left_state" text)
+  "$tools/type-keys" neko
+  wait_for 30 left_marked "$left_state" || echo "    neko was not composed in the first window"
+  left_front "$next_app" "$next_state" || failed=1
+  if wait_for 30 left_neko "$before" && left_has "$next_state" "text="; then
+    echo "    the first window holds $(left_value "$left_state" text), the second nothing"
+  else
+    echo "    the first window holds $(left_value "$left_state" text), marked $(left_value "$left_state" marked); the second $(left_value "$next_state" text)"
+    failed=1
+  fi
+
+  echo "    left late, with nothing composed"
+  left_turn "" || failed=1
+  echo "    left late, with neko composed"
+  left_turn neko || failed=1
+  shot left-probe
+  to=$(clock)
+  cp "$left_state.keys" "$evidence/left-probe-keys.txt" 2> /dev/null
+  cp "$next_state.keys" "$evidence/left-next-keys.txt" 2> /dev/null
+  # The log arrives a moment late.
+  sleep 2
+  log show --start "${from%.*}" --style compact \
+    --predicate 'process == "tsubame" OR process == "text-probe"' > "$log" 2> /dev/null || true
+  # Whether the first window was left late at all: an activation with
+  # another before it that no deactivation has followed yet.
+  awk -v from="$from" -v to="$to" '($1 " " $2) >= from && ($1 " " $2) < to && !/text-probe\[/ && /Activate Server|Deactivate Server|Inserting text/' "$log" |
+    sed -E 's/^[0-9-]+ ([0-9:.]+) +[A-Za-z]+ +tsubame\[[0-9:a-f]+\] +/      \1 /'
+  if [ "$failed" -ne 0 ]; then
+    echo "    what the first window got:"
+    sed 's/^/      /' "$left_state.keys"
+    echo "    what the second window got:"
+    sed 's/^/      /' "$next_state.keys"
+    round_log "$log" "$from" "$to"
+  fi
+  return "$failed"
+}
+step "a window left for another, in time and late"
+"$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese" > /dev/null 2>&1
+bounded 120 left_probe
+in_left=$?
+# Never left stopped, whatever happened above.
+pkill -CONT -f "$left_state" || true
+pkill -f "$left_state" || true
+pkill -f "$next_state" || true
+
 # The input method's own items in the input menu (InputMenu.swift,
 # src/menu.rs, Question.swift), chosen through the Accessibility API with
 # text-probe in front and tsubame selected, as a person chooses them.
@@ -1798,6 +1962,8 @@ step "result"
   echo "keys an application made itself reached the input method, or the host did not learn or suggest in App Sandbox or outside it: see the step above"
 [ "$in_first" -eq 0 ] && echo "keys typed at once into a new window or one brought back to the front, and into a new application after its wait, were all composed ($first_rounds rounds; when macOS activated the input method in each new application is in the step above)" ||
   echo "keys typed as soon as a window came to the front were not all composed: see the step above"
+[ "$in_left" -eq 0 ] && echo "a window left for another, in time or late, kept what was composed in it, and got nothing of what was composed in the other" ||
+  echo "what was composed in a window was lost, or went into another, as one was left for the other: see the step above"
 [ "$in_privacy" -eq 0 ] && echo "the input menu's プライベート モード, 発表中は履歴を出さない and このアプリでは直接入力 switched on and off, and its two items that clear asked first and cleared" ||
   echo "the input menu's items of tsubame's own did not all do what they should: see the step above"
 [ "$in_menu" -eq 0 ] && echo "設定を開く… in the input menu opened the settings app of the bundle, started by launchd" ||
@@ -1820,7 +1986,7 @@ done
 [ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ] &&
   [ "$in_modes" -eq 0 ] && [ "$in_forms" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
   [ "$in_hostile" -eq 0 ] && [ "$in_secure" -eq 0 ] && [ "$in_fed" -eq 0 ] &&
-  [ "$in_first" -eq 0 ] && [ "$in_privacy" -eq 0 ] && [ "$in_menu" -eq 0 ] && [ "$in_late" -eq 0 ] &&
+  [ "$in_first" -eq 0 ] && [ "$in_left" -eq 0 ] && [ "$in_privacy" -eq 0 ] && [ "$in_menu" -eq 0 ] && [ "$in_late" -eq 0 ] &&
   [ "$in_process_name" -eq 0 ] &&
   [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&
   [ "$in_chrome" -eq 0 ]
