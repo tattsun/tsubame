@@ -86,10 +86,12 @@ trap 'quit; rm -rf "$tools"; defaults delete "$TSUBAME_UPDATE_DOMAIN" 2> /dev/nu
 # What the updater last found, as it leaves it in its preferences, for the
 # 更新 page and its photos; its switch as a new user has it (absent: on).
 # The page words it in sentences of its own: the result's words, which any
-# program of the user could write there, are not shown.
+# program of the user could write there, are not shown. Three weeks ago, so
+# that the photos have the notice of a check that is long ago too.
 defaults delete "$TSUBAME_UPDATE_DOMAIN" 2> /dev/null
 defaults write "$TSUBAME_UPDATE_DOMAIN" LastCheck \
-  "$(printf 'checked 2026-12-22T10:00:00Z\noutcome offered\nversion 0.9.9\nresult opened in Installer, see example.com')"
+  "$(printf 'checked %s\noutcome offered\nversion 0.9.9\nresult opened in Installer, see example.com' \
+    "$(date -u -v-21d +%Y-%m-%dT%H:%M:%SZ)")"
 
 step "install"
 "$here/install.sh" "$app" || exit 1

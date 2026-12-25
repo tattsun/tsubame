@@ -280,6 +280,10 @@ What the CI key may do, and what the statement that names it is:
 
 A change of the keys in `keys.rs` needs a statement that one of the new
 keys signed, in the same pull request: `windows-sign` stops at any other.
+Where one of the two keys stays, sign it with that one (`--spare` when the
+main key is replaced): the Macs that have an older version know it, and tell
+their users at once to install the new version by hand
+([updater.md](updater.md#the-macos-manifest)).
 
 ## Signing
 
