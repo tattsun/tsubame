@@ -276,7 +276,15 @@ impl Store {
                 shared.emit(&Event::BackupMarkFailed { file });
             }
         }
-        match history.load(&dir, |text| user.load_history(text).is_ok()) {
+        let mut as_on_disk = true;
+        let load = |text: &str| match user.load_history(text) {
+            Ok(dropped) => {
+                as_on_disk = !dropped;
+                true
+            }
+            Err(_) => false,
+        };
+        match history.load(&dir, load) {
             Ok(Found::Loaded) => {}
             Ok(Found::Damaged { set_aside }) => shared.emit(&Event::UserDataDamaged {
                 file: HISTORY_FILE,
@@ -287,7 +295,9 @@ impl Store {
                 return None;
             }
         }
-        history.loaded(user.history_revision());
+        if as_on_disk {
+            history.loaded(user.history_revision());
+        }
 
         // Anything there, readable or not, means off: when in doubt, do not
         // learn.

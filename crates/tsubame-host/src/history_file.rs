@@ -181,7 +181,8 @@ impl HistoryFile {
     }
 
     /// Reads the file and gives its text to `load`, which says whether it
-    /// could use it. To be followed by [`HistoryFile::loaded`].
+    /// could use it. To be followed by [`HistoryFile::loaded`], unless what
+    /// was made of the text is to be written in its place.
     ///
     /// The limits are those of the text, in either form: a file whose text
     /// is larger than [`MAX_FILE_BYTES`] is [`StoreError::TooLarge`], which

@@ -75,7 +75,7 @@ The folder holds:
 | `user-dictionary.tsv` | The user dictionary ([format](#format)). |
 | `learning.tsv` | What was learned: one line per reading and spelling with its weight, and for a learned word its word class. It shows **which words the user corrected**, not what they wrote with them. At most 20,000 pairs. |
 | `learning.off` | Empty. It is there while learning is switched off. |
-| `input-history.tsv` | The input history: one line per reading and text with its weight. **This is what the user wrote**: whole commits and their phrases, at most 10,000 pairs. No times, and never dates, calculated answers, postal addresses, or numbers of more than eight digits ([suggestions.md](suggestions.md#the-input-history)). On Windows it is [encrypted](#encryption). |
+| `input-history.tsv` | The input history: one line per reading and text with its weight. **This is what the user wrote**: whole commits and their phrases, at most 10,000 pairs. No times, and never dates, calculated answers, postal addresses, or numbers of more than eight digits, also in groups ([suggestions.md](suggestions.md#long-numbers)). On Windows it is [encrypted](#encryption). |
 | `input-history.unsaved` | Windows. Empty. It is there while the input history cannot be saved ([Encryption](#when-it-cannot-be-opened-or-saved)). |
 | `settings.tsv` | The settings the user changed, one `name<TAB>value` line each. |
 | `keys.tsv`, `romaji.tsv` | The user's own key table and romaji table, if they have one. |

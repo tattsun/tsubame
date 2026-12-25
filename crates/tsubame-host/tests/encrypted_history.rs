@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{Fixture, wait_for};
-use sealing::{Fault, Faulty, StandIn, crypto, text_of};
+use sealing::{Fault, Faulty, StandIn, crypto, plain_history, text_of};
 use tsubame_host::Host;
 use tsubame_host::event::Event;
 use tsubame_host::userdata::{
@@ -194,6 +194,27 @@ fn a_history_in_plain_text_is_taken_over_and_encrypted() {
     assert_eq!(files(&fixture)[DAMAGED_HISTORY_FILE], encrypted);
     drop(client);
     new.shutdown();
+}
+
+/// A telephone number in groups that an earlier version kept is not
+/// suggested, and is off the disk without anything typed, encrypted or not.
+#[test]
+fn a_long_number_an_earlier_version_kept_goes_at_the_start() {
+    const NUMBER: &str = "090ー0000ー0000";
+    for sealing in [None, Some(crypto())] {
+        let fixture = Fixture::new();
+        let old = plain_history([(NUMBER, NUMBER), ("0000", "0000"), ("ねこ", "猫")]);
+        std::fs::create_dir_all(user_dir(&fixture)).unwrap();
+        std::fs::write(user_dir(&fixture).join(HISTORY_FILE), &old).unwrap();
+        let host = host(&fixture, sealing);
+        let client = fixture.client();
+        assert_eq!(count(&client), 1);
+        let left = || saved(&fixture).filter(|text| !text.contains("0000"));
+        assert!(wait_for(WAIT, || left().is_some()));
+        assert!(left().unwrap().contains("ねこ\t猫\t"));
+        drop(client);
+        host.shutdown();
+    }
 }
 
 /// After a password was reset, on another PC, or with a damaged file: the

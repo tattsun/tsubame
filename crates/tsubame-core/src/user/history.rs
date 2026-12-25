@@ -38,9 +38,11 @@
 //! and a walk over the matches, no more. A recording costs the same.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::ops::Bound;
+use std::ops::{Bound, Range};
+
+use super::long_number::long_numbers;
 
 /// Most (reading, text) pairs kept.
 pub const MAX_ENTRIES: usize = 10_000;
@@ -300,6 +302,54 @@ impl History {
         });
         found.truncate(n);
         found
+    }
+
+    /// Drops what no commit records any more: pairs with a number of more
+    /// than eight digits ([`super::long_number`]). Versions up to 0.5.2 kept
+    /// one that is written in groups (`090-1234-5678`), and its groups as
+    /// phrases of their own: they go too, as long as nothing else has used
+    /// them since. Returns how many pairs went.
+    pub(crate) fn drop_long_numbers(&mut self) -> usize {
+        // The readings, and the texts, that have such a number, by the
+        // commit that used them last.
+        type Written = HashMap<u32, Vec<(String, Vec<Range<usize>>)>>;
+        let mut with_number: [Written; 2] = Default::default();
+        for (reading, text, used) in self.pairs() {
+            for (written, seen) in [reading, text].into_iter().zip(&mut with_number) {
+                let numbers = long_numbers(written);
+                if !numbers.is_empty() {
+                    let commit = seen.entry(used).or_default();
+                    commit.push((written.to_string(), numbers));
+                }
+            }
+        }
+        // Whether `part` is one of those, or was a phrase of one that has a
+        // piece of the number in it.
+        let of_number = |seen: &Written, used: u32, part: &str| {
+            seen.get(&used)
+                .into_iter()
+                .flatten()
+                .any(|(whole, numbers)| {
+                    whole.match_indices(part).any(|(at, _)| {
+                        let end = at + part.len();
+                        numbers
+                            .iter()
+                            .any(|number| number.start < end && at < number.end)
+                    })
+                })
+        };
+        let before = self.len;
+        let mut len = 0;
+        self.items.retain(|reading, items| {
+            items.retain(|item| {
+                !of_number(&with_number[0], item.used, reading)
+                    && !of_number(&with_number[1], item.used, &item.text)
+            });
+            len += items.len();
+            !items.is_empty()
+        });
+        self.len = len;
+        before - len
     }
 
     /// Drops the lightest pairs until at most `keep` are left: among equally
@@ -671,6 +721,52 @@ mod tests {
             History::parse("").err(),
             Some(HistoryFileError::NotAHistoryFile)
         );
+    }
+
+    #[test]
+    fn long_numbers_of_earlier_versions_are_dropped_with_their_groups() {
+        let mut h = History::default();
+        let mut commit = |pairs: &[(&str, &str)]| {
+            h.tick();
+            for (reading, text) in pairs {
+                h.record(reading, text);
+            }
+        };
+        commit(&[("1234", "1234"), ("5678", "５６７８")]);
+        // As 0.5.2 recorded these: the whole, and each phrase.
+        commit(&[
+            ("でんわは090ー0000ー1111です", "電話は090ー0000ー1111です"),
+            ("でんわは", "電話は"),
+            ("090ー", "090ー"),
+            ("0000ー", "0000ー"),
+            ("1111です", "1111です"),
+        ]);
+        // Spelled in kana: only the text has the digits.
+        commit(&[
+            ("ぜろさんのいちにいちにのさんよんさんよん", "03-1212-3434"),
+            ("さんよんさんよん", "3434"),
+        ]);
+        commit(&[
+            ("2026ー12ー25に1234えん", "2026-12-25に1234円"),
+            ("1234えん", "1234円"),
+        ]);
+        // A group that is used again on its own is a number like any other.
+        commit(&[("0000ー", "0000ー")]);
+        assert_eq!(h.drop_long_numbers(), 5);
+        assert_eq!(h.len(), 6);
+        let kept: Vec<&str> = h.pairs().map(|(_, text, _)| text).collect();
+        assert_eq!(
+            kept,
+            [
+                "0000ー",
+                "1234",
+                "1234円",
+                "2026-12-25に1234円",
+                "５６７８",
+                "電話は"
+            ]
+        );
+        assert_eq!(h.drop_long_numbers(), 0);
     }
 
     #[test]

@@ -1393,18 +1393,55 @@ fn long_numbers_are_not_kept_for_suggestions() {
     let user = UserData::new(Arc::clone(&dict));
     let mut session = with_user(&user);
     // A telephone or account number, as typed and as a number form, alone
-    // and in a sentence.
+    // and in a sentence, in one run and in groups: neither the whole nor
+    // any of its groups.
     for (reading, text) in [
         ("09000000000", "09000000000"),
         ("09000000000", "０９０００００００００"),
         ("やじるし09000000000", "→09000000000"),
+        ("090ー0000ー0000", "090ー0000ー0000"),
+        ("090ー0000ー0000", "０９０ー００００ー００００"),
+        ("090-0000-0000", "090-0000-0000"),
+        ("やじるし090ー0000ー0000", "→０９０ー００００ー００００"),
     ] {
         session.set_reading(reading);
         assert!(session.commit(text).recognized, "{reading} as {text}");
     }
+    assert_eq!(user.suggest_history("0", None, 9), []);
     let history = user.history_file();
-    assert!(!history.contains("00000000"), "{history}");
-    assert!(!history.contains("００００００００"), "{history}");
+    assert!(!history.contains("00"), "{history}");
+    assert!(!history.contains("００"), "{history}");
+    // What else the sentence has is kept.
+    assert!(history.contains("やじるし\t→\t"), "{history}");
+    assert_eq!(user.history_count(), 1, "{history}");
+
+    // Shorter ones, and a date, are.
+    for (reading, text) in [
+        ("0000ー0000", "0000ー0000"),
+        ("2026ー12ー25ー2026ー12ー31", "2026ー12ー25ー2026ー12ー31"),
+    ] {
+        session.set_reading(reading);
+        assert!(session.commit(text).recognized, "{reading} as {text}");
+        let history = user.history_file();
+        assert!(
+            history.contains(&format!("{reading}\t{text}\t")),
+            "{history}"
+        );
+    }
+}
+
+/// A number in groups on its way back from the document: the phrases the
+/// user changed around it are recorded, its groups are not.
+#[test]
+fn a_reconversion_keeps_no_part_of_a_long_number() {
+    let dict = dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut session = with_user(&user);
+    session.set_reading("ねこ090ー0000ー0000");
+    session.commit_reconversion("猫０９０ー００００ー００００", "ねこ090ー0000ー0000");
+    let history = user.history_file();
+    assert!(history.contains("ねこ\t猫\t"), "{history}");
+    assert_eq!(user.history_count(), 1, "{history}");
 }
 
 #[test]
