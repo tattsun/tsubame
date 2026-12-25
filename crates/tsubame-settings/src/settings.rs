@@ -34,6 +34,7 @@
 //! ([`System`]).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use tsubame_ipc::proto::NeuralState;
 use tsubame_ipc::settings::{
@@ -675,6 +676,35 @@ impl ModelSafety {
     }
 }
 
+/// The file that is in the data folder while the host cannot save the
+/// input history (Windows; docs/user-data.md, "Encryption").
+const HISTORY_UNSAVED_FILE: &str = "input-history.unsaved";
+/// The file that holds an input history the host could not use.
+const HISTORY_SET_ASIDE_FILE: &str = "input-history.tsv.damaged";
+
+/// What the files in the data folder say about the input history, for the
+/// card on where the data is kept.
+///
+/// Read from the folder, not asked of the host: it is of interest only
+/// while something is wrong, and only to this window.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryNotices {
+    /// The host could not open the history, and began a new one.
+    pub began_anew: bool,
+    /// It has failed to save the history for a while, and is still trying.
+    pub unsaved: bool,
+}
+
+impl HistoryNotices {
+    /// What the folder `dir` says now.
+    pub fn read(dir: &Path) -> HistoryNotices {
+        HistoryNotices {
+            began_anew: dir.join(HISTORY_SET_ASIDE_FILE).exists(),
+            unsaved: dir.join(HISTORY_UNSAVED_FILE).exists(),
+        }
+    }
+}
+
 /// The values the window shows, as the host last reported them.
 #[derive(Debug, Default)]
 pub struct Settings {
@@ -694,6 +724,7 @@ pub struct Settings {
     learned: Option<[u32; 3]>,
     /// The folder of the user's data, as the window found it.
     data_dir: Option<String>,
+    history_notices: HistoryNotices,
 }
 
 impl Settings {
@@ -756,6 +787,23 @@ impl Settings {
 
     pub fn data_dir(&self) -> Option<&str> {
         self.data_dir.as_deref()
+    }
+
+    /// What the files in that folder say about the input history.
+    pub fn set_history_notices(&mut self, notices: HistoryNotices) {
+        self.history_notices = notices;
+    }
+
+    pub fn history_notices(&self) -> HistoryNotices {
+        self.history_notices
+    }
+
+    /// Looks at the folder of the user's data, which is `dir` once the host
+    /// has made it.
+    pub fn look_at_data_dir(&mut self, dir: Option<&Path>) {
+        let dir = dir.filter(|dir| dir.is_dir());
+        self.set_data_dir(dir.map(|dir| dir.display().to_string()));
+        self.set_history_notices(dir.map(HistoryNotices::read).unwrap_or_default());
     }
 
     /// The size of a list of what was learned; `None` while not known.

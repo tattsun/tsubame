@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use tsubame_ipc::proto::codec::{decode_reply, decode_request};
 use tsubame_ipc::proto::frame::FrameBuffer;
+use tsubame_ipc::store::sealed::parse;
 
 fn seeds(target: &str) -> Vec<(PathBuf, Vec<u8>)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -51,6 +52,10 @@ fn every_seed_is_a_valid_input() {
         }
         assert_eq!(frames, requests.len() + replies.len(), "{}", path.display());
         assert!(!framer.has_partial_frame(), "{}", path.display());
+    }
+
+    for (path, file) in seeds("sealed_file") {
+        parse(&file).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
     }
 
     // A `sandboxed_session` seed is a stream of request frames.

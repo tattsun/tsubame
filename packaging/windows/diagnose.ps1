@@ -239,6 +239,16 @@ if ($data -and (Test-Path -LiteralPath $data)) {
         $path = Join-Path $data $file
         if (Test-Path -LiteralPath $path) {
             try {
+                # The input history is encrypted, and has no lines to count.
+                # Read through .NET: Windows PowerShell and PowerShell 7 ask
+                # Get-Content for bytes in different ways.
+                $start = New-Object byte[] 8
+                $stream = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+                try { $null = $stream.Read($start, 0, 8) } finally { $stream.Dispose() }
+                if ([BitConverter]::ToString($start) -eq '89-54-53-42-53-45-41-4C') {
+                    Write-Output ("{0,-22} {1,10} bytes, encrypted" -f $file, (Get-Item -LiteralPath $path).Length)
+                    continue
+                }
                 $lines = @(Get-Content -LiteralPath $path -ErrorAction Stop |
                     Where-Object { $_ -and -not $_.StartsWith('#') }).Count
                 Write-Output ("{0,-22} {1,10} bytes, {2} entries" -f $file, (Get-Item -LiteralPath $path).Length, $lines)
@@ -253,6 +263,9 @@ if ($data -and (Test-Path -LiteralPath $data)) {
         Write-Output 'learning: switched off'
     } else {
         Write-Output 'learning: on'
+    }
+    if (Test-Path -LiteralPath (Join-Path $data 'input-history.unsaved')) {
+        Write-Output 'input history: cannot be saved at the moment'
     }
     # The settings hold nothing typed; only whether suggestions are on is
     # shown.
