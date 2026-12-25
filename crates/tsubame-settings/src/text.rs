@@ -1485,6 +1485,9 @@ const DATA_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The one of them that is encrypted on Windows.
+const ENCRYPTED_FILE: &str = "input-history.tsv";
+
 /// What a card of [`Safety`] says now, under its title: a few lines, each
 /// what the host or the machine reports.
 pub fn safety(lang: Lang, safety: Safety, settings: &Settings) -> String {
@@ -1564,6 +1567,27 @@ fn storage_state(system: System, settings: &Settings) -> Vec<String> {
         Some(dir) => dir.to_string(),
         None => "保存場所がわかりません。".to_string(),
     }];
+    // The history is encrypted only on Windows, and only there can that
+    // fail. Right after the folder: a card keeps the height it had when the
+    // window opened, and what no longer fits is cut off at its end.
+    if system == System::Windows {
+        let notices = settings.history_notices();
+        if notices.unsaved {
+            lines.push(
+                "いまは入力履歴を保存できていません。保存は自動でやり直しています。変換には\
+                 影響しませんが、このままパソコンを終了すると、保存できていない分は残りません。"
+                    .to_string(),
+            );
+        }
+        if notices.began_anew {
+            lines.push(
+                "前の入力履歴を開けなかったので、新しく始めました。Windows のパスワードを\
+                 リセットしたときなどに起こります。前の履歴は、「サジェスト」のページの\
+                 「入力履歴を消去」でいっしょに消えます。"
+                    .to_string(),
+            );
+        }
+    }
     // The host keeps no user data in a folder that fails its checks, so
     // this is said only while it keeps some.
     if settings.error().is_none() {
@@ -1576,11 +1600,15 @@ fn storage_state(system: System, settings: &Settings) -> Vec<String> {
         }
         lines.push(said);
     }
-    lines.extend(
-        DATA_FILES
-            .iter()
-            .map(|(name, holds)| format!("{name}: {holds}")),
-    );
+    lines.extend(DATA_FILES.iter().map(|&(name, holds)| {
+        let encrypted = system == System::Windows && name == ENCRYPTED_FILE;
+        let how = if encrypted {
+            "(暗号化して保存)"
+        } else {
+            ""
+        };
+        format!("{name}: {holds}{how}")
+    }));
     lines
 }
 
@@ -2154,6 +2182,59 @@ mod tests {
             assert!(said.contains(suffix), "{name}");
         }
         assert!(said.lines().count() <= safety_lines(Safety::Storage));
+        // The one that is encrypted, where it is.
+        let encrypted = format!("{HISTORY_FILE}: 入力履歴(暗号化して保存)");
+        assert!(said.lines().any(|line| line == encrypted), "{said}");
+        assert_eq!(said.matches("暗号化").count(), 1);
+        let mac = safety_on(Lang::Ja, System::MacOs, Safety::Storage, &settings);
+        assert!(!mac.contains("暗号化"), "{mac}");
+    }
+
+    /// The files by which the host says that the history was begun anew, or
+    /// is not being saved, are said on Windows, right after the folder and
+    /// without their names. Not on the Mac, where neither can happen the
+    /// same way.
+    #[test]
+    fn the_storage_card_says_when_the_history_is_lost_or_not_saved() {
+        use tsubame_host::userdata::{DAMAGED_HISTORY_FILE, HISTORY_UNSAVED_FILE};
+        let host = Reporting::new();
+        let dir = std::env::temp_dir().join(format!("tsubame-notices-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let says = |system| {
+            let mut settings = Settings::new();
+            settings.refresh(&host);
+            settings.look_at_data_dir(Some(&dir));
+            safety_on(Lang::Ja, system, Safety::Storage, &settings)
+        };
+        // No folder yet, then one in which nothing is wrong.
+        assert!(says(System::Windows).starts_with("保存場所がわかりません。\nこの"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (usual, mac) = (says(System::Windows), says(System::MacOs));
+        let folder = dir.display().to_string();
+        assert!(usual.starts_with(&format!("{folder}\nこの")), "{usual}");
+
+        let anew = "前の入力履歴を開けなかったので、新しく始めました。Windows のパスワードを\
+                    リセットしたときなどに起こります。前の履歴は、「サジェスト」のページの\
+                    「入力履歴を消去」でいっしょに消えます。";
+        let unsaved = "いまは入力履歴を保存できていません。保存は自動でやり直しています。変換には\
+                       影響しませんが、このままパソコンを終了すると、保存できていない分は残りません。";
+        // The button is on that page, by that name.
+        assert_eq!(T::PageSuggest.get(Lang::Ja), "サジェスト");
+        assert!(T::ClearHistory.get(Lang::Ja).starts_with("入力履歴を消去"));
+        let rest = usual.strip_prefix(&folder).unwrap();
+        std::fs::write(dir.join(DAMAGED_HISTORY_FILE), b"x").unwrap();
+        assert_eq!(says(System::Windows), format!("{folder}\n{anew}{rest}"));
+        std::fs::write(dir.join(HISTORY_UNSAVED_FILE), b"").unwrap();
+        assert_eq!(
+            says(System::Windows),
+            format!("{folder}\n{unsaved}\n{anew}{rest}")
+        );
+        std::fs::remove_file(dir.join(DAMAGED_HISTORY_FILE)).unwrap();
+        assert_eq!(says(System::Windows), format!("{folder}\n{unsaved}{rest}"));
+        assert_eq!(says(System::MacOs), mac);
+        std::fs::remove_file(dir.join(HISTORY_UNSAVED_FILE)).unwrap();
+        assert_eq!(says(System::Windows), usual);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The texts of the 覚えたこと and 安全のしくみ pages, and the state the
