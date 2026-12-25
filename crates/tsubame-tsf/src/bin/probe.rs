@@ -177,7 +177,7 @@ mod probe {
     };
     use tsubame_ipc::settings::{
         INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET,
-        LIVE_UNSURE, PRIVATE, PRIVATE_ENDED, ROMAJI_TABLE, SUGGEST_SHOW, Suggest,
+        LIVE_UNSURE, PRIVATE, PRIVATE_ENDED, ROMAJI_TABLE, SUGGEST_HISTORY, SUGGEST_SHOW, Suggest,
     };
     use tsubame_ipc::store::PrivateDir;
     use tsubame_ipc::transport::{Endpoint, children_stay_in_job, pipe_name, spawn_host};
@@ -194,7 +194,7 @@ mod probe {
         CANDIDATE_WINDOW_CLASS, CLSID_TSUBAME, DLL_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
     };
     use tsubame_tsf::layout::{self, Layout, Measured};
-    use tsubame_tsf::modebar::{MENU, private_text, unavailable_text};
+    use tsubame_tsf::modebar::{MENU, PRESENTING_ITEM, private_text, unavailable_text};
     use tsubame_tsf::modes;
     use tsubame_tsf::notice::Note;
     use tsubame_tsf::tools::Unavailable;
@@ -5021,6 +5021,7 @@ mod probe {
             };
             let mut expected = vec![
                 MenuItem::new(&private_text(true), !ordinary),
+                MenuItem::new(PRESENTING_ITEM.1, !ordinary),
                 MenuItem::new("", false),
             ];
             expected.extend(
@@ -5528,6 +5529,117 @@ mod probe {
                 "private-mode/signed-out-seen",
                 said.as_deref() == Some("no") && off(),
                 format!("after the settings said it the host says `{said:?}`"),
+            );
+        }
+
+        /// No history in the suggestions, as the menu switches it: a word
+        /// the user registered leaves the list and comes back, and the
+        /// system dictionary's suggestions stay.
+        fn presenting(&mut self, control: HWND) {
+            let name = "presenting/menu";
+            if !self.suggesting(name) {
+                return;
+            }
+            /// A made-up word: no dictionary has one that begins so.
+            const KEYS: &str = "nupotesu";
+            const READING: &str = "ぬぽてすと";
+            const WORD: &str = "発表試験語";
+            let connect = || Client::connect(&Endpoint::new(), ClientOptions::default());
+            let set = |value: &str| {
+                connect()
+                    .and_then(|client| client.set_setting(SUGGEST_HISTORY, value))
+                    .is_ok()
+            };
+            let is = |value: &str| {
+                wait_for(Duration::from_secs(5), || {
+                    user_setting(SUGGEST_HISTORY).is_some_and(|(now, _)| now == value)
+                })
+            };
+            // Whether typing `keys` ends with a list on screen.
+            let lists = |probe: &Probe, keys: &str, wanted: bool| {
+                probe.focus(control);
+                probe.japanese();
+                probe.clear(control);
+                wait_for(Duration::from_secs(3), || !list_visible());
+                type_text(keys);
+                wait_for(Duration::from_secs(3), || list_visible() == wanted);
+                pump(Duration::from_millis(500));
+                let listed = list_visible();
+                probe.clear(control);
+                listed
+            };
+            let was = user_setting(SUGGEST_HISTORY);
+            let entry = UserEntry {
+                reading: READING.to_string(),
+                word: WORD.to_string(),
+                pos: "名詞".to_string(),
+                comment: String::new(),
+            };
+            // The user's own words are suggested only with learning on.
+            let ready = set_learning(true)
+                && set("on")
+                && connect()
+                    .and_then(|client| client.add_entry(&entry))
+                    .is_ok();
+            let before = lists(self, KEYS, true);
+
+            let checked = |visit: &Result<Vec<MenuItem>, String>| {
+                visit
+                    .as_ref()
+                    .ok()
+                    .and_then(|items| items.get(1))
+                    .map(|item| item.text == PRESENTING_ITEM.1 && item.checked)
+            };
+            let letter = u16::from(b'H');
+            let first = self.visit_menu(letter, "menu-not-presenting");
+            let on = is("off");
+            let own = lists(self, KEYS, false);
+            let dictionary = lists(self, "arigatou", true);
+            let second = self.visit_menu(letter, "menu-presenting");
+            let off = is("on");
+            let after = lists(self, KEYS, true);
+            self.check(
+                name,
+                ready
+                    && checked(&first) == Some(false)
+                    && on
+                    && checked(&second) == Some(true)
+                    && off,
+                format!(
+                    "set up: {ready}; checked before: {:?}, and choosing it switched the \
+                     history off: {on}; checked then: {:?}, and choosing it switched the \
+                     history on again: {off}; {}",
+                    checked(&first),
+                    checked(&second),
+                    [first.err(), second.err()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+            );
+            self.check(
+                "presenting/list",
+                before && !own && dictionary && after,
+                format!(
+                    "a registered word is suggested before: {before}, while it is on: {own}, \
+                     and after: {after}; the system dictionary's words are suggested while it \
+                     is on: {dictionary}"
+                ),
+            );
+
+            let removed = connect()
+                .and_then(|client| client.remove_entry(READING, WORD))
+                .is_ok();
+            let value = match &was {
+                Some((value, true)) => value.as_str(),
+                _ => "",
+            };
+            let restored = set_learning(false) && set(value);
+            self.check(
+                "presenting/cleanup",
+                removed && restored,
+                format!("the word removed: {removed}; the setting as it was: {restored}"),
             );
         }
 
@@ -10632,6 +10744,11 @@ mod probe {
         probe.host_death("richedit", rich);
         probe.live_off_kept(rich);
         probe.private_mode(rich, expect_medium);
+        if expect_medium {
+            // In an elevated program the menu's item is greyed
+            // (`tools/menu`).
+            probe.presenting(rich);
+        }
         probe.tools(rich, expect_medium);
         probe.updates("richedit", rich);
         if expect_medium {

@@ -440,8 +440,9 @@ number. -->
 ### Settings, words and the dictionary tool
 
 1. **The menu.** Right-click the あ / A next to the clock: プライベート モード,
-   単語の登録, 辞書ツール, 設定. In a program run as administrator and in a
-   sandboxed one all four are greyed, with a line saying why.
+   発表中は履歴を出さない, 単語の登録, 辞書ツール, 設定. In a program run as
+   administrator and in a sandboxed one all five are greyed, with a line
+   saying why.
 1. **Ctrl+F7.** Select a word and press Ctrl+F7 in Japanese input: word
    registration opens with the word filled in. Once registered, it is a
    candidate at once.
@@ -463,6 +464,11 @@ number. -->
      `%LOCALAPPDATA%\tsubame`, and type: あ / A gets a small mark ("!"), and
      the first list says that private mode ended. Opening the menu of あ / A
      takes the mark away.
+1. **発表中は履歴を出さない** in the menu of あ / A: what you typed before and
+   the words you registered do not come up as suggestions, in any program,
+   while other words still do. The menu shows a check mark, and on the
+   settings' サジェスト page 「入力履歴とユーザー辞書から表示する」 is off.
+   Choose it again: they are back.
 1. **What was learned** (覚えたこと). The page shows counts, and a list only
    after you press its button. Delete all rows of a reading and convert it
    again: the conversion is as before you chose.

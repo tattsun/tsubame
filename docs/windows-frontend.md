@@ -928,9 +928,16 @@ writes the host's files.
 ### From the text service
 
 * **The menu.** A right click on the taskbar's input indicator opens
-  プライベート モード ([Private mode](#private-mode)), 単語の登録, 辞書ツール
-  and 設定 (`TrackPopupMenu` on the application's thread, owned by the window
-  that has the focus).
+  プライベート モード ([Private mode](#private-mode)), 発表中は履歴を出さない,
+  単語の登録, 辞書ツール and 設定 (`TrackPopupMenu` on the application's
+  thread, owned by the window that has the focus).
+* **発表中は履歴を出さない** switches `suggest.history` off, the setting behind
+  「入力履歴とユーザー辞書から表示する」 in the settings, until it is chosen
+  again; the Mac's input menu has the same item
+  ([suggestions.md](suggestions.md#settings)). The text service asks the host
+  each time the menu opens, and never while the user types; the item is greyed
+  if the host does not answer. If the host cannot be told, nothing changes,
+  and Windows' warning sound says so. The indicator does not show it.
 * **Ctrl+F7** opens word registration. The selected text becomes the word,
   and the reading too if it is kana. The key is taken only in Japanese input,
   with nothing being composed, in a field that is not disabled; anywhere else
@@ -946,8 +953,8 @@ writes the host's files.
   program inherits; without a selection it inherits none.
 * **Where it may be started from.** Only from an ordinary program (medium
   integrity, not in an AppContainer, no restricted token). Everywhere else
-  the items are greyed, private mode with them, a last greyed line says why,
-  and Ctrl+F7 is left to the application:
+  the items are greyed, the two switches with them, a last greyed line says
+  why, and Ctrl+F7 is left to the application:
   * **elevated programs**
     (「管理者として実行中のアプリからは使えません（入力した内容は覚えません）」):
     the settings program would run elevated too, without the user's data and

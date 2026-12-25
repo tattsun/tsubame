@@ -16,9 +16,10 @@ use tsubame_host::userdata::{DAMAGED_HISTORY_FILE, HISTORY_FILE};
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
-use tsubame_ipc::proto::{Composition, ErrorCode, Setting, SuggestionSource, Want};
+use tsubame_ipc::proto::{Composition, ErrorCode, Setting, SuggestionSource, UserEntry, Want};
 use tsubame_ipc::settings::{
-    PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_MIN_CHARS, SUGGEST_SHOW, Suggest,
+    PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_HISTORY, SUGGEST_MIN_CHARS, SUGGEST_SHOW,
+    Suggest,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -546,4 +547,107 @@ fn private_mode_shows_no_suggestions_and_records_none() {
     std::thread::sleep(Duration::from_millis(200));
     let kept = history_text(&fixture).unwrap();
     assert!(!kept.contains('肴') && !kept.contains("日本語"), "{kept}");
+}
+
+/// 「発表中は履歴を出さない」 in the menus of Windows and macOS is the setting
+/// `suggest.history` switched off: what the user wrote and the words they
+/// registered are not in any list, from the next key on, in every
+/// application, also after the host was started again, while the system
+/// dictionary's suggestions stay as they are. Nothing is forgotten, and what
+/// is committed meanwhile is learned and recorded as ever.
+#[test]
+fn no_history_while_presenting_and_the_dictionary_as_before() {
+    let fixture = Fixture::new();
+    let first = host(&fixture);
+    let client = suggesting(&fixture, 9);
+    let other = suggesting(&fixture, 9);
+    let sources = |client: &Client, keys: &str| {
+        let composition = type_keys(client, keys);
+        client.cancel().unwrap();
+        composition
+            .suggestions
+            .into_iter()
+            .map(|s| (s.text, s.source))
+            .collect::<Vec<_>>()
+    };
+    let entry = |text: &str, source| (text.to_string(), source);
+
+    let dictionary = sources(&client, "niho");
+    assert!(!dictionary.is_empty());
+    assert!(
+        dictionary
+            .iter()
+            .all(|(_, source)| *source == SuggestionSource::Dictionary)
+    );
+    client.set_reading("にほんのさかな", Want::BEST).unwrap();
+    client.commit("日本の魚").unwrap();
+    assert!(
+        client
+            .add_entry(&UserEntry {
+                reading: "にほてる".to_string(),
+                word: "鳰照る".to_string(),
+                pos: "noun".to_string(),
+                comment: String::new(),
+            })
+            .unwrap()
+    );
+    let phrase = entry("日本の魚", SuggestionSource::History);
+    let word = entry("鳰照る", SuggestionSource::UserDictionary);
+    for client in [&client, &other] {
+        let offered = sources(client, "niho");
+        assert!(
+            offered.contains(&phrase) && offered.contains(&word),
+            "{offered:?}"
+        );
+    }
+
+    // On: from the next key in every application, in the middle of a word
+    // too.
+    let composition = type_keys(&other, "nih");
+    assert!(texts(&composition).contains(&"日本の魚"));
+    client.set_setting(SUGGEST_HISTORY, "off").unwrap();
+    let composition = type_keys(&other, "o");
+    let offered: Vec<_> = composition
+        .suggestions
+        .iter()
+        .map(|s| (s.text.clone(), s.source))
+        .collect();
+    assert_eq!(offered, dictionary);
+    other.cancel().unwrap();
+    assert_eq!(sources(&client, "niho"), dictionary);
+    assert!(
+        sources(&client, "ni")
+            .iter()
+            .all(|(_, source)| { *source == SuggestionSource::Dictionary })
+    );
+
+    // It is not private mode: what is committed is recorded, and not shown.
+    let before = client.suggestion_status().unwrap().history;
+    client
+        .set_reading("にほんごのべんきょう", Want::BEST)
+        .unwrap();
+    client.commit("日本語の勉強").unwrap();
+    let recorded = client.suggestion_status().unwrap().history;
+    assert!(recorded > before);
+    assert_eq!(sources(&client, "niho"), dictionary);
+
+    // The host is started again in the middle of the presentation.
+    assert!(wait_for(WAIT, || file(&fixture, SETTINGS_FILE)
+        .is_some_and(|text| text.contains("suggest.history\toff\n"))));
+    drop((client, other));
+    first.shutdown();
+    let second = host(&fixture);
+    let client = suggesting(&fixture, 9);
+    assert_eq!(client.suggestion_status().unwrap().history, recorded);
+    assert_eq!(sources(&client, "niho"), dictionary);
+
+    // Off: everything is there again.
+    client.set_setting(SUGGEST_HISTORY, "on").unwrap();
+    let offered = sources(&client, "niho");
+    let meanwhile = entry("日本語の勉強", SuggestionSource::History);
+    for expected in [&phrase, &word, &meanwhile] {
+        assert!(offered.contains(expected), "{offered:?}");
+    }
+    drop(client);
+    second.shutdown();
 }
