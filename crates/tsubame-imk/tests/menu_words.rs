@@ -22,6 +22,10 @@ fn the_menu_says_what_the_settings_window_says() {
     assert_eq!(menu::HISTORY_CLEARED, T::ClearHistoryDone.get(ja));
     assert_eq!(menu::LEARNING_CLEARED, T::ClearLearningDone.get(ja));
     assert_eq!(menu::CANCEL, T::Cancel.get(ja));
+    // Windows has the item in the menu of the taskbar's input indicator,
+    // which its settings window names.
+    let windows = format!("「{}」", menu::PRESENTING);
+    assert!(T::SuggestHistoryHelp.get(ja).contains(&windows));
 }
 
 #[test]

@@ -164,7 +164,7 @@ application from the next keystroke. They are on the settings window's
 | `suggest.show` | `on`, `off` | `on` | Whether the list is shown at all. Also `tsubame suggest on`, `tsubame suggest off` |
 | `suggest.count` | `1` to `9` | `5` | How many entries at most |
 | `suggest.min-chars` | `1` to `9` | `1` | Kana typed before anything is suggested (the system dictionary never before the second) |
-| `suggest.history` | `on`, `off` | `on` | Suggest from the input history and the user dictionary. Off, the history is still kept. On macOS the input menu's 「発表中は履歴を出さない」 switches it off until it is chosen again ([macos-frontend.md](macos-frontend.md#the-input-menu)) |
+| `suggest.history` | `on`, `off` | `on` | Suggest from the input history and the user dictionary. Off, the history is still kept. 「発表中は履歴を出さない」 switches it off until it is chosen again: on Windows in the menu of the taskbar's あ / A ([windows-frontend.md](windows-frontend.md#from-the-text-service)), on macOS in the input menu ([macos-frontend.md](macos-frontend.md#the-input-menu)) |
 | `suggest.dictionary` | `on`, `off` | `on` | Suggest from the system dictionary |
 
 `tsubame suggest status` shows the settings and how many entries the history

@@ -553,7 +553,7 @@ over the protocol (`GET_SETTING`). The list in the code is
 | `suggest.show` | `on`, `off` | `on` | Whether suggestions are shown while typing ([suggestions.md](suggestions.md#settings)). |
 | `suggest.count` | `1` to `9` | `5` | How many are shown at most. |
 | `suggest.min-chars` | `1` to `9` | `1` | How many kana are typed before suggestions appear. |
-| `suggest.history` | `on`, `off` | `on` | Suggest from the input history and the user dictionary. Off, the history is still kept. The Mac's input menu switches it with 「発表中は履歴を出さない」. |
+| `suggest.history` | `on`, `off` | `on` | Suggest from the input history and the user dictionary. Off, the history is still kept. 「発表中は履歴を出さない」 in the menu of the Windows taskbar's あ / A and in the Mac's input menu switches it off. |
 | `suggest.dictionary` | `on`, `off` | `on` | Suggest words of the system dictionary, from the second kana on. |
 | `live` | `off`, `on` | `on` | [Live conversion](#live-conversion): the text converts while it is typed. Off, it converts on Space. |
 | `live.preset` | `steady`, `eager`, `calm`, `held`, `raw` | `steady` | When live conversion shows what it converts ([live-conversion.md](live-conversion.md#settings-and-presets)). |

@@ -85,6 +85,7 @@ pub enum T {
     SuggestCountLabel,
     SuggestMinCharsLabel,
     SuggestHistoryToggle,
+    SuggestHistoryHelp,
     SuggestDictionaryToggle,
     ClearHistory,
     ClearHistoryConfirm,
@@ -296,6 +297,10 @@ impl T {
             T::SuggestCountLabel => "表示する件数(&N):",
             T::SuggestMinCharsLabel => "表示するまでの文字数(&F):",
             T::SuggestHistoryToggle => "入力履歴とユーザー辞書から表示する(&Y)",
+            T::SuggestHistoryHelp => {
+                "タスクバーの「あ」か「A」を右クリックして「発表中は履歴を出さない」を選ぶと、\
+                 オフになります。オフの間も、入力した語句は覚えます。"
+            }
             T::SuggestDictionaryToggle => "システム辞書から表示する(&A)",
             T::ClearHistory => "入力履歴を消去(&H)...",
             T::ClearHistoryConfirm => {
@@ -725,6 +730,7 @@ pub fn item_help(lang: Lang, item: Item) -> Option<&'static str> {
         Item::Toggle(Toggle::LiveUnsure) => Some(T::LiveUnsureHelp.get(lang)),
         Item::Choice(Choice::InputMethod) => Some(T::InputMethodHelp.get(lang)),
         Item::Toggle(Toggle::Suggest) => Some(T::SuggestHelp.get(lang)),
+        Item::Toggle(Toggle::SuggestHistory) => Some(T::SuggestHistoryHelp.get(lang)),
         Item::NeuralLane => Some(T::NeuralHelp.get(lang)),
         Item::Updates => Some(T::UpdatesHelp.get(lang)),
         Item::Learned => Some(T::LearnedHelp.get(lang)),
@@ -785,6 +791,8 @@ pub fn item_help_on(lang: Lang, system: System, item: Item) -> Option<&'static s
         Item::Toggle(Toggle::LiveConversion) => T::LiveHelpMac,
         Item::Choice(Choice::LivePreset) => T::LivePresetHelpMac,
         Item::Updates => T::UpdatesHelpMac,
+        // It says how the taskbar's menu switches it.
+        Item::Toggle(Toggle::SuggestHistory) => return None,
         _ => return item_help(lang, item),
     };
     Some(mac.get(lang))

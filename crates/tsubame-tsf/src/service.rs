@@ -68,7 +68,7 @@ use tsubame_frontend::{
 };
 use tsubame_ipc::client::LinkState;
 use tsubame_ipc::proto::MAX_RECONVERT_BYTES;
-use tsubame_ipc::settings::INPUT_METHOD;
+use tsubame_ipc::settings::{INPUT_METHOD, SUGGEST_HISTORY};
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
@@ -267,6 +267,15 @@ const PRIVATE_KEY: KeyEvent = KeyEvent {
     shift: true,
     ..KeyEvent::plain(Key::HalfAlphanumeric)
 };
+
+/// The host did not take what the user switched, and nothing has changed: a
+/// sound says so.
+fn not_switched() {
+    // SAFETY: no preconditions; the sound is played by the system.
+    unsafe {
+        MessageBeep(MB_ICONWARNING);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // The COM object of the class
@@ -561,6 +570,9 @@ struct State {
     keys: UserKeys,
     /// Private mode, as the host has it.
     private: PrivateMode,
+    /// Whether the suggestions leave the user's history out, as the host
+    /// said when the menu last opened; `None` if it did not.
+    presenting: Option<bool>,
     atoms: Atoms,
     thread_sink: Option<(ITfSource, u32)>,
     keystrokes: Option<ITfKeystrokeMgr>,
@@ -1004,10 +1016,37 @@ impl State {
         if self.private.switch(&mut self.engine, Instant::now(), on) {
             trace::count(Counter::PrivateSwitches);
         } else {
-            // SAFETY: no preconditions; the sound is played by the system.
-            unsafe {
-                MessageBeep(MB_ICONWARNING);
-            }
+            not_switched();
+        }
+    }
+
+    /// Asks the host whether the suggestions leave the user's history out,
+    /// for the menu.
+    fn ask_presenting(&mut self, now: Instant) {
+        self.presenting = self
+            .engine
+            .link_mut()
+            .with(now, |client| client.setting(SUGGEST_HISTORY))
+            .ok()
+            .map(|setting| setting.value == "off");
+    }
+
+    /// Leaves the user's history out of the suggestions, in every
+    /// application, or has it there again: the setting `suggest.history`,
+    /// which the settings program has as well. The host's next answer
+    /// follows it. If the host does not take it, a sound says so.
+    fn switch_presenting(&mut self, on: bool) {
+        if self.secure || !tools::has_private_mode() {
+            return;
+        }
+        let value = if on { "off" } else { "on" };
+        let done = self.engine.link_mut().with(Instant::now(), |client| {
+            client.set_setting(SUGGEST_HISTORY, value)
+        });
+        if done.is_ok() {
+            self.presenting = Some(on);
+        } else {
+            not_switched();
         }
     }
 
@@ -1018,6 +1057,7 @@ impl State {
             private: self.private.shown(),
             private_key: self.machine.keymap().action(Stage::Idle, &PRIVATE_KEY)
                 == Some(KeyAction::TogglePrivateMode),
+            presenting: self.presenting,
         }
     }
 
@@ -1179,6 +1219,7 @@ impl Core {
                 engine: host::engine(),
                 keys: UserKeys::new(),
                 private: PrivateMode::new(),
+                presenting: None,
                 atoms: Atoms::default(),
                 thread_sink: None,
                 keystrokes: None,
@@ -2054,7 +2095,8 @@ impl Core {
     }
 
     /// The mode button: a left click switches the mode, its menu switches
-    /// private mode or opens a window of the settings program.
+    /// private mode or the history in the suggestions, or opens a window of
+    /// the settings program.
     fn mode_button(self: &Rc<Self>, action: Action) {
         match action {
             Action::ToggleMode => self.mode_clicked(),
@@ -2062,6 +2104,12 @@ impl Core {
             Action::SetPrivate(on) => {
                 if let Some(mut state) = self.active() {
                     state.switch_private(on);
+                }
+                self.show_mode();
+            }
+            Action::SetPresenting(on) => {
+                if let Some(mut state) = self.active() {
+                    state.switch_presenting(on);
                 }
                 self.show_mode();
             }
@@ -2081,9 +2129,10 @@ impl Core {
         }
     }
 
-    /// The menu of the mode button is about to open: it shows private mode
-    /// as the host has it now. Seeing it there, the user knows of private
-    /// mode that was lost.
+    /// The menu of the mode button is about to open: it shows private mode,
+    /// and whether the suggestions leave the history out, as the host has
+    /// them now. Seeing it there, the user knows of private mode that was
+    /// lost.
     fn menu_opens(&self) {
         if guard::poisoned() || !tools::has_private_mode() {
             return;
@@ -2095,6 +2144,7 @@ impl Core {
             state.private.settings_changed();
             state.private.refresh(&mut state.engine, now);
             state.private.seen(&mut state.engine, now);
+            state.ask_presenting(now);
         }
         self.show_mode();
     }
