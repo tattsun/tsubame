@@ -22,6 +22,9 @@ const SERIAL: u64 = CI_KEY_SERIAL_FLOOR;
 const PACKAGE: &str = "tsubame-0.2.0-macos-arm64.pkg";
 const PACKAGE_URL: &str =
     "https://github.com/tattsun/tsubame/releases/download/v0.2.0/tsubame-0.2.0-macos-arm64.pkg";
+/// The next release's.
+const NEXT_URL: &str =
+    "https://github.com/tattsun/tsubame/releases/download/v0.3.0/tsubame-0.3.0-macos-arm64.pkg";
 
 fn good_pkgutil() -> Ran {
     Ran {
@@ -59,6 +62,16 @@ struct FakeMachine {
     held_elsewhere: bool,
     /// The lock cannot be taken, whoever holds it.
     no_lock: bool,
+    /// A folder made where the state's new file is to be, once the package
+    /// is fetched or once Installer is opened: from then on the state
+    /// cannot be written.
+    blocks: Option<(Blocks, PathBuf)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Blocks {
+    AtTheDownload,
+    AtTheOpening,
 }
 
 impl FakeMachine {
@@ -76,6 +89,15 @@ impl FakeMachine {
             open_fails: None,
             held_elsewhere: false,
             no_lock: false,
+            blocks: None,
+        }
+    }
+
+    fn block(&self, now: Blocks) {
+        if let Some((when, folder)) = &self.blocks
+            && *when == now
+        {
+            fs::create_dir_all(folder).unwrap();
         }
     }
 }
@@ -102,6 +124,9 @@ impl Machine for FakeMachine {
             }
             Some(body) => {
                 fs::write(into, body).unwrap();
+                if address.ends_with(".pkg") {
+                    self.block(Blocks::AtTheDownload);
+                }
                 Ok(Fetched::Body(body.len() as u64))
             }
         }
@@ -121,6 +146,7 @@ impl Machine for FakeMachine {
             return Err(why.clone());
         }
         self.opened.push(path.to_path_buf());
+        self.block(Blocks::AtTheOpening);
         Ok(())
     }
     fn lock(&mut self, _path: &Path) -> Result<bool, String> {
@@ -240,6 +266,28 @@ impl World {
             .bodies
             .insert(PACKAGE_URL.into(), package.clone());
         self.package = package;
+    }
+
+    /// Another release: this version, in a manifest with this number.
+    fn release(&mut self, version: &str, sequence: u64) {
+        self.package = product(PACKAGE_ID, version);
+        let mut manifest = example_macos();
+        manifest.version = Version::parse(version).unwrap();
+        manifest.sequence = sequence;
+        let installer = &mut manifest.installers[0];
+        installer.name = Platform::Macos.installer_name(&manifest.version, "arm64");
+        installer.url = Platform::Macos.installer_url(&manifest.version, "arm64");
+        installer.size = self.package.len() as u64;
+        installer.sha256 = Fake.sha256(&self.package);
+        let url = installer.url.clone();
+        self.publish(&manifest::render(&manifest), MACOS_NAMESPACE);
+        self.machine.bodies.insert(url, self.package.clone());
+    }
+
+    /// The agent's run, this many days after the first.
+    fn run_on_day(&mut self, day: u64) -> Ended {
+        self.machine.now = NOW + day * BETWEEN;
+        self.run()
     }
 
     /// One of the state's files, with this in it.
@@ -666,13 +714,6 @@ fn refuses_a_package_that_does_not_match() {
             }),
             "SHA-256",
         ),
-        (
-            "not in the release",
-            Box::new(|w: &mut World| {
-                w.machine.bodies.remove(PACKAGE_URL);
-            }),
-            "not in the release",
-        ),
     ];
     for (what, change, says) in cases {
         let mut world = World::new();
@@ -688,15 +729,161 @@ fn refuses_a_package_that_does_not_match() {
         );
         assert!(world.machine.opened.is_empty(), "{what}");
     }
-    // Longer than the manifest says: the fetch stops at its size.
+}
+
+/// A package that is not there, or whose download stops at the manifest's
+/// size, is no refusal: however many days it lasts, the version is opened
+/// once its package is there.
+#[test]
+fn a_package_that_is_not_there_is_not_counted() {
+    type Change = fn(&mut World);
+    let changes: [(&str, Change); 2] = [
+        ("not in the release", |w| {
+            w.machine.bodies.remove(PACKAGE_URL);
+        }),
+        ("longer than", |w| {
+            let mut body = w.package.clone();
+            body.push(0);
+            w.machine.bodies.insert(PACKAGE_URL.into(), body);
+        }),
+    ];
+    for (says, change) in changes {
+        let mut world = World::new();
+        change(&mut world);
+        for day in 0..5 {
+            assert_eq!(world.run_on_day(day).code, 1, "{says}");
+            assert_eq!(world.outcome(), Some(Outcome::NotInstalled), "{says}");
+            assert!(world.result().contains(says), "{}", world.result());
+            assert_eq!(world.state().state.failures, 0, "{says}");
+            assert_eq!(world.state().failed_sequence, None, "{says}");
+            assert!(world.downloaded().is_empty(), "{:?}", world.downloaded());
+        }
+        assert!(world.machine.opened.is_empty(), "{says}");
+        let package = world.package.clone();
+        world.machine.bodies.insert(PACKAGE_URL.into(), package);
+        assert_eq!(world.run_on_day(5).code, 0, "{says}");
+        assert_eq!(world.outcome(), Some(Outcome::Offered), "{says}");
+        assert_eq!(world.machine.opened.len(), 1, "{says}");
+    }
+    // It clears no count either: two refusals and a day without the
+    // package are still two.
     let mut world = World::new();
-    let mut body = world.package.clone();
-    body.push(0);
-    world.machine.bodies.insert(PACKAGE_URL.into(), body);
+    world.machine.pkgutil.output = "Status: no signature\n".into();
+    world.run_on_day(0);
+    world.run_on_day(1);
+    world.machine.bodies.remove(PACKAGE_URL);
+    world.run_on_day(2);
+    assert_eq!(world.state().state.failures, 2);
+    assert_eq!(world.state().failed_sequence, Some(3));
+}
+
+/// A version opened in Installer waits there for a person: the next
+/// version does not take its package away, whatever becomes of its own.
+#[test]
+fn keeps_the_package_that_waits_in_installer() {
+    let next = "tsubame-0.3.0-macos-arm64.pkg";
+    let both = vec![PACKAGE.to_string(), next.to_string()];
+    let waiting = || {
+        let mut world = World::new();
+        world.run_on_day(0);
+        assert_eq!(world.state().offered.as_deref(), Some("0.2.0"));
+        world.release("0.3.0", 4);
+        world
+    };
+    let mut world = waiting();
+    let first = fs::read(world.config.downloads.join(PACKAGE)).unwrap();
+    world.run_on_day(1);
+    assert_eq!(world.outcome(), Some(Outcome::Offered));
+    assert_eq!(world.machine.opened.len(), 2);
+    assert_eq!(world.downloaded(), both);
+    let kept = fs::read(world.config.downloads.join(PACKAGE)).unwrap();
+    assert_eq!(kept, first);
+    world.run_on_day(2);
+    assert_eq!(world.machine.opened.len(), 2);
+    assert_eq!(world.downloaded(), both);
+    // Never more than the last two.
+    world.release("0.4.0", 5);
+    world.run_on_day(3);
+    assert_eq!(
+        world.downloaded(),
+        vec![next.to_string(), "tsubame-0.4.0-macos-arm64.pkg".into()]
+    );
+    // Installed: nothing is kept.
+    world.config.installed = Version::parse("0.4.0").unwrap();
+    world.run_on_day(4);
+    assert_eq!(world.outcome(), Some(Outcome::UpToDate));
+    assert!(world.downloaded().is_empty());
+
+    // The next one refused, not there, or not to be read.
+    type Change = fn(&mut World);
+    let changes: [(Change, usize); 4] = [
+        (
+            |w| w.machine.pkgutil.output = "Status: no signature\n".into(),
+            1,
+        ),
+        (|w| w.machine.unreachable_at = Some(NEXT_URL), 1),
+        (|w| drop(w.machine.bodies.remove(NEXT_URL)), 1),
+        (|w| w.machine.assessment = Err("no answer".into()), 2),
+    ];
+    for (change, left) in changes {
+        let mut world = waiting();
+        change(&mut world);
+        assert_eq!(world.run_on_day(1).code, 1);
+        assert_eq!(world.downloaded(), both[..left], "{}", world.result());
+        assert_eq!(world.state().offered.as_deref(), Some("0.2.0"));
+        assert_eq!(world.machine.opened.len(), 1);
+    }
+
+    // A package goes that waits no more: refused when it is checked again,
+    // of a version newer than the release's now, or installed.
+    let mut world = World::new();
+    world.run_on_day(0);
+    world.machine.pkgutil.output = "Status: no signature\n".into();
     world.run_now();
-    assert_eq!(world.outcome(), Some(Outcome::NotInstalled));
-    assert!(world.result().contains("longer than"), "{}", world.result());
-    assert!(world.machine.opened.is_empty());
+    assert!(world.downloaded().is_empty());
+    let mut world = waiting();
+    world.run_on_day(1);
+    world.release("0.2.5", 5);
+    world.run_on_day(2);
+    let now = vec!["tsubame-0.2.5-macos-arm64.pkg".to_string()];
+    assert_eq!(world.downloaded(), now);
+    let mut world = waiting();
+    world.config.installed = Version::parse("0.2.0").unwrap();
+    world.run_on_day(1);
+    assert_eq!(world.downloaded(), vec![next.to_string()]);
+}
+
+/// Two versions wait in Installer, and the older one is installed, or
+/// installed last: the newer one is opened again, once.
+#[test]
+fn opens_a_version_again_after_another_was_installed() {
+    let mut world = World::new();
+    world.run_on_day(0);
+    world.release("0.3.0", 4);
+    world.run_on_day(1);
+    assert_eq!(world.machine.opened.len(), 2);
+    assert_eq!(world.state().offered_to.as_deref(), Some("0.1.0"));
+    world.config.installed = Version::parse("0.2.0").unwrap();
+    for day in 2..5 {
+        world.run_on_day(day);
+        assert_eq!(world.outcome(), Some(Outcome::Offered));
+        assert_eq!(world.machine.opened.len(), 3, "{day}");
+    }
+    let newest = world.config.downloads.join("tsubame-0.3.0-macos-arm64.pkg");
+    assert_eq!(world.machine.opened.last(), Some(&newest));
+    assert_eq!(world.state().offered_to.as_deref(), Some("0.2.0"));
+    // The same version installed again changes nothing.
+    world.config.program = Some("101".into());
+    world.run_on_day(5);
+    assert_eq!(world.machine.opened.len(), 3);
+    // Up to date: nothing is remembered as opened.
+    world.config.installed = Version::parse("0.3.0").unwrap();
+    world.run_on_day(6);
+    assert_eq!(world.outcome(), Some(Outcome::UpToDate));
+    assert_eq!(
+        (world.state().offered, world.state().offered_to),
+        (None, None)
+    );
 }
 
 /// Checks 4 and 5, in that order, each refusal counted.
@@ -1367,6 +1554,36 @@ fn acts_only_once_its_state_is_kept() {
         world.run();
         assert_eq!(world.machine.opened.len(), 1);
     }
+    for name in STATE_FILES {
+        // Kept before the download, and not after it: not opened.
+        let mut world = World::new();
+        let new = world.config.state.join(name).with_extension("new");
+        world.machine.blocks = Some((Blocks::AtTheDownload, new.clone()));
+        for hour in 0..6 {
+            world.machine.now = NOW + hour * RETRY;
+            assert_eq!(world.run_now().code, 1);
+            assert!(world.machine.opened.is_empty());
+        }
+        // The package is there already, and it is opened once.
+        world.machine.blocks = None;
+        fs::remove_dir(&new).unwrap();
+        world.run_now();
+        world.run();
+        let packages = world.machine.fetched.iter().filter(|a| *a == PACKAGE_URL);
+        assert_eq!(packages.count(), 1);
+        assert_eq!(world.machine.opened.len(), 1);
+
+        // Kept before the opening, and not after it: the starts of that day
+        // leave Installer alone.
+        let mut world = World::new();
+        let new = world.config.state.join(name).with_extension("new");
+        world.machine.blocks = Some((Blocks::AtTheOpening, new));
+        for hour in 0..22 {
+            world.machine.now = NOW + hour * RETRY;
+            world.run();
+        }
+        assert_eq!(world.machine.opened.len(), 1, "{name}");
+    }
 }
 
 #[test]
@@ -1692,14 +1909,40 @@ fn keeps_its_state_in_the_windows_form_and_when_it_checked() {
         checked_at: Some(NOW),
         failed_sequence: Some(5),
         offered: Some("0.6.0".into()),
+        offered_to: Some("0.5.3".into()),
     };
     let text = state.render();
     assert!(text.starts_with("format 2\nsequence 7\nkey-serial 2\nfailures 1\n"));
     assert!(text.contains("outcome offered\n") && text.contains(&format!("checked-at {NOW}\n")));
     assert!(
-        text.ends_with("failed-sequence 5\noffered 0.6.0\nend 11\n"),
+        text.ends_with("failed-sequence 5\noffered 0.6.0\noffered-to 0.5.3\nend 12\n"),
         "{text}"
     );
     assert_eq!(MacState::parse(&text), Ok(state));
     assert!(MacState::parse("failures 0\nchecked-at soon\n").is_err());
+    let wrong = text.replace("offered-to 0.5.3", "offered-to 0.5");
+    assert!(MacState::parse(&wrong).is_err());
+}
+
+/// The state as 0.5.2 writes it, which every later version must read: the
+/// version it opened is not opened again, and is not taken for one that
+/// another version opened.
+#[test]
+fn reads_the_state_of_0_5_2() {
+    let kept = "format 2\nsequence 3\nkey-serial 2\nfailures 0\nchecked 2026-12-26T10:00:00Z\noutcome offered\nversion 0.2.0\nresult 0.2.0 is downloaded and checked, and open in Installer, which asks for an administrator's password to install it\nchecked-at 1797900000\noffered 0.2.0\nend 10\n";
+    let read = MacState::parse(kept).unwrap();
+    assert_eq!(read.offered.as_deref(), Some("0.2.0"));
+    assert_eq!(read.offered_to, None);
+    assert_eq!(read.render(), kept);
+    let mut world = World::new();
+    let serial = format!("key-serial {SERIAL}\n");
+    world.put("state.txt", &kept.replace("key-serial 2\n", &serial));
+    world.run_on_day(1);
+    assert_eq!(
+        world.outcome(),
+        Some(Outcome::Offered),
+        "{}",
+        world.result()
+    );
+    assert!(world.machine.opened.is_empty());
 }

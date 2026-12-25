@@ -546,7 +546,9 @@ three ways:
   counts. After three refusals of the same manifest, the daily check still
   reads the statement and the manifest but downloads nothing until the
   manifest changes, or until someone runs `scheduled --now`. Trouble with
-  the connection does not count.
+  the download does not count: no connection, a package that is not in the
+  release, or one longer than the manifest says, where the download stops.
+  The next day's check tries again.
 - **Could not be checked** (`cannot-check`): an answer from `pkgutil` or
   Gatekeeper, or a package, that this version cannot read. It is never taken
   as passed. The package is kept, unopened, and checked again at the next
@@ -567,6 +569,12 @@ as `offered`; the settings app says so and says how to install it by hand.
 After the installation the user logs out and in, and the next check deletes
 the package.
 
+When a newer version comes while one waits, it is opened too, and the package
+of the one before stays until a version is installed or a third one comes: its
+Installer window may still be open. A release that goes back to an earlier
+version takes the package away. If the user then installs the older of the
+two, or installs it last, the next check opens the newer one again, once.
+
 The updater has no privileged helper, no root process and no service that
 another program could call.
 
@@ -578,9 +586,11 @@ In its container:
   `state.txt`, its copy `state.copy.txt`, `update.log` (as on Windows) and
   `lock`. The state has the lines of the Windows updater's `state.txt`, with
   `checked-at` (seconds since 1970), `failed-sequence` (the manifest whose
-  packages were refused) and `offered` (the version opened in Installer).
+  packages were refused), `offered` (the version opened in Installer) and
+  `offered-to` (the version installed then). An updater ignores lines it does
+  not know, as 0.5.2 does `offered-to`.
 - `Library/Caches/io.github.tattsun.tsubame.updater`: the package, until it
-  is installed.
+  is installed, and the one that waited before it.
 
 In `~/Library/Preferences`, the domain `io.github.tattsun.tsubame.update`:
 `AutomaticChecks`, the switch, and `LastCheck`, the lines of `status.txt`

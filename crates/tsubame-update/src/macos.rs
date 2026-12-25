@@ -40,10 +40,11 @@
 //! this version cannot read, or a package it cannot, is no refusal and no
 //! pass: the package is kept, unopened, and checked again at the next
 //! check ([`Verdict::Unclear`]). The package stays in the program's own
-//! container from its download to Installer. The daily run opens a version
-//! there once ([`MacState::offered`]; a run by hand opens it again), and
-//! Installer asks the user for an administrator's password. The program
-//! installs nothing itself.
+//! container from its download to Installer, and stays while it waits there
+//! (`waiting`). The daily run opens a version there once
+//! ([`MacState::offered`]; a run by hand opens it again), and Installer asks
+//! the user for an administrator's password. The program installs nothing
+//! itself.
 //!
 //! What a run learned of the manifest's and the statement's numbers is on
 //! the disk before it downloads anything (`Report::keep_state`), in two
@@ -318,9 +319,11 @@ pub struct Ended {
 /// What the program remembers: the lines of the Windows updater's
 /// `state.txt` (crate::state), with when the last check ended in seconds
 /// (`checked-at`), the sequence number of the manifest whose packages were
-/// refused (`failed-sequence`: a new manifest clears the count), and the
-/// version last opened in Installer (`offered`). They stand between two
-/// lines of the Mac's own, by which a file that is not whole is known:
+/// refused (`failed-sequence`: a new manifest clears the count), the
+/// version last opened in Installer (`offered`), and the version installed
+/// then (`offered-to`; 0.5.2 neither writes nor reads that line). They stand
+/// between two lines of the Mac's own, by which a file that is not whole is
+/// known:
 ///
 /// ```text
 /// format 2
@@ -338,9 +341,13 @@ pub struct MacState {
     pub checked_at: Option<u64>,
     pub failed_sequence: Option<u64>,
     /// The version opened in Installer: not opened again but by a run by
-    /// hand, and shown as waiting to be installed, until a newer one comes or
-    /// it is installed.
+    /// hand, and shown as waiting to be installed, until a newer one comes,
+    /// or it or another version is installed.
     pub offered: Option<String>,
+    /// The version installed when that one was opened, if known. Another one
+    /// installed since, and `offered` still newer: that one was not
+    /// installed, or was replaced, so it is opened again.
+    pub offered_to: Option<String>,
 }
 
 /// The first line of the state's files.
@@ -374,17 +381,20 @@ impl MacState {
             state,
             ..MacState::default()
         };
+        let version = |name: &str, value: &str| -> Result<String, String> {
+            Version::parse(value)
+                .map(|version| version.to_string())
+                .ok_or(format!("state.txt has a wrong {name}: {value:?}"))
+        };
         for line in lines {
             if let Some(value) = line.strip_prefix("checked-at ") {
                 read.checked_at = Some(number("checked-at", value)?);
             } else if let Some(value) = line.strip_prefix("failed-sequence ") {
                 read.failed_sequence = Some(number("failed-sequence", value)?);
             } else if let Some(value) = line.strip_prefix("offered ") {
-                read.offered = Some(
-                    Version::parse(value)
-                        .ok_or(format!("state.txt has a wrong offered: {value:?}"))?
-                        .to_string(),
-                );
+                read.offered = Some(version("offered", value)?);
+            } else if let Some(value) = line.strip_prefix("offered-to ") {
+                read.offered_to = Some(version("offered-to", value)?);
             }
         }
         Ok(read)
@@ -400,6 +410,9 @@ impl MacState {
         }
         if let Some(version) = &self.offered {
             text.push_str(&format!("offered {version}\n"));
+        }
+        if let Some(version) = &self.offered_to {
+            text.push_str(&format!("offered-to {version}\n"));
         }
         let lines = text.lines().count();
         text.push_str(&format!("end {lines}\n"));
@@ -816,7 +829,8 @@ impl Report<'_> {
 /// Why a download, or the checks of the package, came to nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Failed {
-    /// The connection or this computer: may well work next time.
+    /// The connection, this computer, or a release without its package: may
+    /// well work next time.
     Trouble(String),
     /// What arrived was refused: counted, so that the same package is not
     /// fetched every day.
@@ -1151,8 +1165,9 @@ fn scheduled(mut report: Report<'_>, machine: &mut dyn Machine, by_hand: bool) -
     let version = offered.manifest.version;
     let installer = match decision {
         Decision::UpToDate => {
-            clean(&config.downloads, None);
+            clean(&config.downloads, &[]);
             report.state.offered = None;
+            report.state.offered_to = None;
             let why = format!("up to date ({}; the latest is {version})", config.installed);
             return report.end(Outcome::UpToDate, Some(&version), &why, 0);
         }
@@ -1173,7 +1188,14 @@ fn scheduled(mut report: Report<'_>, machine: &mut dyn Machine, by_hand: bool) -
         );
         return report.end(Outcome::Waiting, Some(&version), &why, 0);
     }
-    if !by_hand && report.state.offered.as_deref() == Some(version.to_string().as_str()) {
+    let installed = config.installed.to_string();
+    let opened = report.state.offered.as_deref() == Some(version.to_string().as_str())
+        && report
+            .state
+            .offered_to
+            .as_ref()
+            .is_none_or(|to| *to == installed);
+    if !by_hand && opened {
         let why = format!(
             "{version} was downloaded, checked and opened in Installer before; it waits to be installed"
         );
@@ -1184,12 +1206,16 @@ fn scheduled(mut report: Report<'_>, machine: &mut dyn Machine, by_hand: bool) -
     if let Err(why) = report.keep_state() {
         return not_kept(report, &version, &why);
     }
+    // Another version's package that waits in Installer stays there,
+    // whatever becomes of this one.
+    let waiting = waiting(config, &report.state, version);
+    let waiting = waiting.as_deref();
     let refused = |report: &mut Report<'_>| {
-        clean(&config.downloads, None);
+        clean(&config.downloads, waiting.as_slice());
         report.state.state.failures += 1;
         report.state.failed_sequence = Some(sequence);
     };
-    let path = match download(&mut report, machine, &installer) {
+    let path = match download(&mut report, machine, &installer, waiting) {
         Ok(path) => path,
         Err(Failed::Trouble(why) | Failed::Unclear(why)) => {
             let why = format!("not installed: {why}");
@@ -1216,7 +1242,7 @@ fn scheduled(mut report: Report<'_>, machine: &mut dyn Machine, by_hand: bool) -
             return report.end(Outcome::CannotCheck, Some(&version), &why, 1);
         }
         Err(Failed::Trouble(why)) => {
-            clean(&config.downloads, None);
+            clean(&config.downloads, waiting.as_slice());
             let why = format!("not installed: {why}");
             return report.end(Outcome::NotInstalled, Some(&version), &why, 1);
         }
@@ -1233,6 +1259,7 @@ fn scheduled(mut report: Report<'_>, machine: &mut dyn Machine, by_hand: bool) -
             report.state.state.failures = 0;
             report.state.failed_sequence = None;
             report.state.offered = Some(version.to_string());
+            report.state.offered_to = Some(installed);
             let why = format!(
                 "{version} is downloaded and checked, and open in Installer, which asks for an administrator's password to install it"
             );
@@ -1251,13 +1278,24 @@ fn not_kept(report: Report<'_>, version: &Version, why: &str) -> Ended {
     report.end(Outcome::NotInstalled, Some(version), &why, 1)
 }
 
-/// Deletes what the downloads folder holds but `keep`.
-fn clean(dir: &Path, keep: Option<&str>) {
+/// The package of the version opened in Installer before, if it may still
+/// wait there: one between the version installed and `offered`, the one the
+/// release has now. Its window may need the file when the user goes on, a day
+/// or a week later. (One newer than the release's was withdrawn: it is not
+/// kept.)
+fn waiting(config: &Config, state: &MacState, offered: Version) -> Option<String> {
+    let version = Version::parse(state.offered.as_deref()?)?;
+    (config.installed < version && version < offered)
+        .then(|| Platform::Macos.installer_name(&version, config.arch))
+}
+
+/// Deletes what the downloads folder holds but the files `keep`.
+fn clean(dir: &Path, keep: &[&str]) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        if keep.is_some_and(|name| entry.file_name() == name) {
+        if keep.iter().any(|name| entry.file_name() == *name) {
             continue;
         }
         let _ = fs::remove_file(entry.path());
@@ -1265,15 +1303,19 @@ fn clean(dir: &Path, keep: Option<&str>) {
 }
 
 /// The package, in the downloads folder with its size and SHA-256 (check
-/// 3): the one fetched before if it still has them, else fetched now.
+/// 3): the one fetched before if it still has them, else fetched now. What
+/// else the folder holds goes, but for the package `waiting`.
 fn download(
     report: &mut Report<'_>,
     machine: &mut dyn Machine,
     installer: &Installer,
+    waiting: Option<&str>,
 ) -> Result<PathBuf, Failed> {
     let config = report.config;
     let path = config.downloads.join(&installer.name);
-    clean(&config.downloads, Some(&installer.name));
+    let mut keep = vec![installer.name.as_str()];
+    keep.extend(waiting);
+    clean(&config.downloads, &keep);
     if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
         if matches_manifest(machine, &path, installer).is_ok() {
             report.say(&format!("{} was downloaded before", installer.name));
@@ -1293,9 +1335,11 @@ fn download(
             return Err(Failed::Trouble(why));
         }
     };
+    // Not there says nothing against the package, which may be there
+    // tomorrow; counted, three such days would end the daily tries.
     if fetched == Fetched::NotFound {
         let _ = fs::remove_file(&part);
-        return Err(Failed::Refused(
+        return Err(Failed::Trouble(
             "the package the manifest names is not in the release".into(),
         ));
     }
