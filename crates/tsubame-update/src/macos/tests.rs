@@ -20,6 +20,8 @@ const TEAM: &str = "ABCDE12345";
 /// accepts.
 const SERIAL: u64 = CI_KEY_SERIAL_FLOOR;
 const PACKAGE: &str = "tsubame-0.2.0-macos-arm64.pkg";
+/// The fingerprint of a key no updater has.
+const OTHER_KEY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const PACKAGE_URL: &str =
     "https://github.com/tattsun/tsubame/releases/download/v0.2.0/tsubame-0.2.0-macos-arm64.pkg";
 
@@ -612,7 +614,7 @@ fn installs_only_a_newer_version_from_a_manifest_not_older() {
     );
     assert_eq!(world.state().state.sequence, Some(9));
 
-    // Too old for the version offered.
+    // Too old for the version offered: only a person can install it.
     let mut world = World::new();
     let text = world.manifest_text().replace(
         "\"minimum_version\": \"0.1.0\"",
@@ -620,7 +622,7 @@ fn installs_only_a_newer_version_from_a_manifest_not_older() {
     );
     world.publish(&text, MACOS_NAMESPACE);
     world.run_now();
-    assert_eq!(world.outcome(), Some(Outcome::NotInstalled));
+    assert_eq!(world.outcome(), Some(Outcome::InstallByHand));
     assert!(
         world.result().contains("install it by hand"),
         "{}",
@@ -628,20 +630,105 @@ fn installs_only_a_newer_version_from_a_manifest_not_older() {
     );
 
     // The CI key may not change keys.
+    for (key, says) in [
+        (crate::keys::SIGNING_FINGERPRINT, "changes keys"),
+        (crate::keys::SPARE_FINGERPRINT, "changes the spare key"),
+    ] {
+        let mut world = World::new();
+        let text = world.manifest_text().replace(key, OTHER_KEY);
+        world.publish(&text, MACOS_NAMESPACE);
+        world.run_now();
+        assert_eq!(world.outcome(), Some(Outcome::InstallByHand));
+        assert!(world.result().contains(says), "{}", world.result());
+        assert_eq!(world.state().state.sequence, None);
+        assert!(world.machine.opened.is_empty());
+        // Said also by hand, which remembers nothing.
+        let ended = run(&world.config, Mode::Check, &mut world.machine);
+        assert_eq!(ended.code, 1);
+    }
+}
+
+/// The first release after the main key was replaced, to a version that
+/// knows the old one. Its statement signed by the spare, which both know:
+/// it says to install by hand. Signed by the new key: refused, and how long
+/// that lasts is kept.
+#[test]
+fn a_replaced_main_key_is_said() {
     let mut world = World::new();
-    let text = world.manifest_text().replace(
-        crate::keys::SIGNING_FINGERPRINT,
-        "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-    );
+    let text = world
+        .manifest_text()
+        .replace(crate::keys::SIGNING_FINGERPRINT, OTHER_KEY);
     world.publish(&text, MACOS_NAMESPACE);
+    let named = crate::statement::render(&statement(SERIAL + 1, &fingerprint(&world.ci)));
+    let signed_by = |world: &mut World, key: &PublicKey| {
+        let signature = sign(named.as_bytes(), key, crate::statement::NAMESPACE);
+        let bodies = &mut world.machine.bodies;
+        bodies.insert(crate::STATEMENT_URL.into(), named.clone().into_bytes());
+        bodies.insert(crate::STATEMENT_SIGNATURE_URL.into(), signature);
+    };
+    signed_by(&mut world, &ci_key(0x73));
     world.run_now();
-    assert_eq!(world.outcome(), Some(Outcome::NotInstalled));
-    assert!(
-        world.result().contains("changes keys"),
+    assert_eq!(world.outcome(), Some(Outcome::Refused));
+    let first = Some(state::utc(NOW));
+    assert_eq!(world.state().state.failing_since, first);
+    world.machine.now = NOW + BETWEEN;
+    world.run();
+    assert_eq!(world.state().state.failing_since, first);
+    signed_by(&mut world, &Trusted::compiled().spare);
+    world.run_now();
+    assert_eq!(
+        world.outcome(),
+        Some(Outcome::InstallByHand),
         "{}",
         world.result()
     );
+    assert_eq!(world.state().state.key_serial, Some(SERIAL + 1));
+    assert_eq!(world.state().state.failing_since, None);
     assert!(world.machine.opened.is_empty());
+}
+
+/// Since when the checks have come to nothing: kept over them, whatever
+/// each came to, shown to the settings app, and gone with the first that
+/// comes to something.
+#[test]
+fn keeps_since_when_the_checks_come_to_nothing() {
+    let mut world = World::new();
+    world.machine.unreachable = Some("no connection".into());
+    let ended = world.run();
+    let since = format!("failing-since {}\n", state::utc(NOW));
+    assert!(ended.status.unwrap().contains(&since));
+    world.machine.unreachable = None;
+    let signature = world.machine.bodies.remove(crate::MACOS_SIGNATURE_URL);
+    for (day, change, outcome) in [
+        (1, None, Outcome::NotSigned),
+        (2, signature, Outcome::NotInstalled),
+    ] {
+        if let Some(signature) = change {
+            let bodies = &mut world.machine.bodies;
+            bodies.insert(crate::MACOS_SIGNATURE_URL.into(), signature);
+            world.machine.pkgutil.output = "Status: no signature\n".into();
+        }
+        world.machine.now = NOW + day * BETWEEN;
+        let ended = world.run();
+        assert_eq!(world.outcome(), Some(outcome), "{}", world.result());
+        assert!(ended.status.unwrap().contains(&since), "{day}");
+    }
+    // A start that is not due changes nothing.
+    assert_eq!(world.run().status, None);
+    world.machine.pkgutil = good_pkgutil();
+    world.machine.now = NOW + 3 * BETWEEN;
+    let ended = world.run();
+    assert_eq!(world.outcome(), Some(Outcome::Offered));
+    assert!(!ended.status.unwrap().contains("failing-since"));
+    assert_eq!(world.state().state.failing_since, None);
+    // A clock that was set back: since the check that says so.
+    let mut world = World::new();
+    world.machine.unreachable = Some("no connection".into());
+    world.run();
+    world.machine.now = NOW - BETWEEN;
+    world.run();
+    let state = world.state().state;
+    assert_eq!(state.failing_since, Some(state::utc(NOW - BETWEEN)));
 }
 
 /// Check 3: a package that is not the manifest's, counted.
@@ -1687,6 +1774,7 @@ fn keeps_its_state_in_the_windows_form_and_when_it_checked() {
             checked: Some("2026-12-22T10:00:00Z".into()),
             outcome: Some(Outcome::Offered),
             version: Some("0.6.0".into()),
+            failing_since: None,
             result: Some("opened".into()),
         },
         checked_at: Some(NOW),

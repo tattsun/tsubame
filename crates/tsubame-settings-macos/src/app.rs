@@ -139,15 +139,17 @@ impl App {
     /// The updater's switch and what it last found, as the Swift layer read
     /// them from its preferences (docs/updater.md, "macOS"): `on`, the
     /// user's (absent: on) or the organisation's; `forced`, whether a
-    /// configuration profile decides; `last`, the lines of `LastCheck`.
+    /// configuration profile decides; `last`, the lines of `LastCheck`;
+    /// `now`, the clock, in seconds since 1970.
     /// The updater is in every bundle, so it is always there to switch.
-    pub fn set_updates(&mut self, on: bool, forced: bool, last: Option<&str>) {
+    pub fn set_updates(&mut self, on: bool, forced: bool, last: Option<&str>, now: u64) {
         self.settings.set_updates(Updates {
             answer: Some(on),
             policy: forced.then_some(on),
             installed: true,
             last: last.and_then(LastCheck::parse),
             older: Vec::new(),
+            now: Some(now),
         });
     }
 
@@ -427,7 +429,9 @@ mod tests {
             view[start..end].to_string()
         };
         let last = "checked 2026-12-22T10:00:00Z\noutcome offered\nversion 0.6.0\nresult opened\n";
-        app.set_updates(true, false, Some(last));
+        // An hour after that check.
+        let now = 1_797_937_200;
+        app.set_updates(true, false, Some(last), now);
         let view = app.view();
         let switch = item_of(&view);
         assert!(switch.contains("\"kind\":\"toggle\""), "{switch}");
@@ -443,12 +447,20 @@ mod tests {
             view.contains("0.6.0 をダウンロードして確かめ、インストーラーで開きました。"),
             "{view}"
         );
+        assert!(!view.contains("2 週間以上"), "{view}");
+        // Two weeks without another check.
+        app.set_updates(true, false, Some(last), now + 14 * 24 * 60 * 60);
+        let view = app.view();
+        assert!(
+            view.contains("2 週間以上、更新を確認できていません。"),
+            "{view}"
+        );
         // Switched off by the user, and by an organisation.
-        app.set_updates(false, false, None);
+        app.set_updates(false, false, None, now);
         let view = app.view();
         assert!(item_of(&view).contains("\"on\":false"));
         assert!(view.contains("最後の確認: まだありません"), "{view}");
-        app.set_updates(false, true, None);
+        app.set_updates(false, true, None, now);
         let view = app.view();
         assert!(item_of(&view).contains("\"enabled\":false"));
         assert!(view.contains("組織の設定でオフになっています。"), "{view}");

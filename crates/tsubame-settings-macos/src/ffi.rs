@@ -186,7 +186,10 @@ pub unsafe extern "C" fn tsubame_settings_updates(
 ) -> *mut c_char {
     // SAFETY: as the caller promises.
     let last = unsafe { text(last) };
-    with_app(|app| app.set_updates(on, forced, last))
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    with_app(|app| app.set_updates(on, forced, last, now))
 }
 
 /// The user chose value `index` of the choice `id`.

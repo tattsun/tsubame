@@ -801,6 +801,11 @@ impl Report<'_> {
         state.checked = Some(state::utc(self.now));
         state.outcome = Some(outcome);
         state.version = version.map(Version::to_string);
+        // The first of the checks in a row that came to nothing; not one
+        // ahead of a clock that was set back.
+        let ended = state::utc(self.now);
+        let first = state.failing_since.take().filter(|since| *since <= ended);
+        state.failing_since = (!outcome.settled()).then(|| first.unwrap_or(ended));
         state.result = Some(result.to_string());
         self.state.checked_at = Some(self.now);
         if let Err(error) = self.keep_state() {
@@ -1054,6 +1059,14 @@ fn offered(
     Ok(Offered { manifest, role })
 }
 
+/// How a run ends whose manifest `why` keeps from being acted on.
+fn refused_by(why: &decide::Refusal) -> Outcome {
+    match why.by_hand() {
+        true => Outcome::InstallByHand,
+        false => Outcome::NotInstalled,
+    }
+}
+
 fn situation<'a>(config: &'a Config, report: &Report<'_>, role: Role) -> Situation<'a> {
     Situation {
         installed: config.installed,
@@ -1101,7 +1114,7 @@ fn check(report: Report<'_>, machine: &mut dyn Machine) -> Ended {
             report.end(Outcome::UpToDate, Some(&version), &why, 0)
         }
         Decision::Refuse(why) => report.end(
-            Outcome::NotInstalled,
+            refused_by(&why),
             Some(&version),
             &format!("not installed: {why}"),
             1,
@@ -1157,8 +1170,9 @@ fn scheduled(mut report: Report<'_>, machine: &mut dyn Machine, by_hand: bool) -
             return report.end(Outcome::UpToDate, Some(&version), &why, 0);
         }
         Decision::Refuse(why) => {
+            let outcome = refused_by(&why);
             let why = format!("not installed: {why}");
-            return report.end(Outcome::NotInstalled, Some(&version), &why, 1);
+            return report.end(outcome, Some(&version), &why, 1);
         }
         Decision::Install { installer, .. } => installer.clone(),
     };
