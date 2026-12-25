@@ -8,7 +8,7 @@
 #
 # TRY_MINUTES: how long. TRY_FIRST: old or new, which begins.
 # TRY_ROUNDS: rounds in a block: into a Chrome just opened, the same with
-# the disk's cache thrown away and the processors busy, into one open
+# Chrome stopped for a moment in the word, the same with the disk's cache thrown away and the processors busy, into one open
 # already, the same with Chrome stopped for a moment in the word, and with
 # the input method stopped.
 # TRY_SEED: a number; when and how long they are stopped is the same for
@@ -22,7 +22,7 @@ evidence=$2
 mkdir -p "$evidence"
 evidence=$(cd "$evidence" && pwd)
 minutes=${TRY_MINUTES:-30} first=${TRY_FIRST:-old} seed=${TRY_SEED:-1}
-read -r fresh cold warm app_stopped im_stopped <<< "${TRY_ROUNDS:-3 8 10 20 10}"
+read -r fresh fresh_stopped cold warm app_stopped im_stopped <<< "${TRY_ROUNDS:-3 5 3 6 14 8}"
 installed="$TSUBAME_INPUT_METHODS/tsubame.app"
 own="$HOME/Library/Input Methods/tsubame.app"
 tools=$(mktemp -d /tmp/typing.XXXXXX)
@@ -181,8 +181,8 @@ round() {
   stopped=- stopper=""
   from=$(clock)
   case "$1 $2" in
-    "warm app-stopped") stop_for_a_moment "$(pgrep -o -f "user-data-dir=$profile")" ;;
-    "warm im-stopped") stop_for_a_moment "$(pgrep -x tsubame | head -n 1)" ;;
+    *" app-stopped") stop_for_a_moment "$(pgrep -o -f "user-data-dir=$profile")" ;;
+    *" im-stopped") stop_for_a_moment "$(pgrep -x tsubame | head -n 1)" ;;
   esac
   "$tools/type-keys" nihongo
   if [ "$1" = fresh ]; then
@@ -261,11 +261,17 @@ while [ "$SECONDS" -lt "$end" ]; do
     block=$((block + 1))
     began=$(clock) at=$SECONDS
     swap "$label"
+    # The same moments for both builds of a pair.
+    RANDOM=$(((block + 1) / 2 * 100 + seed))
     # One round that is not compared: the first of a new process.
     if open_chrome; then round first idle; fi
     close_chrome
     for _ in $(seq "$fresh"); do
       if open_chrome; then round fresh idle; fi
+      close_chrome
+    done
+    for _ in $(seq "$fresh_stopped"); do
+      if open_chrome; then round fresh app-stopped; fi
       close_chrome
     done
     for _ in $(seq "$cold"); do
@@ -277,7 +283,6 @@ while [ "$SECONDS" -lt "$end" ]; do
     done
     if open_chrome; then
       round first idle
-      RANDOM=$(((block + 1) / 2 * 100 + seed))
       for _ in $(seq "$warm"); do round warm idle; done
       for _ in $(seq "$app_stopped"); do round warm app-stopped; done
       for _ in $(seq "$im_stopped"); do round warm im-stopped; done
