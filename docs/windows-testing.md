@@ -204,6 +204,7 @@ the *typing* column; its section has the differences.
 | 無変換 | the next kana mode ([below](#the-mode-keys)) | katakana, half-width katakana, hiragana in turn | hiragana, katakana, half-width katakana in turn |
 | Ctrl+. | | in live conversion: the next phrase the model was unsure of | the same |
 | Ctrl+F7 | word registration, with the selected text as the word | as F7 | as F7 |
+| Ctrl+Shift+F10 | private mode on or off, for every program | as F10 | as F10 |
 
 Ctrl+Z, or Backspace over all of it, right after a commit: the application
 undoes or deletes the text, and tsubame forgets what the commit taught it.
@@ -438,17 +439,30 @@ number. -->
 
 ### Settings, words and the dictionary tool
 
-1. **The menu.** Right-click the あ / A next to the clock: 単語の登録,
-   辞書ツール, 設定. In a program run as administrator and in a sandboxed
-   one the three are greyed, with a line saying why.
+1. **The menu.** Right-click the あ / A next to the clock: プライベート モード,
+   単語の登録, 辞書ツール, 設定. In a program run as administrator and in a
+   sandboxed one all four are greyed, with a line saying why.
 1. **Ctrl+F7.** Select a word and press Ctrl+F7 in Japanese input: word
    registration opens with the word filled in. Once registered, it is a
    candidate at once.
 1. **The settings window** works with the keyboard alone (Ctrl+Tab for the
    pages, Tab, Alt with the underlined letters).
-1. **Private mode** (全般, or `tsubame settings set private on`). While it
-   is on, nothing typed in any program is learned or suggested. It is off
-   again when the host restarts.
+1. **Private mode**: from the menu of あ / A, with Ctrl+Shift+F10 in Japanese
+   input with nothing typed, on the settings' 全般 page, or `tsubame settings
+   set private on`. While it is on, nothing typed in any program is learned
+   or suggested, and あ / A is a white box with a dark letter in every
+   program, light and dark taskbar alike.
+   * End `tsubame-host.exe` in Task Manager and type on: it is still on.
+     Commit something first thing after that, then switch it off: that word is
+     not among the suggestions.
+   * Sign out and in again (then once more with a restart of the PC, and once
+     with fast startup's *Shut down*): it is off, and the first list of
+     candidates or suggestions says so in two lines, once. The settings' 全般
+     page says it until you have opened it once. あ / A has no mark.
+   * Switch it on, end the host, delete `private.session` in
+     `%LOCALAPPDATA%\tsubame`, and type: あ / A gets a small mark ("!"), and
+     the first list says that private mode ended. Opening the menu of あ / A
+     takes the mark away.
 1. **What was learned** (覚えたこと). The page shows counts, and a list only
    after you press its button. Delete all rows of a reading and convert it
    again: the conversion is as before you chose.

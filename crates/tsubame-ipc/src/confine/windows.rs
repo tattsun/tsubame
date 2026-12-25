@@ -47,7 +47,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, GetTokenInformation, LookupPrivilegeNameW, SE_PRIVILEGE_REMOVED,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
-    TokenIntegrityLevel, TokenPrivileges,
+    TokenIntegrityLevel, TokenPrivileges, TokenStatistics,
 };
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
@@ -228,6 +228,22 @@ fn token_words(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<
         return Err(last_error());
     }
     Ok(words)
+}
+
+/// The number of the logon session this process's token belongs to
+/// ([`crate::logon`]).
+pub(crate) fn logon_id() -> io::Result<u64> {
+    let token = own_token(TOKEN_QUERY)?;
+    let words = token_words(raw(&token), TokenStatistics)?;
+    // A TOKEN_STATISTICS starts with two LUIDs, the token's own and the
+    // logon session's (AuthenticationId), each LowPart, HighPart.
+    match words[..] {
+        [_, _, low, high, ..] => Ok(u64::from(high) << 32 | u64::from(low)),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the token's statistics are shorter than their structure",
+        )),
+    }
 }
 
 /// The LUIDs of the privileges `token` has (enabled or not).

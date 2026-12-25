@@ -53,6 +53,7 @@ pub mod late;
 pub mod live;
 mod moving;
 pub mod neural;
+pub mod private;
 mod romaji;
 mod sandbox;
 pub mod settings;
@@ -68,7 +69,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use tsubame_core::{Dictionary, Request, Session, VerifyPart};
+use tsubame_ipc::logon::Logon;
 use tsubame_ipc::proto::{EngineState, Protections};
+use tsubame_ipc::store::PrivateDir;
 use tsubame_ipc::transport::{Endpoint, Listener, ListenerCloser, TransportError};
 
 use conn::Conn;
@@ -136,6 +139,12 @@ pub struct HostOptions {
     /// Whether and where the user dictionary and learning data are kept.
     /// Not at all by default.
     pub user_data: UserDataOptions,
+    /// The sign-in this host runs in, if private mode is to last as long as
+    /// that, also when the host is replaced meanwhile: it then keeps a
+    /// record of private mode with the user data ([`private`]).
+    /// `tsubame-host` passes it on Windows. `None` (the default): private
+    /// mode is in the host's memory only and ends with it.
+    pub logon: Option<Logon>,
     /// Whether to serve sandboxed processes too, through the sandboxed
     /// endpoint that belongs to `endpoint`, with the rules for untrusted
     /// clients (see `docs/ipc-security.md`). Off by default; `tsubame-host`
@@ -179,6 +188,7 @@ impl HostOptions {
             upkeep: Duration::from_secs(600),
             events: None,
             user_data: UserDataOptions::default(),
+            logon: None,
             sandboxed_endpoint: false,
             socket_status_only: false,
             warm_up_gate: None,
@@ -298,9 +308,12 @@ pub(crate) struct Shared {
     /// Whether the user has private mode on (the setting `private`): while
     /// it is, every connection but a sandboxed one, which keeps and teaches
     /// nothing in any case, is served as if it were in secure input. The
-    /// setting is the truth and writes this, under its own lock; it is
-    /// kept in memory only, so this is false whenever the host starts.
+    /// setting is the truth and writes this, under its own lock. While a
+    /// host that keeps a record of private mode has not read it yet, this
+    /// is true: what is typed meanwhile must not be kept either.
     private_mode: Arc<AtomicBool>,
+    /// [`HostOptions::logon`].
+    pub(crate) logon: Option<Logon>,
     accepted: AtomicU64,
     rejected: AtomicU64,
     /// The next connection number. Shared by both endpoints' listeners.
@@ -631,7 +644,10 @@ impl Host {
             socket_status_only: options.socket_status_only,
             events: options.events,
             stopping: AtomicBool::new(false),
-            private_mode: Arc::new(AtomicBool::new(false)),
+            private_mode: Arc::new(AtomicBool::new(
+                options.logon.is_some() && options.user_data.dir.is_some(),
+            )),
+            logon: options.logon,
             accepted: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
             next_id: AtomicU64::new(1),
@@ -804,6 +820,14 @@ impl Drop for Host {
 /// there ([`moving`]). Conversions and the requests about the user's data
 /// wait for all of it.
 fn warm_up(shared: &Shared, path: &std::path::Path, options: UserDataOptions) {
+    // Before anything else, because nothing typed is kept until this is
+    // known.
+    let private = match (&options.dir, shared.logon) {
+        (Some(dir), Some(_)) => PrivateDir::open(dir)
+            .ok()
+            .map(|dir| private::Keeper::open(shared, &dir)),
+        _ => None,
+    };
     let result = catch_unwind(AssertUnwindSafe(|| {
         let started = Instant::now();
         let dictionary = Dictionary::open(path)?;
@@ -838,7 +862,7 @@ fn warm_up(shared: &Shared, path: &std::path::Path, options: UserDataOptions) {
                         None => dir,
                     };
                     let history = HistoryFile::new(options.sealing, options.save_interval);
-                    Store::open(shared, &dictionary, dir, history)
+                    Store::open(shared, &dictionary, dir, history, private)
                 }))
                 .unwrap_or_else(|_| {
                     shared.emit(&Event::UserDataUnavailable {
@@ -847,6 +871,10 @@ fn warm_up(shared: &Shared, path: &std::path::Path, options: UserDataOptions) {
                     None
                 })
             });
+            if store.is_none() {
+                // Nothing is kept without the user's data.
+                shared.private_flag().store(false, Ordering::SeqCst);
+            }
             let user_data = store.is_some().then(|| started.elapsed());
             let event = Event::DictionaryReady {
                 entries: dictionary.num_entries(),

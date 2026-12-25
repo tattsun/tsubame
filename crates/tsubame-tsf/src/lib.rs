@@ -27,7 +27,7 @@
 //!
 //! `docs/windows-frontend.md` describes the design. On other platforms the
 //! crate has only plain computation that is tested everywhere: [`closing`],
-//! [`diff`], [`layout`] and [`notice`].
+//! [`diff`], [`icon`], [`layout`] and [`notice`].
 
 #![warn(missing_docs)]
 
@@ -67,6 +67,7 @@ pub mod guard;
 pub mod guids;
 #[cfg(windows)]
 pub mod host;
+pub mod icon;
 #[cfg(windows)]
 pub mod keys;
 pub mod layout;

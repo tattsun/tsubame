@@ -24,6 +24,14 @@
 //! window from it), and closes what opened. Elevated, it checks that none
 //! of this opens anything and that the menu says why.
 //!
+//! Private mode is switched with its key and from the same menu, and must
+//! never end without a word: the probe ends the host while it is on, types
+//! in between, and checks that the next host has it on and learned
+//! nothing. Then it takes the host's record away as well, and checks that
+//! the indicator and the first list say that private mode ended, and, with
+//! the record of another sign-in, that the first list and the settings do
+//! but not the indicator. It is off at the end.
+//!
 //! Run as an ordinary program it talks to the user's own engine host. It
 //! switches learning off while it types and back to what it was at the
 //! end, and removes the two made-up words it imports into the user
@@ -169,12 +177,13 @@ mod probe {
     };
     use tsubame_ipc::settings::{
         INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET,
-        LIVE_UNSURE, PRIVATE, ROMAJI_TABLE, SUGGEST_SHOW, Suggest,
+        LIVE_UNSURE, PRIVATE, PRIVATE_ENDED, ROMAJI_TABLE, SUGGEST_SHOW, Suggest,
     };
+    use tsubame_ipc::store::PrivateDir;
     use tsubame_ipc::transport::{Endpoint, children_stay_in_job, pipe_name, spawn_host};
     use tsubame_look::{MODEL_LINE, Palette, Rgb, SystemColors};
     use tsubame_tsf::com::{
-        BOOL, ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
+        BOOL, BSTR, ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
         ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSessionVtbl,
         ITfFnReconversion, ITfFunctionProvider, ITfInputProcessorProfileMgr, ITfKeystrokeMgr,
         ITfLangBarItemButton, ITfLangBarItemMgr, ITfRange, ITfThreadMgr, IUnknown, IUnknownVtbl,
@@ -185,8 +194,9 @@ mod probe {
         CANDIDATE_WINDOW_CLASS, CLSID_TSUBAME, DLL_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
     };
     use tsubame_tsf::layout::{self, Layout, Measured};
-    use tsubame_tsf::modebar::{MENU, unavailable_text};
+    use tsubame_tsf::modebar::{MENU, private_text, unavailable_text};
     use tsubame_tsf::modes;
+    use tsubame_tsf::notice::Note;
     use tsubame_tsf::tools::Unavailable;
     use windows_sys::Win32::Devices::Display::{
         DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
@@ -196,7 +206,7 @@ mod probe {
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE, LocalFree, WAIT_OBJECT_0,
     };
-    use windows_sys::Win32::Foundation::{LRESULT, POINT};
+    use windows_sys::Win32::Foundation::{LRESULT, POINT, SysFreeString, SysStringLen};
     use windows_sys::Win32::Foundation::{LUID, POINTL};
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
     use windows_sys::Win32::Graphics::Gdi::{
@@ -289,10 +299,10 @@ mod probe {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetDlgItem, GetMenuItemCount, GetMenuState, GetMenuStringW, HMENU, KillTimer,
-        MF_BYPOSITION, MF_GRAYED, MsgWaitForMultipleObjects, PM_QS_INPUT, PM_QS_SENDMESSAGE,
-        QS_ALLINPUT, QS_INPUT, QS_POSTMESSAGE, QS_SENDMESSAGE, SMTO_ABORTIFHUNG, SWP_NOACTIVATE,
-        SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetTimer, SetWindowPos, WM_GETTEXT,
-        WM_GETTEXTLENGTH, WM_KEYUP, WM_SYSKEYUP, WM_TIMER,
+        MF_BYPOSITION, MF_CHECKED, MF_GRAYED, MsgWaitForMultipleObjects, PM_QS_INPUT,
+        PM_QS_SENDMESSAGE, QS_ALLINPUT, QS_INPUT, QS_POSTMESSAGE, QS_SENDMESSAGE, SMTO_ABORTIFHUNG,
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetTimer, SetWindowPos,
+        WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYUP, WM_SYSKEYUP, WM_TIMER,
     };
 
     // Virtual-key codes the tests press.
@@ -851,6 +861,17 @@ mod probe {
         unsafe {
             GetGUIThreadInfo(GetCurrentThreadId(), &mut info) != 0
                 && info.flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE) != 0
+        }
+    }
+
+    /// Closes the menu this thread has open, if any. A key that is left to
+    /// the application can open one (Shift+F10 is a context menu's), and the
+    /// menu's own loop, inside the dispatching of that key, then waits for
+    /// the user for ever: a timer runs this in it.
+    unsafe extern "system" fn close_menu(_window: HWND, _message: u32, _id: usize, _time: u32) {
+        // SAFETY: no preconditions; without a menu it does nothing.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::EndMenu();
         }
     }
 
@@ -1748,6 +1769,13 @@ mod probe {
             .find(|tool| tool.is_file())
     }
 
+    /// The label of the settings window that says that private mode ended
+    /// (`ID_PRIVATE_ENDED` in crates/tsubame-settings/src/win/settings.rs).
+    const PRIVATE_ENDED_LABEL: i32 = 96;
+
+    /// The host's record of private mode, in the user's data folder.
+    const PRIVATE_RECORD: &str = "private.session";
+
     /// The visible top-level window of class `class` whose title starts
     /// with `title`.
     fn find_window(class: &str, title: &str) -> Option<HWND> {
@@ -1823,8 +1851,26 @@ mod probe {
         /// For the screenshot: the probe's window, and where to put it.
         frame: HWND,
         screenshot: Option<PathBuf>,
-        /// The items: text and whether greyed. `None` if no menu was open.
-        items: Option<Vec<(String, bool)>>,
+        /// The items. `None` if no menu was open.
+        items: Option<Vec<MenuItem>>,
+    }
+
+    /// An item of the mode button's menu, a line having no text.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct MenuItem {
+        text: String,
+        greyed: bool,
+        checked: bool,
+    }
+
+    impl MenuItem {
+        fn new(text: &str, greyed: bool) -> MenuItem {
+            MenuItem {
+                text: text.to_string(),
+                greyed,
+                checked: false,
+            }
+        }
     }
 
     thread_local! {
@@ -1859,7 +1905,11 @@ mod probe {
                 // A separator has no text; whether it counts as greyed
                 // does not matter.
                 let greyed = !text.is_empty() && state & MF_GRAYED != 0;
-                items.push((text, greyed));
+                items.push(MenuItem {
+                    text,
+                    greyed,
+                    checked: state & MF_CHECKED != 0,
+                });
             }
             let (key, frame, path) = MENU_VISIT.with(|visit| {
                 let mut visit = visit.borrow_mut();
@@ -4961,68 +5011,34 @@ mod probe {
 
             // The menu of the mode button, as a right click on the input
             // indicator opens it.
-            let button = match self.framework.as_ref().map(Framework::mode_button) {
-                Some(Ok(button)) => button,
-                _ => {
-                    self.check("tools/menu", false, "no mode button".into());
+            let key = if ordinary { u16::from(b'S') } else { VK_ESCAPE };
+            let items = match self.visit_menu(key, "menu") {
+                Ok(items) => items,
+                Err(reason) => {
+                    self.check("tools/menu", false, reason);
                     return;
                 }
             };
-            let mut frame = RECT::default();
-            // SAFETY: our own window.
-            unsafe {
-                GetWindowRect(self.frame, &mut frame);
-            }
-            let point = POINT {
-                x: (frame.left + frame.right) / 2,
-                y: frame.top + 60,
-            };
-            let screenshot = self.screenshot.as_ref().map(|path| {
-                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                path.with_file_name(format!("{stem}-menu.bmp"))
-            });
-            MENU_VISIT.with(|visit| {
-                *visit.borrow_mut() = MenuVisit {
-                    key: if ordinary { u16::from(b'S') } else { VK_ESCAPE },
-                    frame: self.frame,
-                    screenshot,
-                    items: None,
-                };
-            });
-            let area = RECT::default();
-            // SAFETY: a timer of this thread with a callback of this
-            // program; the rectangle outlives the call, which returns when
-            // the menu closes.
-            let hr = unsafe {
-                let timer = SetTimer(null_mut(), 0, 700, Some(menu_timer));
-                let hr = button.OnClick(TF_LBI_CLK_RIGHT, point, &area);
-                KillTimer(null_mut(), timer);
-                hr
-            };
-            let items = MENU_VISIT.with(|visit| visit.borrow_mut().items.take());
-            let Some(items) = items else {
-                self.check(
-                    "tools/menu",
-                    false,
-                    format!("a right click opened no menu ({})", hex(hr)),
-                );
-                return;
-            };
-            let mut expected: Vec<(String, bool)> = MENU
-                .iter()
-                .map(|(_, text, _)| (text.to_string(), !ordinary))
-                .collect();
+            let mut expected = vec![
+                MenuItem::new(&private_text(true), !ordinary),
+                MenuItem::new("", false),
+            ];
+            expected.extend(
+                MENU.iter()
+                    .map(|(_, text, _)| MenuItem::new(text, !ordinary)),
+            );
             if !ordinary {
-                expected.push((String::new(), false));
-                expected.push((unavailable_text(Unavailable::Elevated).to_string(), true));
+                expected.push(MenuItem::new("", false));
+                expected.push(MenuItem::new(unavailable_text(Unavailable::Elevated), true));
             }
             let listed: Vec<String> = items
                 .iter()
-                .map(|(text, grey)| {
+                .map(|item| {
                     format!(
-                        "{}{}",
-                        code_points(text),
-                        if *grey { " (greyed)" } else { "" }
+                        "{}{}{}",
+                        code_points(&item.text),
+                        if item.greyed { " (greyed)" } else { "" },
+                        if item.checked { " (checked)" } else { "" }
                     )
                 })
                 .collect();
@@ -5047,6 +5063,510 @@ mod probe {
                 );
                 close_window("#32770", SETTINGS_TITLE);
             }
+        }
+
+        /// Opens the menu of the mode button, as a right click on the input
+        /// indicator does, photographs it (`<the screenshot>-<picture>.bmp`)
+        /// and ends it with `key`: an item's access key, or Escape. Returns
+        /// the items it had.
+        fn visit_menu(&self, key: u16, picture: &str) -> Result<Vec<MenuItem>, String> {
+            let button = match self.framework.as_ref().map(Framework::mode_button) {
+                Some(Ok(button)) => button,
+                Some(Err(reason)) => return Err(reason),
+                None => return Err("no thread manager".into()),
+            };
+            let mut frame = RECT::default();
+            // SAFETY: our own window.
+            unsafe {
+                GetWindowRect(self.frame, &mut frame);
+            }
+            let point = POINT {
+                x: (frame.left + frame.right) / 2,
+                y: frame.top + 60,
+            };
+            let screenshot = self.screenshot.as_ref().map(|path| {
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                path.with_file_name(format!("{stem}-{picture}.bmp"))
+            });
+            MENU_VISIT.with(|visit| {
+                *visit.borrow_mut() = MenuVisit {
+                    key,
+                    frame: self.frame,
+                    screenshot,
+                    items: None,
+                };
+            });
+            let area = RECT::default();
+            // SAFETY: timers of this thread with callbacks of this
+            // program; the rectangle outlives the call, which returns when
+            // the menu closes.
+            let hr = unsafe {
+                let timer = SetTimer(null_mut(), 0, 700, Some(menu_timer));
+                // If the key closes nothing (its item is greyed), the check
+                // is to fail, not to wait for the user.
+                let limit = SetTimer(null_mut(), 0, 10_000, Some(close_menu));
+                let hr = button.OnClick(TF_LBI_CLK_RIGHT, point, &area);
+                KillTimer(null_mut(), limit);
+                KillTimer(null_mut(), timer);
+                hr
+            };
+            pump(Duration::from_millis(100));
+            MENU_VISIT
+                .with(|visit| visit.borrow_mut().items.take())
+                .ok_or_else(|| format!("a right click opened no menu ({})", hex(hr)))
+        }
+
+        /// The tooltip of the mode button, which says what its icon shows.
+        fn tooltip(&self) -> String {
+            let Some(Ok(button)) = self.framework.as_ref().map(Framework::mode_button) else {
+                return String::new();
+            };
+            let mut text: BSTR = null();
+            // SAFETY: the out-pointer is valid; the string is ours to free
+            // and has the length the system says.
+            unsafe {
+                if button.GetTooltipString(&mut text) < 0 || text.is_null() {
+                    return String::new();
+                }
+                let units = core::slice::from_raw_parts(text, SysStringLen(text) as usize);
+                let said = String::from_utf16_lossy(units);
+                SysFreeString(text);
+                said
+            }
+        }
+
+        /// Waits until the mode button's tooltip ends as `wanted`. The text
+        /// service asks the host about private mode when the keyboard
+        /// arrives in a control, at most once a second, so the keyboard
+        /// goes to the window and back.
+        fn tooltip_becomes(&self, control: HWND, wanted: &str) -> bool {
+            for _ in 0..25 {
+                if self.tooltip().ends_with(wanted) {
+                    return true;
+                }
+                self.focus(self.frame);
+                self.focus(control);
+                pump(Duration::from_millis(300));
+            }
+            self.tooltip().ends_with(wanted)
+        }
+
+        /// Private mode: its key, its item in the menu, what the indicator
+        /// shows, and that it never ends without a word when the host does.
+        /// In an elevated program (`ordinary` false), whose host keeps
+        /// nothing, the key is left to the application.
+        fn private_mode(&mut self, control: HWND, ordinary: bool) {
+            /// How the tooltip ends in private mode, and once it was lost.
+            const ON: &str = "（プライベート モード）";
+            const ENDED: &str = "（プライベート モードは終わりました）";
+            /// How it ends when there is nothing to say.
+            const HIRAGANA: &str = "ひらがな";
+            let private = || user_setting(PRIVATE).map(|(value, _)| value);
+            let ended = || user_setting(PRIVATE_ENDED).map(|(value, _)| value);
+            let on = || private().as_deref() == Some("on");
+            let off = || private().as_deref() == Some("off");
+            // Returns whether the text service consumed the key.
+            let press_key = || {
+                let eaten = counter("keys_eaten");
+                let hold = |down: bool| {
+                    key_event(VK_CONTROL, !down);
+                    key_event(VK_SHIFT, !down);
+                    pump(Duration::from_millis(30));
+                };
+                // F10 opens a menu in a window that is handed it.
+                // SAFETY: a timer of this thread with a callback of this
+                // program.
+                let timer = unsafe { SetTimer(null_mut(), 0, 200, Some(close_menu)) };
+                hold(true);
+                press(VK_F10);
+                hold(false);
+                pump(Duration::from_millis(300));
+                // SAFETY: the timer set above.
+                unsafe {
+                    KillTimer(null_mut(), timer);
+                }
+                counter("keys_eaten") > eaten
+            };
+            let switches = || counter("private_switches");
+
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            if !ordinary {
+                let before = switches();
+                let consumed = press_key();
+                let switched = switches() - before;
+                self.check(
+                    "private-mode/key-elevated",
+                    !consumed && switched == 0 && self.tooltip().ends_with(HIRAGANA),
+                    format!(
+                        "Ctrl+Shift+F10 in an elevated program is left to it: {}; private \
+                         mode switched {switched} time(s)",
+                        !consumed
+                    ),
+                );
+                return;
+            }
+            let Some(Ok(button)) = self.framework.as_ref().map(Framework::mode_button) else {
+                self.check("private-mode/key", false, "no mode button".into());
+                return;
+            };
+            let was = set_private_mode(false);
+            let plain = self.tooltip_becomes(control, HIRAGANA);
+            let ordinary_icon = self.icon_of(&button);
+
+            // The key.
+            let before = switches();
+            let consumed = press_key();
+            let switched = wait_for(Duration::from_secs(5), on);
+            let tooltip = self.tooltip();
+            let private_icon = self.icon_of(&button);
+            self.check(
+                "private-mode/key",
+                was.is_ok()
+                    && plain
+                    && consumed
+                    && switched
+                    && switches() == before + 1
+                    && tooltip.ends_with(ON)
+                    && text_of(control).is_empty(),
+                format!(
+                    "Ctrl+Shift+F10 switches private mode on: {switched} ({} time(s)); the \
+                     tooltip says so: {}; the control has {}",
+                    switches() - before,
+                    tooltip.ends_with(ON),
+                    code_points(&text_of(control))
+                ),
+            );
+            let looks = |a: &Option<Picture>, b: &Option<Picture>| match (a, b) {
+                (Some(a), Some(b)) => a.pixels != b.pixels && a.drawn > 0 && b.drawn > 0,
+                _ => false,
+            };
+            self.check(
+                "private-mode/icon",
+                looks(&ordinary_icon, &private_icon),
+                format!(
+                    "the icon in private mode differs from the ordinary one: {}; {} and {} \
+                     pixels drawn",
+                    looks(&ordinary_icon, &private_icon),
+                    private_icon.as_ref().map_or(0, |icon| icon.drawn),
+                    ordinary_icon.as_ref().map_or(0, |icon| icon.drawn)
+                ),
+            );
+
+            // In direct input it is the application's key.
+            self.set_open(false);
+            self.mode_becomes("direct");
+            let before = switches();
+            let consumed = press_key();
+            let direct = self.tooltip();
+            self.check(
+                "private-mode/key-direct",
+                !consumed && switches() == before && on() && direct.ends_with(ON),
+                format!(
+                    "Ctrl+Shift+F10 in direct input is left to the application: {}; private \
+                     mode is still on: {}; the tooltip says so in direct input too: {}",
+                    !consumed,
+                    on(),
+                    direct.ends_with(ON)
+                ),
+            );
+            self.japanese();
+
+            // The menu: checked while on; its item switches.
+            let checked = |visit: &Result<Vec<MenuItem>, String>| {
+                visit
+                    .as_ref()
+                    .ok()
+                    .and_then(|items| items.first())
+                    .map(|item| item.text == private_text(true) && item.checked)
+            };
+            let letter = u16::from(b'P');
+            let first = self.visit_menu(letter, "menu-private");
+            let switched_off = wait_for(Duration::from_secs(5), off);
+            let tooltip_off = self.tooltip();
+            let second = self.visit_menu(letter, "menu-ordinary");
+            let switched_on = wait_for(Duration::from_secs(5), on);
+            let tooltip_on = self.tooltip();
+            self.check(
+                "private-mode/menu",
+                checked(&first) == Some(true)
+                    && switched_off
+                    && tooltip_off.ends_with(HIRAGANA)
+                    && checked(&second) == Some(false)
+                    && switched_on
+                    && tooltip_on.ends_with(ON),
+                format!(
+                    "checked while on: {:?}, and choosing it switched it off: {switched_off}; \
+                     checked while off: {:?}, and choosing it switched it on: {switched_on}; \
+                     {}",
+                    checked(&first),
+                    checked(&second),
+                    [first.err(), second.err()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+            );
+
+            // The host is ended while private mode is on. What is typed
+            // until the next one is there is not learned, and private mode
+            // is on in it.
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            // On disk too, so that it is on in the next host.
+            let learning = set_learning(true)
+                && wait_for(Duration::from_secs(5), || {
+                    PrivateDir::default_path()
+                        .is_some_and(|dir| dir.is_dir() && !dir.join("learning.off").exists())
+                });
+            let kept = || {
+                let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
+                let lessons = client.user_data().ok()?.lessons;
+                Some((lessons, client.suggestion_status().ok()?.history))
+            };
+            let before = kept();
+            let (killed, _) = kill_host();
+            let gone = wait_for(Duration::from_secs(10), || host_listening().is_none());
+            type_text("sakana");
+            let shown_meanwhile = self.tooltip();
+            let ready = self.wait_for_engine(Duration::from_secs(30))
+                && wait_for(TEXT_TIMEOUT, || text_of(control) == "さかな");
+            let learning = learning && user_data().is_some_and(|status| status.learning);
+            press(VK_SPACE);
+            press(VK_SPACE);
+            press(VK_RETURN);
+            let committed = wait_for(TEXT_TIMEOUT, || {
+                !text_of(control).is_empty() && self.phase() == "idle"
+            });
+            let still = on();
+            let after = kept();
+            let shows = self.tooltip_becomes(control, ON);
+            self.check(
+                "private-mode/host-ended",
+                killed
+                    && gone
+                    && ready
+                    && learning
+                    && committed
+                    && still
+                    && shown_meanwhile.ends_with(ON)
+                    && shows
+                    && before.is_some()
+                    && before == after
+                    && ended().as_deref() == Some("no"),
+                format!(
+                    "the host was ended: {}; the word typed over the change of hosts came \
+                     back: {ready}, and was committed: {committed}; private mode is on in the \
+                     next host: {still}, and the tooltip says so: {shows}; learning is on: \
+                     {learning}; (lessons, history) before: {before:?}, after: {after:?}; \
+                     ended: {:?}",
+                    killed && gone,
+                    ended()
+                ),
+            );
+
+            // The next one finds no record of it: private mode cannot go
+            // on, and that is said wherever the user may look.
+            self.clear(control);
+            let (killed, _) = kill_host();
+            let gone = wait_for(Duration::from_secs(10), || host_listening().is_none());
+            let removed = PrivateDir::default_path()
+                .is_some_and(|dir| std::fs::remove_file(dir.join(PRIVATE_RECORD)).is_ok());
+            let ready = self.wait_for_engine(Duration::from_secs(30));
+            let shows = self.tooltip_becomes(control, ENDED);
+            let ended_icon = self.icon_of(&button);
+            let said = ended();
+            self.check(
+                "private-mode/lost",
+                killed
+                    && gone
+                    && removed
+                    && ready
+                    && shows
+                    && off()
+                    && said.as_deref() == Some("lost")
+                    && looks(&ordinary_icon, &ended_icon)
+                    && looks(&private_icon, &ended_icon),
+                format!(
+                    "the host was ended: {}, its record taken away: {removed}; the tooltip \
+                     says that private mode ended: {shows}; the host says `{said:?}`; the icon \
+                     differs from the ordinary one: {}, from private mode's: {}",
+                    killed && gone,
+                    looks(&ordinary_icon, &ended_icon),
+                    looks(&private_icon, &ended_icon)
+                ),
+            );
+            // Ordinary, in private mode and with the mark, for the eye.
+            self.paint_icons();
+            marks_picture(self, self.frame, "private-icons");
+            set_learning(false);
+            let notes = counter("ended_notes_shown");
+            self.clear(control);
+            type_text("arigatou");
+            let first = open_first_list();
+            let noted = wait_for(Duration::from_secs(3), || {
+                counter("ended_notes_shown") > notes
+            });
+            pump(Duration::from_millis(200));
+            let help = list_help_text();
+            marks_picture(self, self.frame, "private-ended");
+            self.clear(control);
+            wait_for(Duration::from_secs(3), || !list_visible());
+            type_text("arigatou");
+            let second = open_first_list();
+            pump(Duration::from_millis(200));
+            let times = counter("ended_notes_shown") - notes;
+            let still = self.tooltip();
+            let told = ended();
+            self.check(
+                "private-mode/lost-note",
+                first.is_some()
+                    && second.is_some()
+                    && noted
+                    && times == 1
+                    && help.as_deref() == Ok(Note::PrivateEnded.text().as_str())
+                    && still.ends_with(ENDED)
+                    && told.as_deref() == Some("lost-noted"),
+                format!(
+                    "the first list ({}) has the note: {noted}; two lists had it {times} \
+                     time(s); it is the list's help text: {}; the tooltip still says it: {}; \
+                     the host says `{told:?}`",
+                    first.unwrap_or("none came"),
+                    help.as_deref() == Ok(Note::PrivateEnded.text().as_str()),
+                    still.ends_with(ENDED)
+                ),
+            );
+            self.clear(control);
+
+            // Opening the menu is seeing it: nothing is said any more.
+            let visit = self.visit_menu(VK_ESCAPE, "menu-ended");
+            let tooltip = self.tooltip();
+            let said = ended();
+            self.check(
+                "private-mode/lost-seen",
+                checked(&visit) == Some(false)
+                    && tooltip.ends_with(HIRAGANA)
+                    && said.as_deref() == Some("no")
+                    && off(),
+                format!(
+                    "after the menu was opened the tooltip is the ordinary one: {}; the host \
+                     says `{said:?}`",
+                    tooltip.ends_with(HIRAGANA)
+                ),
+            );
+
+            // On again, and the next host finds the record of another
+            // sign-in, as it would after a sign-out: the first list says
+            // that private mode ended, and the settings; the indicator does
+            // not. This program must not hear that it is on: one that did
+            // is still running, so the user did not sign out, and it would
+            // say that private mode was lost.
+            let on_again = set_private_mode(true).is_ok() && on();
+            let unheard = self.tooltip().ends_with(HIRAGANA);
+            let (killed, _) = kill_host();
+            let gone = wait_for(Duration::from_secs(10), || host_listening().is_none());
+            let changed = PrivateDir::default_path().is_some_and(|dir| {
+                let path = dir.join(PRIVATE_RECORD);
+                let record = std::fs::read_to_string(&path).unwrap_or_default();
+                let words: Vec<&str> = record.split_whitespace().collect();
+                let ["on", id, started] = words[..] else {
+                    return false;
+                };
+                let id = u64::from_str_radix(id, 16).unwrap_or_default() ^ 1;
+                std::fs::write(&path, format!("on {id:016x} {started}\n")).is_ok()
+            });
+            let ready = self.wait_for_engine(Duration::from_secs(30));
+            // Long enough for the text service to have asked this host.
+            for _ in 0..5 {
+                self.focus(self.frame);
+                self.focus(control);
+                pump(Duration::from_millis(300));
+            }
+            let quiet = self.tooltip().ends_with(HIRAGANA);
+            let said = ended();
+            let notes = counter("ended_notes_shown");
+            let mut lists = Vec::new();
+            for _ in 0..2 {
+                self.clear(control);
+                wait_for(Duration::from_secs(3), || !list_visible());
+                type_text("arigatou");
+                lists.push(open_first_list().is_some());
+                pump(Duration::from_millis(300));
+            }
+            self.clear(control);
+            let times = counter("ended_notes_shown") - notes;
+            let told = ended();
+            self.check(
+                "private-mode/signed-out",
+                on_again
+                    && unheard
+                    && killed
+                    && gone
+                    && changed
+                    && ready
+                    && quiet
+                    && off()
+                    && said.as_deref() == Some("signed-out")
+                    && lists == [true, true]
+                    && times == 1
+                    && told.as_deref() == Some("signed-out-noted"),
+                format!(
+                    "private mode was on again: {on_again}, unknown to this program: {unheard}; \
+                     the host was ended: {}, the record made another sign-in's: {changed}; \
+                     the host says `{said:?}`; the tooltip is the ordinary one: {quiet}; two \
+                     lists {lists:?} had the note {times} time(s); then the host says \
+                     `{told:?}`",
+                    killed && gone
+                ),
+            );
+            self.settings_say_private_mode_ended();
+            let said = ended();
+            self.check(
+                "private-mode/signed-out-seen",
+                said.as_deref() == Some("no") && off(),
+                format!("after the settings said it the host says `{said:?}`"),
+            );
+        }
+
+        /// The settings window says that private mode ended, on the page it
+        /// opens with.
+        fn settings_say_private_mode_ended(&mut self) {
+            let name = "private-mode/settings";
+            let program = self
+                .host
+                .as_ref()
+                .map(|host| host.with_file_name("tsubame-settings.exe"));
+            let Some(program) = program else {
+                self.note(name, "skipped: no --host given".into());
+                return;
+            };
+            let started = std::process::Command::new(&program).spawn();
+            let opened = wait_for(Duration::from_secs(20), || {
+                find_window("#32770", SETTINGS_TITLE).is_some()
+            });
+            pump(Duration::from_millis(1000));
+            let window = find_window("#32770", SETTINGS_TITLE);
+            let said = window
+                .map(|window| dialog_text(window, PRIVATE_ENDED_LABEL))
+                .unwrap_or_default();
+            let picture = window.zip(self.screenshot.as_ref()).map(|(window, path)| {
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                let path = path.with_file_name(format!("{stem}-settings-private-ended.bmp"));
+                screenshot(window, None, &path).is_ok()
+            });
+            self.check(
+                name,
+                started.is_ok() && opened && said.contains("終わりました"),
+                format!(
+                    "the settings opened: {opened}; they say that private mode ended: {}; \
+                     photographed: {picture:?}",
+                    code_points(&said)
+                ),
+            );
+            close_window("#32770", SETTINGS_TITLE);
         }
 
         /// The mode button: the thing the taskbar's input indicator shows.
@@ -5154,11 +5674,11 @@ mod probe {
             unsafe {
                 let dc = GetDC(self.frame);
                 PatBlt(dc, 10, 222, 560, 48, BLACKNESS);
-                for (index, icon) in self.icons.iter().take(2).enumerate() {
+                for (index, icon) in self.icons.iter().take(5).enumerate() {
                     let index = index as i32;
                     DrawIconEx(
                         dc,
-                        330 + index * 44,
+                        200 + index * 44,
                         230,
                         *icon,
                         32,
@@ -5169,7 +5689,7 @@ mod probe {
                     );
                     DrawIconEx(
                         dc,
-                        440 + index * 28,
+                        430 + index * 28,
                         238,
                         *icon,
                         0,
@@ -7498,6 +8018,8 @@ mod probe {
                 let (applied, ticks) = (counter("updates_applied"), counter("ticks"));
                 type_text("nihongo");
                 press(VK_SPACE);
+                let converted = text_of(control);
+                let (engine, phase) = (diagnostic("engine").unwrap_or_default(), self.phase());
                 let arrived = wait_for(Duration::from_secs(3), || {
                     counter("updates_applied") > applied
                 });
@@ -7510,8 +8032,10 @@ mod probe {
                     &format!("{kind}/update-applied"),
                     arrived && committed && got != "日本語",
                     format!(
-                        "an update was applied to the untouched conversion: {arrived} (the \
-                         timer looked {} time(s)); the control has {}",
+                        "Space showed {} (engine {engine}, {phase}); an update was applied to \
+                         the untouched conversion: {arrived} (the timer looked {} time(s)); \
+                         the control has {}",
+                        code_points(&converted),
                         counter("ticks") - ticks,
                         code_points(&got)
                     ),
@@ -10107,6 +10631,7 @@ mod probe {
         probe.host_held("richedit", rich);
         probe.host_death("richedit", rich);
         probe.live_off_kept(rich);
+        probe.private_mode(rich, expect_medium);
         probe.tools(rich, expect_medium);
         probe.updates("richedit", rich);
         if expect_medium {
@@ -10746,7 +11271,7 @@ mod probe {
                 None
             }
         };
-        let note = tsubame_tsf::notice::text();
+        let note = Note::Older.text();
         let shown = counter("notes_shown");
         let announced = counter("notes_announced");
         // Typed again, once, if no list came and the note was not shown:

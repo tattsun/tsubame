@@ -18,13 +18,14 @@
 //!
 //! A setting that is not saved ([`Spec::saved`], private mode) is in
 //! neither file: a line naming it in `settings.tsv` is ignored like any
-//! other that cannot be used, and it is never written.
+//! other that cannot be used, and it is never written. What keeps private
+//! mode across a restart of the host is `src/private.rs`.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tsubame_ipc::settings::{self, Invalid, Kind, Spec};
+use tsubame_ipc::settings::{self, Ended, Invalid, Kind, Spec};
 use tsubame_ipc::store::{PrivateDir, StoreError};
 
 use crate::lock;
@@ -196,6 +197,32 @@ impl Settings {
             flag.store(state.private_on(), Ordering::SeqCst);
         }
         Ok(())
+    }
+
+    /// Private mode, and whether it ended without being switched off, as
+    /// [`crate::private`] has them: one change, if it is one.
+    pub(crate) fn set_private(&self, on: bool, ended: Ended) {
+        let mut state = lock(&self.state);
+        let mut changed = false;
+        for (name, value) in [
+            (settings::PRIVATE, on.then_some("on")),
+            (
+                settings::PRIVATE_ENDED,
+                (ended != Ended::No).then_some(ended.word()),
+            ),
+        ] {
+            let before = match value {
+                Some(value) => state.values.insert(name, value.to_string()),
+                None => state.values.remove(name),
+            };
+            changed |= before.as_deref() != value;
+        }
+        if changed {
+            state.generation = state.generation.wrapping_add(1).max(1);
+        }
+        if let Some(flag) = &state.private {
+            flag.store(state.private_on(), Ordering::SeqCst);
+        }
     }
 
     /// Keeps `flag` equal to whether private mode is on, from now on. The

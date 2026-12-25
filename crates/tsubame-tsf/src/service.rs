@@ -57,7 +57,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use tsubame_frontend::keymap::{Action as KeyAction, Stage};
 use tsubame_frontend::machine::{PAGE_SIZE, RECONVERT_CONTEXT_CHARS, Stats};
+use tsubame_frontend::private::PrivateMode;
 use tsubame_frontend::user_keys::UserKeys;
 use tsubame_frontend::version::is_later;
 use tsubame_frontend::{
@@ -69,6 +71,7 @@ use tsubame_ipc::proto::MAX_RECONVERT_BYTES;
 use tsubame_ipc::settings::INPUT_METHOD;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_F7, VK_KANJI};
@@ -78,7 +81,9 @@ use windows_sys::Win32::UI::TextServices::{
     TF_ES_SYNC, TF_MOD_ALT, TF_MOD_CONTROL, TF_MOD_IGNORE_ALL_MODIFIER, TF_PRESERVEDKEY,
     TF_S_ASYNC, TF_TMAE_SECUREMODE, TF_TMAE_UIELEMENTENABLEDONLY,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, GetWindowRect};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GUITHREADINFO, GetGUIThreadInfo, GetWindowRect, MB_ICONWARNING,
+};
 
 use crate::attrs;
 use crate::closing::{self, AtKey};
@@ -104,8 +109,8 @@ use crate::guids::{
     DISPLAY_MODEL, DISPLAY_MODEL_UNSURE, DISPLAY_UNSURE, PRESERVED_ADD_WORD, PRESERVED_ALT_GRAVE,
     PRESERVED_ALT_IME_ON, PRESERVED_KANJI,
 };
-use crate::modebar::{self, Action, ModeButton};
-use crate::notice;
+use crate::modebar::{self, Action, Face, ModeButton};
+use crate::notice::{self, Note};
 use crate::refusals::Refusals;
 use crate::ticker::{Alarm, Ticker};
 use crate::tools::{self, Tool};
@@ -254,6 +259,14 @@ fn starting_mode(open: Option<i32>, conversion: Option<i32>) -> Option<InputMode
 fn shown_mode(machine: &Machine) -> Option<InputMode> {
     machine.is_open().then(|| machine.input_mode())
 }
+
+/// The key that switches private mode with tsubame's own key tables
+/// ([`modebar::PRIVATE_KEY`]).
+const PRIVATE_KEY: KeyEvent = KeyEvent {
+    ctrl: true,
+    shift: true,
+    ..KeyEvent::plain(Key::HalfAlphanumeric)
+};
 
 // ---------------------------------------------------------------------------
 // The COM object of the class
@@ -546,6 +559,8 @@ struct State {
     engine: HostEngine,
     /// The user's key table and input method, as the host has them.
     keys: UserKeys,
+    /// Private mode, as the host has it.
+    private: PrivateMode,
     atoms: Atoms,
     thread_sink: Option<(ITfSource, u32)>,
     keystrokes: Option<ITfKeystrokeMgr>,
@@ -931,6 +946,12 @@ impl State {
         let questions = self.keys.questions();
         let started = Instant::now();
         let chosen = self.keys.refresh(&mut self.engine, started);
+        if tools::has_private_mode() {
+            if chosen.is_some() {
+                self.private.settings_changed();
+            }
+            self.private.refresh(&mut self.engine, started);
+        }
         if self.keys.questions() != questions {
             trace::time(Timer::Settings, started.elapsed());
         }
@@ -971,6 +992,32 @@ impl State {
             {
                 trace::count(Counter::SettingsWritten);
             }
+        }
+    }
+
+    /// Switches private mode, for every application. If the host does not
+    /// take it the indicator stays as it is, and a sound says so.
+    fn switch_private(&mut self, on: bool) {
+        if self.secure || !tools::has_private_mode() {
+            return;
+        }
+        if self.private.switch(&mut self.engine, Instant::now(), on) {
+            trace::count(Counter::PrivateSwitches);
+        } else {
+            // SAFETY: no preconditions; the sound is played by the system.
+            unsafe {
+                MessageBeep(MB_ICONWARNING);
+            }
+        }
+    }
+
+    /// What the mode button is to show.
+    fn face(&self) -> Face {
+        Face {
+            mode: shown_mode(&self.machine),
+            private: self.private.shown(),
+            private_key: self.machine.keymap().action(Stage::Idle, &PRIVATE_KEY)
+                == Some(KeyAction::TogglePrivateMode),
         }
     }
 
@@ -1131,6 +1178,7 @@ impl Core {
                 machine: Machine::new(false),
                 engine: host::engine(),
                 keys: UserKeys::new(),
+                private: PrivateMode::new(),
                 atoms: Atoms::default(),
                 thread_sink: None,
                 keystrokes: None,
@@ -1323,7 +1371,10 @@ impl Core {
         // than the service lives.
         let weak = Rc::downgrade(self);
         let button = ModeButton::create(
-            start,
+            Face {
+                mode: start,
+                ..Face::default()
+            },
             Rc::new(move |action| {
                 if let Some(core) = weak.upgrade() {
                     core.mode_button(action);
@@ -1379,6 +1430,8 @@ impl Core {
             state.secure = flags & TF_TMAE_SECUREMODE != 0;
             state.elements_only = flags & TF_TMAE_UIELEMENTENABLEDONLY != 0;
             state.machine = Machine::new(start.is_some());
+            let private_mode = !state.secure && tools::has_private_mode();
+            state.machine.set_private_mode_key(private_mode);
             if let Some(mode) = start {
                 let state = &mut *state;
                 let _ = state.machine.set_input_mode(mode, &mut state.engine);
@@ -1721,10 +1774,25 @@ impl Core {
         let _ = state.machine.enter(policy, &mut state.engine);
         // The user may have changed the key table while the focus was
         // elsewhere.
+        self.refresh_settings(guard);
+    }
+
+    /// Asks the host for what the user has set, if it is time
+    /// ([`State::refresh_keys`]), and shows what changed: kana input, and
+    /// private mode, which another application may have switched.
+    fn refresh_settings(&self, mut guard: RefMut<'_, State>) {
+        let state = &mut *guard;
+        let private = state.private.shown();
         let switched = state.refresh_keys();
+        let private = state.private.shown() != private;
         state.publish();
         if switched {
             self.write_kana_input(guard);
+        } else {
+            drop(guard);
+        }
+        if private {
+            self.show_mode();
         }
     }
 
@@ -1985,11 +2053,18 @@ impl Core {
         true
     }
 
-    /// The mode button: a left click switches the mode, its menu opens a
-    /// window of the settings program.
+    /// The mode button: a left click switches the mode, its menu switches
+    /// private mode or opens a window of the settings program.
     fn mode_button(self: &Rc<Self>, action: Action) {
         match action {
             Action::ToggleMode => self.mode_clicked(),
+            Action::MenuOpens => self.menu_opens(),
+            Action::SetPrivate(on) => {
+                if let Some(mut state) = self.active() {
+                    state.switch_private(on);
+                }
+                self.show_mode();
+            }
             Action::Open(Tool::Word) => {
                 // The selection, if the application lets it be read soon.
                 let focus = self.active().and_then(|state| {
@@ -2004,6 +2079,24 @@ impl Core {
             }
             Action::Open(tool) => tools::open(tool, None),
         }
+    }
+
+    /// The menu of the mode button is about to open: it shows private mode
+    /// as the host has it now. Seeing it there, the user knows of private
+    /// mode that was lost.
+    fn menu_opens(&self) {
+        if guard::poisoned() || !tools::has_private_mode() {
+            return;
+        }
+        if let Some(mut guard) = self.active().filter(|state| !state.secure) {
+            let state = &mut *guard;
+            let now = Instant::now();
+            state.engine.link_mut().poll(now);
+            state.private.settings_changed();
+            state.private.refresh(&mut state.engine, now);
+            state.private.seen(&mut state.engine, now);
+        }
+        self.show_mode();
     }
 
     /// The mode button was clicked: the other mode.
@@ -2109,7 +2202,7 @@ impl Core {
     /// not wait for it. Called from the timer, when the application's
     /// message loop has nothing else to do.
     fn warm_up(self: &Rc<Self>) {
-        let (window, on_pick) = {
+        let (window, on_pick, private) = {
             let Some(mut state) = self.active() else {
                 return;
             };
@@ -2122,7 +2215,11 @@ impl Core {
                 // and the window is made if it ever wants it.
                 return;
             }
-            (state.window.take(), state.on_pick.clone())
+            (
+                state.window.take(),
+                state.on_pick.clone(),
+                state.private.shown(),
+            )
         };
         // Not while the state is borrowed: creating a window calls out.
         let started = Instant::now();
@@ -2130,12 +2227,17 @@ impl Core {
         if let Some(window) = &window {
             window.warm();
         }
-        modebar::warm();
+        modebar::warm(private);
         trace::time(Timer::Warm, started.elapsed());
         if let Some(mut state) = self.borrow()
             && state.window.is_none()
         {
             state.window = window;
+        }
+        // The focus arrived before the host was connected: that private
+        // mode is on shows before the first key.
+        if let Some(guard) = self.active() {
+            self.refresh_settings(guard);
         }
     }
 
@@ -2193,11 +2295,7 @@ impl Core {
             // is used from the next key on, and a changed live conversion
             // setting from the next composition, without waiting for the
             // focus to move.
-            let switched = state.refresh_keys();
-            state.publish();
-            if switched {
-                self.write_kana_input(guard);
-            }
+            self.refresh_settings(guard);
         }
     }
 
@@ -2240,6 +2338,9 @@ impl Core {
         let kana_input = state.machine.kana_input();
         if out.kana_input_changed {
             state.keep_kana_input();
+        }
+        if out.toggle_private_mode {
+            state.switch_private(!state.private.is_on());
         }
         let mode = if out.mode_changed {
             trace::count(Counter::ModeSwitches);
@@ -2312,7 +2413,7 @@ impl Core {
         // button calls into the system, which may call back for the icon
         // and beyond.
         let (button, shown) = match self.active() {
-            Some(state) => (state.button.clone(), shown_mode(&state.machine)),
+            Some(state) => (state.button.clone(), state.face()),
             None => return,
         };
         if let Some(button) = button {
@@ -3004,7 +3105,7 @@ impl Core {
         focused: bool,
         later: bool,
     ) {
-        let (page, span, window, previous, since, on_pick, announced, older) = {
+        let (page, span, window, previous, since, on_pick, announced, note) = {
             let Some(mut guard) = self.active() else {
                 return;
             };
@@ -3020,13 +3121,22 @@ impl Core {
             // Whether this application runs an older version than the
             // host: the list then has the note that says so, if no list of
             // the process has had it (`notice`). The host is asked once
-            // per connection, before the first list shown on it.
-            let older = page.is_some()
-                && notice::unseen()
+            // per connection, before the first list shown on it. That
+            // private mode ended goes first.
+            let note = if page.is_none() {
+                None
+            } else if state.private.wants_note() {
+                Some(Note::PrivateEnded)
+            } else if notice::unseen()
                 && state
                     .engine
                     .host_version()
-                    .is_some_and(|host| is_later(host, notice::OWN_VERSION));
+                    .is_some_and(|host| is_later(host, notice::OWN_VERSION))
+            {
+                Some(Note::Older)
+            } else {
+                None
+            };
             let span = state.machine.preedit().map(|preedit| preedit.focus_utf16());
             let late = state
                 .list_since
@@ -3084,7 +3194,7 @@ impl Core {
                 state.list_since.take(),
                 state.on_pick.clone(),
                 announced,
-                older,
+                note,
             )
         };
 
@@ -3103,6 +3213,7 @@ impl Core {
         let mut anchor = previous;
         let mut awaiting = false;
         let mut listed_for = None;
+        let mut told_ended = false;
         let window = match (page, doc, span) {
             (Some(page), Some(doc), Some(_)) if drawn_by_app => {
                 if let Some(window) = &window {
@@ -3150,16 +3261,17 @@ impl Core {
                 if let (Some(window), Some(anchor)) = (&window, anchor) {
                     match &page {
                         Listed::Candidates(page, model) => {
-                            window.show(page, *model, anchor, owner, older);
+                            window.show(page, *model, anchor, owner, note);
                         }
                         Listed::Suggestions(list) => {
-                            window.show_suggestions(list, anchor, owner, older);
+                            window.show_suggestions(list, anchor, owner, note);
                             listed_for = Some(doc.composition.clone());
                             if let Some(since) = since {
                                 trace::time(Timer::ListWait, since.elapsed());
                             }
                         }
                     }
+                    told_ended = window.note() == Some(Note::PrivateEnded);
                 }
                 trace::time(Timer::Window, started.elapsed());
                 window
@@ -3180,6 +3292,10 @@ impl Core {
             state.anchor = anchor;
             state.awaiting_layout = awaiting;
             state.listed_for = listed_for;
+            if told_ended {
+                let state = &mut *state;
+                state.private.noted(&mut state.engine, Instant::now());
+            }
         }
     }
 

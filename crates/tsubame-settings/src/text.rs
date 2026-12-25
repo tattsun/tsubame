@@ -70,6 +70,7 @@ pub enum T {
     GroupPrivateMode,
     PrivateModeToggle,
     PrivateModeHelp,
+    PrivateModeEnded,
     GroupInputMethod,
     InputMethodLabel,
     InputMethodHelp,
@@ -265,7 +266,10 @@ impl T {
             T::PrivateModeHelp => {
                 "オンの間は、どのアプリで入力した内容も学習せず、ファイルにも残しません。変換はできますが、\
                  サジェストと言語モデルは使いません。これまでに学習した内容とユーザー辞書は使います。\
-                 エンジンが起動し直すとオフに戻ります。"
+                 サインアウトするか、パソコンを再起動するとオフに戻ります。"
+            }
+            T::PrivateModeEnded => {
+                "前にオンにしたプライベート モードは終わりました。いまはオフです。"
             }
             T::GroupInputMethod => "入力方式",
             T::InputMethodLabel => "ローマ字入力・かな入力(&M):",
@@ -1691,6 +1695,12 @@ const DATA_FILES: &[(&str, &str)] = &[
 /// The one of them that is encrypted on Windows.
 const ENCRYPTED_FILE: &str = "input-history.tsv";
 
+/// Windows only: elsewhere private mode ends with the host.
+const PRIVATE_FILE: (&str, &str) = (
+    "private.session",
+    "プライベート モードを、サインアウトするまで続けるための記録",
+);
+
 /// What a card of [`Safety`] says now, under its title: a few lines, each
 /// what the host or the machine reports.
 pub fn safety(lang: Lang, safety: Safety, settings: &Settings) -> String {
@@ -1803,7 +1813,8 @@ fn storage_state(system: System, settings: &Settings) -> Vec<String> {
         }
         lines.push(said);
     }
-    lines.extend(DATA_FILES.iter().map(|&(name, holds)| {
+    let private = (system == System::Windows).then_some(&PRIVATE_FILE);
+    lines.extend(DATA_FILES.iter().chain(private).map(|&(name, holds)| {
         let encrypted = system == System::Windows && name == ENCRYPTED_FILE;
         let how = if encrypted {
             "(暗号化して保存)"
@@ -1824,7 +1835,7 @@ pub fn safety_lines(safety: Safety) -> usize {
         Safety::Private => 3,
         Safety::Sandboxed => 2,
         // Who can read the folder takes two lines.
-        Safety::Storage => 3 + DATA_FILES.len(),
+        Safety::Storage => 4 + DATA_FILES.len(),
     }
 }
 
@@ -2357,6 +2368,7 @@ mod tests {
         settings.set_data_dir(Some("D:\\data\\tsubame".to_string()));
         let said = safety(Lang::Ja, Safety::Storage, &settings);
         assert!(said.starts_with("D:\\data\\tsubame\n"));
+        use tsubame_host::private::RECORD_FILE;
         use tsubame_host::settings::SETTINGS_FILE;
         use tsubame_host::userdata::{
             DAMAGED_DICTIONARY_FILE, DAMAGED_HISTORY_FILE, DAMAGED_LEARNING_FILE, DICTIONARY_FILE,
@@ -2368,9 +2380,13 @@ mod tests {
             LEARNING_OFF_FILE,
             HISTORY_FILE,
             SETTINGS_FILE,
+            RECORD_FILE,
         ] {
             assert!(said.contains(name), "{name}");
         }
+        // Only a Windows host has this one.
+        let mac = safety_on(Lang::Ja, System::MacOs, Safety::Storage, &settings);
+        assert!(!mac.contains(RECORD_FILE), "{mac}");
         for spec in tsubame_ipc::settings::ALL {
             if let tsubame_ipc::settings::Kind::Table { file, .. } = spec.kind {
                 assert!(said.contains(file), "{file}");

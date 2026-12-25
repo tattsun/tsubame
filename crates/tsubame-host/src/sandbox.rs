@@ -817,6 +817,7 @@ mod tests {
         (KEYS_TABLE, true),
         (INPUT_METHOD, true),
         (PRIVATE, false),
+        (tsubame_ipc::settings::PRIVATE_ENDED, false),
         (tsubame_ipc::settings::ROMAJI_TABLE, false),
         // Suggestions are not shown in a sandbox, so nothing there needs
         // their settings.

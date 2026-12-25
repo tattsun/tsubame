@@ -14,9 +14,13 @@
 //! bounds; the host, which reads a romaji table it loads again): a user's
 //! table is untrusted input to both.
 //!
-//! Most settings are kept on disk. One, [`PRIVATE`], is kept in the host's
-//! memory only ([`Spec::saved`] is false): it is back to its default
-//! whenever the host starts.
+//! Most settings are kept on disk with the others. Two are not
+//! ([`Spec::saved`] is false): private mode, [`PRIVATE`], and
+//! [`PRIVATE_ENDED`], which says that it ended without being switched off.
+//! On macOS they are kept in the host's memory only and are back to their
+//! defaults whenever the host starts. On Windows the host keeps them in a
+//! file of their own, for as long as the user is signed in
+//! (`docs/user-data.md`).
 
 use std::fmt;
 
@@ -80,6 +84,12 @@ const ONE_TO_NINE: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 /// input, whatever the connection says. (Not a sandboxed one, which keeps
 /// and teaches nothing in any case.)
 pub const PRIVATE: &str = "private";
+/// Name of the setting that says whether private mode ended without the
+/// user switching it off, and whether the user has been told
+/// ([`Ended`]): what the host keeps so that private mode never ends in
+/// silence. A frontend shows it, and sets it once it has; it can only take
+/// it forward (see [`Ended`]).
+pub const PRIVATE_ENDED: &str = "private.ended";
 /// Name of the setting that lists the applications in which the macOS
 /// input method converts nothing (このアプリでは直接入力 in its input
 /// menu): their bundle identifiers, separated by spaces. The host keeps it
@@ -127,9 +137,9 @@ pub struct Spec {
     pub default: &'static str,
     /// What it does, in a line.
     pub summary: &'static str,
-    /// Whether the host keeps it on disk. If not, it lives in the host's
-    /// memory only: never read from a file or written to one, and back to
-    /// its default whenever the host starts.
+    /// Whether the host keeps it on disk with the other settings. If not,
+    /// it is never in their files, neither read nor written; see the
+    /// module's notes for how long it lasts.
     pub saved: bool,
 }
 
@@ -173,7 +183,18 @@ pub const ALL: &[Spec] = &[
         name: PRIVATE,
         kind: Kind::Choice(&["off", "on"]),
         default: "off",
-        summary: "private mode: nothing typed anywhere is learned or kept, until it is switched off or the host restarts",
+        summary: if cfg!(windows) {
+            "private mode: nothing typed anywhere is learned or kept, until it is switched off or the user signs out"
+        } else {
+            "private mode: nothing typed anywhere is learned or kept, until it is switched off or the host restarts"
+        },
+        saved: false,
+    },
+    Spec {
+        name: PRIVATE_ENDED,
+        kind: Kind::Choice(Ended::WORDS),
+        default: "no",
+        summary: "Windows: whether private mode ended without being switched off, and whether that was shown (set by the input method)",
         saved: false,
     },
     Spec {
@@ -261,6 +282,76 @@ pub const ALL: &[Spec] = &[
         saved: true,
     },
 ];
+
+/// What [`PRIVATE_ENDED`] says.
+///
+/// The host finds [`Ended::SignedOut`] by itself when it starts. It cannot
+/// see that it lost track of private mode; a frontend that had it on with
+/// the host before says so by setting `lost`, which the host takes only if
+/// it does not know better (the user may have switched private mode off
+/// elsewhere). A frontend that has shown the note under a list sets the
+/// same word with `-noted`, and `no` once the user has seen the rest, too.
+/// Any other change is none: several frontends may do this at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Ended {
+    /// It did not: it is on, or the user switched it off.
+    #[default]
+    No,
+    /// The user signed out, or the machine restarted, while it was on.
+    SignedOut {
+        /// The note under the list was shown.
+        noted: bool,
+    },
+    /// It could not be continued although the user is still signed in.
+    Lost {
+        /// The note under the list was shown.
+        noted: bool,
+    },
+}
+
+impl Ended {
+    /// The words [`PRIVATE_ENDED`] takes.
+    pub const WORDS: &'static [&'static str] =
+        &["no", "signed-out", "signed-out-noted", "lost", "lost-noted"];
+
+    /// Its word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Ended::No => "no",
+            Ended::SignedOut { noted: false } => "signed-out",
+            Ended::SignedOut { noted: true } => "signed-out-noted",
+            Ended::Lost { noted: false } => "lost",
+            Ended::Lost { noted: true } => "lost-noted",
+        }
+    }
+
+    /// What `word` says; `None` for another word.
+    pub fn parse(word: &str) -> Option<Ended> {
+        [
+            Ended::No,
+            Ended::SignedOut { noted: false },
+            Ended::SignedOut { noted: true },
+            Ended::Lost { noted: false },
+            Ended::Lost { noted: true },
+        ]
+        .into_iter()
+        .find(|ended| ended.word() == word)
+    }
+
+    /// The same, once the note under a list was shown.
+    pub fn noted(self) -> Ended {
+        match self {
+            Ended::No => Ended::No,
+            Ended::SignedOut { .. } => Ended::SignedOut { noted: true },
+            Ended::Lost { .. } => Ended::Lost { noted: true },
+        }
+    }
+
+    /// Whether a list is still to show the note.
+    pub fn wants_note(self) -> bool {
+        self != self.noted()
+    }
+}
 
 /// The suggestion settings as values, read together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -420,10 +511,25 @@ mod tests {
             assert_eq!(super::spec(spec.name), Some(spec));
         }
         assert_eq!(super::spec("keys"), None);
-        // A setting kept in memory only is a choice: a table has a file.
+        // A setting not kept with the others is a choice: a table has a file.
         assert!(
             ALL.iter()
                 .all(|spec| spec.saved || matches!(spec.kind, Kind::Choice(_)))
+        );
+    }
+
+    #[test]
+    fn what_ended_private_mode_is_a_word_and_back() {
+        for word in Ended::WORDS {
+            let ended = Ended::parse(word).unwrap();
+            assert_eq!(ended.word(), *word);
+            assert!(!ended.noted().wants_note());
+            assert_eq!(ended.wants_note(), matches!(*word, "signed-out" | "lost"));
+        }
+        assert_eq!(Ended::parse(""), None);
+        assert_eq!(
+            Ended::parse(spec(PRIVATE_ENDED).unwrap().default),
+            Some(Ended::No)
         );
     }
 

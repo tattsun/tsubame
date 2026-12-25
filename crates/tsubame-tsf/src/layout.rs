@@ -15,8 +15,8 @@
 //! their label there instead, right-aligned, and a list that shows one is
 //! wide enough for its widest label after its widest entry. Under all that, a
 //! note may follow, after a thin line across the window: the lines that
-//! say the application runs an older version of tsubame (`notice`), which
-//! the window is as wide as it needs to be for. Every size is given at 96
+//! say the application runs an older version of tsubame, or that private
+//! mode has ended (`notice`), which the window is as wide as it needs to be for. Every size is given at 96
 //! DPI and scaled to the window's DPI.
 //!
 //! [`Layout::hit`] says what a point of the window is: an entry, one of

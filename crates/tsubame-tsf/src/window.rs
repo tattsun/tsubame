@@ -96,7 +96,7 @@
 //! input methods ask (`access`): Narrator reads the selected candidate as
 //! the list opens and each time the selection moves, page or no page.
 //!
-//! # The note of an older version
+//! # The note under the list
 //!
 //! The first list of an application that runs an older version of the
 //! text service than the engine host has two lines under it that say so
@@ -105,6 +105,9 @@
 //! of the process has had it. It keeps it while it stays on screen,
 //! whatever it lists meanwhile, and gives it up for good when it is hidden
 //! or destroyed. A screen reader is told the note once, after the list.
+//! The first list after private mode ended without the user switching it
+//! off has two lines there that say that, in the same way; the text
+//! service keeps when that is to be said.
 //!
 //! # The list of suggestions
 //!
@@ -163,7 +166,7 @@ use crate::access::{self, Root, View};
 use crate::com::{HWND, LPARAM, POINT, RECT, WPARAM, current_thread, wide};
 use crate::guids::CANDIDATE_WINDOW_CLASS;
 use crate::layout::{self, Hit, Layout, Measured};
-use crate::notice;
+use crate::notice::Note;
 use crate::theme::{self, Kind, Theme};
 use crate::trace::{self, Counter, Timer};
 use crate::{dll, guard};
@@ -222,8 +225,8 @@ struct Listing {
     /// The label at the end of each item's row (`すべてカタカナ`, …): the
     /// entries of the block of forms have one, the others none.
     labels: Vec<Option<&'static str>>,
-    /// Whether the note of an older version is under the list.
-    note: bool,
+    /// The note under the list.
+    note: Option<Note>,
 }
 
 impl Listing {
@@ -248,7 +251,7 @@ impl Listing {
             labels: (0..page.items.len())
                 .map(|index| page.label(index))
                 .collect(),
-            note: false,
+            note: None,
         }
     }
 
@@ -267,7 +270,7 @@ impl Listing {
             total: list.items.len(),
             model: None,
             labels: Vec::new(),
-            note: false,
+            note: None,
         }
     }
 }
@@ -317,9 +320,9 @@ struct Paint {
     /// Counts the lists shown: another page, another list, or the same
     /// one shown again. An entry of UI Automation's is of one of them.
     generation: u32,
-    /// This window has the note of an older version (`notice`) until it
+    /// This window has this note (`notice`) until it
     /// is hidden.
-    noted: bool,
+    noted: Option<Note>,
     /// Screen readers have been told the note.
     note_told: bool,
 }
@@ -423,7 +426,7 @@ impl CandidateWindow {
             gone: gone.clone(),
             root: Root::new(window, gone.clone()),
             generation: 0,
-            noted: false,
+            noted: None,
             note_told: false,
         }));
         // SAFETY: the window was just created on this thread. The box is
@@ -494,10 +497,9 @@ impl CandidateWindow {
             paint.hover = None;
             paint.tracking = false;
             paint.wheel = 0;
-            // The list that had the note has gone: never again here.
-            if paint.noted {
-                paint.noted = false;
-                notice::done();
+            // The list that had the note has gone, and the note with it.
+            if let Some(note) = paint.noted.take() {
+                note.gone();
             }
         }
     }
@@ -564,21 +566,20 @@ impl CandidateWindow {
     /// candidates are for, in screen coordinates, over `owner`, the
     /// application's window (null if it has none). Entry `model` of the
     /// page, if any, is the language model's candidate and has a star.
-    /// `older`: the engine host is a later version than this text service,
-    /// so the list has the note that says so, if no list of the process
-    /// has had it (see the module's notes).
+    /// `note`: the note the list is to have under it, unless it has one
+    /// (see the module's notes).
     pub fn show(
         &self,
         page: &CandidatePage,
         model: Option<usize>,
         anchor: RECT,
         owner: HWND,
-        older: bool,
+        note: Option<Note>,
     ) {
         let listing = Listing::of_page(page, model);
         let starred = listing.model.is_some();
         let forms = listing.labels.iter().any(Option::is_some);
-        self.show_listing(listing, anchor, owner, older);
+        self.show_listing(listing, anchor, owner, note);
         trace::count(Counter::WindowShown);
         if starred {
             trace::count(Counter::ModelListed);
@@ -590,16 +591,34 @@ impl CandidateWindow {
 
     /// Shows the suggestions `list` under `anchor`, the rectangle of the
     /// composition they are for, in screen coordinates, over `owner`;
-    /// `older` as for [`CandidateWindow::show`].
-    pub fn show_suggestions(&self, list: &SuggestionList, anchor: RECT, owner: HWND, older: bool) {
-        if self.show_listing(Listing::of_suggestions(list), anchor, owner, older) {
+    /// `note` as for [`CandidateWindow::show`].
+    pub fn show_suggestions(
+        &self,
+        list: &SuggestionList,
+        anchor: RECT,
+        owner: HWND,
+        note: Option<Note>,
+    ) {
+        if self.show_listing(Listing::of_suggestions(list), anchor, owner, note) {
             trace::count(Counter::SuggestionsShown);
         }
     }
 
+    /// The note the window has under its list: not the one it was last
+    /// given, if it had another already.
+    pub fn note(&self) -> Option<Note> {
+        self.paint()?.try_borrow().ok()?.noted
+    }
+
     /// Returns whether the window was drawn: false if it already showed
     /// this, there.
-    fn show_listing(&self, mut page: Listing, anchor: RECT, owner: HWND, older: bool) -> bool {
+    fn show_listing(
+        &self,
+        mut page: Listing,
+        anchor: RECT,
+        owner: HWND,
+        note: Option<Note>,
+    ) -> bool {
         let Some(cell) = self.paint() else {
             return false;
         };
@@ -607,10 +626,15 @@ impl CandidateWindow {
             let Ok(mut paint) = cell.try_borrow_mut() else {
                 return false;
             };
-            if !paint.noted && older && notice::take() {
-                paint.noted = true;
+            if paint.noted.is_none()
+                && let Some(note) = note.filter(|note| note.taken())
+            {
+                paint.noted = Some(note);
                 paint.note_told = false;
-                trace::count(Counter::NotesShown);
+                trace::count(match note {
+                    Note::Older => Counter::NotesShown,
+                    Note::PrivateEnded => Counter::EndedNotesShown,
+                });
             }
             page.note = paint.noted;
         }
@@ -753,13 +777,14 @@ unsafe fn place_listing(window: HWND, cell: &RefCell<Paint>, page: Listing, anch
             .max()
             .unwrap_or(0);
         let footer = page.footer.as_deref().map(|footer| text_width(dc, footer));
-        let note = page.note.then(|| {
-            let widest = notice::LINES
+        let note = page.note.map(|note| {
+            let lines = note.lines();
+            let widest = lines
                 .iter()
                 .map(|line| text_width(dc, line))
                 .max()
                 .unwrap_or(0);
-            (widest, notice::LINES.len())
+            (widest, lines.len())
         });
         SelectObject(dc, previous);
         ReleaseDC(window, dc);
@@ -821,7 +846,7 @@ unsafe fn place_listing(window: HWND, cell: &RefCell<Paint>, page: Listing, anch
                 .as_ref()
                 .is_some_and(|shown| shown.selected != page.selected);
         // The note, once, after what the list itself is announced with.
-        let note = (page.note && !paint.note_told).then(notice::text);
+        let note = page.note.filter(|_| !paint.note_told);
         if note.is_some() {
             paint.note_told = true;
         }
@@ -879,8 +904,8 @@ unsafe fn place_listing(window: HWND, cell: &RefCell<Paint>, page: Listing, anch
 /// what they read).
 struct Told {
     root: Root,
-    /// The note of an older version, if the list has just got it.
-    note: Option<String>,
+    /// The note, if the list has just got it.
+    note: Option<Note>,
     generation: u32,
     selected: Option<usize>,
     /// The window came on screen.
@@ -904,7 +929,7 @@ impl Told {
         {
             access::selected(&self.root, self.generation, index);
         }
-        if let Some(note) = &self.note {
+        if let Some(note) = self.note {
             access::note(&self.root, note);
         }
     }
@@ -951,7 +976,7 @@ pub unsafe fn view(window: HWND) -> Option<View> {
         generation: paint.generation,
         entries,
         visible,
-        note: listing.note.then(notice::text),
+        note: listing.note.map(Note::text),
     })
 }
 
@@ -1451,9 +1476,9 @@ unsafe fn draw(window: HWND, paint: &Paint) {
                     footer,
                 );
             }
-            if page.note {
+            if let Some(note) = page.note {
                 SetTextColor(target, p.text.colorref());
-                for (index, line) in notice::LINES.iter().enumerate() {
+                for (index, line) in note.lines().iter().enumerate() {
                     if let Some(y) = l.note_y(index) {
                         draw_text(target, l.note_x(), y, line);
                     }
@@ -1620,8 +1645,8 @@ unsafe extern "system" fn window_procedure(
                         let paint = paint.borrow();
                         paint.gone.set(true);
                         // Destroyed with the note on it: the list has gone.
-                        if paint.noted {
-                            notice::done();
+                        if let Some(note) = paint.noted {
+                            note.gone();
                         }
                         access::disconnect(&paint.root);
                         if !paint.font.is_null() {

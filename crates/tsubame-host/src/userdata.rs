@@ -25,6 +25,8 @@
 //! * `settings.tsv` and `keys.tsv`: the user's settings, the suggestion
 //!   settings among them (see [`crate::settings`]). They are read here with
 //!   the rest and written by the same thread.
+//! * `private.session`: the record of private mode, which has a component
+//!   of its own ([`crate::private`]).
 //!
 //! Neither failure stops the host or changes how it converts with the
 //! system dictionary.
@@ -54,7 +56,8 @@ use tsubame_ipc::store::{PrivateDir, StoreError};
 
 use crate::event::Event;
 use crate::history_file::{Current, Found, HistoryFile};
-use crate::settings::Settings;
+use crate::private::Keeper;
+use crate::settings::{Refused, Settings};
 use crate::{Shared, lock};
 
 /// File of the user dictionary.
@@ -102,6 +105,7 @@ pub fn files() -> Vec<&'static str> {
         HISTORY_FILE,
         DAMAGED_HISTORY_FILE,
         crate::settings::SETTINGS_FILE,
+        crate::private::RECORD_FILE,
     ];
     for spec in tsubame_ipc::settings::ALL {
         if let tsubame_ipc::settings::Kind::Table { file, .. } = spec.kind {
@@ -149,6 +153,7 @@ impl Default for UserDataOptions {
 pub(crate) struct Store {
     pub(crate) user: Arc<UserData>,
     pub(crate) settings: Settings,
+    private: Keeper,
     dir: PrivateDir,
     /// What is on disk.
     saved: Mutex<Saved>,
@@ -192,12 +197,13 @@ impl Store {
     /// Opens the directory and loads what is there. `None`, after an event
     /// that says why, if the directory cannot be trusted or used: the host
     /// then runs without user data rather than with data somebody else may
-    /// have written.
+    /// have written. `private` is private mode if it was read already.
     pub(crate) fn open(
         shared: &Shared,
         dictionary: &Arc<Dictionary>,
         path: PathBuf,
         mut history: HistoryFile,
+        private: Option<Keeper>,
     ) -> Option<Arc<Store>> {
         let dir = match PrivateDir::open(path) {
             Ok(dir) => dir,
@@ -206,6 +212,7 @@ impl Store {
                 return None;
             }
         };
+        let private = private.unwrap_or_else(|| Keeper::open(shared, &dir));
         let user = UserData::new(Arc::clone(dictionary));
 
         match dir.read(DICTIONARY_FILE, dictionary::MAX_FILE_BYTES) {
@@ -318,6 +325,7 @@ impl Store {
                 reason: "it is not a romaji table tsubame can type with",
             });
         }
+        private.begin(&settings);
         settings.follow_private(shared.private_flag());
 
         shared.emit(&Event::UserDataReady {
@@ -335,6 +343,7 @@ impl Store {
             history: Mutex::new(history),
             user,
             settings,
+            private,
             dir,
             hurry: Mutex::new(false),
             wake: Condvar::new(),
@@ -364,6 +373,16 @@ impl Store {
         self.save_soon();
     }
 
+    /// Changes a setting. Private mode is on disk when this returns; the
+    /// others are written by the saving thread.
+    pub(crate) fn set_setting(&self, name: &str, value: &str) -> Result<(), Refused> {
+        if Keeper::keeps(name) {
+            self.private.set(&self.settings, &self.dir, name, value)
+        } else {
+            self.settings.set(name, value)
+        }
+    }
+
     /// Asks for changed data to be written now rather than at the saving
     /// thread's next turn. Returns at once.
     pub(crate) fn save_soon(&self) {
@@ -376,6 +395,11 @@ impl Store {
     fn save(&self, shared: &Shared, last: bool) {
         let mut saved = lock(&self.saved);
         let mut failed = None;
+
+        // First, because the others may take a while.
+        if let Err(e) = self.private.save(&self.dir) {
+            failed = Some((crate::private::RECORD_FILE, reason(&e)));
+        }
 
         // The revision is read before the data: a change in between is
         // written now and again next time, never missed.

@@ -42,6 +42,7 @@ use tsubame_host::neural::NeuralOptions;
 use tsubame_host::{Host, HostError, HostOptions};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
 use tsubame_ipc::confine::protection;
+use tsubame_ipc::logon::Logon;
 use tsubame_ipc::proto::{EngineState, NeuralState, NeuralStatus, Protections};
 use tsubame_ipc::store::PrivateDir;
 use tsubame_ipc::transport::{Endpoint, TransportError};
@@ -542,6 +543,8 @@ fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
     options.neural = neural;
     options.user_data.dir = data_dir;
     options.user_data.moved_from = moved_from;
+    // Windows: private mode lasts until the user signs out.
+    options.logon = Logon::current();
     // Sandboxed applications exist on Windows; elsewhere the endpoint is
     // for tests. An elevated host does not open it (it says so in its log).
     options.sandboxed_endpoint = args.sandboxed_endpoint.unwrap_or(cfg!(windows));

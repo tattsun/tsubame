@@ -22,8 +22,8 @@
 //! window opens with an entry selected, `ElementSelected` follows
 //! `MenuOpened`, so that the reader says which.
 //!
-//! The note under the first list of an application that runs an older
-//! version than the engine host (`notice`) is the list's `HelpText` while
+//! The note under a list (`notice`: the application runs an older version
+//! than the engine host, or private mode has ended) is the list's `HelpText` while
 //! it is there, and is announced once, when the list gets it, after the
 //! events above: a UI Automation notification (`UiaRaiseNotificationEvent`,
 //! kind `Other`, every one of them read in turn), which is how a program
@@ -93,6 +93,7 @@ use crate::com::{
     ISelectionItemProvider, ISelectionItemProviderVtbl, ISelectionProvider, ISelectionProviderVtbl,
     IUnknownVtbl, Interface, LPARAM, S_OK, WPARAM, current_thread, same_guid, wide,
 };
+use crate::notice::Note;
 use crate::trace::{self, Counter};
 use crate::{guard, window};
 
@@ -365,9 +366,9 @@ pub fn selected(root: &Root, generation: u32, index: usize) {
     }
 }
 
-/// The list has just got the note `text`: read it out once, after
-/// what the list was announced with.
-pub fn note(root: &Root, text: &str) {
+/// The list has just got `note`: read it out once, after what the list
+/// was announced with.
+pub fn note(root: &Root, note: Note) {
     let Some(core) = core(false) else {
         return;
     };
@@ -378,8 +379,8 @@ pub fn note(root: &Root, text: &str) {
     if unsafe { (core.listening)() } == 0 {
         return;
     }
-    let text = wide(text);
-    let activity = wide(NOTE_ACTIVITY);
+    let text = wide(&note.text());
+    let activity = wide(note.activity());
     // SAFETY: NUL-terminated strings; the strings made are freed after the
     // call, which copies them; the provider is live (the root holds it).
     unsafe {
@@ -399,10 +400,6 @@ pub fn note(root: &Root, text: &str) {
         SysFreeString(activity);
     }
 }
-
-/// The activity the note's notification belongs to (screen readers may
-/// let users choose by it).
-const NOTE_ACTIVITY: &str = "tsubame.older-version";
 
 fn raise(provider: *mut c_void, event: i32) {
     if let Some(core) = core(false)

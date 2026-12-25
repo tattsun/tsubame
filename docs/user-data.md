@@ -79,6 +79,7 @@ The folder holds:
 | `input-history.unsaved` | Windows. Empty. It is there while the input history cannot be saved ([Encryption](#when-it-cannot-be-opened-or-saved)). |
 | `settings.tsv` | The settings the user changed, one `name<TAB>value` line each. |
 | `keys.tsv`, `romaji.tsv` | The user's own key table and romaji table, if they have one. |
+| `private.session` | Windows: whether [private mode](#private-mode) is on in this sign-in. One word, the number Windows gave the sign-in, and the time the machine was started. Nothing about the user and nothing typed. It is there once private mode was used. |
 | `learning.tsv.damaged`, `input-history.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair` | A file that could not be used, set aside ([Damaged files](#damaged-files)). |
 | `moved-in.tsv`, `moving.lock` | macOS, a release: the record and the lock of the [move from the earlier folder](#moving-from-the-earlier-folder). Nothing typed. |
 
@@ -351,12 +352,13 @@ that its application does not mark as one looks like any other text field.
 ### Private mode
 
 Private mode is the user's own switch, for every application at once: on
-Windows in the settings window (全般), on macOS in the input menu (both
-「プライベート モード」), or `tsubame settings set private on`. While it is
-on, nothing is learned, nothing typed reaches the disk, nothing is
-suggested, and the language model is not asked. Conversion uses the user
-dictionary and what was learned before, and live conversion goes on from
-the dictionary alone. Windows applications that run as administrator have an
+Windows in the menu of the input indicator, with Ctrl+Shift+F10
+([windows-frontend.md](windows-frontend.md#private-mode)) and in the settings
+window (全般), on macOS in the input menu (always 「プライベート モード」), or
+`tsubame settings set private on`. While it is on, nothing is learned,
+nothing typed reaches the disk, nothing is suggested, and the language model
+is not asked. Conversion uses the user dictionary and what was learned
+before, and live conversion goes on from the dictionary alone. Windows applications that run as administrator have an
 engine host of their own, which the switch does not reach. That host never
 learns or stores anything, but it suggests words of the system dictionary
 and asks the language model.
@@ -368,10 +370,38 @@ stays until the first commit or reconversion in private mode. A composition
 that is still open when the switch goes off and is committed after that is a
 commit like any other.
 
-It is kept in the host's memory only and is **off whenever the host
-starts**, so that a forgotten switch does not stop learning for good. That
-includes a start after a failure. The settings window and the Mac's input
-menu show the state the host reports each time they open.
+**How long it lasts.** Private mode never stays on for good, so that a
+forgotten switch does not stop learning for good:
+
+* On Windows it lasts **until the user switches it off or signs out**. A
+  restart of the machine ends it as signing out does. A host that failed, was
+  ended or was replaced by an update does not: the next one has it on.
+* On macOS and Linux it is kept in the host's memory only and is off whenever
+  the host starts, also after a failure.
+
+**How the next host knows (Windows).** Before the host answers that private
+mode is on, it has written `private.session`: that it is on, and in which
+sign-in. A sign-in is recognised by the number Windows gives each one (its
+logon session's LUID) and the time the machine was started, because the
+numbers begin anew then. A host that starts serves everybody as in private
+mode, and tells nobody whether it is on, until it has read that file. So
+what is typed between two hosts is not learned either.
+
+* **A file that cannot be read or is damaged leaves private mode on.** The
+  user sees it on and can switch it off, which writes the file anew.
+* **If the file cannot be written**, private mode is on all the same, and the
+  host tries again every two seconds. A file from before that says it is off
+  is deleted, so that the next host does not believe it.
+* **It never ends without a word.** If the user signed out while it was on,
+  one note under the first list of candidates or suggestions of the next
+  sign-in says that it ended, and the settings window does until it was
+  opened once. If it could not go on in the same sign-in (the file is gone, or
+  the host cannot keep user data any more), the input indicator shows it too.
+  An application in which it was on notices that by itself and tells the new
+  host ([windows-frontend.md](windows-frontend.md#private-mode)).
+
+The settings window and the Mac's input menu show the state the host reports
+each time they open.
 
 ### Reconversion
 
@@ -453,6 +483,9 @@ A host that is killed loses at most the last two seconds, and more of the
 input history while Windows
 [cannot open or encrypt it](#when-it-cannot-be-opened-or-saved).
 Clearing and changes of settings are written without waiting for them.
+`private.session` is written before the host answers, once without waiting
+for the disk and then again by that thread, flushed. A request to switch
+private mode never waits for that second write.
 
 ## Damaged files
 
@@ -515,7 +548,8 @@ over the protocol (`GET_SETTING`). The list in the code is
 | `keys.table` | a [key table](#the-key-table), at most 32 KB and 1,024 lines | empty | The user's own bindings. Kept in `keys.tsv`. |
 | `input.method` | `romaji`, `kana` | `romaji` | How keys type kana: spelled in romaji, or the kana printed on a Japanese keyboard ([windows-frontend.md](windows-frontend.md#kana-input)). On Windows, Alt+ImeOn (the あ key) switches it in the Microsoft IME and ATOK presets. |
 | `romaji.table` | a [romaji table](#the-romaji-table), at most 48 KB and 10,000 rules | empty: the built-in table | The table romaji is typed with. Kept in `romaji.tsv`. |
-| `private` | `off`, `on` | `off` | [Private mode](#private-mode). Kept in memory only, never in a file. |
+| `private` | `off`, `on` | `off` | [Private mode](#private-mode). Never in `settings.tsv`. |
+| `private.ended` | `no`, `signed-out`, `signed-out-noted`, `lost`, `lost-noted` | `no` | Windows: whether private mode ended without being switched off, and whether a list has said so. The input method and the settings window set it ([ipc-protocol.md](ipc-protocol.md#the-users-settings)); it is not a choice of the user's. |
 | `suggest.show` | `on`, `off` | `on` | Whether suggestions are shown while typing ([suggestions.md](suggestions.md#settings)). |
 | `suggest.count` | `1` to `9` | `5` | How many are shown at most. |
 | `suggest.min-chars` | `1` to `9` | `1` | How many kana are typed before suggestions appear. |

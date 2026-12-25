@@ -72,7 +72,9 @@ running locally, reads what the dictionary converted and corrects it.
 If tsubame is not in the list: Settings > Time & language > Language &
 region > Japanese > Language options > Add a keyboard. The settings open
 from a right click on あ / A in the taskbar, or from the Start menu's
-*tsubame* folder; Ctrl+F7 adds a word.
+*tsubame* folder; Ctrl+F7 adds a word. The same right-click menu switches
+private mode (プライベート モード), as does Ctrl+Shift+F10 in Japanese input
+with nothing typed.
 
 ### Mac
 
@@ -120,17 +122,20 @@ what tsubame learned.
   `io.github.tattsun.tsubame`. On Windows the input history is also
   encrypted: it cannot be read from a copy of the folder, nor from the disk
   once it is taken out, unless somebody knows your Windows password. Other
-  programs that you run can still read all of them, the input history too. On the Mac, macOS asks you before another program opens that
-  folder (except programs you gave Full Disk Access).
+  programs that you run can still read all of them, the input history too.
+  On the Mac, macOS asks you before another program opens that folder
+  (except programs you gave Full Disk Access).
 - **In password fields tsubame converts nothing and learns nothing.** A field
   that its program does not mark as one looks like any other, and is treated
   so. On the Mac tsubame also does not convert anywhere else while macOS
   protects what is typed.
-- **In private mode it learns nothing either.** You switch it on in the
-  settings on Windows and in the input menu on the Mac. It is off again when
-  the engine restarts (when you log in again, for example). A browser's
-  private window is recognised on Windows but not on the Mac: switch private
-  mode on there.
+- **In private mode it learns nothing either.** You switch it on with a right
+  click on あ / A in the taskbar or in the settings on Windows, and in the
+  input menu on the Mac. On Windows あ / A is a white box while it is on, and
+  it is off again once you sign out or restart the PC; tsubame tells you so
+  when you next use it. On the Mac it is off again when the engine restarts
+  (when you log in again, for example). A browser's private window is
+  recognised on Windows but not on the Mac: switch private mode on there.
 - On Windows, tsubame's programs are **excluded from Windows Error
   Reporting**, so that a crash does not send their memory, with what was
   being typed, to Microsoft. The programs you type into are not: a report of

@@ -18,6 +18,7 @@ use tsubame_host::late::StubLateSource;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
+use tsubame_ipc::logon::Logon;
 use tsubame_ipc::proto::{
     Candidate, CandidateList, Chosen, Composition, Display, Edit, EngineState, EnterMode,
     FixedPhrase, PhraseList, PieceState, Reconversion, Segment, SettingValue, TextPage, Update,
@@ -430,6 +431,8 @@ pub struct Rig {
     /// How long the host's stand-in for the neural lane takes; `None`: the
     /// host pushes nothing.
     late: Option<Duration>,
+    /// The sign-in the hosts run in ([`HostOptions::logon`]).
+    pub logon: Option<Logon>,
     /// The frontend reaches the host through its endpoint for sandboxed
     /// processes.
     sandboxed: bool,
@@ -505,6 +508,13 @@ impl Rig {
     /// The user's directory, as the host keeps it.
     fn user_dir(dir: &Path) -> tsubame_ipc::store::PrivateDir {
         tsubame_ipc::store::PrivateDir::open(dir.join("user")).expect("the user's directory")
+    }
+
+    /// Takes away a file of the user's while no host runs.
+    pub fn remove_file(&self, name: &str) {
+        assert!(self.host.is_none());
+        let there = Rig::user_dir(&self.dir).remove(name);
+        assert!(there.expect("the file goes"), "{name} is not there");
     }
 
     /// Takes away the user's settings: the user never chose anything.
@@ -583,6 +593,7 @@ impl Rig {
             first_key: false,
             typed: Arc::new(AtomicBool::new(false)),
             late: None,
+            logon: None,
             sandboxed: false,
             engine: Spy {
                 inner: HostEngine::new(LinkOptions::new(endpoint)),
@@ -687,6 +698,7 @@ impl Rig {
         let gate = Arc::new(Gate::default());
         let mut options = HostOptions::new(self.endpoint.clone(), &self.dictionary);
         options.user_data.dir = Some(self.dir.join("user"));
+        options.logon = self.logon;
         let held = Arc::clone(&gate);
         options.warm_up_gate = Some(Arc::new(move || held.wait()));
         let host = Host::start(options).expect("the host starts");
@@ -747,6 +759,7 @@ impl Rig {
         // A user dictionary and learning of its own, so that the tests can
         // see what a commit teaches.
         options.user_data.dir = Some(self.dir.join("user"));
+        options.logon = self.logon;
         if let Some(delay) = self.late {
             options.late_source = Some(Arc::new(StubLateSource::new(delay)));
         }
@@ -779,6 +792,18 @@ impl Rig {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+        self.host = Some(host);
+    }
+
+    /// Starts a host that keeps no user data.
+    pub fn start_host_without_data(&mut self) {
+        assert!(self.host.is_none());
+        let options = HostOptions::new(self.endpoint.clone(), &self.dictionary);
+        let host = Host::start(options).expect("the host starts");
+        assert_eq!(
+            host.wait_until_warm(Duration::from_secs(30)),
+            EngineState::Ready
+        );
         self.host = Some(host);
     }
 

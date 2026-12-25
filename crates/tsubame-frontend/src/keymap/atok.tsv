@@ -173,3 +173,6 @@ Conversion	Down	CandidateNext
 # so no application loses a shortcut while composing.
 Composition	Ctrl .	FocusUnsurePhrase
 Conversion	Ctrl .	FocusUnsurePhrase
+# tsubame's own: with nothing typed, Ctrl+Shift+F10 switches private mode on
+# and off (Windows). In direct input the key is the application's.
+Precomposition	Ctrl Shift F10	TogglePrivateMode

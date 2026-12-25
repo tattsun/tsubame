@@ -1659,6 +1659,16 @@ jobs:
           $env:PATH = $env:BARE_PATH
           & .\scripts\ci-installer-checks.ps1 -Step type -Package "$PWD\dist\tsubame-windows"
           exit $LASTEXITCODE
+      # Private mode lasts until the user signs out, whatever happens to the
+      # engine host. The runner cannot sign out; a scheduled task of the
+      # same user is another sign-in.
+      - name: "Installer: private mode ends with the sign-in"
+        if: ${{ !cancelled() && matrix.part == 'installer-typing' && steps.msi-install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step sign-out -Package "$PWD\dist\tsubame-windows"
+          exit $LASTEXITCODE
       - name: "Installer: uninstall"
         if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
         shell: powershell

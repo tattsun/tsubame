@@ -83,7 +83,7 @@ target/release/tsubame userdict import exported.txt
 target/release/tsubame userdict add つばめ 燕 --pos 名詞
 target/release/tsubame userdict list
 target/release/tsubame learning status     # also: on, off, clear
-target/release/tsubame settings set private on   # private mode: keeps nothing more, until off or the host restarts
+target/release/tsubame settings set private on   # private mode: keeps nothing more, until off (or you sign out; on Linux and macOS, or the host restarts)
 ```
 
 `import` reports the encoding it found and what it did with every part of
