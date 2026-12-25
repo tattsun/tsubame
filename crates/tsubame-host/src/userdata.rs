@@ -18,7 +18,10 @@
 //!   too.)
 //! * `input-history.tsv`: what was committed, for suggestions while typing.
 //!   It ends in a checksum and is handled like `learning.tsv`
-//!   (`input-history.tsv.damaged`). It is not there while it is empty.
+//!   (`input-history.tsv.damaged`). It is not there while it is empty. On
+//!   Windows it is encrypted for the user (`src/history_file.rs`).
+//! * `input-history.unsaved`: an empty file, Windows only, that is there
+//!   while the input history cannot be saved, for the settings program.
 //! * `settings.tsv` and `keys.tsv`: the user's settings, the suggestion
 //!   settings among them (see [`crate::settings`]). They are read here with
 //!   the rest and written by the same thread.
@@ -36,19 +39,21 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tsubame_core::user::listing::LessonKind as Kind;
-use tsubame_core::user::{dictionary, history, learning};
+use tsubame_core::user::{dictionary, learning};
 use tsubame_core::{Dictionary, UserData};
 use tsubame_ipc::proto::codec::{PAGE_OVERHEAD, history_entry_len, listed_lesson_len};
 use tsubame_ipc::proto::{
     HistoryEntry, HistoryPage, LessonKind, LessonPage, ListedLesson, MAX_FRAME_LEN,
     MAX_LISTED_BYTES,
 };
+use tsubame_ipc::store::sealed::{self, Crypto};
 use tsubame_ipc::store::{PrivateDir, StoreError};
 
 use crate::event::Event;
+use crate::history_file::{Current, Found, HistoryFile};
 use crate::settings::Settings;
 use crate::{Shared, lock};
 
@@ -68,6 +73,11 @@ pub const UNREPAIRED_DICTIONARY_FILE: &str = "user-dictionary.tsv.before-repair"
 pub const HISTORY_FILE: &str = "input-history.tsv";
 /// Where a history file that could not be used is moved.
 pub const DAMAGED_HISTORY_FILE: &str = "input-history.tsv.damaged";
+/// The file whose presence tells the settings program that the input
+/// history is not being saved, because it cannot be encrypted or written
+/// (Windows). A file and not a message of the protocol: it is said while
+/// something is wrong, to one program that reads the folder anyway.
+pub const HISTORY_UNSAVED_FILE: &str = "input-history.unsaved";
 
 /// The files that backups are to leave out (macOS: Time Machine; see
 /// `docs/user-data.md`, "Backups"): the input history, which is what the
@@ -79,7 +89,8 @@ pub const EXCLUDED_FROM_BACKUPS: &[&str] = &[HISTORY_FILE, DAMAGED_HISTORY_FILE]
 
 /// Every file the host keeps in the data directory, for moving the
 /// directory (`src/moving.rs`): the files above, the settings and the
-/// files of the settings that are tables.
+/// files of the settings that are tables. Not [`HISTORY_UNSAVED_FILE`],
+/// which is only there on Windows, where nothing is moved.
 pub fn files() -> Vec<&'static str> {
     let mut files = vec![
         DICTIONARY_FILE,
@@ -114,6 +125,10 @@ pub struct UserDataOptions {
     pub moved_from: Option<PathBuf>,
     /// How often changed data is written to disk.
     pub save_interval: Duration,
+    /// What the input history is encrypted with on disk; `None` keeps it
+    /// in plain text. By default what the system has for it
+    /// ([`sealed::system`]): Windows' cryptography, and none elsewhere.
+    pub sealing: Option<Arc<dyn Crypto>>,
 }
 
 impl Default for UserDataOptions {
@@ -125,6 +140,7 @@ impl Default for UserDataOptions {
             dir: None,
             moved_from: None,
             save_interval: Duration::from_secs(2),
+            sealing: sealed::system(),
         }
     }
 }
@@ -136,6 +152,8 @@ pub(crate) struct Store {
     dir: PrivateDir,
     /// What is on disk.
     saved: Mutex<Saved>,
+    /// The input history's file, which has more to it.
+    history: Mutex<HistoryFile>,
     /// Set to ask the saving thread to look now instead of at its next
     /// turn.
     hurry: Mutex<bool>,
@@ -157,12 +175,11 @@ struct Saved {
     dictionary: u64,
     learning: u64,
     learning_on: bool,
-    history: u64,
     /// The generation of the settings on disk.
     settings: u32,
 }
 
-fn reason(error: &StoreError) -> &'static str {
+pub(crate) fn reason(error: &StoreError) -> &'static str {
     match error {
         StoreError::Untrusted(why) => why,
         StoreError::Io(_) => "the data directory cannot be read or written",
@@ -180,6 +197,7 @@ impl Store {
         shared: &Shared,
         dictionary: &Arc<Dictionary>,
         path: PathBuf,
+        mut history: HistoryFile,
     ) -> Option<Arc<Store>> {
         let dir = match PrivateDir::open(path) {
             Ok(dir) => dir,
@@ -258,27 +276,18 @@ impl Store {
                 shared.emit(&Event::BackupMarkFailed { file });
             }
         }
-        match dir.read(HISTORY_FILE, history::MAX_FILE_BYTES) {
-            Ok(None) => {}
-            Ok(Some(bytes)) => {
-                let loaded = std::str::from_utf8(&bytes)
-                    .ok()
-                    .is_some_and(|text| user.load_history(text).is_ok());
-                if !loaded {
-                    let kept = dir
-                        .set_aside(HISTORY_FILE, DAMAGED_HISTORY_FILE)
-                        .unwrap_or(false);
-                    shared.emit(&Event::UserDataDamaged {
-                        file: HISTORY_FILE,
-                        set_aside: kept,
-                    });
-                }
-            }
+        match history.load(&dir, |text| user.load_history(text).is_ok()) {
+            Ok(Found::Loaded) => {}
+            Ok(Found::Damaged { set_aside }) => shared.emit(&Event::UserDataDamaged {
+                file: HISTORY_FILE,
+                set_aside,
+            }),
             Err(e) => {
                 shared.emit(&Event::UserDataUnavailable { reason: reason(&e) });
                 return None;
             }
         }
+        history.loaded(user.history_revision());
 
         // Anything there, readable or not, means off: when in doubt, do not
         // learn.
@@ -309,9 +318,9 @@ impl Store {
                 dictionary: user.dictionary_revision(),
                 learning: user.learning_revision(),
                 learning_on,
-                history: user.history_revision(),
                 settings: settings.generation(),
             }),
+            history: Mutex::new(history),
             user,
             settings,
             dir,
@@ -351,7 +360,8 @@ impl Store {
     }
 
     /// Writes the files whose data changed since they were last written.
-    fn save(&self, shared: &Shared) {
+    /// `last`: the host is stopping, and there is no next time.
+    fn save(&self, shared: &Shared, last: bool) {
         let mut saved = lock(&self.saved);
         let mut failed = None;
 
@@ -414,8 +424,14 @@ impl Store {
         // Taken after the data's revisions were read above, so that the
         // cleared data is written (or its file removed) in this same save.
         let forget = std::mem::take(&mut *lock(&self.forget));
+        let mut history = lock(&self.history);
         for file in forget {
-            if let Err(e) = self.dir.remove(file) {
+            let result = if file == DAMAGED_HISTORY_FILE {
+                history.forget_damaged(&self.dir)
+            } else {
+                self.dir.remove(file).map(|_| ())
+            };
+            if let Err(e) = result {
                 failed = Some((file, reason(&e)));
                 // Tried again at the next save.
                 let mut forget = lock(&self.forget);
@@ -424,26 +440,22 @@ impl Store {
                 }
             }
         }
-        let revision = self.user.history_revision();
-        if revision != saved.history {
-            let result = if self.user.history_count() == 0 {
-                self.dir.remove(HISTORY_FILE).map(|_| ())
-            } else {
+        let current = Current {
+            revision: self.user.history_revision(),
+            empty: self.user.history_count() == 0,
+            text: &|| self.user.history_file(),
+        };
+        match history.save(&self.dir, &current, Instant::now(), last) {
+            Ok(marked) => {
                 // Saved even where it cannot be marked: losing what was
                 // written would be worse than its being in a backup.
-                self.dir
-                    .write_excluded_from_backups(HISTORY_FILE, self.user.history_file().as_bytes())
-                    .map(|marked| {
-                        if !marked && !self.unmarked.swap(true, Ordering::SeqCst) {
-                            shared.emit(&Event::BackupMarkFailed { file: HISTORY_FILE });
-                        }
-                    })
-            };
-            match result {
-                Ok(()) => saved.history = revision,
-                Err(e) => failed = Some((HISTORY_FILE, reason(&e))),
+                if !marked && !self.unmarked.swap(true, Ordering::SeqCst) {
+                    shared.emit(&Event::BackupMarkFailed { file: HISTORY_FILE });
+                }
             }
+            Err(e) => failed = Some((HISTORY_FILE, e.reason())),
         }
+        drop(history);
         match failed {
             Some((file, reason)) => {
                 if !self.failing.swap(true, Ordering::SeqCst) {
@@ -466,7 +478,7 @@ pub(crate) fn run(shared: &Shared, interval: Duration) {
         // Read before saving: a stop that arrives during the save is seen
         // at the next turn, after one more save.
         let stopping = shared.is_stopping();
-        store.save(shared);
+        store.save(shared, stopping);
         if stopping {
             return;
         }

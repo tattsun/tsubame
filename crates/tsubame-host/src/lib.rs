@@ -48,6 +48,7 @@
 pub mod clock;
 mod conn;
 pub mod event;
+mod history_file;
 pub mod late;
 pub mod live;
 mod moving;
@@ -72,6 +73,7 @@ use tsubame_ipc::transport::{Endpoint, Listener, ListenerCloser, TransportError}
 
 use conn::Conn;
 use event::{Event, EventSink};
+use history_file::HistoryFile;
 use late::{LateLane, LateSource};
 use live::LiveHub;
 use neural::{NeuralLane, NeuralOptions};
@@ -663,7 +665,7 @@ impl Host {
                 if let Some(gate) = gate {
                     gate();
                 }
-                warm_up(&shared, &dictionary, user_data.dir, user_data.moved_from);
+                warm_up(&shared, &dictionary, user_data);
             })
         };
         let late = {
@@ -798,15 +800,10 @@ impl Drop for Host {
 
 /// Opens and verifies the dictionary, then runs one conversion so that the
 /// first real one finds the code and data it needs already in memory, and
-/// loads the user data, after moving it from `moved_from` if it is still
+/// loads the user data, after moving it from its `moved_from` if it is still
 /// there ([`moving`]). Conversions and the requests about the user's data
 /// wait for all of it.
-fn warm_up(
-    shared: &Shared,
-    path: &std::path::Path,
-    user_data: Option<PathBuf>,
-    moved_from: Option<PathBuf>,
-) {
+fn warm_up(shared: &Shared, path: &std::path::Path, options: UserDataOptions) {
     let result = catch_unwind(AssertUnwindSafe(|| {
         let started = Instant::now();
         let dictionary = Dictionary::open(path)?;
@@ -828,9 +825,9 @@ fn warm_up(
     let (engine, event) = match result {
         Ok(Ok((dictionary, open, verify, verified, warm))) => {
             let started = Instant::now();
-            let store = user_data.and_then(|dir| {
+            let store = options.dir.and_then(|dir| {
                 catch_unwind(AssertUnwindSafe(|| {
-                    let dir = match &moved_from {
+                    let dir = match &options.moved_from {
                         Some(from) => {
                             let settled = moving::settle(from, &dir);
                             if let Some(event) = &settled.event {
@@ -840,7 +837,8 @@ fn warm_up(
                         }
                         None => dir,
                     };
-                    Store::open(shared, &dictionary, dir)
+                    let history = HistoryFile::new(options.sealing, options.save_interval);
+                    Store::open(shared, &dictionary, dir, history)
                 }))
                 .unwrap_or_else(|_| {
                     shared.emit(&Event::UserDataUnavailable {

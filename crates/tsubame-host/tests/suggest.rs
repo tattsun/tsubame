@@ -3,6 +3,8 @@
 //! disk and how it is forgotten. Runs on every platform.
 
 mod common;
+#[path = "../../tsubame-ipc/tests/common/sealing.rs"]
+mod sealing;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -40,6 +42,13 @@ fn file(fixture: &Fixture, name: &str) -> Option<String> {
     std::fs::read(user_dir(fixture).join(name))
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The text of the history on disk, which is encrypted on Windows.
+fn history_text(fixture: &Fixture) -> Option<String> {
+    let bytes = std::fs::read(user_dir(fixture).join(HISTORY_FILE)).ok()?;
+    let text = sealing::text_of(&bytes).expect("the history can be read by its user");
+    Some(String::from_utf8(text).expect("the history is text"))
 }
 
 fn exists(fixture: &Fixture, name: &str) -> bool {
@@ -173,10 +182,10 @@ fn a_reconversion_is_recorded_only_where_the_user_changed_it() {
     assert_eq!(composition.suggestions[0].source, SuggestionSource::History);
     client.cancel().unwrap();
     assert!(wait_for(WAIT, || exists(&fixture, HISTORY_FILE)));
-    assert!(wait_for(WAIT, || file(&fixture, HISTORY_FILE)
+    assert!(wait_for(WAIT, || history_text(&fixture)
         .unwrap()
         .contains("ネコが")));
-    let saved = file(&fixture, HISTORY_FILE).unwrap();
+    let saved = history_text(&fixture).unwrap();
     assert!(
         !saved.contains('肴') && !saved.contains("食べる"),
         "{saved}"
@@ -279,7 +288,7 @@ fn secure_input_shows_and_keeps_nothing() {
     assert!(type_keys(&client, "sa").suggestions.is_empty());
     client.cancel().unwrap();
     assert!(wait_for(WAIT, || exists(&fixture, HISTORY_FILE)));
-    assert!(!file(&fixture, HISTORY_FILE).unwrap().contains('肴'));
+    assert!(!history_text(&fixture).unwrap().contains('肴'));
 
     drop(client);
     host.shutdown();
@@ -293,7 +302,7 @@ fn the_history_is_kept_privately_and_cleared_with_learning() {
     client.set_reading("べんきょう", Want::BEST).unwrap();
     client.commit("勉強").unwrap();
     assert!(wait_for(WAIT, || exists(&fixture, HISTORY_FILE)));
-    let saved = file(&fixture, HISTORY_FILE).unwrap();
+    let saved = history_text(&fixture).unwrap();
     assert!(saved.starts_with("#tsubame-history\t1\n"), "{saved}");
     assert!(saved.contains("べんきょう\t勉強\t"), "{saved}");
     #[cfg(unix)]
@@ -532,9 +541,9 @@ fn private_mode_shows_no_suggestions_and_records_none() {
         typing.cancel().unwrap();
     }
     // Nor on disk.
-    assert!(wait_for(WAIT, || file(&fixture, HISTORY_FILE)
+    assert!(wait_for(WAIT, || history_text(&fixture)
         .is_some_and(|text| text.contains('猫'))));
     std::thread::sleep(Duration::from_millis(200));
-    let kept = file(&fixture, HISTORY_FILE).unwrap();
+    let kept = history_text(&fixture).unwrap();
     assert!(!kept.contains('肴') && !kept.contains("日本語"), "{kept}");
 }
