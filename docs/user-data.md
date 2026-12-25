@@ -264,6 +264,13 @@ engine host of their own, which the switch does not reach. That host never
 learns or stores anything, but it suggests words of the system dictionary
 and asks the language model.
 
+What is committed or reconverted while it is on is not kept as context for
+the next conversion, as in secure input. So it does not reach the language
+model after the switch is off either. The context from before the switch
+stays until the first commit or reconversion in private mode. A composition
+that is still open when the switch goes off and is committed after that is a
+commit like any other.
+
 It is kept in the host's memory only and is **off whenever the host
 starts**, so that a forgotten switch does not stop learning for good. That
 includes a start after a failure. The settings window and the Mac's input
@@ -281,10 +288,9 @@ model may read it. Committed unchanged, or cancelled, it teaches nothing and
 records nothing. Where the user changes it, only the changed phrases teach
 and are recorded.
 
-In secure input a reconversion teaches nothing whatever the user does, and
-neither text is kept as context. In private mode it teaches nothing either
-and the language model is not asked, but the context stays in the host's
-memory until the next commit.
+In secure input and in private mode a reconversion teaches nothing whatever
+the user does, the language model is not asked, and neither text is kept as
+context.
 
 ### Sandboxed applications
 

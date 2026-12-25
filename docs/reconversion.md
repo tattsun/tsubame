@@ -137,7 +137,7 @@ and it may not be the user's own writing at all:
   window's) the host is in secure input. Reconversion works there, nothing
   is learned, and the text before the selection is not used. On macOS such a
   window is not recognised; [private mode](user-data.md#private-mode) is for
-  that.
+  that, and treats a reconversion the same way.
 * **In a password field** nothing is read at all: the key is not
   tsubame's.
 * **In a sandboxed application** on Windows (a Store application, the
