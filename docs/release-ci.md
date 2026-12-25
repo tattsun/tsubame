@@ -125,7 +125,8 @@ each file's SHA-256 as the build job gave it, and GitHub's provenance
 ([`release-provenance.sh`](../scripts/release-provenance.sh)): made by
 `release.yml` as it is at this commit, from this commit and ref, in this
 run, on GitHub's own runners. `macos-manifest` takes the package from this
-run's `macos-sign` and checks it against the `SHA256SUMS` beside it.
+run's `macos-sign` and, before it signs anything, checks it against the
+SHA-256 that `macos-sign` gave.
 
 **How it holds secrets**: each reaches only the step that uses it. The SSH
 keys go into an `ssh-agent` started in that step and never onto the disk.
@@ -189,8 +190,17 @@ in the same job.
   from their files.
 - **`macos-manifest`** needs what `macos-sign` needs, so one approval covers
   both. It waits for the notarized package, whose size and SHA-256 exist
-  only then, and signs the macOS manifest
+  only then
+  ([`release-wait-macos-signed.sh`](../scripts/release-wait-macos-signed.sh)),
+  and signs the macOS manifest
   ([`release-sign-macos-manifest.sh`](../scripts/release-sign-macos-manifest.sh)).
+  A job reads another's outputs only when it needs it, which would ask for a
+  second approval. So it reads the packages' SHA-256 in the log of
+  `macos-sign`, in the line `signed packages:` that ends its signing. Without
+  exactly one such line, or with a package or a `SHA256SUMS` that differs
+  from it, it signs nothing.
+  [`ci-macos-manifest-test.py`](../scripts/ci-macos-manifest-test.py) tries
+  this in every pull request.
 - **`macos-try`** is where a release first runs. The package gets a
   download's quarantine mark, must be accepted by Gatekeeper, and is
   installed, typed through and removed; the installed updater checks the

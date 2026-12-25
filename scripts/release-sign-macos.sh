@@ -47,7 +47,9 @@
 #     the bundle, as notarized.
 # It writes tsubame-<version>-macos-arm64.pkg and tsubame-uninstall.pkg
 # into <out>, and their SHA-256 into <out>/SHA256SUMS; in a GitHub Actions
-# step also as the step's output `sums` (the lines joined with ";").
+# step also as the step's output `sums` (the lines joined with ";"). Its last
+# line, "signed packages: " and the same, is what macos-manifest reads in
+# this job's log (scripts/release-wait-macos-signed.sh).
 set -euo pipefail
 
 version= team= built= out= app_identity= installer_identity= identities= notary=
@@ -186,6 +188,8 @@ if [ "$notary" != stand-in ]; then
     ok "Gatekeeper accepts the bundle as notarized"
 fi
 (cd "$out" && shasum -a 256 "$signed_pkg" "$signed_uninstaller" > SHA256SUMS && cat SHA256SUMS)
+sums=$(tr '\n' ';' < "$out/SHA256SUMS")
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
-    echo "sums=$(tr '\n' ';' < "$out/SHA256SUMS")" >> "$GITHUB_OUTPUT"
+    echo "sums=$sums" >> "$GITHUB_OUTPUT"
 fi
+echo "signed packages: $sums"

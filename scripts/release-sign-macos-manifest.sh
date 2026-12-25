@@ -17,7 +17,7 @@
 #                        a release writes a trial's manifest ("product":
 #                        "tsubame-trial"), which every updater refuses
 #     --signed <dir>     macos-sign's artifact: the signed packages and their
-#                        SHA256SUMS, which is left as it is
+#                        SHA256SUMS, both left as they are
 #     --out <dir>        made here: the manifest and its signature, alone
 #     --stand-in <dir>   a rehearsal: the main key is <dir>/owner.pub and the
 #                        statement <dir>/ci-key.json, not keys.rs and
@@ -27,11 +27,13 @@
 # joined with ";") to GITHUB_OUTPUT, if that is set. With owner-signs the
 # job does not run: the macOS updaters then offer nothing from the release.
 #
-# The environment: UPDATE_CI_KEY, the CI key's private half, which goes
-# into an ssh-agent started here and never onto the disk; MINIMUM_VERSION
-# from the workflow.
+# The environment: SUMS, the SHA256SUMS lines of what macos-sign signed,
+# joined with ";", from that job itself and not from its artifact
+# (scripts/release-wait-macos-signed.sh); UPDATE_CI_KEY, the CI key's
+# private half, which goes into an ssh-agent started here and never onto
+# the disk; MINIMUM_VERSION from the workflow.
 #
-# In order: the package is the one release-sign-macos.sh listed; the
+# In order: the packages are the ones macos-sign signed, by SUMS; the
 # statement is verified against the project's keys (namespace
 # tsubame-update-key) and read; the manifest is written for the package
 # (scripts/release-manifest.py --platform macos); the CI key's fingerprint
@@ -63,7 +65,7 @@ case "$mode" in rehearsal | trial | release) ;; *) usage ;; esac
 trial=()
 [ "$mode" = release ] || trial=(--trial)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$version is not a version"
-: "${MINIMUM_VERSION:?}"
+: "${MINIMUM_VERSION:?}" "${SUMS:?}"
 root=$(cd "$(dirname "$0")/.." && pwd)
 keys_rs="$root/crates/tsubame-update/src/keys.rs"
 package="tsubame-$version-macos-arm64.pkg"
@@ -77,14 +79,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# 0. The package release-sign-macos.sh signed, notarized and listed.
+# 0. The package release-sign-macos.sh signed, notarized and listed: the
+# list beside it is the one macos-sign gave, and so are the files.
 [ -f "$signed/SHA256SUMS" ] || fail "$signed has no SHA256SUMS"
 [ -f "$signed/$package" ] || fail "$signed has no $package"
 for name in "$manifest" "$manifest.sig"; do
     [ ! -e "$signed/$name" ] || fail "$signed has $name"
 done
+printf '%s' "$SUMS" | tr ';' '\n' > "$work/signed-sums"
+cmp "$work/signed-sums" "$signed/SHA256SUMS" || fail "$signed is not what macos-sign signed: its SHA256SUMS is another"
 grep -qE "^[0-9a-f]{64}  $package\$" "$signed/SHA256SUMS" || fail "SHA256SUMS does not list $package"
 (cd "$signed" && shasum -a 256 -c SHA256SUMS > /dev/null) || fail "$signed does not hold the files its SHA256SUMS lists"
+echo "$package is the one macos-sign signed"
 [ ! -e "$out" ] || fail "$out is there already"
 mkdir -p "$out"
 
