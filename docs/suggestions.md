@@ -194,10 +194,8 @@ time of day, no application, no neighbouring text.
   code ([special-conversions.md](special-conversions.md)). A date would be
   wrong the next day, an answer is worked out again whenever it is asked for,
   and an address would be put on disk;
-* a run of more than eight digits, typed or converted: it is more likely a
-  telephone or account number than something to suggest again. The rule looks
-  at unbroken runs of digits, so a number typed in groups with hyphens
-  between them is not recognised as one;
+* a number of more than eight digits, typed or converted, in one run or in
+  groups ([below](#long-numbers)), and no group of it either;
 * a single kana;
 * a reading or a text of more than 192 bytes (64 kana). The phrases of a
   longer commit are still recorded;
@@ -245,6 +243,44 @@ and otherwise follows the rules of the learning data: the same directory and
 permissions, a checksum, an atomic replacement when it is written, a damaged
 file set aside ([user-data.md](user-data.md)). On Windows it is also encrypted
 ([user-data.md](user-data.md#encryption)).
+
+### Long numbers
+
+A number of more than eight digits is more likely a telephone, card or
+account number than something to suggest again. Eight, because a date
+(`20261225`), a postal code and most amounts have no more.
+
+**What counts as one number**
+([`user/long_number.rs`](../crates/tsubame-core/src/user/long_number.rs)):
+digits of either width with nothing between them but hyphens and dashes of
+either width, the long vowel mark (the hyphen key types `ー`), spaces and
+parentheses. `090-0000-0000`, `０９０ー００００ー００００`, `0000 0000 0000 0000`
+and `03(0000)0000` are one number each. The whole commit is looked at: the
+converter makes a phrase of each group, and none of them is recorded. The
+phrases around the number are.
+
+**What does not:**
+
+* Digits with a comma, a full stop, a slash or a colon between them. Those
+  write amounts, decimals, versions, dates and times: `1,234,567,890`,
+  `2026/12/25 10:30`.
+* A date with hyphens, `2026-12-25`: a year from 1900 to 2099, a month and a
+  day. It has only eight digits, but a time or another date may follow it.
+  The number before it ends there, and another may begin after it.
+* The numbers of an address with hyphens, `1-23-45-1203`: at most four
+  groups, none but the last of more than two digits, and that one of four at
+  most. A telephone number has a longer group before its last.
+
+In doubt it counts: `10000-20000` is one number of ten digits. Losing a
+suggestion costs a few keys, and a card number kept on disk may cost more.
+
+**Numbers kept before this rule.** Up to version 0.5.2 only unbroken runs
+counted, so numbers in groups are in the histories of those versions. The
+host drops them when it loads the history, along with the groups that were
+recorded in the same commit and not used since, and writes the file again at
+once. Kept, they would still be suggested, and stay on disk until the store
+is full. What cannot be told apart stays: a group that was used again on its
+own.
 
 ## Speed: does it slow a key press?
 
@@ -361,3 +397,7 @@ since the longest simulated user wrote a few hundred sentences.
 * The history is encrypted on Windows, and a text file on macOS and Linux.
   What it is protected from, and what not:
   [user-data.md](user-data.md#encryption).
+* A [long number](#long-numbers) is not recognised if something else is
+  between its groups (`090.0000.0000`, `090の0000の0000`), if it is written in
+  kanji numerals and was not typed in digits, or if it was committed piece by
+  piece.

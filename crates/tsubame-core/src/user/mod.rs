@@ -35,6 +35,7 @@ pub mod import;
 pub(crate) mod index;
 pub mod learning;
 pub mod listing;
+pub(crate) mod long_number;
 pub(crate) mod plist;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -1422,14 +1423,34 @@ impl UserData {
         self.history().file()
     }
 
-    /// Replaces the input history by the contents of a history file. On
-    /// error nothing changes.
-    pub fn load_history(&self, text: &str) -> Result<usize, HistoryFileError> {
-        let parsed = History::parse(text)?;
-        let len = parsed.len();
+    /// Replaces the input history by the contents of a history file, but for
+    /// long numbers that an earlier version kept
+    /// (`History::drop_long_numbers`). Returns whether there were any, so
+    /// that the file is to be written again. On error nothing changes.
+    pub fn load_history(&self, text: &str) -> Result<bool, HistoryFileError> {
+        let mut parsed = History::parse(text)?;
+        let dropped = parsed.drop_long_numbers();
         *self.history() = parsed;
         self.history_changed();
-        Ok(len)
+        Ok(dropped > 0)
+    }
+
+    /// Whether there is a history file that cannot be read yet. The input
+    /// history begins anew, until [`UserData::load_older_history`] brings
+    /// the file or this says that it will not come.
+    pub fn expect_older_history(&self, expected: bool) {
+        self.history().expect_older(expected);
+    }
+
+    /// [`UserData::load_history`], for the file that
+    /// [`UserData::expect_older_history`] was about: it goes under what was
+    /// recorded meanwhile, and is not used if the history was cleared since.
+    pub fn load_older_history(&self, text: &str) -> Result<(), HistoryFileError> {
+        let mut parsed = History::parse(text)?;
+        parsed.drop_long_numbers();
+        self.history().put_on(parsed);
+        self.history_changed();
+        Ok(())
     }
 
     /// User-dictionary entries whose reading begins with `prefix`, longer
