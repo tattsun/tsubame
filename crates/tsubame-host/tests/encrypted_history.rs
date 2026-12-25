@@ -141,15 +141,23 @@ fn nothing_typed_can_be_read_on_disk_and_it_is_back_at_the_next_start() {
     let first = host(&fixture, Some(crypto()));
     let client = fixture.client();
     type_text(&client, READING, TYPED);
-    // Looked at all the while it is written, again and again.
-    let mut looked = 0;
-    let deadline = Instant::now() + Duration::from_millis(500);
-    while Instant::now() < deadline {
+    // Looked at all the while it is written, again and again: for half a
+    // second at least, and on a busy machine until it has been written,
+    // and written over twice. (Each time it is encrypted anew, so that no
+    // two files are the same.)
+    let started = Instant::now();
+    let mut last = None;
+    let mut written = 0;
+    while written < 3 || started.elapsed() < Duration::from_millis(500) {
+        assert!(started.elapsed() < WAIT, "written {written} times");
         type_text(&client, "ねこ", "猫");
         assert_eq!(readable(&fixture), [""; 0]);
-        looked += usize::from(files(&fixture).contains_key(HISTORY_FILE));
+        let now = files(&fixture).remove(HISTORY_FILE);
+        if now.is_some() && now != last {
+            written += 1;
+            last = now;
+        }
     }
-    assert!(looked > 0);
     let typed = count(&client);
     assert!(typed > 0);
     drop(client);
@@ -328,9 +336,9 @@ fn a_history_that_opens_a_moment_later_is_not_lost() {
     assert!(wait_for(WAIT, || files(&fixture)[HISTORY_FILE] != whole));
     let text = saved(&fixture).unwrap();
     assert!(text.contains(TYPED) && text.contains("ネコ"), "{text}");
-    assert_eq!(files(&fixture).len(), 1);
     drop(client);
     second.shutdown();
+    assert_eq!(files(&fixture).keys().collect::<Vec<_>>(), [HISTORY_FILE]);
 
     // A host that stops before it opens leaves the file as it is.
     let whole = files(&fixture).remove(HISTORY_FILE).unwrap();
