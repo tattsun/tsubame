@@ -30,7 +30,6 @@ results="$evidence/results.tsv"
 log="$evidence/log.txt"
 : > "$log"
 printf 'n\tblock\tbuild\tkind\tload\tfrom\tto\tresult\tstopped\ttitle\n' > "$results"
-end=$((SECONDS + minutes * 60))
 
 wait_for() {
   local end=$((SECONDS + ($1 + 9) / 10 + 1))
@@ -252,6 +251,8 @@ swap() {
 }
 
 if [ "$first" = old ]; then turns="old new new old new old old new"; else turns="new old old new old new new old"; fi
+# The minutes count from here: the setup takes 2 to 5 of its own.
+end=$((SECONDS + minutes * 60))
 block=0
 while [ "$SECONDS" -lt "$end" ]; do
   for label in $turns; do
