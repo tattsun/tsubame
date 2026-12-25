@@ -944,10 +944,11 @@ jobs:
   # approval covers both; then it waits, holding the CI key in no step yet,
   # for macos-sign to end and for its artifact
   # (scripts/release-wait-macos-signed.sh), takes the package, checked
-  # against the SHA256SUMS beside it, and signs a manifest naming its size
-  # and SHA-256 (scripts/release-sign-macos-manifest.sh). A trial's is a
-  # trial's, which every updater refuses. Not with owner-signs: the macOS
-  # updaters then offer nothing from the release.
+  # against the SHA-256 macos-sign gave in its own log, and signs a manifest
+  # naming its size and SHA-256 (scripts/release-sign-macos-manifest.sh). It
+  # cannot need macos-sign for its outputs: that would ask for a second
+  # approval. A trial's is a trial's, which every updater refuses. Not with
+  # owner-signs: the macOS updaters then offer nothing from the release.
   macos-manifest:
     name: >-
       macOS: the update manifest, signed by the CI key (after the approval)${{ needs.on-main.outputs.release-files-changed == 'true'
@@ -967,7 +968,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The package macos-sign signed, once it is there
+      - name: The package macos-sign signed, once it is there, and its SHA-256
+        id: signed
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
@@ -981,6 +983,7 @@ jobs:
         env:
           VERSION: ${{ needs.on-main.outputs.version }}
           MODE: ${{ needs.on-main.outputs.mode }}
+          SUMS: ${{ steps.signed.outputs.sha256sums }}
           UPDATE_CI_KEY: ${{ secrets.UPDATE_CI_KEY }}
         run: scripts/release-sign-macos-manifest.sh --version "$VERSION" --mode "$MODE" --signed signed --out manifest
       - name: Upload the manifest
@@ -1070,7 +1073,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The package macos-sign-standin signed, once it is there
+      - name: The package macos-sign-standin signed, once it is there, and its SHA-256
+        id: signed
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
@@ -1083,6 +1087,7 @@ jobs:
         env:
           VERSION: ${{ needs.on-main.outputs.version }}
           MODE: ${{ needs.on-main.outputs.mode }}
+          SUMS: ${{ steps.signed.outputs.sha256sums }}
         run: |
           set -euo pipefail
           keys="$RUNNER_TEMP/stand-in"
