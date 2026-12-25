@@ -863,6 +863,17 @@ mod probe {
         }
     }
 
+    /// Closes the menu this thread has open, if any. A key that is left to
+    /// the application can open one (Shift+F10 is a context menu's), and the
+    /// menu's own loop, inside the dispatching of that key, then waits for
+    /// the user for ever: a timer runs this in it.
+    unsafe extern "system" fn close_menu(_window: HWND, _message: u32, _id: usize, _time: u32) {
+        // SAFETY: no preconditions; without a menu it does nothing.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::EndMenu();
+        }
+    }
+
     /// The arrangement of the kana of the Japanese layout this thread has:
     /// a Japanese keyboard's if the layout has its ろ and ¥ keys.
     fn layout_arrangement() -> kana_input::Arrangement {
@@ -5085,12 +5096,16 @@ mod probe {
                 };
             });
             let area = RECT::default();
-            // SAFETY: a timer of this thread with a callback of this
+            // SAFETY: timers of this thread with callbacks of this
             // program; the rectangle outlives the call, which returns when
             // the menu closes.
             let hr = unsafe {
                 let timer = SetTimer(null_mut(), 0, 700, Some(menu_timer));
+                // If the key closes nothing (its item is greyed), the check
+                // is to fail, not to wait for the user.
+                let limit = SetTimer(null_mut(), 0, 10_000, Some(close_menu));
                 let hr = button.OnClick(TF_LBI_CLK_RIGHT, point, &area);
+                KillTimer(null_mut(), limit);
                 KillTimer(null_mut(), timer);
                 hr
             };
@@ -5157,12 +5172,17 @@ mod probe {
                     key_event(VK_SHIFT, !down);
                     pump(Duration::from_millis(30));
                 };
+                // F10 opens a menu in a window that is handed it.
+                // SAFETY: a timer of this thread with a callback of this
+                // program.
+                let timer = unsafe { SetTimer(null_mut(), 0, 200, Some(close_menu)) };
                 hold(true);
                 press(VK_F10);
                 hold(false);
-                // F10 opens the menu of a window that is handed it.
-                if in_menu_mode() {
-                    press(VK_ESCAPE);
+                pump(Duration::from_millis(300));
+                // SAFETY: the timer set above.
+                unsafe {
+                    KillTimer(null_mut(), timer);
                 }
                 counter("keys_eaten") > eaten
             };
@@ -5295,7 +5315,12 @@ mod probe {
             self.focus(control);
             self.japanese();
             self.clear(control);
-            set_learning(true);
+            // On disk too, so that it is on in the next host.
+            let learning = set_learning(true)
+                && wait_for(Duration::from_secs(5), || {
+                    PrivateDir::default_path()
+                        .is_some_and(|dir| dir.is_dir() && !dir.join("learning.off").exists())
+                });
             let kept = || {
                 let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
                 let lessons = client.user_data().ok()?.lessons;
@@ -5306,7 +5331,9 @@ mod probe {
             let gone = wait_for(Duration::from_secs(10), || host_listening().is_none());
             type_text("sakana");
             let shown_meanwhile = self.tooltip();
-            let ready = self.wait_for_engine(Duration::from_secs(30));
+            let ready = self.wait_for_engine(Duration::from_secs(30))
+                && wait_for(TEXT_TIMEOUT, || text_of(control) == "さかな");
+            let learning = learning && user_data().is_some_and(|status| status.learning);
             press(VK_SPACE);
             press(VK_SPACE);
             press(VK_RETURN);
@@ -5321,6 +5348,7 @@ mod probe {
                 killed
                     && gone
                     && ready
+                    && learning
                     && committed
                     && still
                     && shown_meanwhile.ends_with(ON)
@@ -5329,10 +5357,11 @@ mod probe {
                     && before == after
                     && ended().as_deref() == Some("no"),
                 format!(
-                    "the host was ended: {}; the word typed over the change of hosts was \
-                     committed: {committed}; private mode is on in the next host: {still}, and \
-                     the tooltip says so: {shows}; (lessons, history) before: {before:?}, \
-                     after: {after:?}; ended: {:?}",
+                    "the host was ended: {}; the word typed over the change of hosts came \
+                     back: {ready}, and was committed: {committed}; private mode is on in the \
+                     next host: {still}, and the tooltip says so: {shows}; learning is on: \
+                     {learning}; (lessons, history) before: {before:?}, after: {after:?}; \
+                     ended: {:?}",
                     killed && gone,
                     ended()
                 ),
@@ -5428,8 +5457,11 @@ mod probe {
             // On again, and the next host finds the record of another
             // sign-in, as it would after a sign-out: the first list says
             // that private mode ended, and the settings; the indicator does
-            // not.
-            let on_again = set_private_mode(true).is_ok() && self.tooltip_becomes(control, ON);
+            // not. This program must not hear that it is on: one that did
+            // is still running, so the user did not sign out, and it would
+            // say that private mode was lost.
+            let on_again = set_private_mode(true).is_ok() && on();
+            let unheard = self.tooltip().ends_with(HIRAGANA);
             let (killed, _) = kill_host();
             let gone = wait_for(Duration::from_secs(10), || host_listening().is_none());
             let changed = PrivateDir::default_path().is_some_and(|dir| {
@@ -5443,7 +5475,13 @@ mod probe {
                 std::fs::write(&path, format!("on {id:016x} {started}\n")).is_ok()
             });
             let ready = self.wait_for_engine(Duration::from_secs(30));
-            let quiet = self.tooltip_becomes(control, HIRAGANA);
+            // Long enough for the text service to have asked this host.
+            for _ in 0..5 {
+                self.focus(self.frame);
+                self.focus(control);
+                pump(Duration::from_millis(300));
+            }
+            let quiet = self.tooltip().ends_with(HIRAGANA);
             let said = ended();
             let notes = counter("ended_notes_shown");
             let mut lists = Vec::new();
@@ -5460,6 +5498,7 @@ mod probe {
             self.check(
                 "private-mode/signed-out",
                 on_again
+                    && unheard
                     && killed
                     && gone
                     && changed
@@ -5471,10 +5510,11 @@ mod probe {
                     && times == 1
                     && told.as_deref() == Some("signed-out-noted"),
                 format!(
-                    "private mode was on again: {on_again}; the host was ended: {}, the record \
-                     made another sign-in's: {changed}; the host says `{said:?}`; the tooltip \
-                     is the ordinary one: {quiet}; two lists {lists:?} had the note {times} \
-                     time(s); then the host says `{told:?}`",
+                    "private mode was on again: {on_again}, unknown to this program: {unheard}; \
+                     the host was ended: {}, the record made another sign-in's: {changed}; \
+                     the host says `{said:?}`; the tooltip is the ordinary one: {quiet}; two \
+                     lists {lists:?} had the note {times} time(s); then the host says \
+                     `{told:?}`",
                     killed && gone
                 ),
             );
