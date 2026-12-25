@@ -663,11 +663,8 @@ impl Window {
         }
         self.settings.set_run(run, VERSION, Instant::now());
         // Where the host keeps the user's data, once it has made it.
-        self.settings.set_data_dir(
-            tsubame_ipc::store::PrivateDir::default_path()
-                .filter(|dir| dir.is_dir())
-                .map(|dir| dir.display().to_string()),
-        );
+        self.settings
+            .look_at_data_dir(tsubame_ipc::store::PrivateDir::default_path().as_deref());
         match ui.host() {
             Ok(host) => {
                 self.settings.refresh(&*host);

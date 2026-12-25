@@ -1141,7 +1141,8 @@ that is not on an explicit list of DLLs of Windows itself:
 | | |
 |---|---|
 | Any file | `advapi32`, `api-ms-win-core-synch-l1-2-0`, `bcryptprimitives`, `combase`, `comctl32`, `comdlg32`, `dwmapi`, `gdi32`, `kernel32`, `ntdll`, `ole32`, `oleaut32`, `user32`, `userenv`, `uxtheme` |
-| `tsubame-update.exe` only | `bcrypt`, `crypt32`, `winhttp`, `wintrust` |
+| `tsubame-update.exe` only | `winhttp`, `wintrust` |
+| `tsubame-update.exe` and `tsubame-host.exe` only | `bcrypt`, `crypt32` (the host: only the two functions that encrypt and decrypt a key for the user, `CryptProtectData` and `CryptUnprotectData`; [user-data.md](user-data.md#encryption)) |
 | `tsubame-settings.exe` only | `rstrtmgr`, `version` |
 | `tsubame_setup.dll` only | `msi` |
 

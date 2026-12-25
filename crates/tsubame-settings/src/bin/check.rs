@@ -2209,11 +2209,7 @@ mod check {
             // What the window shows is what the model makes of the host.
             let mut settings = Settings::new();
             settings.refresh(&*host);
-            settings.set_data_dir(
-                PrivateDir::default_path()
-                    .filter(|dir| dir.is_dir())
-                    .map(|dir| dir.display().to_string()),
-            );
+            settings.look_at_data_dir(PrivateDir::default_path().as_deref());
             if let Some(at) = index(T::PageLearned) {
                 choose_page(window, pages, at);
                 sleep(Duration::from_millis(500));

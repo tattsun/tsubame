@@ -1,6 +1,7 @@
 # Fuzz targets for the decoders of both IPC formats, the engine host as a
-# sandboxed application meets it, the dictionary import and the updater's
-# readers. Run with cargo-fuzz; see README.md here.
+# sandboxed application meets it, the dictionary import, the form of an
+# encrypted file and the updater's readers. Run with cargo-fuzz; see
+# README.md here.
 #
 # This is a workspace of its own on purpose: the fuzzing runtime
 # (libfuzzer-sys and what it needs to build) is a development tool. Keeping
@@ -63,6 +64,13 @@ bench = false
 [[bin]]
 name = "sandboxed_session"
 path = "fuzz_targets/sandboxed_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sealed_file"
+path = "fuzz_targets/sealed_file.rs"
 test = false
 doc = false
 bench = false

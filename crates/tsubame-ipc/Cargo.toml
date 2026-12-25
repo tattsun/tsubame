@@ -24,6 +24,9 @@ windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # The engine host's encrypted file: AES-GCM and random numbers (CNG),
+    # and DPAPI for its key (`store::cng`).
+    "Win32_Security_Cryptography",
     # The AppContainer profile each worker is started in.
     "Win32_Security_Isolation",
     "Win32_Storage_FileSystem",

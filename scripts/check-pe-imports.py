@@ -8,8 +8,9 @@ or lacks the hardening every file of the package is built with.
 Reads the import tables (ordinary and delay-loaded) of every file given, or
 found under a directory given that is named `.dll` or `.exe` or starts as a
 Windows program does (`MZ`), and compares the names of the DLLs they ask
-for with the list below. Run by CI on the staged Windows
-package, so that what is checked is what a tester installs.
+for with the list below, and for some the functions too (ONLY_FUNCTIONS).
+Run by CI on the staged Windows package, so that what is checked is what a
+tester installs.
 
 Why: a build machine has the Visual C++ runtime DLLs (VCRUNTIME140.dll and
 friends), a freshly installed Windows does not, and a program that imports
@@ -110,7 +111,11 @@ ALLOWED_FOR = {
     # SHA-256 and SHA-512 hashes and the RSA check of the manifest's
     # signature (bcrypt), and the Authenticode check of a signed installer
     # (wintrust, and crypt32 for the signer's name).
-    "bcrypt.dll": {"tsubame-update.exe"},
+    # The engine host encrypts the user's input history on disk
+    # (docs/user-data.md, "Encryption"): AES-GCM and random numbers
+    # (bcrypt), and a key that Windows keeps for the user (crypt32, of which
+    # it may use nothing else: ONLY_FUNCTIONS).
+    "bcrypt.dll": {"tsubame-update.exe", "tsubame-host.exe"},
     # The settings program's Updates page names the programs that still
     # have an older text service loaded after an update: Windows' Restart
     # Manager says which processes use the files the update set aside, and
@@ -118,9 +123,16 @@ ALLOWED_FOR = {
     # (crates/tsubame-settings/src/win/older.rs).
     "rstrtmgr.dll": {"tsubame-settings.exe"},
     "version.dll": {"tsubame-settings.exe"},
-    "crypt32.dll": {"tsubame-update.exe"},
+    "crypt32.dll": {"tsubame-update.exe", "tsubame-host.exe"},
     "winhttp.dll": {"tsubame-update.exe"},
     "wintrust.dll": {"tsubame-update.exe"},
+}
+
+# DLLs of which a file may import these functions only: (file, DLL). crypt32
+# also has functions that fetch certificates and lists of revoked ones from
+# the network, which the engine host has no reason to.
+ONLY_FUNCTIONS = {
+    ("tsubame-host.exe", "crypt32.dll"): {"CryptProtectData", "CryptUnprotectData"},
 }
 
 # Names that no program of the package but the updater (NETWORK_ALLOWED_FOR)
@@ -293,27 +305,46 @@ class Image:
         return struct.unpack_from("<II", self.data, self.directories + 8 * index)
 
 
+    def functions_at(self, rva):
+        """The names in an import name table: `#7` for an import by number."""
+        size, form, by_number = (8, "<Q", 1 << 63) if self.plus else (4, "<I", 1 << 31)
+        at = self.offset_of(rva)
+        names = []
+        while True:
+            value = struct.unpack_from(form, self.data, at)[0]
+            if value == 0:
+                return names
+            # A name follows a two-byte hint.
+            names.append(f"#{value & 0xFFFF}" if value & by_number else self.name_at(value + 2))
+            at += size
+
+
 def imports(data):
-    """(machine, [DLL names]) of a PE image."""
+    """(machine, [(DLL name, [functions])]) of a PE image."""
     try:
         image = Image(data)
-        names = []
-        # Import directory: 20-byte entries, the name's address at +12,
-        # ended by an entry of zeros.
+        found = []
+        # Import directory: 20-byte entries, the name's address at +12, that
+        # of the functions' names at +0 (or, if there is none, at +16, where
+        # Windows writes the addresses over them), ended by an entry of
+        # zeros.
         rva = image.directory(1)[0]
         if rva:
             entry = image.offset_of(rva)
             while any(data[entry : entry + 20]):
-                names.append(image.name_at(image.u32(entry + 12)))
+                functions = image.functions_at(image.u32(entry) or image.u32(entry + 16))
+                found.append((image.name_at(image.u32(entry + 12)), functions))
                 entry += 20
-        # Delay-load directory: 32-byte entries, the name's address at +4.
+        # Delay-load directory: 32-byte entries, the name's address at +4,
+        # that of the functions' names at +16.
         rva = image.directory(13)[0]
         if rva:
             entry = image.offset_of(rva)
             while any(data[entry : entry + 32]):
-                names.append(image.name_at(image.u32(entry + 4)))
+                functions = image.functions_at(image.u32(entry + 16))
+                found.append((image.name_at(image.u32(entry + 4)), functions))
                 entry += 32
-        return MACHINES.get(image.machine, f"machine {image.machine:#x}"), names
+        return MACHINES.get(image.machine, f"machine {image.machine:#x}"), found
     except (struct.error, ValueError, IndexError) as error:
         raise NotPe(f"truncated or damaged: {error}") from None
 
@@ -601,6 +632,7 @@ def self_test():
     assert network_names(b"improve") == []
     print("self-test: the network names are found in both widths, and the class ids and functions")
     self_test_hardening()
+    self_test_imports()
     self_test_objects()
 
 
@@ -673,6 +705,96 @@ def self_test_hardening():
     # A 32-bit file has no high-entropy addresses to ask for.
     assert hardening(build_image(0x014C, bits=DYNAMIC_BASE | NX_COMPAT | GUARD_CF))[0] == []
     print("self-test: each missing piece of the hardening is found, for x64, x86 and ARM64")
+
+
+def with_imports(image, ordinary, delayed=(), first_thunk=False):
+    """`image` (of `build_image`) with a second section that holds import
+    tables: `ordinary` and `delayed` are lists of (DLL, [functions]), a
+    function being its name or a number. `first_thunk`: without the table at
+    +0, as some linkers leave it."""
+    machine = struct.unpack_from("<H", image, 0x44)[0]
+    plus = machine != 0x014C
+    image = bytearray(image)
+    base, raw = 0x2000, len(image)
+    section = bytearray()
+
+    def add(data):
+        at = base + len(section)
+        section.extend(data + bytes(-len(data) % 8))
+        return at
+
+    def table(functions):
+        entries = [
+            function | 1 << (63 if plus else 31)
+            if isinstance(function, int)
+            else add(b"\0\0" + function.encode() + b"\0")
+            for function in functions
+        ]
+        return add(struct.pack(f"<{len(entries) + 1}{'Q' if plus else 'I'}", *entries, 0))
+
+    entries = b""
+    for name, functions in ordinary:
+        names, addresses = table(functions), table(functions)
+        entries += struct.pack(
+            "<5I", 0 if first_thunk else names, 0, 0, add(name.encode() + b"\0"), addresses
+        )
+    delay_entries = b""
+    for name, functions in delayed:
+        delay_entries += struct.pack(
+            "<8I", 1, add(name.encode() + b"\0"), 0, 0, table(functions), 0, 0, 0
+        )
+    directories = 0x58 + (112 if plus else 96)
+    if entries:
+        struct.pack_into("<II", image, directories + 8, add(entries + bytes(20)), len(entries))
+    if delay_entries:
+        at = add(delay_entries + bytes(32))
+        struct.pack_into("<II", image, directories + 8 * 13, at, len(delay_entries))
+    struct.pack_into("<H", image, 0x46, 2)
+    header = 0x58 + (240 if plus else 224) + 40
+    image[header : header + 8] = b".idata\0\0"
+    struct.pack_into("<IIII", image, header + 8, len(section), base, len(section), raw)
+    return bytes(image + section)
+
+
+def self_test_imports():
+    keep = ("CRYPT32.dll", ["CryptProtectData", "CryptUnprotectData"])
+    fetch = ("crypt32.dll", ["CertGetCertificateChain"])
+    for machine in (0x8664, 0x014C, 0xAA64):
+        for first_thunk in (False, True):
+            image = with_imports(build_image(machine), [keep, ("a.dll", ["F", 7])], [fetch], first_thunk)
+            found = imports(image)
+            assert found == (MACHINES[machine], [keep, ("a.dll", ["F", "#7"]), fetch]), found
+        assert imports(build_image(machine)) == (MACHINES[machine], [])
+
+    import contextlib
+    import io
+    import tempfile
+
+    def problems(name, ordinary, delayed=()):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, name)
+            with open(path, "wb") as file:
+                file.write(with_imports(build_image(), ordinary, delayed))
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                failed = main([path])
+        lines = [line for line in printed.getvalue().splitlines() if line.startswith("  error: ")]
+        assert failed == (1 if lines else 0), printed.getvalue()
+        return lines
+
+    random = ("bcrypt.dll", ["BCryptGenRandom"])
+    # The host's: the two functions, and nothing else of that DLL, in
+    # either table, by name or by number.
+    assert problems("tsubame-host.exe", [random, keep]) == []
+    for extra in (fetch, ("Crypt32.dll", ["CryptProtectData", 7])):
+        for tables in (([random, keep, extra],), ([random, keep], [extra])):
+            lines = problems("tsubame-host.exe", *tables)
+            assert len(lines) == 1 and "CryptUnprotectData only" in lines[0], lines
+    # The updater checks signers with it, and no other file may use either.
+    assert problems("tsubame-update.exe", [random, keep, fetch]) == []
+    for name in ("tsubame_tsf.dll", "tsubame-settings.exe", "tsubame-infer.exe"):
+        lines = problems(name, [random, keep])
+        assert len(lines) == 2 and all("not on the list" in line for line in lines), lines
+    print("self-test: the imported functions are read, and crypt32's are held to the host's two")
 
 
 def build_object(feat, bigobj=False, auxiliary=True):
@@ -811,14 +933,18 @@ def main(arguments):
         try:
             with open(path, "rb") as file:
                 data = file.read()
-            machine, names = imports(data)
+            machine, found = imports(data)
             missing, has = hardening(data) if check_hardening else ([], "")
         except (OSError, NotPe) as error:
             print(f"{path}: cannot be read as a Windows program: {error}")
             failed += 1
             continue
-        # Windows compares these names without regard to case.
-        unique = sorted({name.lower() for name in names})
+        # Windows compares the DLLs' names without regard to case.
+        file_name = os.path.basename(path).lower()
+        functions = {}
+        for name, used in found:
+            functions.setdefault(name.lower(), set()).update(used)
+        unique = sorted(functions)
         print(f"{path} ({machine}): {' '.join(unique) or '(no imports)'}")
         if check_hardening:
             print(f"  hardened: {has or 'nothing'}")
@@ -835,16 +961,25 @@ def main(arguments):
             elif (
                 not forbid_only
                 and name not in ALLOWED
-                and os.path.basename(path).lower() not in ALLOWED_FOR.get(name, ())
+                and file_name not in ALLOWED_FOR.get(name, ())
             ):
                 print(
                     f"  error: imports {name}, which is not on the list of Windows DLLs "
                     "(for this file) in scripts/check-pe-imports.py"
                 )
                 failed += 1
+            only = ONLY_FUNCTIONS.get((file_name, name))
+            others = [] if forbid_only or only is None else sorted(functions[name] - only)
+            if others:
+                print(
+                    f"  error: imports {', '.join(others)} from {name}, of which this file may "
+                    f"use {', '.join(sorted(only))} only (ONLY_FUNCTIONS in "
+                    "scripts/check-pe-imports.py)"
+                )
+                failed += 1
         if not forbid_only:
             for name in network_names(data):
-                if os.path.basename(path).lower() in NETWORK_ALLOWED_FOR.get(name, ()):
+                if file_name in NETWORK_ALLOWED_FOR.get(name, ()):
                     continue
                 print(
                     f"  error: contains the name {name!r}: networking, which no program "
