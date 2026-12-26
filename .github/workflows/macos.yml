@@ -1,73 +1,29 @@
 name: macOS
 
-# The macOS jobs: build + tests, the neural lane, the macOS frontend
-# (docs/macos-frontend.md: the engine host as a launchd agent, the Mach
-# service through which the sandboxed input method reaches it, what that
-# sandbox lets a program of tsubame reach, the bundle typed through), the
-# testers' package installed and typed through on fresh runners
-# (package-typed), and the settings app. The nightly run records the
-# testers' package's provenance (`-f attest=true` asks for that by hand).
-# `-f only=frontend` and `-f only=settings` run those alone.
-#
-# The bodies of the steps are in scripts/macos-ci/<job>.sh, one function
-# per step, with a table of the steps in the order and under the
-# conditions and limits below (check-workflows.py holds this file to the
-# tables). The self-hosted macOS runners run the same scripts, a whole job
-# in a row, from the commit under test (docs/ci.md, "The macOS checks"): a
-# change to a step is a change to its script, and both places run it.
-#
-# This workflow does not run on pull requests and pushes by itself: a job
-# that gets no hosted macOS runner is cancelled without a step having run,
-# which says nothing about the code. macos-gate.yml gives them the macOS
-# checks, on the self-hosted runners, and calls this workflow when those
-# do not answer or the switch says `hosted`.
-#
-# The release workflow calls this whole workflow on the commit it releases,
-# with `without-caches` (docs/release.md), before it builds the macOS
-# release files with the same scripts.
+# Not for main. This branch's version of the workflow, started by hand:
+# how often macOS does not start the input method again
+# (packaging/macos/count-restarts.sh), and two checks made to meet what
+# they stumbled over.
 on:
-  schedule:
-    # Every night at 17:17 UTC.
-    - cron: "17 17 * * *"
   workflow_dispatch:
     inputs:
       only:
-        description: "everything, or only the macOS frontend's job, or only the settings app's"
-        type: choice
-        options: [everything, frontend, settings]
-        default: everything
-      terminal_rounds:
-        description: "the frontend's typing test: rounds of typing into Terminal after the usual one (each about 6 s)"
-        type: number
-        default: 0
-      attest:
-        description: "Record the testers' package's provenance as a GitHub attestation (a public, permanent entry in Sigstore's transparency log); the nightly run always does"
-        type: boolean
-        default: false
-  # The release workflow runs all of this on the commit it releases, with
-  # nothing restored from a cache (docs/release.md). Its runs record no
-  # provenance of the testers' package: the `attest` job needs a schedule
-  # or the input above, which a call does not have. macos-gate.yml runs
-  # the macOS 26 jobs alone for a pull request (`newest-only`).
-  workflow_call:
-    inputs:
-      without-caches:
-        description: "Restore and save no cache: fetch, check and build everything afresh (releases)"
-        type: boolean
-        default: false
-      newest-only:
-        description: "Only the jobs on macOS 26: build + tests, the neural lane, the frontend and the settings app (what a pull request gets)"
-        type: boolean
-        default: false
+        type: string
+        default: '["restarts","close","updater"]'
+      runners:
+        type: string
+        default: '[["macos-26","window"],["macos-26","window"],["macos-26","keys back"]]'
+      minutes:
+        type: string
+        default: "14"
+      built:
+        description: "A run whose testers' package is installed"
+        type: string
+        default: "51853966110"
 
-# Read-only token, no secrets.
 permissions:
   contents: read
-
-# A run that got a runner is never cancelled by a later one.
-concurrency:
-  group: macos-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  actions: read
 
 defaults:
   run:
@@ -78,248 +34,15 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  build-and-test:
-    name: build + tests (macos-latest)
-    if: inputs.only != 'frontend' && inputs.only != 'settings'
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: scripts/macos-ci/build-and-test.sh toolchain
-      - name: Build
-        run: scripts/macos-ci/build-and-test.sh build
-      - name: Tests
-        run: scripts/macos-ci/build-and-test.sh tests
-      - name: IPC round trip
-        run: scripts/macos-ci/build-and-test.sh ipc
-      - name: Downloads that fail are tried again
-        if: ${{ success() || failure() }}
-        run: scripts/macos-ci/build-and-test.sh downloads
-
-  neural:
-    name: neural lane (macos-latest)
-    if: inputs.only != 'frontend' && inputs.only != 'settings'
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: scripts/macos-ci/neural.sh toolchain
-      # Of what the caches below hold, the lock files pin the archives and the
-      # model, and the scripts check a restored copy of those against its
-      # SHA-256 before anything uses it. Compiled objects cannot be checked
-      # so: a release restores no cache (docs/release-ci.md, "Caches").
-      - name: Cache the llama.cpp source archive
-        if: ${{ !inputs.without-caches }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: third_party/llama.cpp.tar
-          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock') }}
-      - name: Fetch pinned llama.cpp
-        run: scripts/macos-ci/neural.sh fetch-llama
-      # Compiled objects are reused only for the same source, build files and
-      # runner image (a new image can bring a new compiler).
-      - name: Identify the runner image
-        id: image
-        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
-      - name: Cache the llama.cpp build
-        if: ${{ !inputs.without-caches }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/tsubame-llama
-          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs') }}
-      - name: Cache the model
-        if: ${{ !inputs.without-caches }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: data/models
-          key: model-${{ hashFiles('crates/tsubame-neural/models.lock') }}
-          enableCrossOsArchive: true
-      - name: Fetch the pinned model
-        run: scripts/macos-ci/neural.sh fetch-model
-      - name: Build
-        run: scripts/macos-ci/neural.sh build
-      - name: Tests
-        run: scripts/macos-ci/neural.sh tests
-      - name: Smoke run (typing two short sentences)
-        run: scripts/macos-ci/neural.sh smoke
-      - name: Smoke run through the engine host
-        run: scripts/macos-ci/neural.sh host-smoke
-      - name: Summary
-        if: always()
-        run: scripts/macos-ci/neural.sh summary
-
-  frontend:
-    name: frontend, host agent + sandbox (${{ matrix.runner }})
-    if: inputs.only != 'settings'
+  restarts:
+    name: restarts (${{ matrix.job[0] }}, ${{ matrix.job[1] }}, ${{ strategy.job-index }})
+    if: contains(fromJSON(inputs.only), 'restarts')
     strategy:
       fail-fast: false
       matrix:
-        # macOS 15 is the oldest version tsubame supports.
-        runner: ${{ fromJSON(inputs.newest-only && '["macos-26"]' || '["macos-15", "macos-26"]') }}
-    runs-on: ${{ matrix.runner }}
-    # Long enough for llama.cpp's build when it is not cached.
-    timeout-minutes: 45
-    env:
-      TSUBAME_MACOS_RUNNER: ${{ matrix.runner }}
-      # The runner that makes the testers' package, and the release build
-      # and signing with stand-ins after it: macOS 15, where release.yml
-      # builds and signs a release (its macos-package), so that
-      # package-typed tries a package built as a release is; macOS 26 in a
-      # run of the macOS 26 jobs alone. check-workflows.py holds the first
-      # to release.yml's.
-      TSUBAME_MACOS_PACKAGE_RUNNER: ${{ inputs.newest-only && 'macos-26' || 'macos-15' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: scripts/macos-ci/frontend.sh toolchain
-      - name: Cache the llama.cpp source archive
-        if: ${{ !inputs.without-caches }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: third_party/llama.cpp.tar
-          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock') }}
-      - name: Fetch pinned llama.cpp
-        run: scripts/macos-ci/frontend.sh fetch-llama
-      - name: Identify the runner image
-        id: image
-        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
-      - name: Cache the bundle's llama.cpp build
-        if: ${{ !inputs.without-caches }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/tsubame-llama-bundle
-          key: llama-bundle-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs', 'packaging/macos/build-bundle.sh') }}
-      - name: Cache the model
-        if: ${{ !inputs.without-caches }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: data/models
-          key: model-${{ hashFiles('crates/tsubame-neural/models.lock') }}
-          enableCrossOsArchive: true
-      - name: Fetch the pinned model
-        run: scripts/macos-ci/frontend.sh fetch-model
-      - name: The runner's login session
-        run: scripts/macos-ci/frontend.sh session
-      - name: Build
-        run: scripts/macos-ci/frontend.sh build
-      - name: Tests of the values applications give the input method
-        if: success() || failure()
-        run: scripts/macos-ci/frontend.sh client-values
-      - name: Tests of the Mach service
-        run: scripts/macos-ci/frontend.sh mach-service
-      - name: The host's sandbox, tried from inside
-        if: success() || failure()
-        run: scripts/macos-ci/frontend.sh host-sandbox
-      - name: Tests of the host as a launchd agent
-        if: success() || failure()
-        run: scripts/macos-ci/frontend.sh launchd
-      - name: The input method's sandbox
-        if: success() || failure()
-        run: scripts/macos-ci/frontend.sh sandbox
-      - name: The agent's property list
-        if: success() || failure()
-        run: scripts/macos-ci/frontend.sh agent-plist
-      - name: The input method's bundle
-        id: bundle
-        if: success() || failure()
-        run: scripts/macos-ci/frontend.sh bundle
-      - name: Installing it and typing through it
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        # Each application's part has a limit of its own; this one keeps the
-        # job's time for the evidence and the package (a step over its
-        # limit fails, and the steps below still run).
-        timeout-minutes: ${{ inputs.terminal_rounds > 0 && 25 || 12 }}
-        env:
-          TSUBAME_TERMINAL_ROUNDS: ${{ inputs.terminal_rounds || 0 }}
-        run: scripts/macos-ci/frontend.sh typing
-      - name: The inference process of the installed bundle
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        timeout-minutes: 5
-        run: scripts/macos-ci/frontend.sh inference
-      - name: The inference sandbox, tried from inside
-        if: success() || failure()
-        run: scripts/macos-ci/frontend.sh worker
-      - name: What the neural lane costs
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        timeout-minutes: 10
-        run: scripts/macos-ci/frontend.sh cost
-      - name: The host with IP networking refused
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        timeout-minutes: 5
-        run: scripts/macos-ci/frontend.sh no-ip
-      - name: The updater, against a local server
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        timeout-minutes: 10
-        run: scripts/macos-ci/frontend.sh updater
-      - name: The installer package
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        timeout-minutes: 10
-        run: scripts/macos-ci/frontend.sh pkg
-      - name: Keep the bundle and what the typing showed
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos-frontend-${{ matrix.runner }}
-          path: target/evidence
-          retention-days: 7
-      # The testers' package is made on one runner (TSUBAME_MACOS_PACKAGE_RUNNER
-      # above). The dictionary data is pinned by commit and checksum inside
-      # fetch-data.sh, which checks a restored cache again. The evaluation
-      # data is not fetched for it (scripts/macos-ci/frontend.sh).
-      - name: Cache dictionary data
-        if: ${{ !cancelled() && matrix.runner == env.TSUBAME_MACOS_PACKAGE_RUNNER && steps.bundle.outcome == 'success' && !inputs.without-caches }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            data/mozc
-            data/postal
-          key: data-macos-${{ hashFiles('scripts/fetch-data.sh') }}
-      - name: The package for trying it by hand
-        id: package
-        if: ${{ !cancelled() && matrix.runner == env.TSUBAME_MACOS_PACKAGE_RUNNER && steps.bundle.outcome == 'success' }}
-        run: scripts/macos-ci/frontend.sh package
-      - name: Keep the package
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tsubame-macos
-          path: target/package/tsubame-macos.tar.gz
-          if-no-files-found: error
-          retention-days: 30
-      - name: The release build, with a stand-in Team ID
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        run: scripts/macos-ci/frontend.sh release-build
-      - name: The release signing, with stand-in identities
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        run: scripts/macos-ci/frontend.sh release-sign
-
-  # A runner of its own: once the uninstaller has removed the copies tsubame
-  # was enabled with (ci-pkg.sh, on the frontend's runner), macOS keeps it
-  # enabled and selected but may start no input method from the package's
-  # copy. The package has the real dictionary, which the frontend's typing
-  # test does without. What only the team's signatures make different is
-  # tried in ci-typing.sh's step "a host whose answer comes late".
-  package-typed:
-    name: the package for trying it by hand, installed and typed through (${{ matrix.runner }})
-    needs: frontend
-    if: ${{ !cancelled() && inputs.only != 'settings' && !inputs.newest-only }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # As those of release.yml's macos-try.
-        runner: [macos-15, macos-26]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    env:
-      TSUBAME_MACOS_RUNNER: ${{ matrix.runner }}
+        job: ${{ fromJSON(inputs.runners) }}
+    runs-on: ${{ matrix.job[0] }}
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -328,85 +51,106 @@ jobs:
         with:
           name: tsubame-macos
           path: target/download
-      - name: Install the pinned toolchain
-        run: scripts/macos-ci/package-typed.sh toolchain
-      - name: The command-line tool
-        run: scripts/macos-ci/package-typed.sh cli
-      - name: Installed, typed through and removed
-        timeout-minutes: 20
-        run: scripts/macos-ci/package-typed.sh typed
-      - name: Keep what the typing showed
+          run-id: ${{ inputs.built }}
+          github-token: ${{ github.token }}
+      - name: Install
+        run: |
+          mkdir -p target/typed
+          tar -xzf target/download/tsubame-macos.tar.gz -C target/typed
+          packaging/macos/build-pkg.sh target/typed/tsubame-macos/tsubame.app target/typed/tsubame.pkg
+          sudo installer -pkg target/typed/tsubame.pkg -target /
+      - name: Count
+        timeout-minutes: 28
+        run: packaging/macos/count-restarts.sh "$RUNNER_TEMP/evidence" ${{ inputs.minutes }} ${{ matrix.job[1] }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-package-typed-${{ matrix.runner }}
-          path: target/evidence
-          if-no-files-found: warn
+          name: restarts-${{ strategy.job-index }}-${{ matrix.job[0] }}
+          path: ${{ runner.temp }}/evidence
           retention-days: 7
 
-  # `-f only=settings` runs this alone.
-  settings:
-    name: settings app (${{ matrix.runner }})
-    if: inputs.only != 'frontend'
-    strategy:
-      fail-fast: false
-      matrix:
-        # As the frontend's: the oldest macOS tsubame supports, and the
-        # newest.
-        runner: ${{ fromJSON(inputs.newest-only && '["macos-26"]' || '["macos-15", "macos-26"]') }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    env:
-      TSUBAME_MACOS_RUNNER: ${{ matrix.runner }}
+  close:
+    name: a host that closes at once
+    if: contains(fromJSON(inputs.only), 'close')
+    runs-on: macos-26
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the pinned toolchain
-        run: scripts/macos-ci/settings.sh toolchain
-      - name: The runner
-        run: scripts/macos-ci/settings.sh runner
-      - name: Build
-        run: scripts/macos-ci/settings.sh build
-      - name: Tests of the settings app's core
-        run: scripts/macos-ci/settings.sh tests
-      - name: The bundle with the settings app
-        id: bundle
-        run: scripts/macos-ci/settings.sh bundle
-      - name: The settings app, page by page, in light and dark
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        timeout-minutes: 15
-        run: scripts/macos-ci/settings.sh photos
-      - name: Keep the photos and what the windows said
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos-settings-${{ matrix.runner }}
-          path: target/evidence
-          retention-days: 14
+      - run: scripts/ci-install-rust.sh
+      - name: The test before and after, again and again
+        run: |
+          cargo test --locked -p tsubame-ipc --test access_unix --test access_unix_new --no-run 2>&1 | tee built.txt
+          before=$(sed -n 's/.*access_unix\.rs (\(.*\))/\1/p' built.txt)
+          after=$(sed -n 's/.*access_unix_new\.rs (\(.*\))/\1/p' built.txt)
+          count() { # <what> <program> <test> <times>
+            local failed=0 n
+            : > out.txt
+            for n in $(seq "$4"); do "$2" --exact "$3" > one.txt 2>&1 || { failed=$((failed + 1)); cat one.txt >> out.txt; }; done
+            echo "$1, $3: $failed of $4 failed"
+            grep -hE "called .Result|panicked|code: " out.txt | sed 's/thread .* panicked/panicked/' | sort | uniq -c | head -5
+          }
+          cd crates/tsubame-ipc; before=../../$before after=../../$after
+          for load in none busy; do
+            echo "== load: $load"
+            [ $load = none ] || for _ in $(seq $((3 * $(sysctl -n hw.ncpu)))); do yes > /dev/null & done
+            count before "$before" a_second_host_is_detected_and_a_dead_one_is_replaced 600
+            count after "$after" a_second_host_is_detected_and_a_dead_one_is_replaced 600
+            for test in the_host_creates_a_private_directory_and_socket what_a_peer_sent_before_leaving_is_still_delivered; do
+              count before "$before" $test 200
+              count after "$after" $test 200
+            done
+            count after "$after" a_host_that_closes_at_once_is_a_failure_to_connect 40
+            "$after" --exact a_host_that_closes_at_once_is_a_failure_to_connect --nocapture | grep "ended before" || true
+          done
+          pkill yes || true
 
-  # Provenance of the testers' package: which workflow, on which commit and
-  # ref, built tsubame-macos.tar.gz, signed with the workflow's identity and
-  # recorded in Sigstore's public transparency log. Testers check it with
-  # `gh attestation verify` before they install (docs/macos-testing.md).
-  # Only for a run whose frontend jobs all passed; every night, and by hand
-  # only when asked for, because the records are public and permanent. The
-  # only job that may sign in with the workflow's token.
-  attest:
-    name: provenance of the package
-    needs: frontend
-    if: ${{ !cancelled() && needs.frontend.result == 'success' && (github.event_name == 'schedule' || inputs.attest) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
+  updater:
+    name: the updater's opening, made to go wrong
+    if: contains(fromJSON(inputs.only), 'updater')
+    runs-on: macos-26
+    timeout-minutes: 40
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: tsubame-macos
-      - name: Build provenance
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+          persist-credentials: false
+          fetch-depth: 2
+      - run: scripts/ci-install-rust.sh
+      - run: packaging/macos/build-update-test.sh target/update-test/tsubame-update-test
+      - name: Before and after
+        run: |
+          git show origin/main:packaging/macos/ci-update.sh > packaging/macos/before.sh 2> /dev/null || git show HEAD~1:packaging/macos/ci-update.sh > packaging/macos/before.sh
+          cp packaging/macos/ci-update.sh packaging/macos/after.sh
+          # Stopped after the real opening: what comes after it is not tried here.
+          stop='/^# Gatekeeper and pkgutil, as the program asks them/i\
+          echo "== the opening: $failures problems"; exit $((failures > 0))
+          '
+          for script in before after; do
+            sed -i '' -e "$stop" packaging/macos/$script.sh
+            # The line of the log missing, as in the run that failed.
+            sed -e 's|^\( *\)"$work/ax" texts com.apple.coreservices.uiagent > .*|\1sed -i "" /GKQuarantineResolver/d "$evidence"/*log.txt\
+          &|' packaging/macos/$script.sh > packaging/macos/$script-line.sh
+            # macOS's agent stopped while the first opening waits.
+            sed -e 's@^configure off$@configure off\
+          rm -f "$work/go"; ( until [ -e "$work/go" ] || [ ! -d "$work" ]; do pkill -STOP -x CoreServicesUIAgent; sleep 0.05; done; pkill -CONT -x CoreServicesUIAgent ) \&@' \
+              -e 's|^  note "Installer did not open within a minute, and.*|  : > "$work/go"; sleep 2\
+          &|' packaging/macos/$script.sh > packaging/macos/$script-late.sh
+          done
+          chmod +x packaging/macos/*.sh
+          for script in after before-line after-line before-late after-late; do
+            bash -n packaging/macos/$script.sh
+            echo "=========== $script"
+            status=0
+            perl -e 'alarm 280; exec @ARGV' packaging/macos/$script.sh target/update-test/tsubame-update-test "$RUNNER_TEMP/evidence/$script" > "$script.txt" 2>&1 || status=$?
+            pkill -CONT -x CoreServicesUIAgent || true
+            pkill -x CoreServicesUIAgent || true
+            grep -E "^--- 2|^--- 3|FAILED|note: |^== |Installer:" "$script.txt" | cut -c1-260
+            echo "=========== $script: exit $status"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
-          subject-path: tsubame-macos.tar.gz
+          name: updater-opening
+          path: ${{ runner.temp }}/evidence
+          retention-days: 7

@@ -211,32 +211,46 @@ esac
 # test package through must show it in Installer, read from the container;
 # one that holds it shows macOS's alert, whose words go into the evidence,
 # and the opening ends unfinished (the shipped program opens a notarized
-# package, which this check passes). The settings app's lines kept in the
-# preferences.
+# package, which this check passes). The alert names the package; the line
+# the agent logs as it takes the package up is a sign of it too, but not
+# every time in the log. With neither, Installer was only slow, or did not
+# open: the updater says so after a minute and leaves the package for its
+# next check, so it is asked once more, and that time decides. The settings
+# app's lines kept in the preferences.
+held=
+# opening <run's name>: the updater, asked to open the package in Installer.
+# Fails if it gave up after its minute and macOS did not hold the package
+# ($held).
+opening() {
+  local log="$evidence/$1-log.txt" texts="$evidence/$1-alert.txt"
+  pkill -x Installer 2> /dev/null
+  defaults delete "$TSUBAME_UPDATE_DOMAIN" LastCheck 2> /dev/null
+  since=$(date '+%Y-%m-%d %H:%M:%S')
+  run "$1" scheduled --now
+  case "$(result)" in *"Installer did not open within a minute"*) ;; *) return 0 ;; esac
+  log show --start "$since" --style compact --predicate 'process == "Installer" OR
+    process == "CoreServicesUIAgent" OR process == "launchservicesd" OR process == "syspolicyd" OR
+    subsystem == "com.apple.launchservices" OR eventMessage CONTAINS "tsubame-update-test"' \
+    > "$log" 2>&1
+  "$work/ax" texts com.apple.coreservices.uiagent > "$texts" 2>&1
+  if grep -qF "$package" "$texts" || grep -q "GKQuarantineResolver" "$log"; then
+    held=1
+    note "macOS's check at opening (Gatekeeper) held the unsigned test package; its alert: $(tr '\n' ' ' < "$texts")"
+    pkill -x CoreServicesUIAgent 2> /dev/null
+    return 0
+  fi
+  grep -iE "error|fail|deny|denied|block|quarantine|assess|alert|timeout|timed out" "$log" |
+    tail -n 40 | cut -c1-300 | sed 's/^/    log: /'
+  echo "    Installer: $(pgrep -x Installer > /dev/null && echo "running" || echo "not running"); its window: $("$work/ax" title com.apple.installer 2>&1 | tr '\n' ' ')"
+  return 1
+}
 configure off
 fresh
-pkill -x Installer 2> /dev/null
-defaults delete "$TSUBAME_UPDATE_DOMAIN" LastCheck 2> /dev/null
-since=$(date '+%Y-%m-%d %H:%M:%S')
-run offered scheduled --now
-held=
-case "$(result)" in
-  *"Installer did not open within a minute"*)
-    log show --start "$since" --style compact --predicate 'process == "Installer" OR
-      process == "CoreServicesUIAgent" OR process == "launchservicesd" OR process == "syspolicyd" OR
-      subsystem == "com.apple.launchservices" OR eventMessage CONTAINS "tsubame-update-test"' \
-      > "$evidence/installer-not-open-log.txt" 2>&1
-    "$work/ax" texts com.apple.coreservices.uiagent > "$evidence/open-check-texts.txt" 2>&1
-    if grep -q "GKQuarantineResolver" "$evidence/installer-not-open-log.txt"; then
-      held=1
-      note "macOS's check at opening (Gatekeeper) held the unsigned test package; its alert: $(tr '\n' ' ' < "$evidence/open-check-texts.txt")"
-      pkill -x CoreServicesUIAgent 2> /dev/null
-    else
-      grep -iE "error|fail|deny|denied|block|quarantine|assess|alert|timeout|timed out" \
-        "$evidence/installer-not-open-log.txt" | tail -n 40 | cut -c1-300 | sed 's/^/    log: /'
-    fi
-    ;;
-esac
+if ! opening offered; then
+  expect not-installed "Installer did not open within a minute"
+  note "Installer did not open within a minute, and macOS did not hold the package: opened once more"
+  opening offered-again || true
+fi
 if [ -n "$held" ]; then
   expect not-installed "Installer did not open within a minute"
 else
