@@ -45,8 +45,8 @@
 # NIGHTLY: `true` for the nightly run: FRESH, never replaced by a newer
 # commit's, and without the fallback (macos.yml has a nightly run of its own).
 # result: COMMIT, SWITCH, PATH_TAKEN (ask's `path`), HOSTED (the hosted
-# job's result), ASK (ask's result), STATUS_TOKEN, GITHUB_RUN_ID,
-# GITHUB_REPOSITORY.
+# job's result), ASK (ask's result), STATUS_TOKEN (this run's token: statuses,
+# and reading its own jobs), GITHUB_RUN_ID, GITHUB_REPOSITORY.
 set -euo pipefail
 
 api_version='X-GitHub-Api-Version: 2022-11-28'
@@ -375,7 +375,23 @@ ask() {
   say mac
 }
 
+# a_job_failed: whether a job of this run failed. 0: yes; 1: no; 2: no answer.
+# For HOSTED other than success and failure: the result of a called workflow
+# is `abandoned` as soon as one of its jobs got no runner in time, also when
+# others ran and failed. (Where `hosted` ran, `ask` has passed: a job that
+# failed is one of macos.yml's.)
+a_job_failed() {
+  local failed
+  failed=$(curl -fsS --retry 3 -H "Authorization: Bearer $STATUS_TOKEN" \
+    -H 'Accept: application/vnd.github+json' -H "$api_version" \
+    "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" |
+    jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name] | length') || return 2
+  [[ $failed =~ ^[0-9]+$ ]] || return 2
+  [ "$failed" -gt 0 ]
+}
+
 result() {
+  local failed=0
   [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "::error::not a commit: $COMMIT"; exit 1; }
   case $SWITCH in
     mac | hosted | off) ;;
@@ -389,11 +405,21 @@ result() {
   elif [ "$SWITCH" = off ] || [ "$PATH_TAKEN" = off ]; then
     post success "not checked: the macOS checks are switched off (MACOS_CHECKS)"
   elif [ "$PATH_TAKEN" = hosted ]; then
+    # Only `success` passes. For the rest, the jobs say whether one failed.
     case $HOSTED in
       success) post success "passed on GitHub's macOS runners" ;;
       failure) post failure "failed on GitHub's macOS runners" ;;
-      cancelled) echo "the hosted run was cancelled: macOS left as it is" ;;
-      *) post error "GitHub's macOS runners did not run ($HOSTED)" ;;
+      *)
+        a_job_failed || failed=$?
+        [ "$failed" -ne 2 ] || echo "::warning::the jobs of this run could not be read: whether one failed is not known"
+        if [ "$failed" -eq 0 ]; then
+          post failure "failed on GitHub's macOS runners"
+        elif [ "$HOSTED" = cancelled ]; then
+          echo "the hosted run was cancelled: macOS left as it is"
+        else
+          post error "GitHub's macOS runners did not run every job ($HOSTED)"
+        fi
+        ;;
     esac
   elif [ "$PATH_TAKEN" = mac ]; then
     echo "the self-hosted runners took the run: their repository posts macOS"

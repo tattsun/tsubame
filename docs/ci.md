@@ -282,7 +282,9 @@ of them are.
 
 **The statuses.** `failure` means that a step failed, `error` that it could
 not be tested, a step that had to be skipped among it: `macOS` does not pass
-on steps that did not run. The exceptions say so in its description: `off`,
+on steps that did not run. When a job on GitHub's runners got none in time,
+the others still count: `macOS` is `failure` if one of them failed, and
+`error` otherwise. The exceptions say so in its description: `off`,
 and a pull request that changes nothing the macOS jobs read. A merge does not
 wait for `macOS`: it is not one of the [required checks](#the-ruleset).
 
