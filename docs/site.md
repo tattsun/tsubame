@@ -2,10 +2,11 @@
 
 `site/` is tsubame's official site, <https://tattsun.github.io/tsubame/>:
 one page, in Japanese, for people who type Japanese on Windows or a Mac. A
-window with tsubame at work comes first, and one statement and what shows it
-in each section below. Plain HTML and CSS with one small script, written by
-hand, but for the recordings, which a script of this repository writes into
-the page. There is no build step, no generator and no dependency.
+window with tsubame at work comes first; each section below says what the user
+gets, and shows what stands behind it. Plain HTML and CSS with one small
+script, written by hand, but for the recordings, which a script of this
+repository writes into the page. There is no build step, no generator and no
+dependency.
 
 | File | What it is |
 | --- | --- |
@@ -24,30 +25,39 @@ the README has the rest; a fact that leaves the page must be there.
 
 | On the site | Where it holds |
 | --- | --- |
+| Fewer homophones to choose again | [evaluation.md](evaluation.md#where-conversions-go-wrong): with verification, the sentences that fail by other kanji for the same reading fall from 402 to 165 of 2,167. Against the dictionary alone, as the section says |
 | 49.9% → 61.1% of 1,901 sentences, 264 right and 50 wrong that were not | [benchmarks.md](benchmarks.md), KNB held-out: the sentences no setting was chosen with |
+| Converts without the conversion key, when the next word is begun or the user pauses, until switched off | `LIVE` in `tsubame-ipc/src/settings.rs`: on by default on both systems ([live-conversion.md](live-conversion.md)). Off in sandboxed applications and in those that run as administrator, which the known limits say |
+| The model is a program of its own, and a key does not wait for it | [architecture.md](architecture.md#the-neural-lane-in-the-host), on both systems |
 | 0.044 ms for a key, 31.8 ms for the model | [benchmarks.md](benchmarks.md): one keystroke through the host with live conversion on, and the time to a verified result. Medians, of two processors, measured in two ways, as the page says |
 | The display waits for the model for up to about 0.15 s | `patience` in `tsubame-core/src/live/config.rs` ([live-conversion.md](live-conversion.md)). The answer to the key does not |
 | 237,915 names, and what is hardly among them | [names.md](names.md) |
+| Converts the same without a network | No program that converts has network code ([architecture.md](architecture.md#processes)) |
 | Which programs see what is typed, and which uses the network | [architecture.md](architecture.md#processes), [updater.md](updater.md#one-program-the-only-one-on-the-network), [ipc-security.md](ipc-security.md). The settings program shows the registered words, what was learned and the input history |
+| The dictionaries that can be imported, the three sets of keys | `tsubame-core/src/user/import.rs`, `tsubame-frontend/src/keymap/`; the settings of both systems offer them |
 | The known limits | The README's requirements and [release notes](../packaging/release-notes) |
 
 **Wording.** The reader is an equal:
 
+- A heading says what the user gets, and the text under it shows what that
+  rests on. No effect without something that supports it.
 - The right term, also a technical one, rather than a paraphrase; the name of
   a thing as the system or the program has it.
 - A figure stands with its conditions: the version, the data, the machine. A
   result that is not in tsubame's favour is there beside the one that is.
-- Plain statements (〜する, 〜ない). One or two sentences to a section; the
+- Plain statements (〜する, 〜ない). Two or three sentences to a section; the
   conditions in small type.
 - No jokes, metaphors, appeals to the reader or words of advertising, and no
-  comparison with other input methods.
+  comparison with other input methods. They are named only for what can be
+  brought from them: their dictionaries and their keys.
 - Nothing may say that what the model changed is right: the blue line says
   where it acted.
 - The names in the examples are places and historical ones, not of living
   people or of characters.
 
-The page says that tsubame is a beta under the buttons at the top; the
-release that is no beta any more removes it.
+The page says that tsubame is free and a beta under the buttons at the top;
+the release that is no beta any more removes the second. The `description` in
+the page's head, which search results show, says what the user gets too.
 
 ## What the site promises
 
@@ -98,6 +108,8 @@ python3 -I -B scripts/site-recording.py --check
   and marks of `crates/tsubame-look`, drawn at 115 % (`--u` in `style.css` is
   one pixel at 96 DPI). When they change, the style sheet changes. The frame
   of the window is no system's.
+- **The first screen** has the line that is being typed in it at 1280 × 800
+  and at 390 × 844; look again when the top gets longer.
 - **Accessibility**: headings in order, a description for screen readers of
   what each window shows (`class="vh"`; the pictures themselves are hidden
   from them), a visible focus ring, readable from 320 pixels wide and with
