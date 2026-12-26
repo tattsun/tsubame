@@ -25,7 +25,7 @@ the README has the rest; a fact that leaves the page must be there.
 
 | On the site | Where it holds |
 | --- | --- |
-| Fewer homophones to choose again | [evaluation.md](evaluation.md#where-conversions-go-wrong): with verification, the sentences that fail by other kanji for the same reading fall from 402 to 165 of 2,167. Against the dictionary alone, as the section says |
+| Fewer homophones to choose again: 402 → 165 of 2,167 sentences wrong by other kanji for the same reading | [evaluation.md](evaluation.md#where-conversions-go-wrong), KNB dev, the kind "different kanji, same reading": the dictionary alone, and with verification. The settings were chosen with these sentences, as the page says; the held-out half is only ever read as totals |
 | 49.9% → 61.1% of 1,901 sentences, 264 right and 50 wrong that were not | [benchmarks.md](benchmarks.md), KNB held-out: the sentences no setting was chosen with |
 | Converts without the conversion key, when the next word is begun or the user pauses, until switched off | `LIVE` in `tsubame-ipc/src/settings.rs`: on by default on both systems ([live-conversion.md](live-conversion.md)). Off in sandboxed applications and in those that run as administrator, which the known limits say |
 | The model is a program of its own, and a key does not wait for it | [architecture.md](architecture.md#the-neural-lane-in-the-host), on both systems |

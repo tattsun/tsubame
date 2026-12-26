@@ -202,6 +202,7 @@ footer { padding: 40px var(--in) 56px; font-size: .8125rem; line-height: 1.85; c
 footer p { max-width: 62em; }
 footer p + p { margin-top: 12px; }
 .links { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+.small .links { margin-top: 6px; }
 
 @media (max-width: 62.5em) {
   :root { --in: 36px; --mat: 14px; --fs: 1.5625rem; }

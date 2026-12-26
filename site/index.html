@@ -59,11 +59,11 @@
 <section class="split conversion" aria-labelledby="conversion">
   <div class="tx">
     <h2 id="conversion">同音異義語を<span class="nb">選び直す</span><span class="nb">手間が減る。</span></h2>
-    <p>辞書が下書きを作り、言語モデルが文脈を読んで訂正する。ブログの文章1,901文では、手直しなしで原文と一致した文が、辞書のみの49.9%に対して61.1%になった。264文が正しくなり、50文が誤りに変わった。</p>
-    <p class="small"><span data-as-of>v0.5.2</span>、調整に使っていない文で測定。<a href="https://github.com/tattsun/tsubame/blob/main/docs/benchmarks.md">測定の方法と全結果</a></p>
+    <p>辞書が下書きを作り、言語モデルが文脈を読んで訂正する。ブログの文章2,167文で、同じ読みの別の漢字になる誤りは、辞書のみの402文から165文に減った。</p>
+    <p class="small"><span data-as-of>v0.5.2</span>、調整に使った文で集計。調整に使っていない1,901文では、原文と完全に一致した文が49.9%から61.1%になった。264文が正しくなり、50文が誤りに変わった。<span class="links"><a href="https://github.com/tattsun/tsubame/blob/main/docs/benchmarks.md">測定の方法と全結果</a><a href="https://github.com/tattsun/tsubame/blob/main/docs/evaluation.md#where-conversions-go-wrong">誤りの内訳</a></span></p>
   </div>
   <div class="part">
-    <p class="vh">辞書の下書き「新制度への以降は住民の移行を踏まえて行う。」を、言語モデルが「新制度への移行は住民の意向を踏まえて行う。」に訂正した画面。</p>
+    <p class="vh">辞書の下書き「新制度への以降は住民の移行を踏まえて行う。」を、言語モデルが「新制度への移行は住民の意向を踏まえて行う。」に訂正した画面。訂正した2つの語は、どちらも「いこう」と読む。</p>
     <div aria-hidden="true">
       <p class="doc draft"><!-- recorded: draft --><span class="c">新制度への</span><span class="c">以降は</span><span class="c">住民の</span><span class="f">移行を</span><span class="c">踏まえて</span><span class="c">行う。</span><!-- /recorded --></p>
       <p class="doc corrected"><!-- recorded: corrected --><span class="c">新制度への</span><span class="c m">移行は</span><span class="c">住民の</span><span class="f m">意向を<span class="list starred"><span class="row sel"><span class="no">1</span><span class="t">意向を</span><svg class="star"><use href="#star"/></svg></span><span class="row"><span class="no">2</span><span class="t">移行を</span></span><span class="row"><span class="no">3</span><span class="t">以降を</span></span><span class="row"><span class="no">4</span><span class="t">遺構を</span></span><span class="row"><span class="no">5</span><span class="t">威光を</span></span><span class="row"><span class="no">6</span><span class="t">遺稿を</span></span><span class="row"><span class="no">7</span><span class="t">移項を</span></span><span class="row"><span class="no">8</span><span class="t">衣桁を</span></span><span class="row"><span class="no">9</span><span class="t">偉功を</span></span><span class="foot"><svg class="pg off"><use href="#before"/></svg><svg class="pg"><use href="#after"/></svg><span class="pos">1/70+</span></span></span></span><span class="c">踏まえて</span><span class="c">行う。</span><!-- /recorded --></p>
