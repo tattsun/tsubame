@@ -27,6 +27,8 @@
 #![deny(unsafe_code)]
 
 #[cfg(feature = "llama")]
+mod batches;
+#[cfg(feature = "llama")]
 pub mod llama;
 #[cfg(feature = "llama")]
 mod llama_scorer;

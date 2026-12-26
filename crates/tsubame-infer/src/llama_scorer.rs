@@ -9,8 +9,10 @@
 //!
 //! The scorer remembers the token sequence whose state is in llama.cpp's
 //! key-value cache, together with the distributions it has already computed
-//! for it. A new request is evaluated only from the first token that differs
-//! from that sequence. What this buys depends on where requests differ:
+//! for it. A new request is evaluated from about the first token that
+//! differs from that sequence: a few tokens before it if that is what makes
+//! the answer independent of what was cached ([`crate::batches`]). What
+//! reuse buys depends on where requests differ:
 //!
 //! * between passes for the same reading (the verification loop's second and
 //!   later drafts) everything up to the corrected character is reused;
@@ -23,6 +25,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::batches::{BatchRule, Cached};
 use crate::llama::{Context, EvalError, Model};
 use crate::threads::{Outcome, ThreadPlan};
 use tsubame_neural::model::{ModelError, ModelSpec};
@@ -83,8 +86,13 @@ pub struct LlamaScorer {
     end: Option<i32>,
     /// Tokens that are never text (unknown, padding, start markers).
     not_text: Vec<bool>,
+    /// What batches a pass is made of.
+    batches: BatchRule,
     /// The tokens whose state is in the key-value cache.
     cached: Vec<i32>,
+    /// `cached` is all of a request, not the beginning of one that was
+    /// stopped.
+    ended: bool,
     /// `rows[p]`: log-probabilities of the token after `cached[..=p]`, where
     /// they have been computed.
     rows: Vec<Option<Box<[f32]>>>,
@@ -152,7 +160,9 @@ impl LlamaScorer {
             pieces,
             end,
             not_text,
+            batches: BatchRule::HERE,
             cached: Vec::new(),
+            ended: false,
             rows: Vec::new(),
             plan,
             threads,
@@ -233,8 +243,22 @@ impl LlamaScorer {
 
     /// Forgets all cached state.
     pub fn clear_cache(&mut self) {
-        self.cached.clear();
-        self.rows.clear();
+        self.forget_from(0);
+    }
+
+    /// Forgets the state of the tokens from `position` on.
+    fn forget_from(&mut self, position: usize) {
+        let short = self.ended && self.cached.len() < self.batches.min;
+        // What is left of a request that was too short for a batch of the
+        // usual size is not the beginning of a longer one.
+        let keep = if short && position < self.cached.len() {
+            0
+        } else {
+            position
+        };
+        self.cached.truncate(keep);
+        self.rows.truncate(keep);
+        self.ended = false;
     }
 
     /// The loaded model.
@@ -253,24 +277,30 @@ impl LlamaScorer {
         if tokens.is_empty() || tokens.len() > self.context.capacity() {
             return Err(ScoreError::TooLong);
         }
-        let mut shared = self
+        let shared = self
             .cached
             .iter()
             .zip(tokens)
             .take_while(|(a, b)| a == b)
             .count();
-        if !self.options.reuse_cache {
-            shared = 0;
-        }
-        self.cached.truncate(shared);
-        self.rows.truncate(shared);
+        let cached = Cached {
+            tokens: self.cached.len(),
+            ended: self.ended,
+        };
+        let reusable = if self.options.reuse_cache {
+            self.batches.reusable(cached, shared, tokens.len())
+        } else {
+            0
+        };
 
         // Evaluate from the first position that is new or lacks a needed row.
         let first_missing =
-            (need_from..tokens.len()).find(|&p| p >= shared || self.rows[p].is_none());
-        let start = match first_missing {
-            Some(position) => position.min(shared),
-            None if shared == tokens.len() => {
+            (need_from..tokens.len()).find(|&p| p >= reusable || self.rows[p].is_none());
+        let from = match first_missing {
+            Some(position) => position.min(reusable),
+            None if reusable == tokens.len() => {
+                self.forget_from(tokens.len());
+                self.ended = true;
                 return Ok(Usage {
                     evaluated: 0,
                     reused: tokens.len() as u32,
@@ -278,59 +308,65 @@ impl LlamaScorer {
                 });
             }
             // Nothing needed, but the cache should still hold the sequence.
-            None => shared,
+            None => reusable,
         };
-        let first_row = need_from.max(start);
+        let pass = self.batches.pass(from, need_from, tokens.len());
+        self.forget_from(pass.start);
         if let Some(threads) = self.plan.as_mut().map(ThreadPlan::choose) {
             self.set_threads(threads);
         }
-        let evaluated = tokens.len() - start;
+        let evaluated = tokens.len() - pass.start;
         let began = Instant::now();
-        let result = self
-            .context
-            .eval(start, &tokens[start..], first_row - start);
+        let result = pass
+            .ends
+            .iter()
+            .try_for_each(|&end| self.evaluate(tokens, end, pass.rows_from));
         let took = began.elapsed();
-        if let (Some(timed), Ok(_)) = (self.timed.as_mut(), &result) {
+        if let (Some(timed), Ok(())) = (self.timed.as_mut(), &result) {
             timed.push((evaluated, took));
         }
         let outcome = match &result {
-            Ok(_) => Some(Outcome::Finished),
+            Ok(()) => Some(Outcome::Finished),
             Err(EvalError::Cancelled) => Some(Outcome::Stopped),
             Err(_) => None,
         };
         if let (Some(plan), Some(outcome)) = (self.plan.as_mut(), outcome) {
             plan.record(evaluated, took, outcome, Instant::now());
         }
-        let logits = match result {
-            Ok(logits) => logits,
-            // What was cached before `start` is still there: the next
-            // request, which usually shares it, does not evaluate it again.
-            Err(EvalError::Cancelled) => {
-                self.cached.truncate(start);
-                self.rows.truncate(start);
-                return Err(ScoreError::Cancelled);
+        match result {
+            Ok(()) => {
+                self.ended = true;
+                Ok(Usage {
+                    evaluated: evaluated as u32,
+                    reused: pass.start as u32,
+                    passes: 1,
+                })
             }
+            // What was cached before the batch that was stopped is still
+            // there: the next request, which usually shares it, does not
+            // evaluate it again.
+            Err(EvalError::Cancelled) => Err(ScoreError::Cancelled),
             Err(error) => {
                 self.clear_cache();
-                return Err(match error {
-                    EvalError::NoRoom => ScoreError::TooLong,
-                    _ => ScoreError::Backend("evaluation failed".to_string()),
-                });
+                Err(backend_error(&error))
             }
-        };
-        self.cached.truncate(start);
-        self.cached.extend_from_slice(&tokens[start..]);
-        self.rows.truncate(start);
-        self.rows.resize(tokens.len(), None);
-        let vocab = self.model.vocab_size();
-        for (index, row) in logits.chunks_exact(vocab).enumerate() {
-            self.rows[first_row + index] = Some(log_softmax(row));
         }
-        Ok(Usage {
-            evaluated: (tokens.len() - start) as u32,
-            reused: start as u32,
-            passes: 1,
-        })
+    }
+
+    /// Evaluates one batch: the tokens after the cached ones, up to `end`.
+    /// Keeps the distributions after those from `rows_from` on.
+    fn evaluate(&mut self, tokens: &[i32], end: usize, rows_from: usize) -> Result<(), EvalError> {
+        let begin = self.cached.len();
+        let first_row = rows_from.clamp(begin, end);
+        let logits = self
+            .context
+            .eval(begin, &tokens[begin..end], first_row - begin)?;
+        self.cached.extend_from_slice(&tokens[begin..end]);
+        self.rows.resize(first_row, None);
+        let vocab = self.model.vocab_size();
+        self.rows
+            .extend(logits.chunks_exact(vocab).map(|row| Some(log_softmax(row))));
+        Ok(())
     }
 
     fn row(&self, position: usize) -> &[f32] {
@@ -352,8 +388,39 @@ impl LlamaScorer {
         best
     }
 
+    /// The distribution after the last of `tokens`, when the state of all
+    /// before it is there: cached, or left by this function just before.
+    ///
+    /// The batch has one token, whatever [`BatchRule`] says, because that is
+    /// several times faster than one of the usual size. The answer is still
+    /// always the same: it is always computed this way. But the state it
+    /// leaves is not what a usual batch leaves, so it is not kept.
+    fn step(&mut self, tokens: &[i32], usage: &mut Usage) -> Result<Box<[f32]>, ScoreError> {
+        let before = tokens.len() - 1;
+        // The batch overwrites what is cached after `before`.
+        if before < self.cached.len() {
+            self.forget_from(before);
+        }
+        match self.context.eval(before, &tokens[before..], 0) {
+            Ok(logits) => {
+                usage.add(Usage {
+                    evaluated: 1,
+                    reused: before as u32,
+                    passes: 1,
+                });
+                Ok(log_softmax(&logits))
+            }
+            Err(EvalError::Cancelled) => Err(ScoreError::Cancelled),
+            Err(error) => {
+                self.clear_cache();
+                Err(backend_error(&error))
+            }
+        }
+    }
+
     /// Extends `tokens + [first]` greedily until the bytes after `partial`
-    /// form whole characters. Returns the completed bytes.
+    /// form whole characters. Returns the completed bytes. The state of
+    /// `tokens` is cached.
     fn complete_character(
         &mut self,
         tokens: &[i32],
@@ -364,8 +431,8 @@ impl LlamaScorer {
         let mut sequence = tokens.to_vec();
         sequence.push(first);
         for _ in 0..MAX_COMPLETION_TOKENS {
-            usage.add(self.ensure(&sequence, sequence.len() - 1)?);
-            let Some(next) = self.best_text_token(self.row(sequence.len() - 1)) else {
+            let row = self.step(&sequence, usage)?;
+            let Some(next) = self.best_text_token(&row) else {
                 return Ok(None);
             };
             partial.extend_from_slice(&self.pieces[next as usize]);
@@ -376,6 +443,13 @@ impl LlamaScorer {
             }
         }
         Ok(None)
+    }
+}
+
+fn backend_error(error: &EvalError) -> ScoreError {
+    match error {
+        EvalError::NoRoom => ScoreError::TooLong,
+        _ => ScoreError::Backend("evaluation failed".to_string()),
     }
 }
 
@@ -455,14 +529,13 @@ impl Scorer for LlamaScorer {
             ));
         }
 
+        // One report per character.
+        pending.dedup_by_key(|item| item.at);
         let mut disagreements = Vec::with_capacity(pending.len());
-        let mut reported = None;
-        for item in pending {
-            // One report per character.
-            if reported == Some(item.at) {
-                continue;
-            }
-            reported = Some(item.at);
+        // From the last to the first: completing a character overwrites the
+        // cached state of the draft after it, which those before it do not
+        // need.
+        for item in pending.into_iter().rev() {
             let proposal = match String::from_utf8(item.bytes) {
                 Ok(text) => Some(text),
                 Err(error) => self.complete_character(
@@ -487,6 +560,7 @@ impl Scorer for LlamaScorer {
                 });
             }
         }
+        disagreements.reverse();
         Ok(Score {
             disagreements,
             log_prob,
@@ -500,14 +574,13 @@ impl Scorer for LlamaScorer {
             self.model
                 .tokenize(&self.format.model_text(&request.prefix)),
         );
-        let mut usage = Usage::default();
+        let mut usage = self.ensure(&tokens, tokens.len().saturating_sub(1))?;
+        let mut row: Box<[f32]> = self.row(tokens.len() - 1).into();
         let mut bytes: Vec<u8> = Vec::new();
         let mut finished = false;
         // A character is at most a few tokens.
         for _ in 0..request.max_chars.saturating_mul(MAX_COMPLETION_TOKENS) {
-            usage.add(self.ensure(&tokens, tokens.len() - 1)?);
-            let row = self.row(tokens.len() - 1);
-            let best_text = self.best_text_token(row);
+            let best_text = self.best_text_token(&row);
             let end_wins = match (self.end, best_text) {
                 (Some(end), Some(best)) => row[end as usize] >= row[best as usize],
                 (_, None) => true,
@@ -525,6 +598,7 @@ impl Scorer for LlamaScorer {
             {
                 break;
             }
+            row = self.step(&tokens, &mut usage)?;
         }
         // Drop a trailing partial character.
         let text = match String::from_utf8(bytes) {

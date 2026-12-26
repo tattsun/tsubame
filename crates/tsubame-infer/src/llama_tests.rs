@@ -4,10 +4,12 @@
 //! CI, where a missing model is a failure.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::llama::{self, Model};
+use crate::batches::BatchRule;
+use crate::llama::{self, Context, Model};
 use crate::{LlamaOptions, LlamaScorer};
 use tsubame_neural::scorer::{CompleteRequest, ScoreError, ScoreRequest, Scorer};
 use tsubame_neural::testutil::dictionary;
@@ -208,11 +210,14 @@ fn cached_state_is_reused_and_changes_nothing() {
     assert_eq!(again.usage.evaluated, 0);
     assert_eq!(again.disagreements, a.disagreements);
 
-    // A draft that differs late re-evaluates only from the difference.
+    // A draft that differs late re-evaluates only from the difference, or
+    // as many tokens as a batch has at least.
     let second = request(reading, "今日はいい天気ですね");
     let b = reusing.score(&second).unwrap();
     assert!(b.usage.reused > 0);
-    assert!(b.usage.evaluated <= "天気ですね".chars().count() as u32 + 1);
+    let rule = BatchRule::HERE;
+    let changed = "天気ですね".chars().count() + 1;
+    assert!((b.usage.evaluated as usize) < changed.max(rule.min) + rule.step);
 
     // One more character of reading keeps the prompt up to that point.
     let longer = request("きょうはいいてんきですねえ", "今日はいい天気ですねえ");
@@ -220,17 +225,196 @@ fn cached_state_is_reused_and_changes_nothing() {
     assert!(c.usage.reused >= "きょうはいいてんきですね".chars().count() as u32);
     assert!(c.usage.evaluated < evaluated);
 
-    // Without reuse every call evaluates everything, and says the same.
+    // Without reuse every call evaluates everything, and says the same, to
+    // the bit.
     for (request, with_cache) in [(&first, &a), (&second, &b), (&longer, &c)] {
         let plain = fresh.score(request).unwrap();
         assert_eq!(plain.usage.reused, 0);
         assert!(plain.usage.evaluated >= evaluated);
-        assert_eq!(plain.disagreements.len(), with_cache.disagreements.len());
-        for (x, y) in plain.disagreements.iter().zip(&with_cache.disagreements) {
-            assert_eq!((x.at, &x.proposal), (y.at, &y.proposal));
-            assert!((x.margin - y.margin).abs() < 0.05);
+        assert_eq!(plain.disagreements, with_cache.disagreements);
+        assert_eq!(plain.log_prob, with_cache.log_prob);
+    }
+}
+
+/// A conversion of 38 characters of kana, with three words the model reads
+/// otherwise: with its prompt, long enough that passes over it are of every
+/// size.
+const LONG_READING: &str =
+    "きょうはいいてんきですねあしたはあめがふるそうですがかさをもっていきますか";
+const LONG_DRAFT: &str = "今日はいい転機ですね明日は飴が降るそうですが傘を持って行き升か";
+
+/// The same request gets the same answer, to the bit, whatever the scorer
+/// was asked before it: nothing, the same reading a few keys earlier, another
+/// draft for it, or something else.
+#[test]
+fn an_answer_does_not_depend_on_what_was_asked_before() {
+    let (Some(mut scorer), Some(mut fresh)) = (scorer(true), scorer(false)) else {
+        return;
+    };
+    let first = |text: &str, chars: usize| text.chars().take(chars).collect::<String>();
+    let kana = LONG_READING.chars().count();
+    let mut cases: Vec<(String, String)> = (2..=kana)
+        .step_by(3)
+        .chain([kana])
+        .map(|length| {
+            let draft = length * LONG_DRAFT.chars().count() / kana;
+            (first(LONG_READING, length), first(LONG_DRAFT, draft))
+        })
+        .collect();
+    // 駱 and 駝 are three tokens each. The model wants the second one, so
+    // its answer takes a few more passes over single tokens.
+    cases.push(("らくだのこぶ".to_string(), "駱だのこぶ".to_string()));
+    cases.push(("らくだのこぶ".to_string(), "駱駝のこぶ".to_string()));
+    let mut most_passes = 0;
+    for (reading, draft) in &cases {
+        let this = request(reading, draft);
+        let expected = fresh.score(&this).unwrap();
+        most_passes = most_passes.max(expected.usage.passes);
+        let length = reading.chars().count();
+        let before = [
+            vec![request(
+                &first(reading, length - 1),
+                &first(draft, length / 2),
+            )],
+            vec![
+                request(reading, &first(draft, 3)),
+                request(reading, reading),
+            ],
+            vec![request(reading, &first(draft, length / 2 + 1))],
+            vec![request(&format!("{reading}か"), &format!("{draft}か"))],
+            vec![request("かさ", "傘"), request("き", "木")],
+            vec![request(LONG_READING, LONG_DRAFT)],
+            vec![request("らくだのこぶ", "駱だのこぶ")],
+        ];
+        for requests in &before {
+            for request in requests {
+                scorer.score(request).unwrap();
+            }
+            let score = scorer.score(&this).unwrap();
+            assert_eq!(
+                (score.disagreements, score.log_prob),
+                (expected.disagreements.clone(), expected.log_prob),
+                "{reading} / {draft} after {requests:?}"
+            );
         }
-        assert!((plain.log_prob - with_cache.log_prob).abs() < 0.05);
+    }
+    assert!(most_passes > 1, "no character took more than one token");
+}
+
+/// The bits of the logits after every token of `tokens`, computed in
+/// batches that end at `ends`.
+fn logits_in_batches(context: &mut Context, tokens: &[i32], ends: &[usize]) -> Vec<u32> {
+    let mut all = Vec::new();
+    let mut begin = 0;
+    for &end in ends {
+        let logits = context.eval(begin, &tokens[begin..end], 0).unwrap();
+        all.extend(logits.iter().map(|value| value.to_bits()));
+        begin = end;
+    }
+    all
+}
+
+/// Batches of `size` tokens, and what is left over in batches the rule
+/// allows.
+fn ends_of(size: usize, tokens: usize) -> Vec<usize> {
+    let rule = BatchRule::HERE;
+    let mut ends: Vec<usize> = (1..)
+        .map(|n| n * size)
+        .take_while(|end| end + rule.min <= tokens)
+        .collect();
+    let last = ends.last().copied().unwrap_or(0);
+    ends.extend(rule.pass(last, tokens - 1, tokens).ends);
+    ends
+}
+
+/// A context of its own and the tokens of the long request.
+fn context_and_tokens() -> Option<(Context, Vec<i32>)> {
+    let model = model()?;
+    let format = spec().format;
+    let mut tokens = model.tokenize(&format.prompt("", LONG_READING));
+    tokens.extend(model.tokenize(&format.model_text(LONG_DRAFT)));
+    // Room for a batch that is too large and one that is not.
+    let rule = BatchRule::HERE;
+    if rule != BatchRule::ANY {
+        while tokens.len() < 64 + 2 * rule.min.max(rule.step) + 1 {
+            tokens.extend_from_within(1..20);
+        }
+    }
+    let context = Context::new(model, 512, 2, Arc::new(AtomicI32::new(0))).unwrap();
+    Some((context, tokens))
+}
+
+/// [`BatchRule::HERE`] against the llama.cpp this is built with: every
+/// batch size it allows gives the same logits, to the bit, and so does
+/// asking for only the last of them. If this fails after a move to another
+/// llama.cpp, that version picks its kernels at other batch sizes, and the
+/// rule has to be fitted to them.
+#[test]
+fn batches_within_the_rule_agree_to_the_bit() {
+    let Some((mut context, tokens)) = context_and_tokens() else {
+        return;
+    };
+    let rule = BatchRule::HERE;
+    if rule == BatchRule::ANY {
+        return;
+    }
+    let n = tokens.len();
+    let expected = logits_in_batches(&mut context, &tokens, &rule.pass(0, 0, n).ends);
+    for size in (rule.min.next_multiple_of(rule.step)..=rule.max).step_by(rule.step) {
+        let ends = ends_of(size, n);
+        assert!(
+            logits_in_batches(&mut context, &tokens, &ends) == expected,
+            "batches of {size} tokens ({ends:?})"
+        );
+    }
+    let begin = rule.pass(n, n - 1, n).start;
+    let from = begin - 2 * rule.step.max(rule.min);
+    let ends = rule.pass(0, 0, from).ends;
+    logits_in_batches(&mut context, &tokens[..from], &ends);
+    let few = context.eval(from, &tokens[from..], begin - from).unwrap();
+    let vocab = expected.len() / n;
+    assert!(
+        few.iter()
+            .map(|value| value.to_bits())
+            .eq(expected[begin * vocab..].iter().copied()),
+        "the last {} rows only",
+        n - begin
+    );
+}
+
+/// The other side of the rule's limits: batches just outside them do not
+/// give the same logits as those within. If this fails, the pinned llama.cpp
+/// computes such batches the same way too, and the rule can be wider or go:
+/// it costs a little time on most passes.
+#[test]
+fn batches_outside_the_rule_do_not() {
+    let Some((mut context, tokens)) = context_and_tokens() else {
+        return;
+    };
+    let rule = BatchRule::HERE;
+    // The kernels that need batches of 8 are for processors with AVX.
+    if rule == BatchRule::X86_64 && !llama::system_info().contains("AVX2 = 1") {
+        return;
+    }
+    let outside: &[usize] = match rule {
+        BatchRule::X86_64 => &[1, 7, 64],
+        BatchRule::AARCH64 => &[1, 5, 64],
+        _ => &[],
+    };
+    let n = tokens.len();
+    let expected = logits_in_batches(&mut context, &tokens, &rule.pass(0, 0, n).ends);
+    for &size in outside {
+        let ends = ends_of(size, n);
+        let differ = logits_in_batches(&mut context, &tokens, &ends)
+            .iter()
+            .zip(&expected)
+            .filter(|(a, b)| a != b)
+            .count();
+        eprintln!(
+            "batches of {size}: {differ} of {} logits differ",
+            expected.len()
+        );
+        assert!(differ > 0, "batches of {size} tokens ({ends:?})");
     }
 }
 
@@ -275,12 +459,9 @@ fn a_stopped_pass_keeps_what_was_cached_before_it() {
 /// that was never stopped, also after two stops in a row.
 ///
 /// The reference is the same scorer's pass from the same cached prefix with
-/// no stop. For the short pair that is also what a scorer with nothing
-/// cached answers, and the test checks it. For the long pair it is not, stop
-/// or no stop: a pass that continues a cached prefix computes the prefix in
-/// another batch than a pass over everything, and the rounding differs. The
-/// long pair is there so that stops land in the middle of a pass on a fast
-/// machine too.
+/// no stop, which is also what a scorer with nothing cached answers. The
+/// long pair is there so that stops land in the middle of a pass, and
+/// between its batches, on a fast machine too.
 #[test]
 fn a_pass_stopped_part_way_leaves_nothing_of_itself_in_the_cache() {
     let (Some(mut scorer), Some(mut fresh)) = (scorer(true), scorer(false)) else {
@@ -290,7 +471,6 @@ fn a_pass_stopped_part_way_leaves_nothing_of_itself_in_the_cache() {
         (
             request("きょうはいいてんき", "今日はいい天気"),
             request("きょうはいいてんきですね", "今日はいい天気ですね"),
-            true,
         ),
         (
             request("きょうは", "今日は"),
@@ -298,12 +478,11 @@ fn a_pass_stopped_part_way_leaves_nothing_of_itself_in_the_cache() {
                 "きょうはいいてんきですねあしたはあめがふるそうですがかさをもっていきますか",
                 "今日はいい天気ですね明日は雨が降るそうですが傘を持って行きますか",
             ),
-            false,
         ),
     ];
     let canceller = scorer.canceller();
     let mut part_way = 0;
-    for (first, second, as_fresh) in &pairs {
+    for (first, second) in &pairs {
         // The pass over `second` after `first`, when nothing stops it: its
         // answer, the same every time, and how long it takes.
         let mut whole = Duration::MAX;
@@ -317,11 +496,9 @@ fn a_pass_stopped_part_way_leaves_nothing_of_itself_in_the_cache() {
             assert_eq!(unstopped.get_or_insert_with(|| score.clone()), &score);
         }
         let expected = unstopped.unwrap();
-        if *as_fresh {
-            let nothing_cached = fresh.score(second).unwrap();
-            assert_eq!(nothing_cached.disagreements, expected.disagreements);
-            assert_eq!(nothing_cached.log_prob, expected.log_prob);
-        }
+        let nothing_cached = fresh.score(second).unwrap();
+        assert_eq!(nothing_cached.disagreements, expected.disagreements);
+        assert_eq!(nothing_cached.log_prob, expected.log_prob);
         let same = |score: &tsubame_neural::scorer::Score, what: &str| {
             assert_eq!(score.disagreements, expected.disagreements, "{what}");
             assert_eq!(score.log_prob, expected.log_prob, "{what}");
