@@ -7,7 +7,7 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::{Call, Change, Rig};
 use tsubame_frontend::{HostEngine, Key, Phase, Policy};
@@ -441,7 +441,7 @@ fn a_long_number_before_the_word_is_not_kept() {
 }
 
 /// The host is gone when Enter is pressed, before the pause or after it:
-/// what is on screen is committed, at once.
+/// what is on screen is committed, and no answer is waited for.
 #[test]
 fn enter_without_a_host_commits_what_is_shown() {
     for mode in ALL {
@@ -457,9 +457,8 @@ fn enter_without_a_host_commits_what_is_shown() {
                 } else {
                     rig.engine.down = true;
                 }
-                let started = Instant::now();
                 assert_eq!(enter(&mut rig), 1, "{mode:?}");
-                assert!(started.elapsed() < Duration::from_secs(5));
+                assert_eq!(rig.engine.inner.link().stalls(), 0, "{mode:?}");
                 assert_eq!(rig.document, shown, "{mode:?}");
             }
         }
@@ -517,22 +516,22 @@ impl SlowHost {
 }
 
 /// The host does not answer Enter in time: what is on screen is committed
-/// after one wait, no longer, and nothing is learned from it when the host
-/// gets to it later.
+/// after one wait, no second one, and nothing is learned from it when the
+/// host gets to it later.
 #[test]
 fn enter_waits_for_a_slow_host_once() {
-    let wait = Duration::from_millis(1500);
     for mode in [EnterMode::Convert, EnterMode::Twice] {
         let mut rig = live(NO_PAUSE, mode);
         let direct = client(&rig);
         let slow = SlowHost::before(rig.engine.inner.link().endpoint().clone());
         let mut options = LinkOptions::new(slow.endpoint.clone());
-        options.client.call_timeout = wait;
+        options.client.call_timeout = PATIENCE;
         options.client.connect_timeout = PATIENCE;
         options.probation_timeout = PATIENCE;
-        // As in an application: much longer than the wait for an answer.
-        options.stall_min = wait * 20;
-        options.stall_max = wait * 20;
+        // As in an application, where the next try comes much later than
+        // the next key: here, after the test.
+        options.stall_min = PATIENCE * 60;
+        options.stall_max = PATIENCE * 60;
         options.retry_min = Duration::from_millis(1);
         options.retry_max = Duration::from_millis(4);
         rig.engine.inner = HostEngine::new(options);
@@ -541,18 +540,21 @@ fn enter_waits_for_a_slow_host_once() {
         assert_eq!(rig.typing(), "しゃしn^");
         assert!(rig.machine.is_live());
 
+        // The link counts the waits that ran out. No clock is read: how long
+        // each takes is the link's, and the runner's, affair.
+        let waits = |rig: &Rig| rig.engine.inner.link().stalls();
+        assert_eq!(waits(&rig), 0);
         slow.held.store(true, Ordering::SeqCst);
-        let started = Instant::now();
+        let link = rig.engine.inner.link_mut();
+        let connection = link.client().expect("connected");
+        connection.set_call_timeout(Duration::from_millis(200));
         assert_eq!(enter(&mut rig), 1, "{mode:?}");
-        let took = started.elapsed();
-        assert!(took >= wait, "{took:?}");
-        assert!(took < wait * 3, "{took:?}");
         assert_eq!(rig.document, "しゃしん", "{mode:?}");
+        assert_eq!(waits(&rig), 1, "{mode:?}");
 
-        // The keys after it are not lost, and do not wait.
-        let started = Instant::now();
+        // The keys after it are not lost, and wait for nothing.
         rig.type_keys("ga");
-        assert!(started.elapsed() < wait, "{:?}", started.elapsed());
+        assert_eq!(waits(&rig), 1, "{mode:?}");
         slow.held.store(false, Ordering::SeqCst);
         rig.key(Key::Enter);
         assert_eq!(rig.document, "しゃしんga", "{mode:?}");
