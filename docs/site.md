@@ -1,43 +1,53 @@
 # The official site
 
 `site/` is tsubame's official site, <https://tattsun.github.io/tsubame/>:
-one page, in Japanese, for people who type Japanese on Windows or a Mac.
-Plain HTML and CSS with one small script, written by hand: there is no build
-step, no generator and no dependency.
+one page, in Japanese, for people who type Japanese on Windows or a Mac. A
+window with tsubame at work comes first, and one statement and what shows it
+in each section below. Plain HTML and CSS with one small script, written by
+hand, but for the recordings, which a script of this repository writes into
+the page. There is no build step, no generator and no dependency.
 
 | File | What it is |
 | --- | --- |
-| `site/index.html` | The page |
+| `site/index.html` | The page, with the [recordings](#the-recordings) |
 | `site/style.css` | Its style sheet, light and dark |
-| `site/download.js` | Makes the two download buttons download the installer for the visitor's system ([the download buttons](#the-download-buttons)) |
-| `site/mark.svg` | tsubame's mark, a swallow (tsubame means swallow): in the header and as the page's icon. In dark mode it draws itself on a pale badge |
-| `site/mascot.svg` | The mascot, a cheerful swallow: in the first view and above the last button |
+| `site/play.js` | Plays the recording in the window |
+| `site/mark.svg` | tsubame's mark, a swallow (tsubame means swallow): beside the name and as the page's icon. In dark mode it draws itself on a pale badge |
 | `site/apple-touch-icon.png` | The mark at 180 × 180 pixels on sky blue, for iPhone and iPad home screens, which do not take an SVG icon |
 
-Its facts are the [README](../README.md)'s, and every claim must be true of
-the code: when a fact in the README changes (supported systems, privacy, the
-installation steps, licences), the same pull request changes the site. Three
-claims go further than the README:
+## What it says
+
+Every statement must be true of the code: when a fact changes (supported
+systems, privacy, the installation steps, licences), the same pull request
+changes the site and the [README](../README.md). The page is short because
+the README has the rest; a fact that leaves the page must be there.
 
 | On the site | Where it holds |
 | --- | --- |
-| The AI does not change back a conversion the user corrected or a word the user registered | `Lattice::taught` in `tsubame-neural/src/verify.rs` ([learning.md](learning.md)). A lesson fades only after many thousands of conversions without use, and then the dictionary forgets it as well |
-| No account and no monthly fee; it works without a network connection | Nothing signs in anywhere, and only the updater uses the network ([updater.md](updater.md)) |
-| A blue line under what the AI changed, and a ✦ beside its candidate | On Windows only, and the page says so. The line says where the AI acted, not that it was right: nothing on the page may say that it was |
+| 49.9% → 61.1% of 1,901 sentences, 264 right and 50 wrong that were not | [benchmarks.md](benchmarks.md), KNB held-out: the sentences no setting was chosen with |
+| 0.044 ms for a key, 31.8 ms for the model | [benchmarks.md](benchmarks.md): one keystroke through the host with live conversion on, and the time to a verified result. Medians, of two processors, measured in two ways, as the page says |
+| The display waits for the model for up to about 0.15 s | `patience` in `tsubame-core/src/live/config.rs` ([live-conversion.md](live-conversion.md)). The answer to the key does not |
+| 237,915 names, and what is hardly among them | [names.md](names.md) |
+| Which programs see what is typed, and which uses the network | [architecture.md](architecture.md#processes), [updater.md](updater.md#one-program-the-only-one-on-the-network), [ipc-security.md](ipc-security.md). The settings program shows the registered words, what was learned and the input history |
+| The known limits | The README's requirements and [release notes](../packaging/release-notes) |
 
-**Wording**: plain, natural Japanese, as a person writes it, in everyday
-words. No metaphors, dramatic contrasts, strings of short punchy sentences or
-exaggeration; no model names, figures from measurements or terms of
-programming in the body. 「AI」 is said plainly. The page says that tsubame is
-a beta: a badge beside the name, 「（ベータ版）」 on both buttons and the first
-question. The release that is no beta any more removes all of them.
+**Wording.** The reader is an equal:
 
-From top to bottom: what tsubame is, with the download button and a drawing
-of typing; what is good about it; the marks of the AI's changes; installing
-on Windows, with the SmartScreen warning and Smart App Control; installing on
-a Mac; questions; the download button again; and the footer, with the
-licences, the credit that the AI model's licence asks for, and the privacy
-line.
+- The right term, also a technical one, rather than a paraphrase; the name of
+  a thing as the system or the program has it.
+- A figure stands with its conditions: the version, the data, the machine. A
+  result that is not in tsubame's favour is there beside the one that is.
+- Plain statements (〜する, 〜ない). One or two sentences to a section; the
+  conditions in small type.
+- No jokes, metaphors, appeals to the reader or words of advertising, and no
+  comparison with other input methods.
+- Nothing may say that what the model changed is right: the blue line says
+  where it acted.
+- The names in the examples are places and historical ones, not of living
+  people or of characters.
+
+The page says that tsubame is a beta under the buttons at the top; the
+release that is no beta any more removes it.
 
 ## What the site promises
 
@@ -45,17 +55,18 @@ Privacy is the product's promise, so the site keeps it too:
 
 - **Nothing is loaded from anywhere else**: no CDN, no web fonts, no
   analytics, no embeds, no cookies. Fonts are the visitor's own.
-- **One small script, the site's own** (`site/download.js`). It reads only
-  what the browser says about its system, keeps nothing and sends nothing.
-  With scripts off the page works as it is: the typing drawing is CSS, and
-  the questions open with `<details>`.
+- **One small script, the site's own** (`site/play.js`). It reads the
+  recording out of the page, asks for no file, keeps nothing and sends
+  nothing. With scripts off everything can be read and downloaded, and the
+  window shows the recording's last picture.
 - **A Content-Security-Policy** in a `<meta>` on every page: `default-src
   'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri
   'none'; form-action 'none'`. A browser refuses anything else: an inline
-  script, a font from elsewhere, any request a script makes. So the page
-  cannot ask GitHub's API for the newest release, and must not be made to:
-  what it says about a release is written in it. `referrer` is
-  `no-referrer`.
+  script, a font from elsewhere, any request a script makes. That is why the
+  recording is a block of data in the page (`<script
+  type="application/json">`, which no browser runs) and not a file to fetch,
+  and why the page cannot ask GitHub's API for the newest release: what it
+  says about a release is written in it. `referrer` is `no-referrer`.
 - The footer says so, and that GitHub Pages
   [records visitors' IP addresses](https://docs.github.com/en/pages/getting-started-with-github-pages/about-github-pages).
 
@@ -65,134 +76,161 @@ starts with `/`, because the site is served under `/tsubame/`; only a link
 one follows (`<a href>`) may point elsewhere; the policy names no source but
 `'self'` and `'none'`; no file is a symbolic link; and what the page says
 about a release agrees with itself ([on each release](#on-each-release)). Run
-it before pushing: `python3 -I -B scripts/check-links.py`.
+both checks before pushing:
+
+```sh
+python3 -I -B scripts/check-links.py
+python3 -I -B scripts/site-recording.py --check
+```
 
 ## The look
 
-- **Colours**, from a swallow: a navy back (`#1e2a5a`, also the text and the
-  outlines), a coral throat (`#f2554a`), a yellow beak (`#ffcb2f`, the
-  download button), a sky (`#e3f2fd`), on white; in dark mode a night sky
-  (`#121a3a`). Text contrast is at least 5.2:1 in both; the white step
-  numbers on coral have 3.4:1, enough for their size.
-- **Shapes and type**: thick navy outlines with a solid shadow, rounded
-  corners, rounded Gothic for the headings where the system has one.
-- **Drawings**, inline SVG or CSS in the page. The typing drawing moves only
-  where the visitor's system allows motion (`prefers-reduced-motion`), and is
-  a still picture elsewhere. The drawing of the AI's marks has the colours of
-  the text service's line and of the candidate window (`tsubame-look`), and
-  must keep to them.
-- **Accessibility**: a skip link, landmarks, headings in order, every picture
-  described or hidden from screen readers, a visible focus ring,
-  `forced-colors` handled, readable from 320 pixels wide.
+- **Black on white, or white on black** as the visitor's system has it, and
+  one colour: the blue of the line under what the model changed (`#0078d4`).
+  Text contrast is at least 6:1, that of the blue line 4.5:1.
+- **Hairlines** divide the sections and stand at the page's edges; the
+  window, the texts and the columns are placed by them. No other decoration.
+- **Type**: the visitor's own sans serif (Yu Gothic, Hiragino), in few sizes.
+  Sizes are in `rem`, so that a larger text in the browser's settings works.
+- **The window's contents look as they do on Windows.** The lines under the
+  composition are those of `crates/tsubame-tsf/src/attrs.rs`; the candidate
+  window has the sizes of `crates/tsubame-tsf/src/layout.rs` and the colours
+  and marks of `crates/tsubame-look`, drawn at 115 % (`--u` in `style.css` is
+  one pixel at 96 DPI). When they change, the style sheet changes. The frame
+  of the window is no system's.
+- **Accessibility**: headings in order, a description for screen readers of
+  what each window shows (`class="vh"`; the pictures themselves are hidden
+  from them), a visible focus ring, readable from 320 pixels wide and with
+  text at 200 %. The replay takes 18 seconds, so its button stops it while it
+  plays. Where the system asks for less motion it does not start by itself.
 
 To look at it: `python3 -m http.server --directory site 8000`, then
 <http://localhost:8000/>.
 
-### The mark and the mascot
+### The mark
 
-Both were generated with Recraft, an image-generation AI. Under Recraft's
-terms of use (§7.2) the rights in them belong to tsubame's author. The files
-as Recraft made them have these SHA-256 sums:
+It was generated with Recraft, an image-generation AI. Under Recraft's terms
+of use (§7.2) the rights in it belong to tsubame's author. The file as
+Recraft made it has the SHA-256 sum
+`e7d763676766eefa8455f2fe6c6ebf305639c06be722a9795cda0151c8c34ecd`.
 
-| Picture | SHA-256 of the original |
-| --- | --- |
-| Mark | `e7d763676766eefa8455f2fe6c6ebf305639c06be722a9795cda0151c8c34ecd` |
-| Mascot | `661e2f85ef10137f1fe70ff41619238438778a00449cba16ba291bdb3aca2186` |
-
-The files in `site/` are rebuilt from them with nothing but paths and one
-gradient, and in the mark the pale badge that dark mode shows: without the
-metadata and the mascot's white background, with a `viewBox` at the drawing's
-bounds. The birds' shapes and colours are the originals'.
-They refer to nothing outside the file.
+`site/mark.svg` is rebuilt from it with nothing but paths, one gradient and
+the pale badge that dark mode shows: without the metadata, with a `viewBox`
+at the drawing's bounds. The bird's shape and colours are the original's. It
+refers to nothing outside the file.
 
 The Windows icon is drawn from `mark.svg` by `scripts/make-icon.py`
 ([windows-frontend.md](windows-frontend.md#the-icon)); CI fails when the two
-disagree. To replace a picture, clean it in the same way, compare it with its
-original at a large size, look at the mark at 16 pixels too, run
+disagree. To replace the mark, clean it in the same way, compare it with its
+original at a large size, look at it at 16 pixels too, run
 `scripts/make-icon.py`, and put the new sum here.
 
-## The download buttons
+## The recordings
 
-The page names no release until there is one to download, and the newest one
-after that. It must never link a file that is not published.
+Everything the page shows tsubame doing, it did: the replay in the window,
+the sentence with and without the model, the candidate windows with names.
+[`scripts/site-recording.py`](../scripts/site-recording.py) has the texts. It
+types each of them, a key at a time and at the pace of a person, into a new
+engine host with default settings and nothing learned, through the state
+machine of the Windows frontend
+([`record.rs`](../crates/tsubame-frontend/examples/record.rs)), and writes
+down what a window would show, and when. It runs on Linux. What Windows
+itself adds, the drawing, is the page's.
 
-**While it names none**, both buttons open
-`https://github.com/tattsun/tsubame/releases/latest`, as the link in the
-header always does. GitHub leads from there to the newest release or, while
-there is none, to the list of releases (a [data release](release.md#data-releases)
-is a pre-release and does not count). The text under the button says how the
-installers' names end. All of this is true before a release, after it, and
-after the next one.
+**When to record again**: when tsubame would not do any more what the page
+shows (a change of the model, the dictionary, the display policy or the
+state machine that moves one of these texts), or when a text is to change.
+A release alone is no reason. The line under the window names the version
+that was recorded, and it stays true.
 
-**When it names one**, each button has a list of links under it, and
-`download.js` makes the button download the file for the visitor's system:
+```sh
+# The dictionary, the model, the host and the inference program:
+# development.md. Then the recorder:
+cargo build --release -p tsubame-frontend --example record
 
-| The visitor's system | The button downloads | Under it |
-| --- | --- | --- |
-| Windows | the `.msi` | its name and size, then links to the Mac package and to the release page |
-| A Mac | the `.pkg` | which Macs it is for, its name and size, then links to the Windows installer and to the release page |
-| Anything else, not known, or scripts off | nothing: it opens the release page | the version, and links to both installers and to the release page |
+# Types all of it into tsubame, in about two minutes. Use the released
+# version's source, and leave the computer alone meanwhile.
+python3 -I -B scripts/site-recording.py record target/site-recording \
+    --dict data/tsubame.dic --model data/models/zenz-v3.2-small.gguf
 
-The script holds no address, file name or version. A button takes the address
-of its system's line in the list (`li[data-system]`) and its words from its
-own `data-windows` or `data-mac`; without such a line it stays as it is.
+# Writes it into site/index.html.
+python3 -I -B scripts/site-recording.py write target/site-recording
+python3 -I -B scripts/site-recording.py --check
+```
 
-It takes the system from `navigator.userAgentData.platform` where the browser
-has it, otherwise from the user agent: phones, tablets and consoles first,
-then `Windows NT`, then `Macintosh`. An iPad calls itself a Mac, but a Mac has
-no touch screen, so a `Macintosh` with more than one touch point is an iPad.
-The browser does not say whether a Mac has Apple silicon or which macOS it
-runs, so the page says which Macs the package is for. A Windows on Arm
-computer looks like any other and gets the x64 installer.
+`record` fails when a text does not come out as the script has it, so a wrong
+conversion does not get on the site unseen. Then look at the diff and at the
+page. The model answers a little sooner or later every time, so a few
+pictures differ between two recordings of the same version.
+
+A new text is one's own, as somebody would write it at work, and right to the
+last word when it is done. What was corrected must have been wrong. The
+descriptions for screen readers beside each window are written by hand: change
+them with it.
+
+**The format.** The parts of the page between `<!-- recorded: … -->` and
+`<!-- /recorded -->` are written by the script; nothing is changed there by
+hand. The replay is the JSON at the end of the page, a line for each picture,
+so that a diff shows what moved:
+
+```text
+[1560,0,"i原料の|C乾燥|iが",2]
+ │    │  │                └ the list that is open, from `lists`, or -1
+ │    │  └ the phrases of the composition: a letter for the line under it
+ │    │    (i being typed, c converted, u not sure, f being chosen; a capital
+ │    │    where the model changed it), and the text
+ │    └ how many characters of `text` are committed
+ └ milliseconds since the first key
+```
+
+CI runs `--check`: the still picture, the text for screen readers and the
+version under the window are those of the replay, and every example shows the
+text that the script types.
+
+## The downloads
+
+The buttons at the top and in the section 「導入」 (`id="install"`): the one
+at the top leads to that section, and the two there download the files
+themselves, one for Windows and one for macOS, each with its steps. The page
+does not guess the visitor's system: a phone's user chooses as well, and
+nobody gets the wrong file. It must never link a file that is not published.
 
 ## On each release
 
 After a release is published ([release.md](release.md)), name it on the page.
-Everything to change is in the two download blocks (`<div class="get">`) of
-`site/index.html`. Read the release:
+Everything to change is in the section 「導入」 of `site/index.html`. Read the
+release:
 
 ```
 gh release view --repo tattsun/tsubame --json tagName,publishedAt,assets \
   --jq '.tagName, .publishedAt, (.assets[] | select(.name | endswith("-x64.msi") or endswith("-macos-arm64.pkg")) | .name, .size)'
 ```
 
-**If the page names no release yet**, give both buttons the release page's
-address, `https://github.com/tattsun/tsubame/releases/tag/v<version>`; replace
-the note of the first block; and put the list into both blocks, in the first
-one in place of the list that is there:
-
-```html
-<p class="get-note">最新版は v<version>（<year> 年 <month> 月 <day> 日）です。<span class="get-any">ボタンを押すと GitHub（ソフトの置き場所）のページが開きます。下のリンクから直接ダウンロードすることもできます。</span></p>
-
-<ul class="get-links">
-  <li data-system="windows"><a href="https://github.com/tattsun/tsubame/releases/download/v<version>/tsubame-<version>-x64.msi">Windows 用をダウンロード</a> <span class="get-file"><span class="file">tsubame-<version>-x64.msi</span>（約&nbsp;<size>&nbsp;MB）</span></li>
-  <li data-system="mac"><a href="https://github.com/tattsun/tsubame/releases/download/v<version>/tsubame-<version>-macos-arm64.pkg">Mac 用をダウンロード</a> <span class="get-needs">Apple シリコン（M1 以降）・macOS 15 以降</span> <span class="get-file"><span class="file">tsubame-<version>-macos-arm64.pkg</span>（約&nbsp;<size>&nbsp;MB）</span></li>
-  <li><a href="https://github.com/tattsun/tsubame/releases/tag/v<version>">GitHub のページ</a>（すべてのファイル）</li>
-</ul>
-```
-
-**If it names the release before**, replace the version (here 0.5.4 by
-0.5.5), then the date and, if they moved, the sizes:
+Replace the version in that section (here 0.5.4 by 0.5.5), then the date and,
+if they moved, the sizes:
 
 ```
-sed -i 's/0\.5\.4/0.5.5/g' site/index.html
+sed -i '/id="install"/,/<\/section>/s/0\.5\.4/0.5.5/g' site/index.html
 ```
 
 The date is the day of publication in Japan's time. Sizes are those of
 GitHub's release page (a megabyte of 1,048,576 bytes), to the nearest 10 MB;
 the README has them too.
 
-If the macOS part of a release comes later than the Windows part, the Mac
-line stays on the release before until the package is there
-(`sed -i '/macos-arm64/!s/…/…/g'`), or is left out if there is none.
+The versions elsewhere on the page say what was measured or recorded, and
+stay. They are in elements with `data-as-of`, which tells the check so.
 
-Then run `python3 -I -B scripts/check-links.py` and read the diff. The check
-fails if a file is linked from another version's release, if one kind of file
-comes from two releases, if the text shows a file name the page does not
-link, if the release page or 「v…」 in the text is not the newest release the
-page links files from, or if the page names a release without linking its
-files. It asks GitHub nothing: that the files are there is for the person who
-makes the change to see.
+If the macOS part of a release comes later than the Windows part, wait for
+it, or leave the macOS lines on the release before
+(`sed -i '/id="install"/,/<\/section>/{/macos-arm64/!s/…/…/g}'`).
+
+Then run both checks and read the diff. `check-links.py` fails if a file is
+linked from another version's release, if one kind of file comes from two
+releases, if the text shows a file name the page does not link, if the
+release page or a version in the text is not the newest release the page
+links files from, or if a version with `data-as-of` is newer than that. It
+asks GitHub nothing: that the files are there is for the person who makes the
+change to see.
 
 ## Publishing
 

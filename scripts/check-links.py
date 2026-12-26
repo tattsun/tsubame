@@ -36,9 +36,11 @@ and style sheets (`url()`, `@import`):
   release, each kind of file (its name without the version) from one
   release, a file name the text shows is one the page links, and the
   release page it links and every `v1.2.3` in its text are the newest
-  release it links files from; a page that links no release's file links
-  no release's page and shows no `v1.2.3` either (docs/site.md, "On each
-  release");
+  release it links files from, but for one in an element with
+  `data-as-of`, which says what was measured or recorded with that
+  version: it may be older, not newer; a page that links no release's
+  file links no release's page and shows no other `v1.2.3` either
+  (docs/site.md, "On each release");
 * no file is a symbolic link (the upload to GitHub Pages follows them).
 
 External links (`https:`, `mailto:` and any other scheme) are not
@@ -88,11 +90,14 @@ CSP_CONTENT = re.compile(r"""<meta\b[^>]*http-equiv\s*=\s*["']Content-Security-P
 CSP_SOURCES = ("'self'", "'none'")
 
 # The download links: a release's files and its page on GitHub, and the
-# file names and versions the page's text shows.
+# file names and versions the page's text shows. ASCII: Japanese has no
+# spaces around them, and `最新版はv1.2.3です` shows a version as well.
 RELEASE_FILE = re.compile(r"^https://github\.com/[^/]+/[^/]+/releases/download/([^/?#]+)/([^/?#]+)$")
 RELEASE_PAGE = re.compile(r"^https://github\.com/[^/]+/[^/]+/releases/tag/([^/?#]+)$")
-VERSIONED_FILE = re.compile(r"(?<![\w.-])([A-Za-z]\w*)-(\d+\.\d+\.\d+)-([\w-]+\.(?:msi|pkg))(?![\w.-])")
-VERSION_TEXT = re.compile(r"(?<![\w.])v\d+\.\d+\.\d+(?![\w.])")
+VERSIONED_FILE = re.compile(r"(?<![\w.-])([A-Za-z]\w*)-(\d+\.\d+\.\d+)-([\w-]+\.(?:msi|pkg))(?![\w.-])", re.ASCII)
+VERSION_TEXT = re.compile(r"(?<![\w.])v\d+\.\d+\.\d+(?![\w.])", re.ASCII)
+# What stays true of an older version: a figure, a recording.
+AS_OF = re.compile(r"<(\w+)\b[^>]*\sdata-as-of\b[^>]*>.*?</\1\s*>", re.DOTALL)
 
 
 def blank(text):
@@ -371,9 +376,10 @@ def release_errors(text):
     * a versioned file name the text shows is one the page links;
     * every link to a release's page names the same release, the newest
       one the page links files from, and so does every `v1.2.3` in the
-      text;
+      text, but for those in an element with `data-as-of`, which are no
+      newer;
     * a page that links no release's file links no release's page and
-      shows no `v1.2.3` and no versioned file name: it stays true
+      shows no other `v1.2.3` and no versioned file name: it stays true
       whichever release is the latest, and when there is none.
 
     Different kinds of file may come from different releases: the Mac
@@ -418,7 +424,11 @@ def release_errors(text):
     for m in VERSIONED_FILE.finditer(words):
         if m.group(0) not in files:
             errors.append((line(m.start()), "%s named, but the page links no such file" % m.group(0)))
-    shown = pages + [(line(m.start()), m.group(0)) for m in VERSION_TEXT.finditer(words)]
+    dated = [m.span() for m in AS_OF.finditer(plain)]
+    shown, then = list(pages), []
+    for m in VERSION_TEXT.finditer(words):
+        inside = any(start <= m.start() < end for start, end in dated)
+        (then if inside else shown).append((line(m.start()), m.group(0)))
     if not files:
         errors += [(n, "%s named, but the page links no file of a release" % release) for n, release in shown]
         return sorted(errors)
@@ -426,6 +436,10 @@ def release_errors(text):
     for n, release in shown:
         if release != newest:
             errors.append((n, "%s named, but the newest release the page links files from is %s"
+                           % (release, newest)))
+    for n, release in then:
+        if newer(release) > newer(newest):
+            errors.append((n, "%s named as measured or recorded, but the newest release the page links files from is %s"
                            % (release, newest)))
     return sorted(errors)
 
@@ -643,9 +657,14 @@ def self_test():
             "<span>app-1.3.0-x64.msi</span>, a file not linked",
             '<a href="%stag/v1.1.0">not the newest</a>' % release,
             "<p>最新版は v1.1.0 です</p>",
+            "<p>最新版はv1.1.0で、名前はapp-1.3.0-x64.msiです</p>",
+            "<p><span data-as-of>v1.0.0</span>で測定、<b data-as-of><i>v1.3.0</i></b>で記録、v1.0.0</p>",
         ]), encoding="utf-8")
         errors = Checker(root).check_file(site / "release.html")
-        assert [n for n, _ in errors] == [3, 4, 5, 6, 7], errors
+        assert [n for n, _ in errors] == [3, 4, 5, 6, 7, 8, 8, 9, 9], errors
+        # A page without a release may say what was measured with one.
+        (site / "release.html").write_text(csp + "\n<p><span data-as-of>v1.0.0</span>で測定</p>", encoding="utf-8")
+        assert Checker(root).check_file(site / "release.html") == [], Checker(root).check_file(site / "release.html")
         (site / "bad.css").write_text(
             "@import 'https://example.com/x.css';\nb { src: url(https://fonts.example.com/x.woff2); }\n"
             "i { background: url(\"none.png\"); }\n", encoding="utf-8")

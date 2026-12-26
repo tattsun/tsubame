@@ -102,7 +102,7 @@ are in English.
 - [release-ci.md](release-ci.md): how CI makes and publishes a release: the
   jobs and what each holds.
 - [site.md](site.md): the official site: what it promises (nothing loaded
-  from anywhere else), its look, the download buttons, what to change on a
-  release.
+  from anywhere else), how it is written, its look, the recordings of
+  tsubame at work, what to change on a release.
 - [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES): the licences and notices of
   the data and code tsubame uses.

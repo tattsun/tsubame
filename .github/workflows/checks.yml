@@ -170,6 +170,11 @@ jobs:
       # (docs/site.md). External links are not fetched. A second or so.
       - name: Links between the documents
         run: python3 -I -B scripts/check-links.py --self-test
+      # What stands in the window on the site, its text for screen readers
+      # and the version named under it are those of the recording in the page
+      # (docs/site.md, "The recordings"). Reads the page alone.
+      - name: The site shows what was recorded
+        run: python3 -I -B scripts/site-recording.py --check
       # The Windows icon is what scripts/make-icon.py draws from the site's
       # mark, and holds nothing but the images (docs/windows-frontend.md,
       # "The icon"). A second or two.
