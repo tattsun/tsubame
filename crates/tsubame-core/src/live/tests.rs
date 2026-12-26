@@ -5,6 +5,8 @@
 // of them: `[0..1]` is a list of one range here, never a list of numbers.
 #![allow(clippy::single_range_in_vec_init)]
 
+mod pending;
+
 use std::time::Duration;
 
 use super::*;
@@ -15,6 +17,15 @@ use crate::testutil::{NOUN, mini_dict};
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
+
+const NO_KEYS: Pending<'static> = Pending {
+    keys: "",
+    alone: "",
+};
+const K: Pending<'static> = Pending {
+    keys: "k",
+    alone: "",
+};
 
 /// A composition being typed: a session, a policy and a clock.
 struct Desk {
@@ -68,7 +79,10 @@ impl Desk {
                 self.now,
                 &mut self.session,
                 self.revision,
-                composer.pending(),
+                Pending {
+                    keys: composer.pending(),
+                    alone: composer.alone(),
+                },
             );
         }
         step
@@ -89,7 +103,7 @@ impl Desk {
         self.revision += 1;
         self.session.set_reading(&self.kana);
         self.live
-            .typed(self.now, &mut self.session, self.revision, "")
+            .typed(self.now, &mut self.session, self.revision, NO_KEYS)
     }
 
     /// Lets time pass, waking the policy whenever it asked to be woken.
@@ -752,7 +766,7 @@ fn every_change_of_the_reading_orders_a_verification() {
     desk.now += ms(100);
     let step = desk
         .live
-        .typed(desk.now, &mut desk.session, desk.revision, "k");
+        .typed(desk.now, &mut desk.session, desk.revision, K);
     assert_eq!(step.verify, None);
     assert!(step.changed);
     assert_eq!(desk.live.pending(), "k");
@@ -1205,7 +1219,7 @@ fn a_burst_of_keys_is_converted_once_it_is_over() {
     desk.now += ms(100);
     let step = desk
         .live
-        .typed(desk.now, &mut desk.session, desk.revision, "k");
+        .typed(desk.now, &mut desk.session, desk.revision, K);
     assert!(!desk.live.is_bursting());
     assert_eq!(step.verify.map(|order| order.revision), Some(desk.revision));
 
@@ -1526,8 +1540,7 @@ fn a_change_stays_marked_when_its_word_freezes() {
 /// the costs of the dictionary the frontends are tested with, and the words
 /// that the tests below need.
 fn nihongo() -> std::sync::Arc<crate::Dictionary> {
-    let mut source = crate::testutil::mini_source();
-    for (reading, surface, cost) in [
+    dict_with(&[
         ("にほんご", "日本語", 2800),
         ("にほん", "日本", 2500),
         ("ご", "語", 4500),
@@ -1537,15 +1550,23 @@ fn nihongo() -> std::sync::Arc<crate::Dictionary> {
         ("こうえん", "公園", 3000),
         ("かい", "会", 3000),
         ("こうえんかい", "後援会", 6000),
-    ] {
-        source.entries.push(crate::RawEntry {
-            reading: reading.to_string(),
-            surface: surface.to_string(),
-            left_id: NOUN,
-            right_id: NOUN,
-            cost,
-        });
-    }
+    ])
+}
+
+/// The hand-written dictionary with more nouns: reading, surface, cost.
+fn dict_with(nouns: &[(&str, &str, i16)]) -> std::sync::Arc<crate::Dictionary> {
+    let mut source = crate::testutil::mini_source();
+    source.entries.extend(
+        nouns
+            .iter()
+            .map(|&(reading, surface, cost)| crate::RawEntry {
+                reading: reading.to_string(),
+                surface: surface.to_string(),
+                left_id: NOUN,
+                right_id: NOUN,
+                cost,
+            }),
+    );
     let (bytes, _) = crate::dict::builder::compile(source).expect("the test dictionary compiles");
     std::sync::Arc::new(crate::Dictionary::from_bytes(bytes).expect("the test dictionary loads"))
 }

@@ -34,10 +34,11 @@ Each returns a `Step`: whether the display changed, a verification to order
 from the neural lane (`Order`), and when to call again if nothing else
 happens first.
 
-The display is `Live::pieces()`: the composition word by word, each with its
+The display is `Live::screen()`: the composition word by word, each with its
 reading, the text shown for it, a state (`Kana`, `Draft`, `Verified`,
 `Manual`), whether it is settled (nothing automatic will change it), and the
-marks for [unsure](#unsure-phrases) and [changed](#changed-phrases) phrases.
+marks for [unsure](#unsure-phrases) and [changed](#changed-phrases) phrases;
+and the keys that are no kana yet, shown as typed.
 
 The policy asks the dictionary lane for one thing: the best conversion of the
 reading *that starts with the text it has decided to keep*
@@ -86,6 +87,9 @@ Around these:
 * **Enter** (`Live::flush`) shows everything that was held back or waiting
   for the model, converted as planned, until the next key. Whether it commits
   at once is the user's setting ([`live.enter`](#the-users-settings)).
+* **An `n` that no key follows is `ん`.** While the user types it is a key like
+  any other that is no kana yet. At a pause, and on Enter, the word it ends is
+  converted with the `ん` in it ([An `n` at the end](#an-n-at-the-end)).
 * **A request has a time budget** (`budget`). A request that runs out returns
   what the model has read so far; the policy shows that part as verified and
   asks again, for as long as each request gets further. Without a budget a
@@ -134,7 +138,7 @@ settings that choose a policy are [below](#the-users-settings).
 | `patience` | ms, `off` | 150 | How long a word that could be shown waits for the model before its draft is shown. `off` waits for ever |
 | `hold` | words, from 0 | 1 | Words at the cursor kept in kana while typing |
 | `settle` | kana, from 0 | 0 | A word is shown only after its boundaries have stood while this many more kana were typed. Lapses at a pause, as `hold` does |
-| `pause` | ms | 350 | No key for this long is a pause: held words convert |
+| `pause` | ms | 350 | No key for this long is a pause: held words convert. 1.5 times as long [after an `n`](#an-n-at-the-end) |
 | `min` | kana, from 0 | 2 | A shorter reading is not converted (a lone `は` stays `は`) |
 | `keep` | `on`, `off` | `on` | Drafts keep to the verified words |
 | `keep-last` | `on`, `off` | `off` | Also keep the word a verification ended with, if the draft still ends a word there after the next key. Needs `keep` |
@@ -259,6 +263,55 @@ give way only if a sentence that keeps them costs 2,000 more than the
 dictionary's best (`OUTGROWN`; about fifty times less likely): `装置` when
 `そうちゃく` has been typed, which would otherwise leave `装置ゃ区`. Anything
 from 1,000 to 4,000 does nearly the same.
+
+### An `n` at the end
+
+`n` is `ん` if nothing follows it, and the beginning of `な` or `にゃ` if a vowel
+or a `y` does. Very many words end in `ん` (`写真`, `時間`, `すみません`), and
+many people type that last one with a single `n` and press Enter. The reading
+of `konosyasin` without its last key is `このしゃし`: converted so, with the `ん`
+put after it, it gives `この斜視ん`.
+
+* **While typing** the `n` is shown as typed and the reading ends before it.
+  Converting it as `ん` on every such key would be wrong each time `な`, `に` or
+  `の` is meant, which in Japanese text is two times in three.
+* **At a pause and on Enter** the policy takes it into the reading as `ん`
+  (`Live::take_up`) and converts the word again: `この写真`. The user sees that
+  before it is committed, unless they chose `convert`. Space, punctuation and
+  the next consonant make it `ん` too, as anywhere.
+* **The next key may still take it back.** An `a` makes it `な`, a second `n` or
+  a `'` leaves the one `ん` there is, Backspace deletes the `n`. The words are
+  then drafted again, as if there had been no pause.
+* **What is on screen is what is committed.** With `live.enter` at `shown`, and
+  when the focus leaves, the text is committed as it stands: `このしゃしん`
+  if the word is still kana.
+* It is the romaji table that says whether a key is a kana when nothing
+  follows. `k`, `sh` or `ny` are none and stay as typed.
+
+**The pause is 1.5 times as long while an `n` waits** (`ALONE_PAUSE`), and the
+word it is in stays kana until then. Everybody hesitates now and then between
+the `n` and the `a` of `な`, and each time would see a word with an `ん` that is
+not meant. So many times did the vowel after an `n` replace converted text, in
+the 6,156 places in the KNB dev set (2,167 sentences) where one follows, with
+`steady` and no model:
+
+| Typing | `n` never taken as `ん` | after the usual pause | after 1.5 × the pause |
+| --- | ---: | ---: | ---: |
+| even, a key every 120, 400 or 600 ms | 89 | 89 | 89 |
+| uneven, median 200 ms | 172 | 374 | 208 |
+| uneven, median 400 ms | 176 | 383 | 213 |
+| uneven, median 600 ms | 255 | 613 | 308 |
+
+Typing evenly is no trouble at any speed, since the pause
+[adapts](#adapting) to it. Typing unevenly would have more than doubled the
+rewrites; at 1.5 there are about 1.2 times as many as before. Twice the pause
+would save a few more, but who does end a word with one `n` and then waits,
+without pressing Enter, waits for it: 0.53 s instead of 0.35 s with the usual
+pause, up to 1.8 s for somebody who types slowly. Enter never waits. It is a
+constant, not a setting. How uneven typing is was made up for this
+measurement, not taken from anybody's: the time between two keys is spread
+around the median (log-normal, σ 0.6), so that about one in sixteen is more
+than 2.5 times the median.
 
 ## The neural lane's heuristics
 
@@ -415,7 +468,8 @@ that every frontend shows the same thing. The messages are in
   pieces, the caret, the pending keys, and the suggestions of
   [suggestions.md](suggestions.md) while the caret is at the end). A run of
   `w` is not among the pending keys: it is letters of the reading, `ｗｗ`,
-  until the key after it decides ([romaji.md](romaji.md)). Between keys a
+  until the key after it decides ([romaji.md](romaji.md)). Nor is the `n` of a
+  word shown converted [with its `ん`](#an-n-at-the-end). Between keys a
   display is pushed when a result or a timer changed it. Every request gets a
   new revision, and a display is only pushed for the current one, after the
   reply that started it has been written: the frontend's rule "apply only the
@@ -443,8 +497,9 @@ that every frontend shows the same thing. The messages are in
   ([learning.md](learning.md#with-the-neural-lane)). Nor is the width of
   typed digits a correction: a frontend shows and commits them full-width,
   and the host compares them in its own width, half-width. Nor are keys still
-  pending: Enter commits the `n` of `にほn` as `ん`, and the host, whose
-  reading ends before it, counts it as part of what was shown.
+  pending: a frontend that commits what is shown writes the `n` of `にほn` as
+  `ん`, and the host, whose reading ends before it, counts it as part of what
+  was shown.
 * **Marks.** With `live.unsure` on and a frontend of protocol 10 or later the
   display marks unsure pieces, and the candidates of a phrase that holds one
   start with the model's alternative. With protocol 11 or later it also marks
@@ -532,10 +587,12 @@ is a parameter, so the results do not depend on the machine that runs it.
   token that the (simulated) key-value cache does not hold, at "model cost
   ×1": fitted to a GitHub-hosted runner with four logical cores and no GPU.
   ×4 is a machine that much slower, or busy; `none` is no model.
-* **Pace.** A key every so many milliseconds, or `bursty`: 70 to 130 ms
-  between keys, with pauses after punctuation and some particles. Enter comes
-  one key interval after the last key.
-* **Typist.** The *exact* one types every reading right. The *editing* one
+* **Pace.** A key every so many milliseconds; or `bursty`: 70 to 130 ms
+  between keys, with pauses after punctuation and some particles; or
+  `uneven400`: 400 ms at the median, unevenly, as [above](#an-n-at-the-end).
+  Enter comes one key interval after the last key.
+* **Typist.** The *exact* one types every reading right, a last `ん` as `nn`,
+  or with `--one-n` as a single `n`. The *editing* one
   mistypes a vowel in 55 of 1,000 kana; 40 it fixes after 250 to 450 ms with
   Backspace, 15 it notices 3 to 8 kana later and fixes by moving the caret
   back. It looks at the display after punctuation and after its last key, and
@@ -565,6 +622,7 @@ What is counted, with the names of the output:
   many it then commits text the typist had not seen (*unseen*); right once
   everything has settled (*end*); right when the engine is given the whole
   sentence at once (*whole*); settled text that is that result (*same*).
+* **After an `n`**: how often the vowel after it replaced converted text.
 * **Without waiting**: how often Space or Enter gives another text than it
   would once everything has settled, and how often that text is wrong where
   the dictionary alone is right: harm a model does by being late.
@@ -625,6 +683,11 @@ on a new connection to the host does it).
 * **The pause follows the typist coarsely.** Somebody who is fast in bursts
   and slow in between gets the median's pause. Its factor and the limits of
   the patience are not tuned on anybody's typing.
+* **With `adapt=off` a slow typist sees an `ん` for a `な`.** At a key every
+  600 ms, longer than 1.5 × 350 ms, every `n` is followed by a pause: in the
+  table [above](#an-n-at-the-end) that makes 3,087 rewrites instead of 626.
+* **`eager` with `live.enter` at `shown` commits `この斜視ん`** if Enter follows
+  the single `n` at once: that is what is on screen until the pause.
 * **Words are the dictionary's words.** "The word at the cursor" is a segment
   of the lattice path, for a half-typed word often a fragment: `へいめ` is
   `へい|め`, so `へい` is released and shown as `兵` just before `平面` replaces

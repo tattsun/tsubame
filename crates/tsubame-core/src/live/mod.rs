@@ -16,7 +16,7 @@
 //!
 //! | Event | Call |
 //! | --- | --- |
-//! | A key changed the reading (or only the pending romaji) | [`Live::typed`] |
+//! | A key changed the reading (or only the pending keys) | [`Live::typed`] |
 //! | A verification arrived, for this reading or an older one | [`Live::verified`] |
 //! | Time passed (the caller woke up when [`Step::wake`] said) | [`Live::tick`] |
 //! | The user asked for the conversion now (Enter) | [`Live::flush`] |
@@ -28,8 +28,8 @@
 //! Each call returns a [`Step`]: whether the display changed, whether a
 //! verification should be requested (an [`Order`]), and when to call
 //! [`Live::tick`] if nothing else happens first. The display itself is
-//! [`Live::pieces`]: the composition as a list of words, each shown either
-//! converted or still in kana.
+//! [`Live::screen`]: the composition as a list of words, each shown either
+//! converted or still in kana, and the keys that are no kana yet.
 //!
 //! Drafts come from the [`Session`] the caller passes in, which must hold
 //! the reading being composed. The policy asks it for the best conversion
@@ -82,6 +82,23 @@
 //! Anything kept (decided, frozen, verified) after the point where the
 //! reading changed is given up: the layers are prefixes of the reading.
 //!
+//! # Keys that are a kana alone
+//!
+//! A romaji `n` is `ん` if nothing follows it, and the beginning of another
+//! kana if a vowel does. While the user types, it is one of the keys still
+//! pending: shown as typed, and the reading ends before it. When the user
+//! rests, or asks for the conversion ([`Live::flush`]), it counts as what it
+//! is alone ([`Pending::alone`]): the policy takes it up into the reading,
+//! and the word it ends is converted whole (`しゃしん` → 写真, not `しゃし` and
+//! an `ん` after it). The next key may still make another kana of it; the
+//! caller then gives [`Live::typed`] the reading without it, as after a
+//! Backspace.
+//!
+//! A pause is longer while such a key waits ([`ALONE_PAUSE`]), so that a
+//! typist who hesitates between the `n` and the `a` of `な` seldom sees the
+//! `ん`; until then the words held back stay kana. Where the word with the key
+//! in it is still shown in kana, the key is shown as typed ([`Live::screen`]).
+//!
 //! # Bursts
 //!
 //! Keys that come faster than anybody types ([`Config::burst`]) are not
@@ -127,6 +144,37 @@ pub const CONFIDENCE_CANDIDATES: usize = 8;
 /// Anything from 1,000 to 4,000 gives nearly the same; see
 /// `docs/live-conversion.md` ("An answer from before the word was there").
 pub const OUTGROWN: i32 = 2000;
+
+/// How many times as long as [`Config::pause`] a pause is while a pending key
+/// waits that is a kana alone (the `n` of `ん` or `な`).
+///
+/// Without it a typist whose pace is uneven saw the text rewritten more than
+/// twice as often on the vowel after an `n`; see `docs/live-conversion.md`
+/// ("An `n` at the end").
+pub const ALONE_PAUSE: f64 = 1.5;
+
+/// The keys typed that are no kana yet, for [`Live::typed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Pending<'a> {
+    /// The keys as typed ([`Composer::pending`](crate::Composer::pending)).
+    pub keys: &'a str,
+    /// The kana they are if nothing follows
+    /// ([`Composer::alone`](crate::Composer::alone)); empty if none.
+    pub alone: &'a str,
+}
+
+/// What is on screen, for a frontend that is given it ([`Live::screen`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Screen {
+    /// The reading the pieces cover.
+    pub reading: String,
+    /// The composition, word by word.
+    pub pieces: Vec<Piece>,
+    /// Where the caret is, in characters of the reading.
+    pub caret: usize,
+    /// The keys that are shown as typed, at the caret.
+    pub pending: String,
+}
 
 /// How a stretch of the composition is displayed, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,6 +373,10 @@ fn text_of(words: &[Word]) -> String {
 }
 
 /// The display policy of one composition. See the [module](self).
+///
+/// A copy goes its own way from there; whoever makes one minds the session,
+/// which has the reading and is not part of it.
+#[derive(Clone)]
 pub struct Live {
     config: Config,
     /// Whether there is a neural lane to wait for.
@@ -334,6 +386,11 @@ pub struct Live {
     /// than the kana typed.
     converted: Vec<bool>,
     pending: String,
+    /// The kana the pending keys are if nothing follows; empty if none.
+    alone: String,
+    /// Which characters of the reading, before the caret, are the pending
+    /// keys as that kana ([`Live::take_up`]); empty while they are not in it.
+    taken: std::ops::Range<usize>,
     revision: u64,
     last_key: Duration,
     /// Decided by hand: covers the reading from its start.
@@ -418,6 +475,8 @@ impl Live {
             reading: Vec::new(),
             converted: Vec::new(),
             pending: String::new(),
+            alone: String::new(),
+            taken: 0..0,
             revision: 0,
             last_key: Duration::ZERO,
             manual: Vec::new(),
@@ -583,7 +642,55 @@ impl Live {
         out
     }
 
-    /// The displayed text of the reading, without the pending keys.
+    /// What a frontend is given to show. That is [`Live::pieces`] and the
+    /// pending keys, but for one thing: pending keys that count as the kana
+    /// they are alone are shown as typed (`しゃしn`) for as long as the word they
+    /// are in is shown in kana, because the user is still typing it as far as
+    /// they can see. Where that word is shown converted, they are part of it
+    /// and nothing is pending.
+    pub fn screen(&self) -> Screen {
+        let mut screen = Screen {
+            reading: self.reading(),
+            pieces: self.pieces(),
+            caret: self.caret_at(),
+            pending: self.pending().to_string(),
+        };
+        let taken = &self.taken;
+        let as_typed = self.has_taken_up()
+            && screen
+                .pieces
+                .iter()
+                .filter(|piece| piece.start < taken.end && taken.start < piece.end)
+                .all(|piece| piece.state == State::Kana);
+        if !as_typed {
+            return screen;
+        }
+        let without = |text: &str, start: usize| -> String {
+            text.chars()
+                .zip(start..)
+                .filter(|(_, at)| !taken.contains(at))
+                .map(|(c, _)| c)
+                .collect()
+        };
+        let before = |at: usize| at - (at.clamp(taken.start, taken.end) - taken.start);
+        for piece in &mut screen.pieces {
+            if piece.start < taken.end && taken.start < piece.end {
+                piece.reading = without(&piece.reading, piece.start);
+                piece.text.clone_from(&piece.reading);
+            }
+            for at in [&mut piece.start, &mut piece.end] {
+                *at = before(*at);
+            }
+        }
+        screen.pieces.retain(|piece| piece.start < piece.end);
+        screen.reading = without(&screen.reading, 0);
+        screen.caret = before(screen.caret);
+        screen.pending.clone_from(&self.pending);
+        screen
+    }
+
+    /// The displayed text of the reading, without the pending keys, unless
+    /// they count as a kana ([`Live::has_taken_up`]).
     pub fn text(&self) -> String {
         let mut text = String::new();
         for word in &self.shown {
@@ -597,11 +704,24 @@ impl Live {
     }
 
     /// Typed keys that are not kana yet; displayed after [`Live::text`].
+    /// Empty while they count as a kana of the reading.
     pub fn pending(&self) -> &str {
-        &self.pending
+        if self.has_taken_up() {
+            ""
+        } else {
+            &self.pending
+        }
     }
 
-    /// The revision given with the latest change of the reading.
+    /// Whether the pending keys count as the kana they are alone: the reading
+    /// has it, and the next key may still take it back.
+    pub fn has_taken_up(&self) -> bool {
+        !self.taken.is_empty()
+    }
+
+    /// The revision of the latest change of the reading: the one given with
+    /// it, or the next one after that where the policy itself changed the
+    /// reading, taking a pending key up.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -618,7 +738,8 @@ impl Live {
         self.selecting
     }
 
-    /// The reading as the policy last saw it.
+    /// The reading as the policy last saw it, with the pending keys once it
+    /// has taken them up.
     pub fn reading(&self) -> String {
         self.reading.iter().collect()
     }
@@ -656,9 +777,11 @@ impl Live {
 
     /// The caret moved without the reading changing (arrow keys, Home,
     /// End). The words held back move with it, and a converted word the
-    /// caret is now inside is displayed in kana.
+    /// caret is now inside is displayed in kana. Pending keys that were taken
+    /// up are settled ([`Live::has_taken_up`]).
     pub fn moved(&mut self, now: Duration, session: &mut Session, caret: Option<usize>) -> Step {
         let before = self.snapshot();
+        self.settle();
         self.caret = caret;
         if !self.selecting {
             self.compose(now, session);
@@ -680,7 +803,8 @@ impl Live {
     /// only), `pending` the keys that are not kana yet, and `revision` is
     /// the caller's number for this state of the reading: it comes back in
     /// the [`Order`] and identifies the [`Verification`] that answers it.
-    /// Revisions must not decrease.
+    /// For a reading that changed it must be higher than
+    /// [`Live::revision`].
     ///
     /// Call it for every key, also when only `pending` changed: the policy
     /// needs to know that the user is still typing.
@@ -689,7 +813,7 @@ impl Live {
         now: Duration,
         session: &mut Session,
         revision: u64,
-        pending: &str,
+        pending: Pending<'_>,
     ) -> Step {
         let before = self.snapshot();
         let reading: Vec<char> = session.reading().chars().collect();
@@ -703,41 +827,15 @@ impl Live {
         self.last_key = now;
         self.flushed = false;
         self.pending.clear();
-        self.pending.push_str(pending);
-        let mut common = self.reading.len();
-        if changed_reading {
-            common = self
-                .reading
-                .iter()
-                .zip(&reading)
-                .take_while(|(a, b)| a == b)
-                .count();
-            // Text after the change (typing in the middle) keeps looking
-            // converted, except a word the change cut into.
-            let room = self.reading.len().min(reading.len()) - common;
-            let same_end = self.reading[common..]
-                .iter()
-                .rev()
-                .zip(reading[common..].iter().rev())
-                .take_while(|(a, b)| a == b)
-                .count()
-                .min(room);
-            let change_end = self.reading.len() - same_end;
-            for word in &self.shown {
-                if word.start < change_end && word.end > common {
-                    for flag in &mut self.converted[word.start..word.end] {
-                        *flag = false;
-                    }
-                }
-            }
-            let kept_after = self.converted[change_end..].to_vec();
-            self.cut(common);
-            self.converted.resize(reading.len() - same_end, false);
-            self.converted.extend(kept_after);
-            self.reading = reading;
-            self.revision = revision;
-            self.partial = None;
-        }
+        self.pending.push_str(pending.keys);
+        self.alone.clear();
+        self.alone.push_str(pending.alone);
+        self.taken = 0..0;
+        let common = if changed_reading {
+            self.change_reading(reading, revision)
+        } else {
+            self.reading.len()
+        };
         // Keys faster than anybody types: a burst from the third on.
         if quick {
             self.quick += 1;
@@ -759,6 +857,79 @@ impl Live {
             ((changed_reading || owed) && self.wants_verification()).then(|| self.order())
         };
         self.step(now, before, verify)
+    }
+
+    /// The reading is another now. Returns up to where it is the one it was.
+    fn change_reading(&mut self, reading: Vec<char>, revision: u64) -> usize {
+        let common = self
+            .reading
+            .iter()
+            .zip(&reading)
+            .take_while(|(a, b)| a == b)
+            .count();
+        // Text after the change (typing in the middle) keeps looking
+        // converted, except a word the change cut into.
+        let room = self.reading.len().min(reading.len()) - common;
+        let same_end = self.reading[common..]
+            .iter()
+            .rev()
+            .zip(reading[common..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count()
+            .min(room);
+        let change_end = self.reading.len() - same_end;
+        for word in &self.shown {
+            if word.start < change_end && word.end > common {
+                for flag in &mut self.converted[word.start..word.end] {
+                    *flag = false;
+                }
+            }
+        }
+        let kept_after = self.converted[change_end..].to_vec();
+        self.cut(common);
+        self.converted.resize(reading.len() - same_end, false);
+        self.converted.extend(kept_after);
+        self.reading = reading;
+        self.revision = revision;
+        self.partial = None;
+        common
+    }
+
+    /// Makes the pending keys part of the reading as the kana they are
+    /// alone, if they are one: the user rests, or wants the conversion.
+    /// Returns whether that changed the reading.
+    fn take_up(&mut self, session: &mut Session) -> bool {
+        if self.alone.is_empty() || self.has_taken_up() {
+            return false;
+        }
+        let at = self.caret_at();
+        let mut reading = self.reading.clone();
+        reading.splice(at..at, self.alone.chars());
+        session.set_reading(&reading.iter().collect::<String>());
+        self.taken = at..at + reading.len() - self.reading.len();
+        self.caret = self.caret.map(|_| self.taken.end);
+        self.change_reading(reading, self.revision + 1);
+        true
+    }
+
+    /// The pending keys that were taken up are that kana for good: the user
+    /// took the text in hand, and the next key starts a kana of its own.
+    fn settle(&mut self) {
+        if self.has_taken_up() {
+            self.taken = 0..0;
+            self.pending.clear();
+            self.alone.clear();
+        }
+    }
+
+    /// The verification due when the user rests or asks for the conversion:
+    /// one for the pending keys just `taken` up, or the one a burst that is
+    /// over still owes.
+    fn due(&mut self, now: Duration, taken: bool, force: bool) -> Option<Order> {
+        self.owed |= taken && self.burst_from.is_some();
+        let owed = self.end_burst(now, force);
+        let asks = taken && self.burst_from.is_none() && self.wants_verification();
+        owed.or_else(|| asks.then(|| self.order()))
     }
 
     /// Ends a burst that has had its quiet time; the verification it owes,
@@ -895,7 +1066,8 @@ impl Live {
         let before = self.snapshot();
         let mut verify = None;
         if !self.selecting {
-            verify = self.end_burst(now, false);
+            let taken = !self.typing(now) && self.take_up(session);
+            verify = self.due(now, taken, false);
             self.compose(now, session);
             self.show_marks(now);
         }
@@ -933,6 +1105,7 @@ impl Live {
     /// not a timer. Only another call, or the user deleting into it, does.
     ///
     /// Phrases that would run past the end of the reading are ignored.
+    /// Pending keys that were taken up are settled ([`Live::has_taken_up`]).
     pub fn decide(
         &mut self,
         now: Duration,
@@ -940,6 +1113,7 @@ impl Live {
         phrases: &[Decided<'_>],
     ) -> Step {
         let before = self.snapshot();
+        self.settle();
         let mut manual: Vec<Word> = Vec::new();
         let mut at = 0;
         for phrase in phrases {
@@ -998,9 +1172,9 @@ impl Live {
     /// The user wants the conversion now (Enter, or whatever key the
     /// frontend gives this meaning): everything that was being held back or
     /// was waiting for the model is shown converted at once, as it would be
-    /// after a pause with no model to wait for. It stays that way until the
-    /// next key. A reading shorter than [`Config::min_chars`] still stays
-    /// kana.
+    /// after a pause with no model to wait for, pending keys that are a kana
+    /// alone included. It stays that way until the next key. A reading
+    /// shorter than [`Config::min_chars`] still stays kana.
     ///
     /// [`Step::changed`] tells the frontend whether the user has now been
     /// shown something new. Whether Enter then commits at once, or only on
@@ -1011,7 +1185,8 @@ impl Live {
         let before = self.snapshot();
         let mut verify = None;
         if !self.selecting {
-            verify = self.end_burst(now, true);
+            let taken = self.take_up(session);
+            verify = self.due(now, taken, true);
             self.flushed = true;
             self.compose(now, session);
             self.show_marks(now);
@@ -1021,6 +1196,8 @@ impl Live {
 
     /// The text [`Live::flush`] would display: every word converted as the
     /// policy currently plans it, including the words still shown in kana.
+    /// (Pending keys that are a kana alone are not in it before the policy
+    /// has taken them up, which [`Live::flush`] does.)
     pub fn planned_text(&self) -> String {
         self.planned_words()
             .into_iter()
@@ -1049,9 +1226,14 @@ impl Live {
     /// While it is open the display belongs to the user: verifications that
     /// arrive are discarded, timers do nothing and no verification is
     /// ordered. On closing, the tail is composed again and, if part of it is
-    /// unverified, a verification is ordered.
+    /// unverified, a verification is ordered. Pending keys that were taken up
+    /// ([`Live::has_taken_up`]) are settled on opening: the user is choosing
+    /// how that kana is written, too.
     pub fn set_selecting(&mut self, now: Duration, session: &mut Session, on: bool) -> Step {
         let before = self.snapshot();
+        if on {
+            self.settle();
+        }
         let was = std::mem::replace(&mut self.selecting, on);
         let mut verify = None;
         if was && !on {
@@ -1065,7 +1247,8 @@ impl Live {
 
     /// What the user sees.
     fn snapshot(&self) -> (Vec<Piece>, String) {
-        (self.pieces(), self.pending.clone())
+        let screen = self.screen();
+        (screen.pieces, screen.pending)
     }
 
     fn step(&self, now: Duration, before: (Vec<Piece>, String), verify: Option<Order>) -> Step {
@@ -1092,7 +1275,17 @@ impl Live {
     }
 
     fn typing(&self, now: Duration) -> bool {
-        !self.flushed && now.saturating_sub(self.last_key) < self.config.pause
+        !self.flushed && now.saturating_sub(self.last_key) < self.pause()
+    }
+
+    /// How long without a key is a pause: longer while a pending key waits
+    /// that the next one may make another kana ([`ALONE_PAUSE`]).
+    fn pause(&self) -> Duration {
+        if self.alone.is_empty() || self.has_taken_up() {
+            self.config.pause
+        } else {
+            self.config.pause.mul_f64(ALONE_PAUSE)
+        }
     }
 
     /// The next time the display would change with no event.
@@ -1109,15 +1302,19 @@ impl Live {
         if self.burst_from.is_some() {
             consider(self.last_key + self.quiet());
         }
+        if !self.alone.is_empty() && !self.has_taken_up() {
+            // To take the pending keys up.
+            consider(self.last_key + self.pause());
+        }
         if self.waiting.as_ref().is_some_and(|waiting| waiting.current) || self.settled.is_some() {
-            consider(self.last_key + self.config.pause);
+            consider(self.last_key + self.pause());
         }
         if self.reading.len() < self.config.min_chars {
             return next;
         }
         for word in self.shown.iter().filter(|word| !word.shown) {
             if self.config.settle > 0 || self.config.hold > 0 {
-                consider(self.last_key + self.config.pause);
+                consider(self.last_key + self.pause());
             }
             if self.verification
                 && let (Some(patience), Some(ready)) = (self.config.patience, word.ready)

@@ -498,7 +498,9 @@ part of the text is still kana.
 
   Keys are composed at the caret. `DELETE` and `CARET` settle pending keys
   first: a trailing `n` becomes `ん`, and what makes no kana stays in the
-  reading as typed. An edit that would make the composition longer than 4096
+  reading as typed. `FLUSH`, and a pause, convert a trailing `n` as `ん` but
+  leave it open: the next `INSERT` may still make `な` of it, and `BACKSPACE`
+  deletes it. An edit that would make the composition longer than 4096
   bytes is refused with `LimitExceeded` and changes nothing. With live
   conversion off, `EDIT` works the same and the display is the reading as
   typed, in one piece.
@@ -671,7 +673,12 @@ A string without a limit here holds at most 32768 bytes. `known` and
 * `DISPLAY` (7): what to show for the composition. `reading` is the whole
   reading, before and after the caret, without the pending keys; `caret` is
   a position in it, in characters. `pending` is the keys typed at the caret
-  that do not form a kana yet. The pieces cover the reading in order: each
+  that do not form a kana yet. A trailing `n` that is shown converted, as the
+  `ん` of its word, is in `reading` and not in `pending`, though the next key
+  may take it back ([live-conversion.md](live-conversion.md#an-n-at-the-end)):
+  a pushed `DISPLAY` can so have a longer `reading` than the reply before it,
+  and the reply to a key a shorter one than the display before it. The
+  pieces cover the reading in order: each
   covers `chars` characters (at least 1) and shows `text`. A decoder refuses
   a display whose pieces do not add up to the reading, or whose caret lies
   outside it. A frontend shows the texts in order with `pending` at the

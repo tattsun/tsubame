@@ -8430,10 +8430,11 @@ mod probe {
         /// default, `twice`), in `control`: with everything shown
         /// converted, one Enter commits; with the word at the caret still
         /// kana, the first Enter converts it and shows it, and the second
-        /// commits. The policies are fixed (no bursts, no adapting, a
-        /// pause nobody waits for) so that what is kana at Enter does not
-        /// depend on timing. The plain edit control shows the composition
-        /// outside its text: there the phase and what is committed tell.
+        /// commits, also where the word ends in an `ん` typed as one `n`. The
+        /// policies are fixed (no bursts, no adapting, a pause nobody waits
+        /// for) so that what is kana at Enter does not depend on timing. The
+        /// plain edit control shows the composition outside its text: there
+        /// the phase and what is committed tell.
         fn live_enter_default(&mut self, kind: &str, control: HWND, other: HWND) {
             let rich = kind == "richedit";
             let at_default = |policy: &str| -> LiveSettings {
@@ -8519,6 +8520,77 @@ mod probe {
                      the second the phase {} and the control with {}",
                     code_points(&kana),
                     code_points(&first),
+                    self.phase(),
+                    code_points(&got)
+                ),
+            );
+
+            // A last `ん` typed as one `n`: Enter converts the word with it.
+            // (`にほ` alone is another word, or none.)
+            self.clear(control);
+            type_text("nihon");
+            pump(Duration::from_millis(300));
+            let kana = text_of(control);
+            press(VK_RETURN);
+            if rich {
+                wait_for(TEXT_TIMEOUT, || text_of(control) == "日本");
+            } else {
+                pump(Duration::from_millis(300));
+            }
+            let first = text_of(control);
+            let first_phase = self.phase();
+            press(VK_RETURN);
+            let idle = wait_for(TEXT_TIMEOUT, || self.phase() == "idle");
+            let committed = wait_for(TEXT_TIMEOUT, || text_of(control) == "日本");
+            let got = text_of(control);
+            self.check(
+                &format!("{kind}/live-enter-one-n"),
+                (if rich {
+                    first == "日本"
+                } else {
+                    first.is_empty()
+                }) && first_phase == "composing"
+                    && idle
+                    && committed,
+                format!(
+                    "`nihon` with one `n` at the end (the control showed {} before Enter): \
+                     the first Enter left the phase {first_phase} and the control with {}, \
+                     the second the phase {} and the control with {}",
+                    code_points(&kana),
+                    code_points(&first),
+                    self.phase(),
+                    code_points(&got)
+                ),
+            );
+
+            // The same word left alone: a pause converts it, and one Enter
+            // commits what is shown. (The pause is half as long again after
+            // an `n`: 600 ms here.)
+            let rests = set_live(&at_default("steady,burst=off,adapt=off,pause=400"));
+            self.focus(other);
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            type_text("nihon");
+            let kana = text_of(control);
+            if rich {
+                wait_for(Duration::from_secs(3), || text_of(control) == "日本");
+            } else {
+                pump(Duration::from_millis(1500));
+            }
+            let shown = text_of(control);
+            press(VK_RETURN);
+            let idle = wait_for(TEXT_TIMEOUT, || self.phase() == "idle");
+            let committed = wait_for(TEXT_TIMEOUT, || text_of(control) == "日本");
+            let got = text_of(control);
+            self.check(
+                &format!("{kind}/live-pause-one-n"),
+                rests && (!rich || shown == "日本") && idle && committed,
+                format!(
+                    "`nihon` with one `n` at the end: {} right after the keys, {} after a \
+                     pause; one Enter left the phase {} and the control with {}",
+                    code_points(&kana),
+                    code_points(&shown),
                     self.phase(),
                     code_points(&got)
                 ),

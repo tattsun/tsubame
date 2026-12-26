@@ -1379,7 +1379,16 @@ impl Live {
         let pending = &self.display.pending;
         if self.typed.kana == *reading && self.typed.pending == *pending {
             // Nothing typed or deleted: the caret moved, or the host only
-            // showed the same reading another way.
+            // showed the same reading another way. Or a key that says what
+            // the text has already: the second `n` of an `ん` the host has
+            // converted.
+            if let Change::Typed(keys) = change
+                && at_end
+                && pending.is_empty()
+                && let Some(last) = count(reading).checked_sub(1)
+            {
+                self.typed.extend(last, keys);
+            }
             return;
         }
         if at_end && self.caret() == self.chars() {
@@ -1413,12 +1422,15 @@ impl Live {
 
     /// Takes a display the host pushed for the current revision, but keeps
     /// the list of suggestions as the user has it (an entry selected, one
-    /// forgotten): the pushed one only repeats the reply's. Returns whether
-    /// anything shown changed.
+    /// forgotten): the pushed one only repeats the reply's. A pending `n` may
+    /// have become the `ん` of a converted word in it: the record of the typed
+    /// keys follows. Returns whether anything shown changed.
     fn show_pushed(&mut self, mut display: Display) -> bool {
         display.suggestions.clone_from(&self.display.suggestions);
         let changed = display != self.display;
+        let at_end = self.caret() == self.chars();
         self.display = display;
+        self.track(at_end, Change::CaughtUp);
         changed
     }
 

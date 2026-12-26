@@ -204,7 +204,9 @@ time of day, no application, no neighbouring text.
 * anything committed under secure input, in private mode, with learning off,
   or in a sandboxed application on Windows;
 * a live conversion committed as shown while part of it is still held back
-  in kana: the user did not choose that spelling.
+  in kana: the user did not choose that spelling. A word ended with a single
+  `n` and converted ([live-conversion.md](live-conversion.md#an-n-at-the-end))
+  is recorded, as with `nn`.
 
 **Text that was not typed.** A [reconversion](reconversion.md) takes text back
 from the document, which may not be the user's own writing. Committed

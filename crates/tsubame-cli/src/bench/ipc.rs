@@ -47,7 +47,7 @@ use super::latency::{
     print_table,
 };
 use super::{Item, machine};
-use tsubame_core::live::{Config as LiveConfig, Live};
+use tsubame_core::live::{Config as LiveConfig, Live, Pending};
 use tsubame_core::romaji::kana_to_romaji;
 use tsubame_core::{Composer, Dictionary, Request, RomajiTable, Session};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
@@ -782,9 +782,12 @@ fn live_keystrokes(
                     start.elapsed(),
                     &mut session,
                     revision as u64,
-                    composer.pending(),
+                    Pending {
+                        keys: composer.pending(),
+                        alone: composer.alone(),
+                    },
                 );
-                let pieces = live.pieces();
+                let pieces = live.screen();
                 let elapsed = started.elapsed();
                 std::hint::black_box((step, pieces));
                 if round > 0 {
