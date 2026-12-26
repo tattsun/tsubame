@@ -367,8 +367,9 @@ there. The final result is the one that a verification without a limit would
 have had, and it replaces the first (`NeuralOptions::overtime`).
 
 * Overtime is for when nobody else needs the lane. The next kana, a request of
-  another connection, a closed connection, a change of the user's data and
-  private mode end it at once, and it does not begin while a request waits.
+  another connection and a closed connection end it at once, and it does not
+  begin while a request waits. A change of the user's data and private mode end
+  it with the pass that is running.
 * It ends 1.5 seconds after the key that asked for the verification. That is
   as long as the frontends look for an update after Space, which comes after
   that key: a later result would not be shown.
