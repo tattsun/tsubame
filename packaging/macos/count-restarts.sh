@@ -65,11 +65,46 @@ recover() {
   echo "${out}by none of: a key, Finder and back, another input source, a new application"
 }
 
+agent_pid() { pgrep -x imklaunchagent; }
+since_reset=0 resets=0
+reset_agent() {
+  local before try
+  before=$(agent_pid)
+  close_windows
+  pkill -x tsubame
+  wait_for 50 not_running
+  launchctl kickstart -k "gui/$(id -u)/com.apple.imklaunchagent" 2> /dev/null || killall imklaunchagent
+  sleep 1
+  since_reset=0 resets=$((resets + 1))
+  "$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese" > /dev/null 2>&1
+  for try in 1 2 3; do
+    window "reset$resets-$try"
+    if wait_for 100 running; then
+      [ "$resets" -gt 2 ] || echo "    the agent was started again: ${before:-none} before, $(agent_pid) now; tsubame came at try $try"
+      return 0
+    fi
+    "$tools/tis" select com.apple.keylayout.US > /dev/null 2>&1
+    sleep 0.5
+    "$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese" > /dev/null 2>&1
+  done
+  echo "    reset $resets: tsubame did not come (the agent: ${before:-none} before, $(agent_pid) now)"
+  return 1
+}
+bad_resets=0
 end=$((SECONDS + minutes * 60)) n=0 lost=0
 window first
 wait_for 200 running || echo "it is not running at first"
 sleep 1
 while [ "$SECONDS" -lt "$end" ]; do
+  if [ "$since_reset" -ge 7 ]; then
+    if reset_agent; then bad_resets=0; else
+      bad_resets=$((bad_resets + 1))
+      [ "$bad_resets" -lt 4 ] || { echo "the agent could not be started again: ended early"; break; }
+      since_reset=7
+      continue
+    fi
+  fi
+  since_reset=$((since_reset + 1))
   n=$((n + 1))
   kind=${kinds[$((n % ${#kinds[@]}))]}
   signal=TERM then=- text=-
@@ -88,7 +123,12 @@ while [ "$SECONDS" -lt "$end" ]; do
       state="$tools/probe-$n.txt"
       again() { local now; now=$(pgrep -x tsubame); [ -n "$now" ] && [ "$now" != "$old" ]; }
       "$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese" > /dev/null 2>&1
-      if wait_for 150 again; then back=$(($(ms) - from)); else back=never; fi
+      if wait_for 30 again; then back=$(($(ms) - from)); else
+        # The window may have had the input method before it ended: then
+        # macOS starts it for the next key.
+        "$tools/type-keys" n
+        if wait_for 120 again; then back="$(($(ms) - from)), after a key"; else back=never; fi
+      fi
       ;;
     window) # as ci-typing.sh does
       host=$(host_process)
@@ -137,6 +177,10 @@ while [ "$SECONDS" -lt "$end" ]; do
     "$tools/tis" current >> "$evidence/windows-$n.txt" 2>&1
     cat "$state" >> "$evidence/windows-$n.txt" 2>/dev/null
     keep_log "$n-lost" 25
+    zcat < "$evidence/log-$n-lost.txt.gz" |
+      grep -E "imklaunchagent.*(IMDiedCallback|died too many times|LaunchInputMethod|LAUNCH:|IMKXPCEndpoint|IMKLaunchAgent)" |
+      tail -n 14 | cut -c12-220 | sed 's/^/      /'
+    since_reset=7
     then=$(recover)
     keep_log "$n-lost-then" 60
     echo "$n $kind: NOT BACK in 15 s; $then"
@@ -157,6 +201,6 @@ log show --last 40m --style compact --predicate 'process == "imklaunchagent"' 2>
 zcat < "$evidence/agent.txt.gz" | grep -c "died too many" | sed "s/^/macOS stopped it for ending too often: /"
 echo "--- $n rounds, $lost of them not back in 15 s"
 grep -c . "$results"
-awk -F'\t' 'NR > 1 { k = $2 " " $3; c[k]++; if ($4 == "never") l[k]++; else { split($4, a, ","); v = a[1] + 0; s[k] += v; if (v > m[k]) m[k] = v } }
+awk -F'\t' 'NR > 1 { sub(/@.*/, "", $3); k = $2 " " $3; c[k]++; if ($4 == "never") l[k]++; else { split($4, a, ","); v = a[1] + 0; s[k] += v; if (v > m[k]) m[k] = v } }
   END { for (k in c) printf "%s: %d rounds, %d never; mean %d ms, longest %d ms\n", k, c[k], l[k], s[k] / (c[k] - l[k] ? c[k] - l[k] : 1), m[k] }' "$results"
-grep -v "	window	" "$results" | head -60
+grep -vE "	(window|race)	" "$results" | head -60; grep "	race	" "$results" | cut -f 3,4 | sort -t @ -k 2 -n | tr "\n" " " | cut -c1-9000

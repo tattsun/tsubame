@@ -18,7 +18,7 @@ on:
         default: '[["macos-26","window"],["macos-26","window"],["macos-26","keys back"]]'
       apart:
         type: string
-        default: "20"
+        default: "0"
       minutes:
         type: string
         default: "14"
@@ -162,7 +162,8 @@ jobs:
 
   typing:
     name: the typing check, made to fail
-    if: contains(fromJSON(inputs.only), 'typing')
+    needs: close
+    if: ${{ !cancelled() && contains(fromJSON(inputs.only), 'typing') }}
     runs-on: macos-26
     timeout-minutes: 30
     steps:
