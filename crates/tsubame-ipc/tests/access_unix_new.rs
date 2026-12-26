@@ -60,7 +60,8 @@ fn assert_untrusted<T: std::fmt::Debug>(result: Result<T, TransportError>, expec
 /// host's end stays open until the test lets go of it. A host's end that is
 /// closed while `Connection::connect` still runs is a case of its own
 /// (`a_host_that_closes_at_once_is_a_failure_to_connect`): macOS no longer
-/// says who such a peer was, nor sets an option on the socket (`EINVAL`).
+/// says who such a peer was (`ENOTCONN` or `EINVAL`), nor sets an option on
+/// the socket (`EINVAL`).
 fn accept_one(listener: Listener) -> JoinHandle<Result<Connection, TransportError>> {
     std::thread::spawn(move || listener.accept())
 }

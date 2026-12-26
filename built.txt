@@ -1,0 +1,5 @@
+   Compiling libc v0.2.191
+   Compiling tsubame-ipc v0.5.3 (/home/agent/work-tbm3/exp/crates/tsubame-ipc)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.84s
+  Executable tests/access_unix.rs (target/debug/build/tsubame-ipc/955288ca480d0e3a/out/access_unix-955288ca480d0e3a)
+  Executable tests/access_unix_new.rs (target/debug/build/tsubame-ipc/c94f439f54fef484/out/access_unix_new-c94f439f54fef484)

@@ -75,6 +75,21 @@ while [ "$SECONDS" -lt "$end" ]; do
   signal=TERM then=- text=-
   host=""
   case $kind in
+    race) # the new window comes up while the input method ends
+      delay=$(((n * 37) % 460))
+      signal="TERM@$delay"
+      window "$n" &
+      opening=$!
+      perl -e 'select undef, undef, undef, shift() / 1000' "$delay"
+      from=$(ms)
+      old=$(pgrep -x tsubame)
+      pkill -x tsubame
+      wait "$opening"
+      state="$tools/probe-$n.txt"
+      again() { local now; now=$(pgrep -x tsubame); [ -n "$now" ] && [ "$now" != "$old" ]; }
+      "$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese" > /dev/null 2>&1
+      if wait_for 150 again; then back=$(($(ms) - from)); else back=never; fi
+      ;;
     window) # as ci-typing.sh does
       host=$(host_process)
       [ -z "$host" ] || kill -STOP "$host"
@@ -129,9 +144,17 @@ while [ "$SECONDS" -lt "$end" ]; do
     keep_log "$n-back" 8
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$kind" "$signal" "$back" "$then" "$text" >> "$results"
-  case $kind in window) close_windows ;; esac
+  case $kind in window | race)
+    # Apart, so that macOS does not take it for one that ends all the time.
+    sleep "${APART:-0}"
+    close_windows
+    [ "$kind" = window ] || window "front$n"
+    running || wait_for 100 running || echo "    $n: not running before the next round" ;;
+  esac
 done
 close_windows
+log show --last 40m --style compact --predicate 'process == "imklaunchagent"' 2> /dev/null | gzip > "$evidence/agent.txt.gz"
+zcat < "$evidence/agent.txt.gz" | grep -c "died too many" | sed "s/^/macOS stopped it for ending too often: /"
 echo "--- $n rounds, $lost of them not back in 15 s"
 grep -c . "$results"
 awk -F'\t' 'NR > 1 { k = $2 " " $3; c[k]++; if ($4 == "never") l[k]++; else { split($4, a, ","); v = a[1] + 0; s[k] += v; if (v > m[k]) m[k] = v } }

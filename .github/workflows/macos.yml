@@ -16,6 +16,9 @@ on:
       runners:
         type: string
         default: '[["macos-26","window"],["macos-26","window"],["macos-26","keys back"]]'
+      apart:
+        type: string
+        default: "20"
       minutes:
         type: string
         default: "14"
@@ -42,6 +45,7 @@ jobs:
     if: contains(fromJSON(inputs.only), 'restarts')
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         job: ${{ fromJSON(inputs.runners) }}
     runs-on: ${{ matrix.job[0] }}
@@ -64,6 +68,8 @@ jobs:
           sudo installer -pkg target/typed/tsubame.pkg -target /
       - name: Count
         timeout-minutes: 28
+        env:
+          APART: ${{ inputs.apart }}
         run: packaging/macos/count-restarts.sh "$RUNNER_TEMP/evidence" ${{ inputs.minutes }} ${{ matrix.job[1] }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -85,29 +91,38 @@ jobs:
       - name: The test before and after, again and again
         run: |
           cargo test --locked -p tsubame-ipc --test access_unix --test access_unix_new --no-run 2>&1 | tee built.txt
-          before=$(sed -n 's/.*access_unix\.rs (\(.*\))/\1/p' built.txt)
-          after=$(sed -n 's/.*access_unix_new\.rs (\(.*\))/\1/p' built.txt)
-          count() { # <what> <program> <test> <times>
-            local failed=0 n
-            : > out.txt
-            for n in $(seq "$4"); do "$2" --exact "$3" > one.txt 2>&1 || { failed=$((failed + 1)); cat one.txt >> out.txt; }; done
-            echo "$1, $3: $failed of $4 failed"
-            grep -hE "called .Result|panicked|code: " out.txt | sed 's/thread .* panicked/panicked/' | sort | uniq -c | head -5
-          }
-          cd crates/tsubame-ipc; before=../../$before after=../../$after
-          for load in none busy; do
-            echo "== load: $load"
-            [ $load = none ] || for _ in $(seq $((3 * $(sysctl -n hw.ncpu)))); do yes > /dev/null & done
-            count before "$before" a_second_host_is_detected_and_a_dead_one_is_replaced 600
-            count after "$after" a_second_host_is_detected_and_a_dead_one_is_replaced 600
-            for test in the_host_creates_a_private_directory_and_socket what_a_peer_sent_before_leaving_is_still_delivered; do
-              count before "$before" $test 200
-              count after "$after" $test 200
+          before=$PWD/$(sed -n 's/.*access_unix\.rs (\(.*\))/\1/p' built.txt)
+          after=$PWD/$(sed -n 's/.*access_unix_new\.rs (\(.*\))/\1/p' built.txt)
+          mkdir -p "$RUNNER_TEMP/loops"
+          cd crates/tsubame-ipc
+          end=$((SECONDS + 480))
+          loop() { # <name> <program> <test>
+            local n=0 failed=0 out="$RUNNER_TEMP/loops/$1"
+            while [ "$SECONDS" -lt "$end" ]; do
+              n=$((n + 1))
+              "$2" --exact "$3" > "$out.one" 2>&1 || { failed=$((failed + 1)); cat "$out.one" >> "$out.out"; }
             done
-            count after "$after" a_host_that_closes_at_once_is_a_failure_to_connect 40
-            "$after" --exact a_host_that_closes_at_once_is_a_failure_to_connect --nocapture | grep "ended before" || true
+            echo "$n $failed" > "$out.count"
+          }
+          second=a_second_host_is_detected_and_a_dead_one_is_replaced
+          for i in 1 2 3 4 5 6; do
+            loop before-$i "$before" $second &
+            loop after-$i "$after" $second &
           done
-          pkill yes || true
+          for test in the_host_creates_a_private_directory_and_socket what_a_peer_sent_before_leaving_is_still_delivered upkeep_marks_the_endpoint_as_in_use; do
+            loop before-$test "$before" $test &
+            loop after-$test "$after" $test &
+          done
+          loop after-closes-at-once "$after" a_host_that_closes_at_once_is_a_failure_to_connect &
+          wait
+          cd "$RUNNER_TEMP/loops"
+          for kind in before after; do
+            cat $kind-[1-6].count | awk -v k="$kind $second" '{ n += $1; f += $2 } END { print k ": " f " of " n " failed" }'
+          done
+          for f in before-[a-z]*.count after-[a-z]*.count; do echo "${f%.count}: $(awk '{ print $2 " of " $1 " failed" }' "$f")"; done
+          grep -hoE "Os . code: .*" ./*.out | sort | uniq -c || true
+          "$after" --exact a_host_that_closes_at_once_is_a_failure_to_connect --nocapture | grep "ended before" || true
+          grep -l . after-*.out 2> /dev/null && exit 1 || true
 
   ends:
     name: ends (${{ matrix.what }})
