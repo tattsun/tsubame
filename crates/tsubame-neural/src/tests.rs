@@ -8,7 +8,7 @@ use crate::scorer::{
     Canceller, CompleteRequest, Completion, Score, ScoreError, ScoreRequest, Scorer,
 };
 use crate::testutil::dictionary;
-use crate::{Lane, Status, Verified, Verifier, VerifyOptions, VerifyRequest};
+use crate::{Lane, MoreTime, Status, Verified, Verifier, VerifyOptions, VerifyRequest};
 
 fn request(revision: u64, reading: &str) -> VerifyRequest {
     VerifyRequest {
@@ -1010,6 +1010,258 @@ fn a_request_can_bring_its_own_time_budget_on_the_verifiers_clock() {
     verifier.reset();
     let result = verifier.verify(&request(2, "きょうはいいてんき"));
     assert_eq!(result.status, Status::Agreed);
+}
+
+/// The oracle, whose calls after the first `in_time` run into the deadline,
+/// until it is given a later one.
+struct Hurried {
+    oracle: OracleScorer,
+    in_time: usize,
+    extended: bool,
+}
+
+impl Hurried {
+    fn call(&mut self) -> Result<(), ScoreError> {
+        if self.extended {
+            return Ok(());
+        }
+        self.in_time = self.in_time.checked_sub(1).ok_or(ScoreError::TimedOut)?;
+        Ok(())
+    }
+}
+
+impl Scorer for Hurried {
+    fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
+        self.call()?;
+        self.oracle.score(request)
+    }
+    fn complete(&mut self, request: &CompleteRequest) -> Result<Completion, ScoreError> {
+        self.call()?;
+        self.oracle.complete(request)
+    }
+    fn canceller(&self) -> Canceller {
+        self.oracle.canceller()
+    }
+    fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.extended = deadline.is_some();
+    }
+}
+
+#[test]
+fn a_verification_given_more_time_ends_as_if_it_had_had_it_from_the_start() {
+    // Corrections, a word that is admitted (the model is asked how it goes
+    // on), and a dead end that takes a step back.
+    let cases = [
+        ("きょうはいいてんき", "今日は良い転機"),
+        ("よがけ", "夜駆け"),
+        ("よんじゅうごねん", "45年"),
+    ];
+    for (reading, wanted) in cases {
+        let whole = verify(OracleScorer::new().with(reading, wanted), reading);
+        // The deadline ends every one of its calls in turn.
+        for in_time in 0.. {
+            let hurried = || Hurried {
+                oracle: OracleScorer::new().with(reading, wanted),
+                in_time,
+                extended: false,
+            };
+            let run = |more: Option<MoreTime>| {
+                let mut verifier = Verifier::new(dictionary(), hurried(), VerifyOptions::default());
+                let mut session = tsubame_core::Session::new(dictionary());
+                session.set_reading(reading);
+                let mut asked = Vec::new();
+                let request = request(1, reading);
+                let result =
+                    verifier.verify_on_or_ask(&mut session, &request, |_, so_far: &Verified| {
+                        asked.push(so_far.clone());
+                        more
+                    });
+                (result, asked)
+            };
+            let what = format!("{reading}, {in_time} calls in time");
+            let (refused, asked) = run(None);
+            if asked.is_empty() {
+                assert_eq!(refused, whole, "{what}");
+                assert!(in_time > 1, "{what}");
+                break;
+            }
+            // Without more time: the result as it was then.
+            assert_eq!(asked, std::slice::from_ref(&refused), "{what}");
+            let status = match in_time {
+                0 => Status::TimedOut,
+                _ => Status::LimitReached,
+            };
+            assert_eq!(refused.status, status, "{what}");
+            // With it: what it would have been.
+            let (result, asked) = run(Some(MoreTime {
+                budget: Duration::from_secs(60),
+                deadline: Some(Instant::now() + Duration::from_secs(60)),
+            }));
+            assert_eq!(result, whole, "{what}");
+            assert_eq!(asked, [refused], "{what}");
+        }
+    }
+}
+
+#[test]
+fn more_time_is_asked_for_when_the_budget_is_spent_and_only_once() {
+    let run = |more: Duration| {
+        let oracle = OracleScorer::new().with("きょうはいいてんき", "今日は良い転機");
+        let mut verifier = verifier(oracle);
+        verifier.options_mut().time_budget = Some(Duration::ZERO);
+        let mut session = tsubame_core::Session::new(dictionary());
+        session.set_reading("きょうはいいてんき");
+        let mut asked = Vec::new();
+        let result = verifier.verify_on_or_ask(
+            &mut session,
+            &request(1, "きょうはいいてんき"),
+            |_, so_far: &Verified| {
+                asked.push((so_far.text().to_string(), so_far.status.clone()));
+                Some(MoreTime {
+                    budget: more,
+                    deadline: None,
+                })
+            },
+        );
+        assert_eq!(
+            asked,
+            [("今日は良い天気".to_string(), Status::LimitReached)]
+        );
+        (result.text().to_string(), result.passes, result.status)
+    };
+    let whole = ("今日は良い転機".to_string(), 3, Status::Agreed);
+    assert_eq!(run(Duration::from_secs(60)), whole);
+    // Spent as well: no pass is started, and nobody is asked again.
+    let first = ("今日は良い天気".to_string(), 1, Status::LimitReached);
+    assert_eq!(run(Duration::ZERO), first);
+}
+
+/// Verifies `requests` one after the other, as a composition that is typed
+/// on, and then the last one again, afresh.
+fn typed_on(
+    verifier: &mut Verifier<OracleScorer>,
+    requests: &[VerifyRequest],
+    afresh: &VerifyRequest,
+) -> (Verified, Verified) {
+    let mut session = tsubame_core::Session::new(dictionary());
+    let mut last = None;
+    for request in requests {
+        session.set_reading(&request.reading);
+        last = Some(verifier.verify_on(&mut session, request));
+    }
+    let mut session = tsubame_core::Session::new(dictionary());
+    session.set_reading(&afresh.reading);
+    let again = verifier.verify_afresh_on(&mut session, afresh);
+    (last.expect("a request"), again)
+}
+
+#[test]
+fn a_reading_verified_afresh_comes_out_as_it_would_alone() {
+    let whole = "きょうはいいてんき";
+    let cases = [
+        // No opinion about the whole: what the beginning led to stays.
+        ("きょうはいい", "教派いい", None, true),
+        // One about it, too: the two ways there meet.
+        ("きょうはいい", "教派いい", Some("今日は良い転機"), true),
+        // The beginning is as the dictionary has it: nothing to undo.
+        ("きょうはいい", "今日はいい", Some("今日は良い転機"), false),
+    ];
+    for (beginning, text, wanted, carried) in cases {
+        let oracle = || {
+            let oracle = OracleScorer::new().with(beginning, text);
+            match wanted {
+                Some(wanted) => oracle.with(whole, wanted),
+                None => oracle,
+            }
+        };
+        let alone = verify(oracle(), whole);
+        assert!(!alone.carried);
+        let mut verifier = verifier(oracle());
+        let requests = [request(1, beginning), request(1, whole)];
+        let (typed, mut afresh) = typed_on(&mut verifier, &requests, &requests[1]);
+        let what = format!("{text}, {wanted:?}");
+        assert_eq!(typed.carried, carried, "{what}");
+        assert_eq!(typed.text() != alone.text(), wanted.is_none(), "{what}");
+        afresh.usage = alone.usage;
+        assert_eq!(afresh, alone, "{what}");
+        // The model read every draft once.
+        let seen = &verifier.scorer().seen;
+        let mut drafts: Vec<_> = seen.iter().map(|r| (&r.reading, &r.draft)).collect();
+        drafts.sort();
+        drafts.dedup();
+        assert_eq!(drafts.len(), seen.len(), "{what}: {seen:?}");
+        // The next key starts from the result.
+        assert_eq!(
+            verifier.carried_prefix("", "きょうはいいてんきが"),
+            verifier_after(oracle(), whole).carried_prefix("", "きょうはいいてんきが"),
+            "{what}"
+        );
+    }
+}
+
+fn verifier_after(oracle: OracleScorer, reading: &str) -> Verifier<OracleScorer> {
+    let mut verifier = verifier(oracle);
+    verifier.verify(&request(1, reading));
+    verifier
+}
+
+/// The next key interrupts a verification that was given more time: it
+/// starts from what there was when the time was used up, as if there had
+/// been no more.
+#[test]
+fn more_time_that_is_interrupted_loses_nothing() {
+    let wanted = "教派良い転機";
+    let next = "きょうはいいてんきが";
+    let carried = |more: Option<MoreTime>| {
+        let hurried = Hurried {
+            oracle: OracleScorer::new().with("きょうはいいてんき", wanted),
+            in_time: 2,
+            extended: false,
+        };
+        let mut verifier = Verifier::new(dictionary(), hurried, VerifyOptions::default());
+        let mut session = tsubame_core::Session::new(dictionary());
+        session.set_reading("きょうはいいてんき");
+        let request = request(1, "きょうはいいてんき");
+        let canceller = verifier.scorer().canceller();
+        let result = verifier.verify_on_or_ask(&mut session, &request, |_, _| {
+            if more.is_some() {
+                canceller.cancel();
+            }
+            more
+        });
+        (result.status, verifier.carried_prefix("", next))
+    };
+    let (status, without) = carried(None);
+    assert_eq!(status, Status::LimitReached);
+    assert_eq!(without, "教派");
+    let (status, with) = carried(Some(MoreTime {
+        budget: Duration::from_secs(60),
+        deadline: Some(Instant::now() + Duration::from_secs(60)),
+    }));
+    assert_eq!(status, Status::Cancelled);
+    assert_eq!(with, without);
+}
+
+#[test]
+fn a_verification_afresh_that_is_not_done_leaves_what_is_carried() {
+    let oracle = OracleScorer::new()
+        .with("きょうはいい", "教派いい")
+        .with("きょうはいいてんき", "教派いい転機");
+    let mut verifier = verifier(oracle);
+    let requests = [request(1, "きょうはいい"), request(1, "きょうはいいてんき")];
+    // Time for one pass, where the dictionary's draft needs three.
+    let hurried = VerifyRequest {
+        time_budget: Some(Duration::ZERO),
+        ..requests[1].clone()
+    };
+    let (typed, afresh) = typed_on(&mut verifier, &requests, &hurried);
+    assert_eq!(typed.text(), "教派いい転機");
+    assert_eq!(typed.status, Status::Agreed);
+    assert_eq!(afresh.status, Status::LimitReached);
+    assert_eq!(
+        verifier.carried_prefix("", "きょうはいいてんきが"),
+        "教派いい"
+    );
 }
 
 #[test]

@@ -20,6 +20,7 @@ mod common;
 use std::ffi::OsString;
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{Fixture, client_options, wait_for};
@@ -31,7 +32,7 @@ use tsubame_ipc::client::Client;
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
     Chosen, Composition, Display, Edit, EngineState, FixedPhrase, LessonKind, NeuralState,
-    NeuralStatus, PieceState, Setting, Update, UpdateSource, Want,
+    NeuralStatus, PieceState, Setting, Update, UpdateSource, UserEntry, Want,
 };
 use tsubame_ipc::worker::{self, restriction};
 use tsubame_neural::serve::{announce, refuse, serve};
@@ -151,6 +152,66 @@ fn main() {
             stopping_the_host_ends_the_inference_process,
         ),
         (
+            "a_first_result_is_followed_by_the_last",
+            a_first_result_is_followed_by_the_last,
+        ),
+        (
+            "nothing_is_sent_that_the_frontend_has",
+            nothing_is_sent_that_the_frontend_has,
+        ),
+        (
+            "a_conversion_on_screen_changes_once",
+            a_conversion_on_screen_changes_once,
+        ),
+        (
+            "overtime_ends_when_another_connection_needs_the_lane",
+            overtime_ends_when_another_connection_needs_the_lane,
+        ),
+        (
+            "overtime_ends_with_the_next_key_and_the_connection",
+            overtime_ends_with_the_next_key_and_the_connection,
+        ),
+        (
+            "overtime_ends_when_the_user_opens_a_list",
+            overtime_ends_when_the_user_opens_a_list,
+        ),
+        (
+            "overtime_ends_when_the_user_data_or_private_mode_changes",
+            overtime_ends_when_the_user_data_or_private_mode_changes,
+        ),
+        (
+            "a_process_lost_in_overtime_leaves_the_first_result",
+            a_process_lost_in_overtime_leaves_the_first_result,
+        ),
+        (
+            "overtime_that_runs_out_leaves_the_first_result_and_does_not_make_the_lane_rest",
+            overtime_that_runs_out_leaves_the_first_result_and_does_not_make_the_lane_rest,
+        ),
+        (
+            "a_first_pass_that_needs_overtime_makes_the_lane_rest_as_before",
+            a_first_pass_that_needs_overtime_makes_the_lane_rest_as_before,
+        ),
+        (
+            "a_commit_of_a_first_result_teaches_only_if_it_was_chosen",
+            a_commit_of_a_first_result_teaches_only_if_it_was_chosen,
+        ),
+        (
+            "a_frontend_shows_the_last_result_until_the_user_takes_over",
+            a_frontend_shows_the_last_result_until_the_user_takes_over,
+        ),
+        (
+            "a_sandboxed_connection_has_no_overtime_to_take",
+            a_sandboxed_connection_has_no_overtime_to_take,
+        ),
+        (
+            "what_was_verified_while_typing_does_not_decide_the_result",
+            what_was_verified_while_typing_does_not_decide_the_result,
+        ),
+        (
+            "a_live_composition_is_verified_once_and_has_no_overtime",
+            a_live_composition_is_verified_once_and_has_no_overtime,
+        ),
+        (
             "a_live_composition_shows_what_the_model_read",
             a_live_composition_shows_what_the_model_read,
         ),
@@ -228,6 +289,9 @@ struct StandIn {
     hang_on: Option<String>,
     /// The model hesitates over `魚`: it would almost have written `肴`.
     hesitant: bool,
+    /// The passes over the drafts that [`TWICE`] ends with take as long as
+    /// this oracle's.
+    slower: Option<OracleScorer>,
 }
 
 impl StandIn {
@@ -246,6 +310,11 @@ impl StandIn {
 impl Scorer for StandIn {
     fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
         self.check(&request.reading);
+        if let Some(slower) = &mut self.slower
+            && TWICE.iter().any(|twice| twice.last == request.draft)
+        {
+            return slower.score(request);
+        }
         let mut score = self.oracle.score(request)?;
         if self.hesitant && ["魚", "魚が5"].contains(&request.draft.as_str()) {
             score.disagreements.push(Disagreement {
@@ -327,14 +396,22 @@ fn stand_in(args: &[String]) -> ! {
     // about, including the kana left over from the reading before; the
     // tests ask for updates only about these.
     let mut oracle = oracle();
-    if mode == "slow" {
-        oracle = oracle.with_delay(Duration::from_millis(argument.parse().unwrap_or(100)));
+    if mode == "words" || mode == "steps" {
+        oracle = words_oracle();
     }
+    let (delay, last_delay) = argument.split_once(':').unwrap_or((argument, ""));
+    let millis = |text: &str| text.parse().ok().map(Duration::from_millis);
+    if mode == "slow" || mode == "steps" {
+        oracle = oracle.with_delay(millis(delay).unwrap_or(Duration::from_millis(100)));
+    }
+    // (A clone hears of a cancelled call, too.)
+    let slower = millis(last_delay).map(|delay| oracle.clone().with_delay(delay));
     let mut scorer = StandIn {
         oracle,
         crash_on: (mode == "crash-on").then(|| argument.to_string()),
         hang_on: (mode == "hang-on").then(|| argument.to_string()),
         hesitant: mode == "hesitant",
+        slower,
     };
     let ready = Ready {
         version: WIRE_VERSION,
@@ -378,6 +455,17 @@ fn oracle() -> OracleScorer {
         .with("かさざきと", "笠咲と")
         .with("かさざきとば", "笠咲とば")
         .with("かさざきとばり", "笠咲とばり")
+}
+
+/// What the stand-in's model wants of readings of more than one word.
+fn words_oracle() -> OracleScorer {
+    OracleScorer::new()
+        .with("ねこ", "ネコ")
+        // The draft is 猫が魚: two corrections, one pass for each, and one
+        // to read the result.
+        .with("ねこがさかな", "ネコが肴")
+        // Any draft of ねこがねこ will do.
+        .with("ねこが", "ネコが")
 }
 
 fn model_path(fixture: &Fixture) -> std::path::PathBuf {
@@ -507,6 +595,126 @@ fn kill(pid: u32) {
 /// Whether `event` was reported.
 fn reported(fixture: &Fixture, wanted: impl Fn(&Event) -> bool) -> bool {
     fixture.events().iter().any(wanted)
+}
+
+/// Milliseconds a pass takes in [`stepping_lane`].
+const STEP: u64 = 400;
+
+/// Far longer than a test waits for something that is not to happen.
+const NEVER: u64 = 100 * STEP;
+
+/// A lane whose passes take [`STEP`] and that has time for one of them: a
+/// second one is expected to end after three fifths of the budget. The
+/// first has twice its time to spare before it would be given up. A pass
+/// over what [`TWICE`] ends with takes `last_step`. Overtime ends later than
+/// a test waits for anything.
+fn stepping_lane(fixture: &Fixture, last_step: u64) -> NeuralOptions {
+    let mut lane = lane(fixture, &format!("steps:{STEP}:{last_step}"));
+    lane.budget = Some(Duration::from_millis(3 * STEP));
+    lane.overtime = 3 * WAIT;
+    lane
+}
+
+/// A way for a reading to get two results in a [`stepping_lane`]: the first
+/// after one pass, the last at least another later.
+struct Twice {
+    /// What the user has typed when they pause and the lane verifies it.
+    beginning: Option<(&'static str, &'static str)>,
+    /// The whole reading, and the keys after the beginning.
+    reading: &'static str,
+    keys: &'static str,
+    /// The dictionary's conversion, and the lane's.
+    draft: &'static str,
+    first: &'static str,
+    last: &'static str,
+}
+
+const TWICE: [Twice; 2] = [
+    // The time is up before the verification is done: it goes on from
+    // where it is.
+    Twice {
+        beginning: None,
+        reading: "ねこがさかな",
+        keys: "nekogasakana",
+        draft: "猫が魚",
+        first: "ネコが魚",
+        last: "ネコが肴",
+    },
+    // The verification started from the ネコが of the beginning: it is done
+    // again from nothing.
+    Twice {
+        beginning: Some(("ねこが", "nekoga")),
+        reading: "ねこがねこ",
+        keys: "neko",
+        draft: "猫が猫",
+        first: "ネコが猫",
+        last: "猫が猫",
+    },
+];
+
+/// Runs `test` with each of [`TWICE`] and each of `cases`, side by side:
+/// they mostly wait. Each has a host of its own.
+fn side_by_side<C: Copy + Send + Sync>(cases: &[C], test: impl Fn(&Twice, C) + Sync) {
+    std::thread::scope(|scope| {
+        for twice in &TWICE {
+            for &case in cases {
+                let test = &test;
+                scope.spawn(move || test(twice, case));
+            }
+        }
+    });
+}
+
+impl Twice {
+    /// Has the reading verified, on a connection that composes nothing or
+    /// something else, and returns its revision.
+    fn begin(&self, client: &Client) -> u32 {
+        client.cancel().unwrap();
+        // Another place than the last time: the lane carries nothing over
+        // from there.
+        static PLACES: AtomicUsize = AtomicUsize::new(1);
+        let place = PLACES.fetch_add(1, Ordering::Relaxed) % 30 + 1;
+        client.set_left_context(&"。".repeat(place)).unwrap();
+        if let Some((beginning, _)) = self.beginning {
+            let beginning = client.set_reading(beginning, Want::BEST).unwrap();
+            let update = update_for(client, beginning.revision);
+            assert_eq!(update.candidates[0].text, "ネコが");
+        }
+        let composition = client.set_reading(self.reading, Want::BEST).unwrap();
+        assert_eq!(composition.candidates[0].text, self.draft);
+        composition.revision
+    }
+
+    /// As [`Twice::begin`], and waits for the first result.
+    fn until_first(&self, client: &Client) -> u32 {
+        let revision = self.begin(client);
+        let update = update_for(client, revision);
+        assert_eq!(update.candidates[0].text, self.first);
+        assert!(!update.last, "there may be more");
+        revision
+    }
+
+    fn assert_last(&self, client: &Client, revision: u32) {
+        let update = update_for(client, revision);
+        assert_eq!(update.candidates[0].text, self.last);
+        assert!(update.last);
+        let list = client.candidates(Want::BEST, "").unwrap();
+        assert_eq!(list.candidates[0].text, self.last);
+    }
+
+    /// Nothing more is pushed to `client`, in more time than the lane needs
+    /// for the last result, and the first leads the candidates.
+    fn assert_first_stands(&self, client: &Client) {
+        std::thread::sleep(Duration::from_millis(4 * STEP));
+        assert_eq!(client.take_update(), None);
+        let list = client.candidates(Want::BEST, "").unwrap();
+        assert_eq!(list.candidates[0].text, self.first);
+    }
+
+    /// The verifications one [`Twice::begin`] asks for.
+    fn verifications(&self) -> u32 {
+        1 + u32::from(self.beginning.is_some())
+    }
 }
 
 // --- tests --------------------------------------------------------------------
@@ -2452,4 +2660,571 @@ fn a_phrase_the_model_changed_is_marked_for_a_frontend_that_reads_the_flag() {
     }
     client.cancel().unwrap();
     client.configure(Setting::SecureInput(false)).unwrap();
+}
+
+// --- overtime -----------------------------------------------------------------
+
+fn a_first_result_is_followed_by_the_last() {
+    side_by_side(&[()], |twice, ()| {
+        let fixture = Fixture::new();
+        let _host = host_with_lane(&fixture, stepping_lane(&fixture, STEP));
+        let client = listening_client(&fixture);
+        let other = listening_client(&fixture);
+        wait_for_state(&client, NeuralState::Ready);
+
+        // The same each time it is typed, on this connection and on another.
+        for (n, client) in (1..).zip([&client, &client, &other]) {
+            let revision = twice.until_first(client);
+            twice.assert_last(client, revision);
+            // One verification, however often it said something.
+            let count = n * twice.verifications();
+            let after = status_after(client, count);
+            assert_eq!(after.verified, count);
+            assert_eq!((after.abandoned, after.timeouts), (0, 0), "{after:?}");
+        }
+
+        // A key that is not a kana yet leaves the lane to its work, and the
+        // last result is pushed for the reading as it is by then.
+        twice.until_first(&client);
+        let pending = client.input("w", Want::BEST).unwrap();
+        assert_eq!(pending.candidates[0].text, format!("{}w", twice.first));
+        let update = update_for(&client, pending.revision);
+        assert_eq!(update.candidates[0].text, format!("{}w", twice.last));
+        assert!(update.last);
+    });
+}
+
+fn nothing_is_sent_that_the_frontend_has() {
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, stepping_lane(&fixture, STEP));
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+    let nothing_more = |count: u32| {
+        status_after(&client, count);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(client.take_update(), None);
+    };
+
+    // What there was in time is right: the model reads it, and agrees.
+    let composition = client.set_reading("ねこ", Want::BEST).unwrap();
+    let update = update_for(&client, composition.revision);
+    assert_eq!(update.candidates[0].text, "ネコ");
+    assert!(!update.last);
+    nothing_more(1);
+
+    // From nothing it comes to the same as from the beginning.
+    client.set_reading("ねこが", Want::BEST).unwrap();
+    status_after(&client, 2);
+    client.take_update();
+    let composition = client.set_reading("ねこがさかな", Want::BEST).unwrap();
+    let update = update_for(&client, composition.revision);
+    assert_eq!(update.candidates[0].text, "ネコが肴");
+    assert!(!update.last);
+    nothing_more(3);
+    let list = client.candidates(Want::BEST, "").unwrap();
+    assert_eq!(list.candidates[0].text, "ネコが肴");
+}
+
+/// After Space, the first result is not shown if there may be another:
+/// there is one update, whatever becomes of the verification.
+fn a_conversion_on_screen_changes_once() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum End {
+        Done,
+        SomeoneElse,
+        Lost,
+        List,
+        Time,
+    }
+    let ends = [End::Done, End::SomeoneElse, End::Lost, End::List, End::Time];
+    side_by_side(&ends, |twice, end| {
+        let fixture = Fixture::new();
+        let last_step = if end == End::Done { STEP } else { NEVER };
+        let mut lane = stepping_lane(&fixture, last_step);
+        if end == End::Time {
+            lane.overtime = Duration::from_millis(4 * STEP);
+        }
+        let _host = host_with_lane(&fixture, lane);
+        let client = listening_client(&fixture);
+        let other = listening_client(&fixture);
+        wait_for_state(&client, NeuralState::Ready);
+        let silent = || {
+            std::thread::sleep(Duration::from_millis(2 * STEP));
+            assert_eq!(client.take_update(), None);
+        };
+
+        // Space as soon as the last key was pressed.
+        let revision = twice.begin(&client);
+        client.phrases(&[]).unwrap();
+        if ![End::Done, End::Time].contains(&end) {
+            // The first result has been found by then.
+            silent();
+        }
+        let wanted = match end {
+            End::Done => twice.last,
+            End::SomeoneElse => {
+                other.set_reading("さかな", Want::BEST).unwrap();
+                twice.first
+            }
+            End::Lost => {
+                kill(status(&client).worker_pid);
+                twice.first
+            }
+            End::List => {
+                // They have seen neither result, and will not.
+                let phrase = FixedPhrase {
+                    chars: 3,
+                    text: None,
+                };
+                client.phrase_candidates(&[phrase], 5).unwrap();
+                twice.draft
+            }
+            End::Time => twice.first,
+        };
+        if end != End::List {
+            let update = update_for(&client, revision);
+            assert_eq!(update.candidates[0].text, wanted);
+            assert!(update.last);
+        }
+        silent();
+        let list = client.candidates(Want::BEST, "").unwrap();
+        assert_eq!(list.candidates[0].text, wanted);
+
+        if end == End::Done {
+            // Space after the first result shows that: it is replaced.
+            let revision = twice.until_first(&client);
+            client.phrases(&[]).unwrap();
+            twice.assert_last(&client, revision);
+        }
+    });
+}
+
+fn overtime_ends_when_another_connection_needs_the_lane() {
+    side_by_side(&[()], |twice, ()| {
+        let fixture = Fixture::new();
+        let _host = host_with_lane(&fixture, stepping_lane(&fixture, NEVER));
+        let client = listening_client(&fixture);
+        let other = listening_client(&fixture);
+        wait_for_state(&client, NeuralState::Ready);
+
+        twice.until_first(&client);
+        let composition = other.set_reading("さかな", Want::BEST).unwrap();
+        // It does not wait: the pass that is running would never end.
+        update_for(&other, composition.revision);
+        twice.assert_first_stands(&client);
+        other.cancel().unwrap();
+
+        // One that waits when the first result is there: that is the last.
+        let revision = twice.begin(&client);
+        let composition = other.set_reading("さかな", Want::BEST).unwrap();
+        let update = update_for(&client, revision);
+        assert_eq!(update.candidates[0].text, twice.first);
+        assert!(update.last, "someone else is waiting");
+        update_for(&other, composition.revision);
+        twice.assert_first_stands(&client);
+        let after = status(&client);
+        assert_eq!((after.abandoned, after.timeouts), (0, 0), "{after:?}");
+    });
+}
+
+fn overtime_ends_with_the_next_key_and_the_connection() {
+    side_by_side(&[()], |twice, ()| {
+        let fixture = Fixture::new();
+        let _host = host_with_lane(&fixture, stepping_lane(&fixture, NEVER));
+        let client = listening_client(&fixture);
+        wait_for_state(&client, NeuralState::Ready);
+
+        // The next key: nothing more for the reading before it, and the
+        // lane turns to the new one at once.
+        let old = twice.until_first(&client);
+        let new = client.input("wo", Want::BEST).unwrap();
+        let mut updates = Vec::new();
+        assert!(wait_for(WAIT, || {
+            updates.extend(client.take_update());
+            updates.last().is_some_and(|u| u.revision == new.revision)
+        }));
+        assert!(updates.iter().all(|u| u.revision != old), "{updates:?}");
+
+        // A key that is not a kana yet changes nothing about the kana
+        // before it.
+        let old = twice.until_first(&client);
+        let pending = client.input("w", Want::BEST).unwrap();
+        assert_ne!(pending.revision, old);
+        let first = &pending.candidates[0].text;
+        assert_eq!(*first, format!("{}w", twice.first));
+
+        // The connection is closed: the lane is there for the next one.
+        let next = listening_client(&fixture);
+        client.close();
+        twice.until_first(&next);
+        let after = status(&next);
+        assert_eq!((after.starts, after.faults), (1, 0), "{after:?}");
+    });
+}
+
+fn overtime_ends_when_the_user_opens_a_list() {
+    // The list of a phrase, whole or in pages, and a phrase made shorter.
+    // Every frontend stops taking updates there, so the host keeps to what
+    // is on screen, too.
+    let phrase = |chars: u16| [FixedPhrase { chars, text: None }];
+    let works: [&(dyn Fn(&Client) + Sync); 3] = [
+        &|client| {
+            client.phrase_candidates(&phrase(3), 5).unwrap();
+        },
+        &|client| {
+            client.phrase_page(&phrase(3), 0, 5).unwrap();
+        },
+        &|client| {
+            client.phrases(&phrase(2)).unwrap();
+        },
+    ];
+    side_by_side(&works, |twice, work| {
+        let fixture = Fixture::new();
+        let _host = learning_host(&fixture, stepping_lane(&fixture, NEVER));
+        let client = listening_client(&fixture);
+        wait_for_state(&client, NeuralState::Ready);
+
+        twice.until_first(&client);
+        work(&client);
+        // The lane is done with the reading at once.
+        status_after(&client, twice.verifications());
+        twice.assert_first_stands(&client);
+        client.commit(twice.first).unwrap();
+        assert_eq!(client.user_data().unwrap().lessons, 0);
+    });
+}
+
+fn overtime_ends_when_the_user_data_or_private_mode_changes() {
+    side_by_side(&[false, true], |twice, private| {
+        let fixture = Fixture::new();
+        let _host = learning_host(&fixture, stepping_lane(&fixture, STEP));
+        let client = listening_client(&fixture);
+        let settings = fixture.client();
+        wait_for_state(&client, NeuralState::Ready);
+
+        twice.until_first(&client);
+        if private {
+            // The model is not asked about this text any more.
+            settings.set_setting("private", "on").unwrap();
+            std::thread::sleep(Duration::from_millis(4 * STEP));
+            assert_eq!(client.take_update(), None);
+        } else {
+            // A word added in the settings program: what the lane was about
+            // to say was found without it.
+            let entry = UserEntry {
+                reading: "さかな".to_string(),
+                word: "さか菜".to_string(),
+                pos: String::new(),
+                comment: String::new(),
+            };
+            assert!(settings.add_entry(&entry).unwrap());
+            twice.assert_first_stands(&client);
+        }
+        let count = twice.verifications();
+        let after = status_after(&client, count);
+        assert_eq!((after.verified, after.abandoned), (count, 0), "{after:?}");
+    });
+}
+
+fn a_process_lost_in_overtime_leaves_the_first_result() {
+    side_by_side(&[()], |twice, ()| {
+        let fixture = Fixture::new();
+        let _host = host_with_lane(&fixture, stepping_lane(&fixture, STEP));
+        let client = listening_client(&fixture);
+        wait_for_state(&client, NeuralState::Ready);
+
+        twice.until_first(&client);
+        kill(status(&client).worker_pid);
+        twice.assert_first_stands(&client);
+        let mut after = status(&client);
+        assert!(
+            wait_for(WAIT, || {
+                after = status(&client);
+                after.state == NeuralState::Ready && after.starts == 2
+            }),
+            "the lane did not come back: {after:?}"
+        );
+        assert_eq!((after.faults, after.abandoned), (1, 0), "{after:?}");
+
+        let revision = twice.until_first(&client);
+        twice.assert_last(&client, revision);
+    });
+}
+
+fn overtime_that_runs_out_leaves_the_first_result_and_does_not_make_the_lane_rest() {
+    side_by_side(&[()], |twice, ()| {
+        let fixture = Fixture::new();
+        let mut lane = stepping_lane(&fixture, NEVER);
+        lane.overtime = Duration::from_millis(4 * STEP);
+        lane.slow_after = 2;
+        let _host = host_with_lane(&fixture, lane);
+        let client = listening_client(&fixture);
+        wait_for_state(&client, NeuralState::Ready);
+
+        for n in 1..=3 {
+            twice.until_first(&client);
+            let after = status_after(&client, n * twice.verifications());
+            assert_eq!((after.timeouts, after.abandoned), (0, 0), "{after:?}");
+            assert_eq!(after.state, NeuralState::Ready);
+            assert_eq!(client.take_update(), None);
+            let list = client.candidates(Want::BEST, "").unwrap();
+            assert_eq!(list.candidates[0].text, twice.first);
+        }
+        assert!(!reported(&fixture, |e| matches!(
+            e,
+            Event::NeuralPaused { .. }
+        )));
+    });
+}
+
+fn a_first_pass_that_needs_overtime_makes_the_lane_rest_as_before() {
+    let fixture = Fixture::new();
+    let mut lane = lane(&fixture, &format!("steps:{STEP}"));
+    lane.budget = Some(Duration::from_millis(STEP / 4));
+    lane.overtime = Duration::from_secs(20);
+    lane.slow_after = 3;
+    lane.pause = Duration::from_secs(20);
+    let _host = host_with_lane(&fixture, lane);
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+
+    // Each counts as one that ran out of time, though overtime brings its
+    // result: one that goes on, and one that is done again.
+    for (count, (reading, text)) in (1..).zip([("ねこが", "ネコが"), ("ねこがねこ", "猫が猫")])
+    {
+        let composition = client.set_reading(reading, Want::BEST).unwrap();
+        let update = update_for(&client, composition.revision);
+        assert_eq!(update.candidates[0].text, text);
+        assert!(update.last);
+        let after = status_after(&client, count);
+        assert_eq!((after.timeouts, after.abandoned), (count, 0), "{after:?}");
+    }
+
+    // The third in a row: the lane rests, and there is no overtime.
+    client.set_reading("さかな", Want::BEST).unwrap();
+    let resting = wait_for_state(&client, NeuralState::Paused);
+    assert_eq!(resting.timeouts, 3);
+    std::thread::sleep(Duration::from_millis(3 * STEP));
+    assert_eq!(client.take_update(), None);
+    assert_eq!(status(&client).verified, 2);
+}
+
+fn a_commit_of_a_first_result_teaches_only_if_it_was_chosen() {
+    #[derive(Clone, Copy)]
+    enum Commit {
+        /// Enter just as the last result arrives: the user saw the first.
+        First,
+        Last,
+        /// The frontend had the last for a while, but did not show it: the
+        /// user had moved to another phrase, which the host is not told.
+        FirstLater,
+        /// The first, chosen from the list over the last: a correction.
+        FirstChosen,
+    }
+    let commits = [
+        Commit::First,
+        Commit::Last,
+        Commit::FirstLater,
+        Commit::FirstChosen,
+    ];
+    side_by_side(&commits, |twice, commit| {
+        let fixture = Fixture::new();
+        let mut lane = stepping_lane(&fixture, STEP);
+        lane.shown_after = Duration::from_millis(500);
+        let _host = learning_host(&fixture, lane);
+        let client = listening_client(&fixture);
+        wait_for_state(&client, NeuralState::Ready);
+
+        let revision = twice.until_first(&client);
+        twice.assert_last(&client, revision);
+        if matches!(commit, Commit::FirstLater | Commit::FirstChosen) {
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        match commit {
+            Commit::First | Commit::FirstLater => client.commit(twice.first).unwrap(),
+            Commit::Last => client.commit(twice.last).unwrap(),
+            Commit::FirstChosen => client.commit_chosen(twice.first, Chosen::List).unwrap(),
+        };
+        let lessons = client.user_data().unwrap().lessons;
+        assert_eq!(lessons > 0, matches!(commit, Commit::FirstChosen));
+    });
+}
+
+fn a_frontend_shows_the_last_result_until_the_user_takes_over() {
+    #[derive(Clone, Copy)]
+    enum Space {
+        /// Before the lane has found anything.
+        AtOnce,
+        /// When its first result is there. The user then does what the
+        /// name says, before the last one is.
+        Waits,
+        OpensList,
+        Commits,
+    }
+    // More than the lane needs for the last result.
+    let long = Duration::from_millis(8 * STEP);
+    let cases = [
+        Space::AtOnce,
+        Space::Waits,
+        Space::OpensList,
+        Space::Commits,
+    ];
+    side_by_side(&cases, |twice, case| {
+        let fixture = Fixture::new();
+        let _host = host_with_lane(&fixture, stepping_lane(&fixture, 4 * STEP));
+        let observer = fixture.client();
+        wait_for_state(&observer, NeuralState::Ready);
+        let mut typist = Typist::new(&fixture);
+        if let Some((_, keys)) = twice.beginning {
+            typist.type_keys(keys);
+            status_after(&observer, 1);
+        }
+        typist.type_keys(twice.keys);
+        let mut seen = Vec::new();
+        if !matches!(case, Space::AtOnce) {
+            std::thread::sleep(Duration::from_millis(5 * STEP / 2));
+            seen.push(twice.first);
+        } else {
+            seen.push(twice.draft);
+        }
+        typist.key(Key::Space);
+        assert_eq!(typist.shown(), seen[0]);
+        match case {
+            // One change at the most, to the last result.
+            Space::AtOnce | Space::Waits => {
+                if seen[0] != twice.last {
+                    assert!(typist.changes_within(WAIT));
+                }
+                assert_eq!(typist.shown(), twice.last);
+                assert!(!typist.changes_within(long));
+                typist.key(Key::Enter);
+                assert_eq!(typist.document, twice.last);
+            }
+            // Nothing moves any more.
+            Space::OpensList => {
+                typist.key(Key::Down);
+                let chosen = typist.shown();
+                assert!(!typist.changes_within(long));
+                assert_eq!(typist.shown(), chosen);
+                typist.key(Key::Enter);
+                assert_eq!(typist.document, chosen);
+            }
+            // Nothing follows the commit, and the next conversion is its
+            // own.
+            Space::Commits => {
+                typist.key(Key::Enter);
+                assert_eq!(typist.document, twice.first);
+                assert!(!typist.changes_within(long));
+                typist.type_keys("sakana");
+                assert_eq!(typist.shown(), "さかな");
+                typist.key(Key::Space);
+                assert_eq!(typist.shown(), "魚");
+                assert!(!typist.changes_within(long));
+                typist.key(Key::Enter);
+                assert_eq!(typist.document, format!("{}魚", twice.first));
+            }
+        }
+    });
+}
+
+/// What a sandboxed connection may use of the host's time is counted
+/// (`tsubame_host::sandbox`), and the lane's time is not. So it must have
+/// none: neither a verification of its own nor a hand in another's.
+fn a_sandboxed_connection_has_no_overtime_to_take() {
+    if cfg!(windows) {
+        // An elevated host, as on the CI runners, does not serve the
+        // sandboxed endpoint.
+        return;
+    }
+    let fixture = Fixture::new();
+    let mut options = fixture.options();
+    options.neural = Some(stepping_lane(&fixture, STEP));
+    options.sandboxed_endpoint = true;
+    let _host = fixture.host_with(options);
+    assert!(wait_for(WAIT, || reported(&fixture, |e| {
+        *e == Event::SandboxedListening
+    })));
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+    let endpoint = fixture.endpoint.clone().sandboxed();
+    let sandboxed = Client::connect(&endpoint, client_options()).unwrap();
+    sandboxed
+        .configure(Setting::LateUpdates(Want::top(3)))
+        .unwrap();
+
+    let mut count = 0;
+    for twice in &TWICE {
+        let revision = twice.until_first(&client);
+        if let Some((beginning, _)) = twice.beginning {
+            sandboxed.set_reading(beginning, Want::BEST).unwrap();
+        }
+        let composition = sandboxed.set_reading(twice.reading, Want::BEST).unwrap();
+        assert_eq!(composition.candidates[0].text, twice.draft);
+        // The other's overtime is not disturbed.
+        twice.assert_last(&client, revision);
+        std::thread::sleep(Duration::from_millis(3 * STEP));
+        assert_eq!(sandboxed.take_update(), None);
+        count += twice.verifications();
+        let after = status(&client);
+        assert_eq!((after.verified, after.abandoned), (count, 0), "{after:?}");
+    }
+}
+
+/// Without live conversion, a reading comes out the same however it was
+/// typed: at once, or with a pause in which the lane verified its beginning.
+fn what_was_verified_while_typing_does_not_decide_the_result() {
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, lane(&fixture, "words"));
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+    let settled = |client: &Client, count: u32| {
+        status_after(client, count);
+        let list = client.candidates(Want::BEST, "").unwrap();
+        list.candidates[0].text.clone()
+    };
+
+    client.set_reading("ねこがねこ", Want::BEST).unwrap();
+    assert_eq!(settled(&client, 1), "猫が猫");
+    client.cancel().unwrap();
+
+    client.set_reading("ねこが", Want::BEST).unwrap();
+    assert_eq!(settled(&client, 2), "ネコが");
+    client.set_reading("ねこがねこ", Want::BEST).unwrap();
+    assert_eq!(settled(&client, 3), "猫が猫");
+}
+
+/// A live composition keeps on screen what the model wrote for its
+/// beginning, so nothing is verified from the start again; and its display
+/// policy has a time of its own for every request.
+fn a_live_composition_is_verified_once_and_has_no_overtime() {
+    let fixture = Fixture::new();
+    let _host = learning_host(&fixture, stepping_lane(&fixture, STEP));
+    let client = fixture.client();
+    wait_for_state(&client, NeuralState::Ready);
+    client.set_setting("live", "on").unwrap();
+    client.set_setting("live.policy", PATIENT).unwrap();
+
+    let type_on = |keys: &str, wanted: &str| {
+        for key in keys.chars() {
+            let display = client.edit(Edit::Insert(key.to_string())).unwrap();
+            assert!(display.live);
+        }
+        pushed_display(&client, |display| display.text() == wanted && !display.more);
+    };
+    type_on("nekoga", "ネコが");
+    type_on("neko", "ネコが猫");
+    let before = status(&client);
+    std::thread::sleep(Duration::from_millis(4 * STEP));
+    let mut displays = Vec::new();
+    while let Some(display) = client.take_display() {
+        displays.push(display.text());
+    }
+    assert!(
+        displays.iter().all(|text| text == "ネコが猫"),
+        "{displays:?}"
+    );
+    // One pass was all the last verification took, and none followed.
+    let after = status(&client);
+    assert_eq!(after.verified, before.verified);
+    assert!(after.last_micros < 2_000 * STEP as u32, "{after:?}");
 }

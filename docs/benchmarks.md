@@ -506,8 +506,8 @@ target/release/tsubame bench learning --data data/eval/knbc-dev.json --through-h
 ```
 
 The figures are with the host's defaults: half the processors as inference
-threads, at most four (two on these runners), and at most 500 ms per
-verification.
+threads, at most four (two on these runners), and at most 500 ms until the
+first result of a verification.
 
 **Start-up.** The host accepts connections after a few milliseconds and
 converts with the dictionary as in [Host start-up](#host-start-up); it does not
@@ -574,6 +574,7 @@ These shares vary a good deal from runner to runner.
 **Accuracy through the host** is the accuracy in one process: 87.5% on
 AJIMEE-Bench and 57.7% on KNB dev, with the same first candidate for every
 sentence. CI compares the two sentence by sentence and fails on any
-difference. Typed key by key instead of set at once, 53 of the 60 sentences
-end as the same text; the others differ because a verification that starts
-from what the previous one confirmed can end elsewhere.
+difference. Typed key by key instead of set at once, all of the 60 sentences
+end as the same text, because a result that earlier readings had a say in is
+looked into once more
+([The same sentence, the same conversion](architecture.md#the-neural-lane)).

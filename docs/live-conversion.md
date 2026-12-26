@@ -322,7 +322,10 @@ options of `bench` in brackets).
 
 **The carried prefix** (`--no-carry`). Each request starts from the words the
 last one confirmed, instead of from the dictionary's draft. That saves work
-of the model and some rewrites while typing, at the same accuracy. The word
+of the model and some rewrites while typing, at the same accuracy. (Without
+live conversion the host verifies a sentence once more [without
+it](architecture.md#the-neural-lane), so that the result does not depend on how
+fast it was typed.) The word
 that touches the point where the reading changed is not carried, and the
 carry ends earlier in two cases:
 

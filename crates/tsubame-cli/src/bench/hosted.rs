@@ -314,8 +314,24 @@ impl Running {
     }
 }
 
-/// Waits for the update for `revision`.
+/// How long after a key a second update for its reading can come, if the
+/// first is not the last: until then the host may look further into what it
+/// has found (`NeuralOptions::overtime`), and a little longer.
+const OVERTIME: Duration = Duration::from_millis(1600);
+
+/// Waits for the update for `revision`, and for the second one if the first
+/// is not the last. There may be none: the host sends nothing if it finds
+/// the same again.
 fn await_update(client: &Client, revision: u32, deadline: Instant) -> Option<Update> {
+    let update = next_update(client, revision, deadline)?;
+    if update.last {
+        return Some(update);
+    }
+    next_update(client, revision, Instant::now() + OVERTIME).or(Some(update))
+}
+
+/// Waits for an update for `revision`.
+fn next_update(client: &Client, revision: u32, deadline: Instant) -> Option<Update> {
     loop {
         if let Some(update) = client.take_update()
             && update.revision == revision
@@ -772,8 +788,10 @@ fn lane_part(composition: &Composition) -> &str {
 
 /// Types one sentence. With a `pace`, keys are sent on that clock whatever
 /// has arrived; without, each key waits for its verified result (or for
-/// `patience` to run out). Returns the dictionary's draft for the last
-/// kana and the text on screen at the end.
+/// `patience` to run out). That is the first one: if the host is not done
+/// with the reading, the next key interrupts it. Returns the dictionary's
+/// draft for the last kana and the text on screen at the end, when the host
+/// is done.
 fn type_sentence(
     client: &Client,
     keys: &str,
@@ -803,7 +821,7 @@ fn type_sentence(
                 typed.verified_all.add(elapsed);
                 *shown = first(&update.candidates);
                 *waiting = None;
-                return Some(elapsed);
+                return Some((elapsed, update.last, revision));
             }
             None
         };
@@ -849,8 +867,12 @@ fn type_sentence(
     // The last reading gets the time the others would have had, and more.
     let deadline = Instant::now() + patience;
     while waiting.is_some() && Instant::now() < deadline {
-        if let Some(elapsed) = take(&mut waiting, &mut shown, typed) {
+        if let Some((elapsed, last, revision)) = take(&mut waiting, &mut shown, typed) {
             typed.finals.add(elapsed);
+            if !last && let Some(update) = next_update(client, revision, Instant::now() + OVERTIME)
+            {
+                shown = first(&update.candidates);
+            }
         } else {
             std::thread::sleep(POLL);
         }

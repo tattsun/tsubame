@@ -195,6 +195,16 @@ struct State {
     generation: u64,
     /// What the neural lane found for the current generation.
     verified: Option<VerifiedResult>,
+    /// The user is at work on the conversion of the current generation: has
+    /// opened a phrase's list or moved where a phrase ends. The frontends
+    /// show no update after that.
+    updates_over: bool,
+    /// The user has pressed Space on the current generation: the frontend
+    /// has a conversion on screen, and replaces it with an update.
+    converting: bool,
+    /// A result for the current generation waits for the one after it; see
+    /// [`Delivery::Later`].
+    withheld: bool,
     /// The live conversion of the current composition (protocol 7): from
     /// its first [`Request::Edit`] until it ends.
     live: Option<Composing>,
@@ -224,12 +234,34 @@ struct Reconverted {
     may_keep: bool,
 }
 
+/// What the neural lane found for a reading.
+pub(crate) struct Found {
+    pub(crate) candidate: tsubame_core::Candidate,
+    /// The words the lane's lattice has for it that the dictionary does not.
+    pub(crate) added: Vec<AddedWord>,
+}
+
+/// What became of a result ([`Conn::deliver_verified`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    /// The connection has it.
+    Done,
+    /// Not now: the user is looking at a conversion, which is to change once
+    /// and not twice. The lane hands it over again when it is the last.
+    Later,
+    /// It is of no use to the connection, which has moved on.
+    Refused,
+}
+
 /// A conversion the neural lane has verified.
 struct VerifiedResult {
     /// The conversion of the lane reading.
     candidate: tsubame_core::Candidate,
     /// When the frontend was first given it, if it was.
     told: Option<Instant>,
+    /// The result it replaced, which the frontend had been given before: a
+    /// verification that was not done when its time was used up has two.
+    earlier: Option<Box<VerifiedResult>>,
 }
 
 impl VerifiedResult {
@@ -244,6 +276,36 @@ impl VerifiedResult {
         session
             .candidates_with_prefix(&self.candidate.text, 1)
             .pop()
+    }
+
+    /// The verified conversion that the user had on screen when they
+    /// committed `text`, if they had one.
+    ///
+    /// That is the one that says `text`: a commit of what was shown, even
+    /// if the next result crossed it on the wire or came too late to be
+    /// shown. Otherwise, and for a text `chosen` from a list over the
+    /// newest, it is the newest that has been there for `patience`.
+    fn on_screen(
+        &self,
+        text: &str,
+        chosen: bool,
+        patience: Duration,
+        lane_reading: &str,
+        session: &mut Session,
+    ) -> Option<String> {
+        let told: Vec<(Instant, String)> =
+            std::iter::successors(Some(self), |result| result.earlier.as_deref())
+                .filter_map(|result| Some((result.told?, result.now(lane_reading, session)?.text)))
+                .collect();
+        let accepted = if chosen { told.get(..1)? } else { &told };
+        accepted
+            .iter()
+            .find(|(_, shown)| shown == text)
+            .or_else(|| {
+                told.iter()
+                    .find(|(at, shown)| at.elapsed() >= patience || shown == text)
+            })
+            .map(|(_, shown)| shown.clone())
     }
 }
 
@@ -328,6 +390,9 @@ impl Conn {
                 lane_reading: String::new(),
                 generation: 0,
                 verified: None,
+                updates_over: false,
+                converting: false,
+                withheld: false,
                 live: None,
                 after: String::new(),
                 reconverted: None,
@@ -490,25 +555,41 @@ impl Conn {
         self.closed.load(Ordering::SeqCst) || self.generation.load(Ordering::SeqCst) != generation
     }
 
+    /// Whether another result for `generation` would be shown.
+    pub(crate) fn takes_updates(&self, generation: u64) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.generation == generation && !state.updates_over)
+    }
+
     /// Takes what the neural lane found for `generation`: keeps it for
     /// later requests and pushes it to the frontend, the verified
-    /// conversion first and the dictionary's own candidates after it.
-    /// `added` are the words the lane's lattice has that the dictionary
-    /// does not; the connection's lattice gets them too, so that it can
-    /// produce the verified conversion itself and so that a commit of it
-    /// teaches the word. Returns false, doing nothing, if the connection
-    /// has moved on.
+    /// conversion first and the dictionary's own candidates after it. The
+    /// connection's lattice gets the words that were added in the lane's,
+    /// so that it can produce the verified conversion itself and so that a
+    /// commit of it teaches the word.
+    ///
+    /// The lane does this once for a generation, or twice: first with a
+    /// result that it goes on to look into (not `last`), and then with the
+    /// last one, if that is another. The second replaces the first, unless
+    /// the user is at work on the conversion by then: a frontend shows no
+    /// update any more, and what it was told first is still what the user
+    /// sees.
+    ///
+    /// After Space a conversion on screen changes once at the most. So a
+    /// first result that comes after Space is not taken
+    /// ([`Delivery::Later`]): the last one alone is shown.
     pub(crate) fn deliver_verified(
         &self,
         shared: &Shared,
         generation: u64,
         reading: &str,
-        candidate: tsubame_core::Candidate,
-        added: &[AddedWord],
-    ) -> bool {
+        found: &Found,
+        last: bool,
+    ) -> Delivery {
         let update = {
             let Ok(mut state) = self.state.lock() else {
-                return false;
+                return Delivery::Refused;
             };
             if self.closed.load(Ordering::SeqCst)
                 || state.generation != generation
@@ -516,21 +597,31 @@ impl Conn {
                 || shared.private_mode()
                 || state.lane_reading != reading
             {
-                return false;
+                return Delivery::Refused;
             }
             let state = &mut *state;
+            if !last && state.converting && !state.updates_over {
+                state.withheld = true;
+                return Delivery::Later;
+            }
+            let told = |earlier: &mut VerifiedResult| earlier.told.is_some();
+            if state.updates_over && (state.withheld || state.verified.as_mut().is_some_and(told)) {
+                return Delivery::Refused;
+            }
+            let earlier = state.verified.take_if(told);
             let want = state.late;
             let wanted = usize::from(want.candidates);
             let Some(core) = state.core.as_mut() else {
-                return false;
+                return Delivery::Refused;
             };
-            for word in added {
+            for word in &found.added {
                 core.session
                     .add_word(word.start, word.end, &word.surface, word.class);
             }
             let mut verified = VerifiedResult {
-                candidate,
+                candidate: found.candidate.clone(),
                 told: None,
+                earlier: earlier.map(Box::new),
             };
             let update = match verified.now(&state.lane_reading, &mut core.session) {
                 Some(first) if wanted > 0 => {
@@ -549,7 +640,7 @@ impl Conn {
                         source: UpdateSource::Neural,
                         candidates,
                         truncated,
-                        last: true,
+                        last,
                     }))
                 }
                 // Nothing to say about the reading as it is now; kept for
@@ -566,7 +657,7 @@ impl Conn {
             update.map(|update| (update, told))
         };
         let Some((update, told)) = update else {
-            return true;
+            return Delivery::Done;
         };
         // Checked again as late as possible; the frontend's client makes
         // the final decision, because the two can still cross on the wire.
@@ -579,10 +670,13 @@ impl Conn {
                 && verified.told == told
             {
                 verified.told = None;
+                if let Some(earlier) = verified.earlier.take() {
+                    *verified = *earlier;
+                }
             }
-            return false;
+            return Delivery::Refused;
         }
-        true
+        Delivery::Done
     }
 
     /// Takes a result the neural lane found for a live composition's
@@ -822,6 +916,9 @@ impl State {
         self.generation += 1;
         conn.generation.store(self.generation, Ordering::SeqCst);
         self.verified = None;
+        self.updates_over = false;
+        self.converting = false;
+        self.withheld = false;
     }
 
     fn set_left_context(&mut self, conn: &Conn, text: &str) {
@@ -834,6 +931,15 @@ impl State {
             core.session.set_left_context(&self.left_context);
         }
         self.touch(conn);
+    }
+
+    /// The frontend shows no more updates; see [`State::updates_over`].
+    fn end_updates(&mut self, shared: &Shared, conn: &Conn) {
+        if !std::mem::replace(&mut self.updates_over, true)
+            && let Some(lane) = &shared.neural
+        {
+            lane.no_more(conn.id);
+        }
     }
 
     /// Whether nothing of what is typed may be kept: in secure input, and
@@ -1830,14 +1936,18 @@ impl State {
                         // the lessons it contradicts that are not the
                         // user's choices (`Session::commit_verified`).
                         let patience = shared.neural.as_ref().map(|lane| lane.shown_after());
-                        let shown = self.verified.as_ref().and_then(|verified| {
-                            let told = verified.told?;
-                            if suggested.is_some() {
-                                return None;
-                            }
-                            let now = verified.now(&self.lane_reading, &mut core.session)?;
-                            (now.text == text || told.elapsed() >= patience?).then_some(now.text)
-                        });
+                        let shown = (self.verified.as_ref())
+                            .filter(|_| suggested.is_none())
+                            .and_then(|verified| {
+                                let reading = &self.lane_reading;
+                                verified.on_screen(
+                                    &text,
+                                    chosen,
+                                    patience?,
+                                    reading,
+                                    &mut core.session,
+                                )
+                            });
                         if let Some(reading) = suggested {
                             core.session.set_reading(&reading);
                         }
@@ -1879,6 +1989,11 @@ impl State {
                 if let Err(code) = self.core(shared, conn) {
                     return Outcome::error(code);
                 }
+                if fixed.is_empty() {
+                    self.converting = true;
+                } else {
+                    self.end_updates(shared, conn);
+                }
                 let found = if fixed.is_empty()
                     && let Some(phrases) = self.live_phrases()
                 {
@@ -1918,6 +2033,7 @@ impl State {
                 if let Err(code) = self.core(shared, conn) {
                     return Outcome::error(code);
                 }
+                self.end_updates(shared, conn);
                 let alternative = self.unsure_alternative(&fixed);
                 let core = self.core.as_mut().expect("the core was just created");
                 let mut texts = if count == 0 {
@@ -1945,6 +2061,7 @@ impl State {
                 if let Err(code) = self.core(shared, conn) {
                     return Outcome::error(code);
                 }
+                self.end_updates(shared, conn);
                 let count = usize::from(count);
                 let continued = start > 0
                     && self

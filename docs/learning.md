@@ -299,6 +299,10 @@ other:
   lane already agrees with could correct the model for ever: there would be
   nothing to learn. The host notes a verified conversion as told before it
   sends it, so a commit that comes back at once is compared with it too.
+  When the lane sent two results for a reading
+  ([overtime](architecture.md#the-neural-lane)), a commit of the first
+  is a commit of what was shown and no correction of the second, unless the
+  user chose it from the list.
 * **The width of typed digits is not a correction.** Frontends show and
   commit the digits of a live composition full-width (`１００円`), where the
   host has them as typed (`100円`). The host compares and learns in its own
