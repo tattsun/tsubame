@@ -31,16 +31,18 @@ name: Release
 #
 # Only windows-sign, macos-sign and macos-manifest are in the `release`
 # environment, which a maintainer approves on GitHub, and only they see its
-# secrets. Each part asks when it is ready; a part that is ready after the
-# other was approved asks again. macos-sign and macos-manifest wait for the
-# approval together, so that one approval covers both: macos-sign holds the
-# Apple credentials, macos-manifest the CI key, and no job holds both. They
-# are asked for only after macos-sign-runner, which holds nothing, has got a
-# runner of macos-sign's kind, so that nobody approves a job for which
-# GitHub has no runner. They build nothing: they take the files the build
+# secrets. An approval covers the jobs that wait at that moment, so all
+# three need ask-together, which holds nothing and ends when both parts are
+# ready: they are asked for at once, and one approval covers them. A part
+# that failed is not waited for. macos-sign holds the Apple credentials,
+# macos-manifest the CI key, and no job holds both. The macOS part is ready
+# once macos-sign-runner, which holds nothing, has got a runner of
+# macos-sign's kind, so that nobody approves a job for which GitHub has no
+# runner. The signing jobs build nothing: they take the files the build
 # jobs made, check their SHA-256 and their provenance in this run, and
 # sign. scripts/check-workflows.py keeps this layout. No Windows job needs a
-# macOS job: Windows is published as soon as its part is done.
+# macOS job: Windows is published whatever becomes of the macOS part, and
+# running that part again touches no Windows job.
 #
 # What is released is what was tested: on the same commit, without caches,
 # windows.yml builds the package and tests it whole and macos.yml runs
@@ -149,6 +151,36 @@ jobs:
           RELEASE_FILES_CHANGED: ${{ inputs.release-files-changed }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/release-mode.sh
+
+  # Ends when both parts are ready to be signed, or will not be, so that
+  # GitHub asks for every signing job at once and one approval covers them
+  # (docs/release-ci.md, "One approval"). It reads the state of the two jobs
+  # it names from GitHub instead of needing them: what needs a job is run
+  # again with it, and a macOS part that is run again after Windows was
+  # published must not sign and publish Windows again. No `if:`: a signing
+  # job is skipped when a job it needs was. With one part it ends at once.
+  # In a rehearsal it waits as in a release, and nothing waits for it.
+  ask-together:
+    name: one approval for both parts, asked for when they are ready
+    needs: on-main
+    runs-on: ubuntu-latest
+    # Longer than the script waits (4 hours), which then lets each part ask.
+    timeout-minutes: 260
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Until both parts are ready, or will not be
+        env:
+          WINDOWS: ${{ needs.on-main.outputs.windows }}
+          MACOS: ${{ needs.on-main.outputs.macos }}
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          scripts/release-ask-together.sh "Windows: provenance of what was built"
+          "macOS: a runner for the signing, found before the approval"
 
   windows-test:
     name: build and test (windows.yml)
@@ -355,7 +387,7 @@ jobs:
     name: >-
       Windows: signed (after the approval)${{ needs.on-main.outputs.release-files-changed == 'true'
       && ' [release files changed: read the summary]' || '' }}
-    needs: [on-main, windows-package, windows-attest-built]
+    needs: [on-main, windows-package, windows-attest-built, ask-together]
     if: ${{ needs.on-main.outputs.signs == 'true' && needs.on-main.outputs.windows == 'true' }}
     environment: release
     runs-on: ubuntu-latest
@@ -846,11 +878,12 @@ jobs:
   # A runner of the kind macos-sign asks for, found before anybody is asked
   # to approve it. GitHub asks for an environment's approval before it looks
   # for the job's runner, and a macOS job that gets none is cancelled after
-  # about 15 minutes. This job needs what macos-sign needs and holds
-  # nothing: no checkout, no token, no secret, no environment. When it gets
-  # no runner, macos-sign is skipped and nobody is asked. An approval for
-  # nothing becomes rarer, not impossible: this runner is gone before
-  # macos-sign asks for one. When macos-sign got no runner, re-run this job,
+  # about 15 minutes. This job needs what macos-sign needs, but for
+  # ask-together, which waits for it, and holds nothing: no checkout, no
+  # token, no secret, no environment. When it gets no runner, macos-sign is
+  # skipped and nobody is asked to approve it. An approval for nothing
+  # becomes rarer, not impossible: this runner is gone before macos-sign
+  # asks for one. When macos-sign got no runner, re-run this job,
   # not the failed ones: GitHub runs the jobs that need it again, and asks
   # for the approval once this one has found a runner (docs/release.md,
   # "Running the macOS part again").
@@ -865,8 +898,7 @@ jobs:
       - name: A runner, as macos-sign will ask for
         run: echo "a runner for macos-sign is there now ($ImageOS, image $ImageVersion)"
 
-  # After the approval of the `release` environment (one more, when the
-  # Windows part was approved before this was ready). Builds and runs
+  # After the approval of the `release` environment. Builds and runs
   # nothing that was built: checks what macos-package made (SHA-256,
   # provenance in this run), puts the Developer ID identities from the .p12
   # (one with both, or one for each) into a keychain of its own, and signs,
@@ -878,7 +910,7 @@ jobs:
     name: >-
       macOS: signed and notarized (after the approval)${{ needs.on-main.outputs.release-files-changed == 'true'
       && ' [release files changed: read the summary]' || '' }}
-    needs: [on-main, macos-package, macos-attest-built, macos-sign-runner]
+    needs: [on-main, macos-package, macos-attest-built, macos-sign-runner, ask-together]
     if: ${{ needs.on-main.outputs.signs == 'true' && needs.on-main.outputs.macos == 'true' }}
     environment: release
     # As macos-package's (above).
@@ -953,7 +985,7 @@ jobs:
     name: >-
       macOS: the update manifest, signed by the CI key (after the approval)${{ needs.on-main.outputs.release-files-changed == 'true'
       && ' [release files changed: read the summary]' || '' }}
-    needs: [on-main, macos-package, macos-attest-built, macos-sign-runner]
+    needs: [on-main, macos-package, macos-attest-built, macos-sign-runner, ask-together]
     if: ${{ needs.on-main.outputs.signs == 'true' && needs.on-main.outputs.macos == 'true' && needs.on-main.outputs.ci-signs == 'true' }}
     environment: release
     runs-on: ubuntu-latest

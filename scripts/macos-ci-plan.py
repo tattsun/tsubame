@@ -82,7 +82,7 @@ NOT_INPUTS = re.compile(
     r"|fuzz/(?!seeds/).+"
     r"|deny\.toml|\.gitignore"
     # Scripts of the other checks, of the gate, and generators.
-    r"|scripts/(?:check-com-vtables|check-links|check-pe-imports|check-workflows|ci-build-cache"
+    r"|scripts/(?:check-com-vtables|check-links|check-pe-imports|check-workflows|ci-ask-together-test|ci-build-cache"
     r"|ci-docs-only|ci-gh-stand-in|ci-measured|ci-test|ci-thresholds|ci-windows-plan|contention-summary"
     r"|gen-cp932-table|key-timing|macos-ci-plan|make-icon"
     r"|release-sbom)\.py"
