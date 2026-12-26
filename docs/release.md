@@ -5,9 +5,9 @@ what must be set up in the repository first:
 [release-ci.md](release-ci.md).
 
 [`release.yml`](../.github/workflows/release.yml) builds, tests, signs and
-publishes a release after a maintainer approves it on GitHub. Windows and
-macOS are released independently: the Windows part is published as soon as
-it is done, and the macOS part adds its files to the same release.
+publishes a release after a maintainer approves it on GitHub, once for
+Windows and macOS. The Windows part is then published as soon as it is done,
+whatever becomes of the macOS part, which adds its files to the same release.
 
 Before a repository's first release, finish the settings in
 [release-ci.md](release-ci.md#repository-settings) and make the
@@ -41,8 +41,8 @@ file counts as changed.
    published last. The first job stops the run, with the list, when the
    input says otherwise than what changed. **Before the first release every
    release file counts as changed, so every run needs it until then.**
-4. **Approve it** ([The approval](#the-approval)): once for Windows, and
-   once more for macOS when its part is ready.
+4. **Approve it** ([The approval](#the-approval)), once, when both parts are
+   ready: about 35 minutes after the start.
 5. **Try the update** on a Windows computer that has an earlier version,
    with automatic updates switched on: `今すぐ確認する` on the settings'
    page `更新`. The updater's task then runs at once, as it does every day,
@@ -103,8 +103,8 @@ workflow artifacts for 14 days (what a rehearsal signed, 3 days).
 
 ## The approval
 
-When a signing job is ready, GitHub asks for the approval of the `release`
-environment. On the run's page: **Review deployments** → `release` →
+When both parts are ready to be signed, GitHub asks for the approval of the
+`release` environment. On the run's page: **Review deployments** → `release` →
 **Approve and deploy**. Look first:
 
 - **The run's name** has the version, the part and whether it publishes;
@@ -116,9 +116,21 @@ environment. On the run's page: **Review deployments** → `release` →
   are not those of the last release. The summary lists them, with a link to
   their changes when there is an earlier release, to read before approving.
 
-An approval covers the jobs that wait at that moment. `macos-sign` and
-`macos-manifest` wait together; they are usually ready later than
-`windows-sign`, and then ask again.
+One approval is for all the signing jobs: `windows-sign`, `macos-sign` and
+`macos-manifest` are asked for together. Until then the job `ask-together`
+runs, which waits for the later part, usually macOS
+([release-ci.md](release-ci.md#one-approval)). If the macOS part fails or
+gets no runner, the approval is asked for once that is certain, for Windows
+alone.
+
+It is asked for more than once only when
+
+- one part is more than an hour later than the other, or GitHub did not say
+  how far the run is. The run's page then has the warning *More than one
+  approval*, and each part asks when it is ready;
+- jobs are run again: what is signed again asks again.
+
+If `ask-together` itself failed, nobody was asked: run the failed jobs again.
 
 ## macOS
 
@@ -152,8 +164,9 @@ minutes. Within the run's 14 days, once the run has ended:
 | `macos-sign` got no runner after the approval | the job `macos-sign-runner` alone (**Re-run job** in its menu, or `gh run rerun --job <its job id>`). The jobs that need it run again, and the approval is asked for once a runner was found. Re-running the failed jobs would not look for one first |
 | `macos-manifest` failed after `macos-sign` succeeded | the failed jobs: it takes the package that is signed already. If the cause was in the repository, a new run |
 
-The signing jobs ask for the approval each time they run. Later than 14
-days, start the macOS part alone on the tag
+The signing jobs ask for the approval each time they run. None of these runs
+a Windows job again that succeeded, so what was published stays as it is.
+Later than 14 days, start the macOS part alone on the tag
 ([Starting a run](#starting-a-run)).
 
 ### The fallback: signing on your own Mac

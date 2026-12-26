@@ -47,5 +47,5 @@ else
     printf '### Published\n\n%s is the latest release, with the Windows files.\n' "$TAG" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 fi
 if [ "$MACOS_FOLLOWS" = true ]; then
-    printf '\nThe Mac part of this run is still on its way. When `macos-sign` reaches its approval, GitHub asks for it again: approve it then, and `macos-attach` adds the Mac files to %s.\n' "$TAG" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    printf '\nThe Mac part of this run is still on its way: when it is done, `macos-attach` adds the Mac files to %s. Usually it needs no other approval. GitHub asks again only when each part asked for its own (this run then has a warning, *More than one approval*) or when jobs are run again.\n' "$TAG" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 fi

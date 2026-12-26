@@ -218,7 +218,13 @@ esac
     fi
     echo "| The CI key signs in this run | $ci_signs |"
     echo "| Authenticode | $signing |"
-    echo "| Approvals | each signing job asks when it is ready (Windows: \`windows-sign\`; macOS: \`macos-sign\`). An approval covers the jobs that wait at that moment: a part that is ready later asks again |"
+    if [ "$signs" = false ]; then
+        echo "| Approvals | none: nothing here is signed with a real credential |"
+    elif [ "$PART" = both ]; then
+        echo "| Approvals | one, for both parts: \`ask-together\` waits until both are ready, and a part that failed is not waited for |"
+    else
+        echo "| Approvals | one, when the part is ready |"
+    fi
     echo "| $listed | ${#changed[@]} |"
     if [ "$files_changed" = true ]; then
         echo

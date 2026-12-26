@@ -61,6 +61,15 @@ and fails if there is none. The rules:
     `macos-manifest` signs the macOS update manifest. `macos-manifest`
     needs exactly what `macos-sign` needs, so that the two wait for the
     approval together and one approval covers both;
+  - every signing job needs `ask-together`, which ends when both parts are
+    ready, so that one approval covers them all. It needs `on-main` alone
+    and names the two jobs it waits for (TOGETHER_FOR) by their `name:`:
+    a part that failed does not skip the other's signing, and a part that
+    is run again does not run the other's jobs again. It has no `if:`
+    (skipped, it would skip the signing), is granted `contents: read` and
+    `actions: read`, uses no action but checkout and runs only what the
+    allowlist below names; and neither job it waits for needs it, directly
+    or through others;
   - the signing jobs use no action but checkout, download-artifact,
     upload-artifact and SignPath's, and are granted `contents: read` and
     `attestations: read`, nothing else; `macos-manifest`, which waits
@@ -95,7 +104,8 @@ and fails if there is none. The rules:
     (`TSUBAME_MACOS_PACKAGE_RUNNER`), so that package-typed tries a
     package built as a release is;
   - a signing job on a macOS runner needs a job `<signing job>-runner` on
-    the same label, which needs what the signing job needs, is granted
+    the same label, which needs what the signing job needs (but
+    `ask-together`, which waits for it), is granted
     nothing (`permissions: {}`), uses no action, runs only what the
     allowlist above names, and has `needs.on-main.outputs.signs == 'true'`
     as an `&&` term of its `if:`, with no `||`. GitHub asks for an
@@ -428,6 +438,12 @@ SIGNING_GRANTS = {
     # It finds macos-sign's state and artifact in this run.
     "macos-manifest": {"contents": 1, "actions": 1},
 }
+# The job every signing job needs, so that GitHub asks for all of them at
+# once, and the last job of each part before its signing, which it waits for
+# (scripts/release-ask-together.sh).
+TOGETHER = "ask-together"
+TOGETHER_FOR = ("windows-attest-built", "macos-sign-runner")
+TOGETHER_SCRIPT = "scripts/release-ask-together.sh"
 # The secrets no one job may hold together: the CI key that signs the
 # update manifests, and the Apple credentials that sign and notarize.
 CI_KEY_SECRET = "UPDATE_CI_KEY"
@@ -798,6 +814,7 @@ RELEASE_SCRIPTS = (
     "scripts/release-sign-macos.sh",
     "scripts/release-sign-macos-manifest.sh",
     "scripts/release-wait-macos-signed.sh",
+    TOGETHER_SCRIPT,
 )
 
 
@@ -1005,7 +1022,7 @@ def check_release_layout(name, lines, read):
                     problems.append(f"{name}:{found[standin][0] + 1}: the stand-in `{standin}` does not run {path}, as `{job}` does")
         elif environment is not None:
             problems.append(f"{where}: `{job}` names an environment; only {' and '.join(SIGNING_JOBS)} do")
-        if job in SIGNING_JOBS or job in PUBLISHING_JOBS or "-attest-" in job:
+        if job in SIGNING_JOBS or job in PUBLISHING_JOBS or "-attest-" in job or job == TOGETHER:
             for n, why in not_allowed(lines, start, end):
                 problems.append(f"{name}:{n + 1}: `{job}` {why}")
             reached = {}
@@ -1037,6 +1054,8 @@ def check_release_layout(name, lines, read):
             problems.append(f"{where}: the stand-in `{job}` can run outside a rehearsal: its `if:` needs `{REHEARSAL}` as an `&&` term, with no `||`")
         if not job.startswith("macos") and reaches(job, macos):
             problems.append(f"{where}: `{job}` waits for a macOS job; Windows never waits for macOS")
+
+    problems += check_together(name, lines, found, graph, reaches)
 
     def label_of(job):
         start, end = found[job]
@@ -1071,7 +1090,7 @@ def check_release_layout(name, lines, read):
             continue
         start, end = found[ready]
         ready_where = f"{name}:{start + 1}"
-        before = set(graph[job]) - {ready}
+        before = set(graph[job]) - {ready, TOGETHER}
         if ready not in graph[job]:
             problems.append(f"{where}: `{job}` does not need `{ready}`")
         if label_of(ready) != label:
@@ -1091,6 +1110,54 @@ def check_release_layout(name, lines, read):
             problems.append(f"{ready_where}: `{ready}` runs without `{SIGNS}` as an `&&` term of its `if:`, with no `||`")
         for n, why in not_allowed(lines, start, end):
             problems.append(f"{name}:{n + 1}: `{ready}` {why}")
+    return problems
+
+
+def check_together(name, lines, found, graph, reaches):
+    """One approval for both parts: the job TOGETHER, in a release.yml that
+    signs both (see the top of this file)."""
+    if TOGETHER not in found:
+        if {"windows-sign", "macos-sign"} <= set(found):
+            return [f"{name}: no job `{TOGETHER}`: each part would ask for an approval of its own"]
+        return []
+    start, end = found[TOGETHER]
+    where = f"{name}:{start + 1}"
+    problems = [
+        f"{name}:{found[job][0] + 1}: `{job}` does not need `{TOGETHER}`, so that it asks for an approval of its own"
+        for job in SIGNING_JOBS
+        if job in found and TOGETHER not in graph[job]
+    ]
+    if graph[TOGETHER] != ["on-main"]:
+        problems.append(
+            f"{where}: `{TOGETHER}` needs {', '.join(graph[TOGETHER]) or 'nothing'}; it needs `on-main` alone, or one part's"
+            " failure, or running it again, reaches the other part"
+        )
+    if key_of_job(lines, start, end, "if") is not None:
+        problems.append(f"{where}: `{TOGETHER}` has an `if:`; skipped, it would skip the signing jobs")
+    at = key_of_job(lines, start, end, "permissions")
+    if at is None or permissions_at(lines, at) != (0, {"contents": 1, "actions": 1}):
+        problems.append(f"{where}: `{TOGETHER}` is granted other than `contents: read` and `actions: read`")
+    for n in range(start, end):
+        action = value(code(lines[n]), "uses")
+        if action is not None and not action.lower().startswith("actions/checkout@"):
+            problems.append(f"{name}:{n + 1}: `{TOGETHER}` uses `{action}`; it only waits")
+    names = []
+    for job in TOGETHER_FOR:
+        if job not in found:
+            problems.append(f"{where}: `{TOGETHER}` waits for `{job}`, which is not there")
+            continue
+        if reaches(job, {TOGETHER}):
+            problems.append(f"{name}:{found[job][0] + 1}: `{job}` needs `{TOGETHER}`, which waits for it")
+        at = key_of_job(lines, *found[job], "name")
+        names.append(value(lines[at], "name") if at is not None else job)
+    runs = [
+        [word.strip("'\"") for word in words]
+        for n, _, script in run_blocks(lines)
+        if start < n < end
+        for words in commands(as_run(lines, n, script)) or []
+    ]
+    if [TOGETHER_SCRIPT, *names] not in runs:
+        problems.append(f"{where}: `{TOGETHER}` does not run `{TOGETHER_SCRIPT}` with the names of the jobs it waits for ({'; '.join(names)})")
     return problems
 
 
@@ -2236,6 +2303,109 @@ jobs:
     print("self-test: the CI key and the Apple credentials are apart, and one approval covers both")
 
 
+def self_test_together():
+    """ask-together: every signing job asked for at once, and neither part
+    in the other's way."""
+    release = """on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  on-main:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo
+  ask-together:
+    needs: on-main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          scripts/release-ask-together.sh "Windows: what was built"
+          "macOS: a runner, found"
+  windows-attest-built:
+    name: "Windows: what was built"
+    needs: on-main
+    if: ${{ needs.on-main.outputs.signs == 'true' }}
+    steps:
+      - run: echo
+  windows-sign:
+    needs: [on-main, windows-attest-built, ask-together]
+    if: ${{ needs.on-main.outputs.signs == 'true' }}
+    environment: release
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - run: echo
+  macos-sign-runner:
+    name: "macOS: a runner, found"
+    needs: on-main
+    if: ${{ needs.on-main.outputs.signs == 'true' }}
+    runs-on: macos-15
+    permissions: {}
+    steps:
+      - run: echo
+  macos-sign:
+    needs: [on-main, macos-sign-runner, ask-together]
+    if: ${{ needs.on-main.outputs.signs == 'true' }}
+    environment: release
+    runs-on: macos-15
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - run: echo
+"""
+    def read(path):
+        return {
+            "scripts/release-mode.sh": "critical() {\n    case \"$1\" in\n        scripts/release-*) return 0 ;;\n    esac\n",
+            TOGETHER_SCRIPT: "set -e\nsleep 20\n",
+        }.get(path)
+
+    def layout(text):
+        return check_release_layout("release.yml", text.splitlines(), read)
+
+    assert layout(release) == [], layout(release)
+    begin, end = release.index("  ask-together:\n"), release.index("  windows-attest-built:\n")
+    job = release[begin:end]
+    for what, text in {
+        "no job that waits for both parts": release.replace(job, "").replace(", ask-together]", "]"),
+        "Windows signed without it": release.replace("windows-attest-built, ask-together]", "windows-attest-built]"),
+        "macOS signed without it": release.replace("macos-sign-runner, ask-together]", "macos-sign-runner]"),
+        "it needs the macOS part": release.replace(job, job.replace("needs: on-main", "needs: [on-main, macos-sign-runner]")),
+        "it needs the Windows part": release.replace(job, job.replace("needs: on-main", "needs: [on-main, windows-attest-built]")),
+        "it may be skipped": release.replace(job, job.replace("    needs: on-main\n", "    needs: on-main\n    if: ${{ needs.on-main.outputs.signs == 'true' }}\n")),
+        "it is in the environment": release.replace(job, job.replace("    needs: on-main\n", "    needs: on-main\n    environment: release\n")),
+        "it has a secret": release.replace(job, job.replace("github.token", "secrets.KEY")),
+        "it may write": release.replace(job, job.replace("actions: read", "actions: write")),
+        "it has the default token": release.replace(job, job.replace("    permissions:\n      contents: read\n      actions: read\n", "")),
+        "it uses another action": release.replace(job, job.replace("actions/checkout@", "actions/setup-node@")),
+        "it runs something else": release.replace(job, job.replace("scripts/release-ask-together.sh", "scripts/wait.sh")),
+        "it builds": release.replace(job, job + "      - run: cargo build\n"),
+        "a job it waits for has another name": release.replace('    name: "macOS: a runner, found"\n', '    name: "macOS: a runner"\n'),
+        "a job it waits for has no name": release.replace('    name: "Windows: what was built"\n', ""),
+        "it names one job alone": release.replace('\n          "macOS: a runner, found"', ""),
+        "a job it waits for is gone": release.replace("windows-attest-built", "windows-attest-made"),
+        "a job it waits for needs it": release.replace(
+            '    name: "macOS: a runner, found"\n    needs: on-main\n', '    name: "macOS: a runner, found"\n    needs: [on-main, ask-together]\n'
+        ),
+        "a job it waits for needs it through another": release.replace(
+            '    name: "Windows: what was built"\n    needs: on-main\n', '    name: "Windows: what was built"\n    needs: [on-main, notes]\n'
+        ) + "  notes:\n    needs: [on-main, ask-together]\n    steps:\n      - run: echo\n",
+    }.items():
+        assert text != release, what
+        assert layout(text), f"self-test: {what} was not caught"
+    print("self-test: both parts are asked for at once, and neither is in the other's way")
+
+
 def self_test_marked():
     listed = "critical() {\n    case \"$1\" in\n        scripts/release-* | a/one/* | \\\n            a/two/*) return 0 ;;\n    esac\n"
 
@@ -2981,6 +3151,7 @@ def main(arguments):
         self_test_release_mode()
         self_test_package_runners()
         self_test_manifest_job()
+        self_test_together()
         self_test_build_caches()
         self_test_parts()
         self_test_marked()
