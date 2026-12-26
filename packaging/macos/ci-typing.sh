@@ -175,9 +175,29 @@ round_log() {
 # question of macOS's own in front of them can get keys while the
 # application typed into is the active one.
 typed() {
-  typed_process=$1 typed_from=$(clock) typed_before=$("$tools/ax" windows 2>&1)
+  typed_process=$1 typed_word=$2 typed_from=$(clock) typed_before=$("$tools/ax" windows 2>&1)
   "$tools/type-keys" "$2"
   typed_after=$("$tools/ax" windows 2>&1)
+}
+# keys_handed <from>: the key presses macOS has handed to applications since
+# then, as count-keys wrote them down: how many, and how many ms after it
+# each came.
+handed="$evidence/keys-handed.txt"
+keys_handed() {
+  awk -v from="$1" 'function ms(t, p) { split(t, p, "[:.]"); return ((p[1] * 60 + p[2]) * 60 + p[3]) * 1000 + p[4] }
+    BEGIN { split(from, start, " ") }
+    / not counting/ { print "      " $0; next }
+    ($1 " " $2) >= from && $3 ~ /^[0-9]+$/ {
+      if (!($3 in n)) order[++pids] = $3
+      n[$3]++; at[$3] = at[$3] " " (ms($2) - ms(start[2]))
+    }
+    END { for (i = 1; i <= pids; i++) print order[i], n[order[i]], at[order[i]] }' "$handed" |
+    while read -r pid count at; do
+      case $pid in
+        *[!0-9]*) echo "      $pid $count $at" ;;
+        *) echo "      $count to $(basename "$(ps -o comm= -p "$pid" 2> /dev/null || echo "a process that has ended")") ($pid), ms after it: $at" ;;
+      esac
+    done
 }
 # typed_log: for a word that is not in the application, what `typed` kept
 # and what was logged since.
@@ -187,6 +207,8 @@ typed_log() {
   echo "    before the first key, $typed_before"
   echo "    after the last one, $typed_after"
   echo "    now, $("$tools/ax" windows 2>&1)"
+  echo "    the key presses macOS handed to applications since $typed_from (the word has ${#typed_word}; the keys typed after it count too):"
+  keys_handed "$typed_from"
   # The log arrives a moment late.
   sleep 2
   log show --start "${typed_from%.*}" --style compact \
@@ -252,9 +274,14 @@ plutil -extract TsubameHostCodeHash raw -o - "$installed/Contents/Info.plist" |
   sed 's/^/the host'"'"'s code hash the input method requires: /'
 
 step "tools"
-for tool in tis type-keys ax; do
+for tool in tis type-keys ax count-keys; do
   swiftc -O -swift-version 5 "$here/$tool.swift" -o "$tools/$tool"
 done
+# When macOS hands a key press to which process, from here to the end, for
+# typed_log. Never which key.
+"$tools/count-keys" > "$handed" 2>&1 &
+counting=$!
+trap 'kill "$counting" 2> /dev/null' EXIT
 # A copy of the command-line tool signed as tsubame's (sign-cli.sh) asks
 # the host's Mach service, as the tool does on macOS. A release's host
 # answers no command-line tool, which no team signs (docs/ipc-security.md),
@@ -1855,15 +1882,35 @@ questions() {
 }
 asked() { [ "$(questions)" -gt 0 ]; }
 not_running() { ! running; }
+# why_not_started <time>: what there is to see when macOS has not started the
+# input method again after that time: the input source chosen, what the
+# window says, and what macOS's agent for input methods logged. The agent
+# starts them when an application asks for one, and says when it cannot. It
+# also stops starting one that ended too often in some minutes, so what it
+# says of ends counts from the start of this script.
+why_not_started() {
+  local log="$evidence/late-host-agent.txt"
+  echo "    the input source chosen: $("$tools/tis" current)"
+  echo "    the window:"
+  sed 's/^/      /' "$late_state" 2> /dev/null
+  shot late-host-not-started
+  log show --start "$began" --style compact --predicate 'process == "imklaunchagent"' > "$log" 2> /dev/null || true
+  echo "    macOS's agent for input methods, of ends and of starts that failed ($(grep -c IMDiedCallback "$log") lines of ends since this script began):"
+  grep -E "IMDiedCallback|died too many times|LaunchInputMethod" "$log" | tail -n 12 | cut -c1-240 | sed 's/^/      /'
+  echo "    and of being asked for one, since the input method was ended:"
+  awk -v from="$1" '($1 " " $2) >= from' "$log" | grep -E "LAUNCH:|IMKXPCEndpoint" |
+    tail -n 20 | cut -c1-240 | sed 's/^/      /'
+}
 # late_probe <the host's process id>
 late_probe() {
-  local late_host=$1 streaming before
+  local late_host=$1 streaming before ended
   [ -n "$late_host" ] || { echo "    the host is not running"; return 1; }
   before=$(pgrep -x tsubame)
   log stream --style compact --predicate 'process == "tsubame"' > "$late_log" 2>&1 &
   streaming=$!
   sleep 2
   kill -STOP "$late_host"
+  ended=$(clock)
   pkill -x tsubame
   echo "    the host ($late_host) is stopped, and the input method (${before:-none}) was ended"
   wait_for 50 not_running || echo "    the input method did not end"
@@ -1875,6 +1922,7 @@ late_probe() {
     kill "$streaming" 2> /dev/null
     wait "$streaming" 2> /dev/null
     echo "    no input method asked the host for a connection within 15 s (running: $(pgrep -x tsubame || echo none)): not checked"
+    why_not_started "$ended"
     return 1
   fi
   sleep 0.5
