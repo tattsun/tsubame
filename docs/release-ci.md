@@ -19,8 +19,9 @@ Five rules shape it:
   The workspace's tests on Linux and Windows are not run again: they are in
   `main`'s own runs, which whoever makes the release looks at first
   ([release.md](release.md#each-release)).
-- **Windows never waits for macOS.** The macOS part adds its files to the
-  release later.
+- **Windows does not depend on macOS.** Both parts are
+  [approved together](#one-approval), but a macOS part that fails holds
+  nothing up, and it adds its files to the release later.
 - **The updaters trust signatures, not the place a file is in.** The files
   of a release can be replaced by whoever may write to the repository, but
   the updaters install nothing that the signed
@@ -69,6 +70,12 @@ flowchart LR
   on-main --> windows-test
   windows-test --> windows-package
   windows-package --> windows-attest-built
+  on-main --> ask-together
+  windows-attest-built -.-> ask-together
+  macos-sign-runner -.-> ask-together
+  ask-together --> windows-sign
+  ask-together --> macos-sign
+  ask-together --> macos-manifest
   windows-attest-built --> windows-sign
   windows-sign --> windows-verify
   windows-verify --> windows-attest-signed
@@ -91,6 +98,7 @@ flowchart LR
 | Job | Runs on | Token | Secrets | What it does |
 |---|---|---|---|---|
 | `on-main` | Ubuntu | `contents: read` | | the inputs, the commit, the mode |
+| `ask-together` | Ubuntu | `contents: read`, `actions: read` | | ends when both parts are ready, so that one approval covers them |
 | `windows-test` | `windows.yml` | `contents: read`, `actions: read` | | builds the package, installs it, types through it and tests the installer |
 | `windows-package` | Windows | `contents: read` | | builds the installer, with the model, and its bill of materials |
 | `windows-attest-built` | Ubuntu | `id-token: write`, `attestations: write` | | the provenance of what was built |
@@ -133,6 +141,40 @@ keys go into an `ssh-agent` started in that step and never onto the disk.
 What must be a file (each `.p12`, the notary key, the keychain) lies in the
 runner's temporary directory, readable by that user alone, and is deleted
 in the same job.
+
+### One approval
+
+GitHub's approval covers the jobs that wait for it at that moment. So the
+three signing jobs all need `ask-together`
+([`release-ask-together.sh`](../scripts/release-ask-together.sh)), and are
+asked for at the same time when it ends. In a run of both parts it ends when
+`windows-attest-built` and `macos-sign-runner`, the last jobs before the
+signing, have both ended, in whatever way; with one part, at once.
+
+- **It reads how far the two jobs are, every 20 seconds, and does not need
+  them.** When a job is run again, GitHub also runs again every job that needs
+  it. If a Windows job needed one of the macOS part, running that part again
+  after Windows was published would sign and publish Windows again; the
+  release exists by then, so that would fail, and the macOS files would not be
+  added.
+- **It lets nothing pass that would not pass without it.** It holds no
+  secret, and it does not fail because of what it sees: each signing job runs
+  exactly when its own part succeeded.
+- **It does not wait for ever.** It ends 60 minutes after the first part was
+  ready, after 4 hours, and when GitHub has not answered for 10 minutes. Each
+  part then asks for itself, and the run has a warning.
+- **Waiting costs no macOS runner**, and no time of a signing job: a job's
+  limit counts from when it has its runner. GitHub lets a run wait 30 days for
+  an approval.
+
+Windows is published later for it, by as much as macOS is ready later: 10 to
+20 minutes so far, and less when nobody would have approved at once. If the
+job itself is lost, its runner for example, nobody is asked, and the failed
+jobs, run again, ask at once. In a rehearsal it waits as in a release; there
+only `windows-verify` runs after it, because it waits for the result of
+`windows-sign`, which is skipped once `ask-together` has ended.
+[`ci-ask-together-test.py`](../scripts/ci-ask-together-test.py) tries it in
+every pull request.
 
 ### Windows
 
@@ -179,7 +221,9 @@ in the same job.
   none is cancelled after about 15 minutes. `macos-sign-runner` finds one
   first; when there is none, `macos-sign` is skipped and nobody is asked.
   That makes an approval for nothing rarer, not impossible: the runner it
-  found is gone when `macos-sign` asks for its own.
+  found is gone when `macos-sign` asks for its own. It is the last job
+  before `ask-together` ends, so when macOS is the later part, as it usually
+  is, the approval is asked for seconds after a runner was there.
 - **`macos-sign`** makes a keychain from the `.p12` files
   ([`release-keychain-macos.sh`](../scripts/release-keychain-macos.sh)),
   signs every program with the hardened runtime and its entitlements from
@@ -288,6 +332,8 @@ runs it, and its beginning has every rule. For `release.yml`:
 - only the attest jobs (and the call of `macos.yml`) may sign attestations,
   and only `windows-publish` and `macos-attach` may write to the repository,
   in a release, after a signing job;
+- every signing job needs `ask-together`, which needs `on-main` alone, has no
+  `if:` and no secret, and names the two jobs it waits for as they are named;
 - no Windows job needs a macOS job;
 - the stand-ins run in rehearsals only, with the same signing scripts;
 - the jobs that make the macOS package run on one label, and `macos-sign`
