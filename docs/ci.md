@@ -282,7 +282,9 @@ of them are.
 
 **The statuses.** `failure` means that a step failed, `error` that it could
 not be tested, a step that had to be skipped among it: `macOS` does not pass
-on steps that did not run. The exceptions say so in its description: `off`,
+on steps that did not run. When a job on GitHub's runners got none in time,
+the others still count: `macOS` is `failure` if one of them failed, and
+`error` otherwise. The exceptions say so in its description: `off`,
 and a pull request that changes nothing the macOS jobs read. A merge does not
 wait for `macOS`: it is not one of the [required checks](#the-ruleset).
 
@@ -461,8 +463,10 @@ service (`tsubame_tsf.dll`, 64-bit) of the version given, from that version's
 own source and lock file, and times keys through both builds on the same
 runner, with the same installed host: `tsubame-tsf-probe timing` runs twelve
 times, in the order `base, this, this, base` three times over, each run a
-process of its own at medium integrity. `scripts/key-timing.py` prints the
-comparison in the job's summary.
+process of its own at medium integrity. The probe makes sure of an engine
+host of that level before it types: the one that is running, or one it
+starts, since a job's earlier steps may leave none. `scripts/key-timing.py`
+prints the comparison in the job's summary.
 
 A run types twelve everyday words into a rich edit and a plain edit control,
 twice each, at one key every 40 ms and again as bursts, with learning off. In

@@ -1930,6 +1930,28 @@ def self_test_gate():
                 assert got[1:] == [[], []], f"self-test: {what} with the repository {repository!r}: {got}"
         got = gate("result", SWITCH="mac", PATH_TAKEN="hosted", HOSTED="success", ASK="success")
         assert got[2] == ["success passed on GitHub's macOS runners"], f"self-test: the result of GitHub's runners was not posted: {got}"
+        # Their result when not every job ran: `abandoned`, whatever the
+        # others did. A job that failed is told; nothing but `success` passes.
+        jobs_of = there / "jobs"
+        jobs_of.write_text('#!/bin/bash\ncase "$*" in */actions/runs/7/jobs*) printf %s "$RAN" ;; esac\n', encoding="utf-8")
+        jobs_of.chmod(0o755)
+
+        def result(hosted, *ran):
+            """What `result` posts when the called workflow's result is
+            `hosted` and its jobs ended as `ran` (none: no answer)."""
+            ran = json.dumps({"jobs": [{"name": f"job {number}", "conclusion": conclusion} for number, conclusion in enumerate(ran)]}) if ran else ""
+            return gate("result", SWITCH="mac", PATH_TAKEN="hosted", HOSTED=hosted, ASK="success", ANSWERS=str(jobs_of), RAN=ran)[2]
+
+        failed, others = ["failure failed on GitHub's macOS runners"], ("success", "skipped", "cancelled", None)
+        for hosted, left in (("abandoned", ["error GitHub's macOS runners did not run every job (abandoned)"]), ("cancelled", [])):
+            for ran, want in ((("failure", *others), failed), ((*others, "timed_out"), failed), (others, left), (("success",), left), ((), left)):
+                got = result(hosted, *ran)
+                assert got == want, f"self-test: the hosted jobs' result {hosted}, their conclusions {ran}: posted {got}, not {want}"
+        for hosted in ("skipped", "timed_out", "something new", ""):
+            for ran in (("success",), ("failure",), ()):
+                got = result(hosted, *ran)
+                assert got and not got[0].startswith("success"), f"self-test: the hosted jobs' result {hosted!r} was posted as {got}"
+        assert result("failure", "success") == failed, "self-test: a hosted run that failed was not posted as failed"
         # With one, it is asked, and only it. (No answer here: GitHub's runners.)
         got = gate("ask", SWITCH="mac", CI_REPOSITORY="someone/checks", FRESH="true")
         assert got[0] == ["path=hosted"] and got[1][1].startswith("https://api.github.com/repos/someone/checks/actions/workflows/macos.yml/dispatches"), f"self-test: the repository named was not asked: {got}"

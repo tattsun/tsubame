@@ -138,6 +138,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      # Which of this run's jobs failed, when the hosted ones did not all run.
+      actions: read
       contents: read
       statuses: write
     steps:
