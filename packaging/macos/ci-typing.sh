@@ -17,11 +17,13 @@
 #
 # Changes the user's input methods and launch agents: for CI runners only.
 # Exit status 0 only if every application ends up with the converted
-# text, the candidate window opens under the phrase in text-probe, 英数
-# and かな switch Japanese input off and on there, Up from the first
-# candidate goes to the block of character forms at the bottom of the list
-# and Return commits the one chosen there, a window that is slow
-# to say where the text is while it handles a key gets every key, one
+# text, a word whose last ん was typed with one n is converted whole (by
+# Return and by a pause), the candidate window opens under the phrase in
+# text-probe, 英数 and かな switch Japanese input off and on there, Up
+# from the first candidate goes to the block of character forms at the
+# bottom of the list and Return commits the one chosen there, a window
+# that is slow to say where the text is while it handles a key gets every
+# key, one
 # that answers with values that cannot be does not end the input method,
 # one with secure input on gets every key as it was typed, with nothing
 # composed or learned, no key event that an application makes itself
@@ -475,6 +477,43 @@ esac
 # went wrong does not fail those after it.
 held_text() { sed -n 's/^text=//p' "$state"; }
 marked_text() { sed -n 's/^marked=//p' "$state"; }
+
+step "a word that ends in one n: nihon, Return; nihon, a pause, Return"
+# Live conversion is on by default (docs/live-conversion.md, "An `n` at the
+# end"). 日本 is the first conversion of にほん in the test dictionary and in
+# Mozc's; the reading without its last key, にほ, has another or none.
+step_from=$(clock)
+one_n_done() { [ "$(held_text)" = "${before}日本" ] && probe_has "marked="; }
+one_n_shown() { probe_has "marked=日本" || one_n_done; }
+one_n_probe() {
+  local shown
+  # Return soon after the last key: the first one shows the conversion, the
+  # second commits it. (On a slow runner the pause may have shown it
+  # already, and the first commits.)
+  before=$(held_text)
+  "$tools/type-keys" nihon return
+  wait_for 30 one_n_shown
+  shown=$(marked_text)
+  echo "    nihon, Return: marked ${shown:-(nothing)}"
+  shot one-n-return
+  [ -n "$shown" ] && "$tools/type-keys" return
+  wait_for 30 one_n_done || { show; return 1; }
+  # Without Return: the pause converts it, and one Return commits.
+  before=$(held_text)
+  "$tools/type-keys" nihon
+  echo "    nihon: marked $(marked_text)"
+  wait_for 30 probe_has "marked=日本"
+  shown=$(marked_text)
+  echo "    after a pause: marked ${shown:-(nothing)}"
+  shot one-n-pause
+  "$tools/type-keys" return
+  wait_for 30 one_n_done
+  show
+  [ "$shown" = 日本 ] && one_n_done
+}
+one_n_probe
+in_one_n=$?
+[ "$in_one_n" -eq 0 ] || probe_log "$step_from"
 
 step "the candidate window: neko, Space, Space, Return"
 # The dictionary the host converts with decides which candidates come
@@ -1944,6 +1983,8 @@ step "result"
   echo "TextEdit does not hold 日本語"
 [ "$in_probe" -eq 0 ] && echo "text-probe: typed nihongo, Space, Return; it holds 日本語" ||
   echo "text-probe does not hold 日本語"
+[ "$in_one_n" -eq 0 ] && echo "nihon with one n at the end was converted to 日本, by Return and by a pause" ||
+  echo "nihon with one n at the end was not converted to 日本: see the step above"
 [ "$in_window" -eq 0 ] && echo "the candidate window opened under the phrase, and Return chose the second candidate ($second) from it" ||
   echo "the candidate window was not as expected"
 [ "$in_modes" -eq 0 ] && echo "英数 and かな switched Japanese input off and on" ||
@@ -1983,7 +2024,7 @@ for app in terminal safari chrome; do
   status_var="in_$app"
   [ "${!status_var}" -eq 0 ] && echo "$app: 日本語 typed and committed" || echo "$app: 日本語 not found"
 done
-[ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_window" -eq 0 ] &&
+[ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_one_n" -eq 0 ] && [ "$in_window" -eq 0 ] &&
   [ "$in_modes" -eq 0 ] && [ "$in_forms" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
   [ "$in_hostile" -eq 0 ] && [ "$in_secure" -eq 0 ] && [ "$in_fed" -eq 0 ] &&
   [ "$in_first" -eq 0 ] && [ "$in_left" -eq 0 ] && [ "$in_privacy" -eq 0 ] && [ "$in_menu" -eq 0 ] && [ "$in_late" -eq 0 ] &&
