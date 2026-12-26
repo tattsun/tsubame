@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
-use tsubame_core::live::{Decided, Order, State as Shown};
+use tsubame_core::live::{Decided, Live, Order, Pending, State as Shown};
 use tsubame_core::{AddedWord, Composer, EntryError, Made, RomajiTable, Session, SuggestOptions};
 use tsubame_ipc::proto::codec::{
     DecodeError, ENTRY_LIST_OVERHEAD, LIST_OVERHEAD, PHRASE_LIST_OVERHEAD, RECONVERSION_OVERHEAD,
@@ -1006,53 +1006,65 @@ impl State {
     /// What the frontend shows for the composition: the policy's pieces
     /// for a live one, the reading as typed otherwise.
     fn display(&self) -> Display {
-        let (kana, pending) = match &self.core {
-            Some(core) => (core.composer.kana(), core.composer.pending()),
-            None => ("", ""),
-        };
-        let before = format!("{}{kana}", self.base);
-        let reading = format!("{before}{}", self.after);
-        let policy = self
+        let screen = self
             .live
             .as_ref()
             .and_then(|composing| composing.policy.as_ref())
-            .filter(|policy| policy.reading() == reading);
+            .zip(self.core.as_ref())
+            .filter(|(policy, core)| policy.reading() == core.session.reading())
+            .map(|(policy, _)| policy.screen());
+        let live = screen.is_some();
         let unsure = self.live.as_ref().is_some_and(|composing| composing.unsure);
         let model_changed = self
             .live
             .as_ref()
             .is_some_and(|composing| composing.model_changed);
-        let pieces = match policy {
-            Some(policy) => policy
-                .pieces()
-                .into_iter()
-                .map(|piece| DisplayPiece {
-                    chars: (piece.end - piece.start) as u16,
-                    state: piece_state(piece.state),
-                    settled: piece.settled,
-                    unsure: unsure && piece.unsure,
-                    model_changed: model_changed && piece.model_changed,
-                    text: piece.text,
-                })
-                .collect(),
-            None if reading.is_empty() => Vec::new(),
-            None => vec![DisplayPiece {
-                chars: reading.chars().count() as u16,
-                state: PieceState::Kana,
-                settled: false,
-                unsure: false,
-                model_changed: false,
-                text: reading.clone(),
-            }],
+        let (reading, caret, pending, pieces) = match screen {
+            Some(screen) => {
+                let pieces = screen
+                    .pieces
+                    .into_iter()
+                    .map(|piece| DisplayPiece {
+                        chars: (piece.end - piece.start) as u16,
+                        state: piece_state(piece.state),
+                        settled: piece.settled,
+                        unsure: unsure && piece.unsure,
+                        model_changed: model_changed && piece.model_changed,
+                        text: piece.text,
+                    })
+                    .collect();
+                (screen.reading, screen.caret, screen.pending, pieces)
+            }
+            None => {
+                let (kana, pending) = match &self.core {
+                    Some(core) => (core.composer.kana(), core.composer.pending()),
+                    None => ("", ""),
+                };
+                let before = format!("{}{kana}", self.base);
+                let reading = format!("{before}{}", self.after);
+                let pieces = if reading.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![DisplayPiece {
+                        chars: reading.chars().count() as u16,
+                        state: PieceState::Kana,
+                        settled: false,
+                        unsure: false,
+                        model_changed: false,
+                        text: reading.clone(),
+                    }]
+                };
+                (reading, before.chars().count(), pending.to_string(), pieces)
+            }
         };
         let mut display = Display {
             revision: self.revision,
-            live: policy.is_some(),
+            live,
             changed: false,
             more: self.live.as_ref().is_some_and(Composing::expects_more),
-            caret: before.chars().count() as u16,
+            caret: caret as u16,
             reading,
-            pending: pending.to_string(),
+            pending,
             pieces,
             suggestions: self
                 .live
@@ -1194,7 +1206,11 @@ impl State {
         let core = self.core.as_mut().expect("the core exists");
         let kana = core.composer.kana();
         let pending = core.composer.pending().to_string();
-        if self.base.len() + kana.len() + pending.len() + self.after.len() > MAX_READING_BYTES {
+        let alone = core.composer.alone().to_string();
+        // The policy may make the pending keys part of the reading, as the
+        // kana they are alone.
+        let keys = pending.len().max(alone.len());
+        if self.base.len() + kana.len() + keys + self.after.len() > MAX_READING_BYTES {
             (self.base, core.composer, self.after) = saved;
             return Outcome::error(ErrorCode::LimitExceeded);
         }
@@ -1202,7 +1218,16 @@ impl State {
         let reading = format!("{before}{}", self.after);
         let caret = before.chars().count();
         let at_end = self.after.is_empty();
-        let changed = core.session.reading() != reading;
+        // The policy may have taken the pending keys up already, when the
+        // user rested: a flush leaves its reading as it is, a key gives it
+        // the reading without them again.
+        let taken_up = matches!(edit, Edit::Flush)
+            && self
+                .live
+                .as_ref()
+                .and_then(|composing| composing.policy.as_ref())
+                .is_some_and(Live::has_taken_up);
+        let changed = !taken_up && core.session.reading() != reading;
         if changed {
             core.session.set_reading(&reading);
         }
@@ -1246,11 +1271,13 @@ impl State {
             let step = if matches!(edit, Edit::Flush) {
                 policy.flush(clock, &mut core.session)
             } else if key || changed || pending != pending_before {
-                if changed {
-                    composing.seq += 1;
-                }
+                let revision = policy.revision() + u64::from(changed);
+                let pending = Pending {
+                    keys: &pending,
+                    alone: &alone,
+                };
                 policy.set_caret(caret);
-                policy.typed(clock, &mut core.session, composing.seq, &pending)
+                policy.typed(clock, &mut core.session, revision, pending)
             } else {
                 policy.moved(clock, &mut core.session, caret)
             };
@@ -1287,9 +1314,11 @@ impl State {
             wake: None,
         };
         let core = self.core.as_mut().expect("the core was just created");
+        let mut settled = false;
         if let Some(composing) = self.live.as_mut()
             && let Some(policy) = composing.policy.as_mut()
         {
+            let taken_up = policy.has_taken_up();
             let clock = shared.live.now();
             let step = match (decide, selecting) {
                 (Some(fixed), _) => {
@@ -1305,11 +1334,16 @@ impl State {
                 (None, Some(on)) => policy.set_selecting(clock, &mut core.session, on),
                 (None, None) => policy.tick(clock, &mut core.session),
             };
+            settled = taken_up && !policy.has_taken_up();
             composing.wake = step.wake;
             follow.wake = step.wake;
             follow.order = step
                 .verify
                 .map(|order| (generation, lane_request(&core.session, composing, order)));
+        }
+        if settled {
+            // The policy has the pending keys as a kana for good.
+            self.settle();
         }
         let display = self.display_reply();
         Outcome {
@@ -1317,6 +1351,24 @@ impl State {
             late: None,
             live: Some(follow),
         }
+    }
+
+    /// Has the policy convert the whole of a live composition that is
+    /// committed as `text` while keys were pending, those keys included, if
+    /// they are a kana as they stand. Returns whether `text` is that
+    /// conversion of `reading`.
+    fn finish_as(&mut self, shared: &Shared, reading: &str, text: &str) -> bool {
+        let (Some(core), Some(policy)) = (
+            self.core.as_mut(),
+            self.live
+                .as_mut()
+                .and_then(|composing| composing.policy.as_mut()),
+        ) else {
+            return false;
+        };
+        policy.flush(shared.live.now(), &mut core.session);
+        let planned = policy.planned_text();
+        policy.reading() == reading && in_our_width(reading, text, &planned) == planned
     }
 
     /// The phrases of a live composition as it is planned: the decided
@@ -1663,11 +1715,17 @@ impl State {
                 // that would teach it. The user accepted a word they had
                 // not even finished: it teaches nothing and is not
                 // recorded; the next word goes on from it.
+                //
+                // Unless those keys are a kana as they stand (that `n`) and
+                // the text is what all of it is converted to: then it is
+                // what the same word typed to its end would have committed,
+                // and is treated so, below.
                 let unfinished = self
                     .live
                     .as_ref()
                     .filter(|_| !chosen)
-                    .and_then(|composing| composing.unfinished_as(&text, Instant::now()));
+                    .and_then(|composing| composing.unfinished_as(&text, Instant::now()))
+                    .filter(|(reading, _)| !self.finish_as(shared, reading, &text));
                 if let (Some(core), Some((reading, shown))) = (&mut self.core, unfinished) {
                     core.session.set_reading(&reading);
                     core.session.commit_written(&text, &shown, Made::Unlearned);

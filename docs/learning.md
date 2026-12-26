@@ -321,6 +321,10 @@ kana.
   host does not take the text for a suggestion of the same spelling, which
   would teach みかん over 蜜柑. It cannot tell that commit from picking just
   that suggestion on the list, so that teaches nothing either.
+* A word ended with a single `n` is finished once it is converted
+  ([live-conversion.md](live-conversion.md#an-n-at-the-end)): `mikan`, Enter,
+  Enter counts as `mikann` does. So does a commit with the `n` still pending
+  whose text is what the whole reading converts to.
 * "What was displayed" includes, for half a second after a push, the
   display that push replaced: a frontend's commit may leave before it has
   drawn the last one. A text marked as chosen is never taken for that.

@@ -999,11 +999,11 @@ fn live_keys_follow_the_key_table() {
     assert_eq!(format!("{}^", rig.document), shown);
 }
 
-/// Enter with a `n` still pending commits it as `ん`. The host does not have
-/// it in the reading yet, but it is what was shown: it teaches nothing,
-/// though a suggestion on the list is spelled the same, whichever way Enter
-/// is set. (`tests/live.rs` of the host has the same without a frontend;
-/// here the text is the one the frontend makes.)
+/// Enter with a `n` still pending commits it as `ん`: as it is shown, or
+/// converted with the word it ends. Either way it is what was on screen: it
+/// teaches nothing, though a suggestion on the list is spelled the same.
+/// (`tests/live.rs` of the host has the same without a frontend; here the
+/// text is the one the frontend makes.)
 #[test]
 fn enter_after_a_pending_n_teaches_nothing() {
     for enter in [EnterMode::Shown, EnterMode::Convert, EnterMode::Twice] {
@@ -1017,7 +1017,9 @@ fn enter_after_a_pending_n_teaches_nothing() {
             assert_eq!(enter, EnterMode::Twice);
             rig.key(Key::Enter);
         }
-        assert_eq!(rig.document, "にほん", "{enter:?}");
+        let shown = enter == EnterMode::Shown;
+        let committed = if shown { "にほん" } else { "日本" };
+        assert_eq!(rig.document, committed, "{enter:?}");
         assert_eq!(rig.lessons(), 0, "{enter:?}");
 
         // The caret in the middle, behind a number.
@@ -1027,13 +1029,20 @@ fn enter_after_a_pending_n_teaches_nothing() {
             rig.key(Key::Left);
         }
         rig.type_keys("n");
-        let shown = rig.preedit().replace('|', "");
-        assert!(shown.starts_with('３') && shown.contains('n'), "{shown}");
+        let mut committed = rig.preedit().replace('|', "");
+        assert!(
+            committed.starts_with('３') && committed.contains('n'),
+            "{committed}"
+        );
+        committed = committed.replace('n', "ん");
+        if !shown {
+            committed = "３日本を食べる".to_string();
+        }
         rig.key(Key::Enter);
         if rig.machine.is_live() {
             rig.key(Key::Enter);
         }
-        assert_eq!(rig.document, shown.replace('n', "ん"), "{enter:?}");
+        assert_eq!(rig.document, committed, "{enter:?}");
         assert_eq!(rig.lessons(), 0, "{enter:?}");
     }
 }

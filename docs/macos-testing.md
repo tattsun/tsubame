@@ -95,6 +95,8 @@ Discord, ...):
   **Space**: it becomes 日本語. Press **Return**: it is committed. Space
   again opens the candidate window below the text; the arrow keys and
   Space move in it, Return or a click chooses.
+* **A last ん typed with one `n`.** `konosyasin`, then Return: この写真. Type
+  it again and wait a moment without Return: it becomes この写真 by itself.
 * **The forms at the end of the list**
   ([candidate-list.md](candidate-list.md)): `neko`, Space, then ↑ goes to
   the last of them. Are the labels at the right easy to read?

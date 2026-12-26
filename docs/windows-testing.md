@@ -581,6 +581,9 @@ What to try:
 1. **A sentence.** `kyouhaiitenkidesune`: the text converts one word behind
    the cursor, and the last word when you stop for a moment, without
    flicker and without lagging behind fast typing.
+1. **A last ん typed with one `n`.** `konosyasin`, then Enter: この写真. Type
+   it again and wait a moment without Enter: it becomes この写真 by itself,
+   and Backspace then takes back only the `n`.
 1. **Your choice stays.** Press Space, choose another candidate for a
    phrase, wait a few seconds, then type on or press Enter. If what you
    chose ever changes by itself, please report it: that is the most

@@ -51,7 +51,7 @@ use super::Item;
 use super::accuracy::edit_distance;
 use super::simmodel::{Cost, SimScorer, VirtualTime};
 use super::stats::Rng;
-use tsubame_core::live::{Config, Decided, Live, Order, Piece, State, Tuner};
+use tsubame_core::live::{ALONE_PAUSE, Config, Decided, Live, Order, Pending, Piece, State, Tuner};
 use tsubame_core::romaji::kana_to_romaji;
 use tsubame_core::{Composer, Dictionary, RomajiTable, Session};
 use tsubame_neural::{Scorer, Status, Verified, Verifier, VerifyRequest};
@@ -78,6 +78,10 @@ pub enum Pace {
     /// after `、` and `。` and, three times in ten, 0.3 to 0.7 s after a kana
     /// that can be a particle. Drawn from a fixed seed per sentence.
     Bursty,
+    /// Gaps spread around this median (log-normal, sigma 0.6): one in 16 is
+    /// over two and a half times as long, one in 70 over 3.75 times. A
+    /// guess at a typist whose pace is uneven, fitted to nobody.
+    Uneven(Duration),
 }
 
 impl Pace {
@@ -85,17 +89,29 @@ impl Pace {
         if text == "bursty" {
             return Ok(Pace::Bursty);
         }
-        text.parse::<u64>()
+        let (millis, uneven) = match text.strip_prefix("uneven") {
+            Some(millis) => (millis, true),
+            None => (text, false),
+        };
+        millis
+            .parse::<u64>()
             .ok()
             .filter(|ms| *ms > 0)
-            .map(|ms| Pace::Even(Duration::from_millis(ms)))
-            .ok_or_else(|| format!("`{text}` is not a pace: milliseconds per key, or `bursty`"))
+            .map(Duration::from_millis)
+            .map(if uneven { Pace::Uneven } else { Pace::Even })
+            .ok_or_else(|| {
+                format!(
+                    "`{text}` is not a pace: milliseconds per key (`120`), `uneven` and the \
+                     median (`uneven400`), or `bursty`"
+                )
+            })
     }
 
     pub fn label(&self) -> String {
         match self {
             Pace::Even(interval) => format!("{} ms per key", interval.as_millis()),
             Pace::Bursty => "bursts and pauses".to_string(),
+            Pace::Uneven(median) => format!("uneven, {} ms at the median", median.as_millis()),
         }
     }
 
@@ -103,7 +119,7 @@ impl Pace {
     /// would press Enter.
     pub fn nominal(&self) -> Duration {
         match self {
-            Pace::Even(interval) => *interval,
+            Pace::Even(interval) | Pace::Uneven(interval) => *interval,
             Pace::Bursty => Duration::from_millis(100),
         }
     }
@@ -242,10 +258,24 @@ impl Editor {
         self.composer.pending()
     }
 
+    /// The keys being composed, as the policy is told of them.
+    fn keys(&self) -> Pending<'_> {
+        Pending {
+            keys: self.composer.pending(),
+            alone: self.composer.alone(),
+        }
+    }
+
     /// The caret in characters of the reading; `None` at the end.
     pub fn caret(&self) -> Option<usize> {
         (!self.after.is_empty())
             .then(|| self.base.chars().count() + self.composer.kana().chars().count())
+    }
+
+    /// Makes kana of the keys being composed, as they stand.
+    fn settle(&mut self) {
+        self.base.push_str(&self.composer.reading());
+        self.composer.clear();
     }
 
     pub fn apply(&mut self, act: &Act) {
@@ -257,10 +287,7 @@ impl Editor {
                 }
             }
             Act::Caret(to) => {
-                if !self.composer.is_empty() {
-                    self.base.push_str(&self.composer.reading());
-                    self.composer.clear();
-                }
+                self.settle();
                 let all = format!("{}{}", self.base, self.after);
                 let at = all.char_indices().nth(*to).map_or(all.len(), |(at, _)| at);
                 self.after = all[at..].to_string();
@@ -421,6 +448,19 @@ pub struct Scenario {
     pub pace: Pace,
     pub speed: Speed,
     pub typist: Typist,
+    /// An `ん` at the end of a sentence is typed with one `n`.
+    pub one_n: bool,
+}
+
+impl Scenario {
+    fn script(&self, table: &Arc<RomajiTable>, reading: &str) -> Script {
+        let script = Script::new(table, reading);
+        if self.one_n {
+            script.ending_in_one_n()
+        } else {
+            script
+        }
+    }
 }
 
 /// The model of a simulation: a verifier over a remembered, virtually timed
@@ -504,6 +544,16 @@ impl Script {
         Script { keys, completed }
     }
 
+    /// The same without the second `n` of an `ん` the reading ends with: how
+    /// most people type a word before Enter, or before they stop.
+    pub fn ending_in_one_n(mut self) -> Script {
+        if self.keys.ends_with(&['n', 'n']) {
+            self.keys.pop();
+            self.completed.pop();
+        }
+        self
+    }
+
     /// The keys with their `times`.
     pub fn keys_and_times<'a>(
         &'a self,
@@ -520,6 +570,11 @@ impl Script {
         for index in 0..self.keys.len() {
             let gap = match pace {
                 Pace::Even(interval) => interval,
+                Pace::Uneven(median) => {
+                    // Twelve draws are as good as normal here.
+                    let sum: f64 = (0..12).map(|_| rng.below(10_001) as f64 / 1e4).sum();
+                    median.mul_f64((0.6 * (sum - 6.0)).exp())
+                }
                 Pace::Bursty => {
                     let mut gap = 70 + rng.below(61) as u64;
                     match index.checked_sub(1).and_then(|i| self.completed[i]) {
@@ -563,9 +618,13 @@ pub(crate) struct Frame {
     /// Its length in characters.
     pub n: usize,
     pub pieces: Vec<Piece>,
+    /// The keys shown as typed, at the caret.
+    pub pending: String,
     /// The caret, in characters of the reading; `None` at the end.
     pub caret: Option<usize>,
     pub cause: Cause,
+    /// The key was a vowel that made another kana of an `n` (`na`).
+    pub vowel_after_n: bool,
 }
 
 impl Frame {
@@ -581,10 +640,34 @@ impl Frame {
             n: reading.chars().count(),
             reading,
             pieces,
+            pending: String::new(),
             caret,
             cause,
+            vowel_after_n: false,
         }
     }
+
+    /// The text as a frontend commits it when Enter takes what is shown.
+    pub fn committed(&self) -> String {
+        committed(&shown_text(&self.pieces), &self.pending)
+    }
+}
+
+/// `text` with the keys that are still pending after it: an `n` is `ん`,
+/// others are as typed. (The simulated typists end at the end of the text.)
+pub(crate) fn committed(text: &str, pending: &str) -> String {
+    let pending = match pending {
+        "n" => "ん",
+        pending => pending,
+    };
+    format!("{text}{pending}")
+}
+
+/// Whether some of the text shown converted in `old` is not there in `new`.
+fn replaced(old: &Frame, new: &Frame) -> bool {
+    let converted = old.pieces.iter().rposition(|piece| !is_kana(piece));
+    converted
+        .is_some_and(|last| !shown_text(&new.pieces).starts_with(&shown_text(&old.pieces[..=last])))
 }
 
 fn shown_text(pieces: &[Piece]) -> String {
@@ -844,6 +927,26 @@ impl Ordered {
     }
 }
 
+/// What Enter at `at` finds and gives.
+fn at_enter_of(live: &Live, session: &mut Session, at: Duration) -> AtEnter {
+    let planned = if live.pending().is_empty() {
+        live.planned_text()
+    } else {
+        // An `n` that is pending is converted with the rest: tried on a
+        // copy, for the typist goes on.
+        let reading = session.reading();
+        let mut copy = live.clone();
+        copy.flush(at, session);
+        session.set_reading(&reading);
+        committed(&copy.planned_text(), copy.pending())
+    };
+    let screen = live.screen();
+    AtEnter {
+        displayed: committed(&shown_text(&screen.pieces), &screen.pending),
+        planned,
+    }
+}
+
 /// Types one sentence with `actions` under `config` and returns every
 /// display. `nominal` is how long after the last action Enter follows;
 /// `reference` is what the editing typist means to write.
@@ -862,6 +965,7 @@ fn type_sentence<S: Scorer>(
 ) -> Typed {
     let mut session = Session::new(Arc::clone(dict));
     let interrupt = config.interrupt;
+    let config_pause = config.pause;
     let mut live = Live::new(config, model.is_some());
     let mut editor = Editor::new(table);
     let mut lane = model.map(|model| {
@@ -874,11 +978,22 @@ fn type_sentence<S: Scorer>(
         // When the reading changes: what interrupts a request.
         let mut dry = Editor::new(table);
         let mut change_times = Vec::new();
-        for action in &actions {
-            let before = dry.reading();
+        let pause = config_pause.mul_f64(ALONE_PAUSE);
+        let mut before = String::new();
+        for (index, action) in actions.iter().enumerate() {
             dry.apply(&action.act);
-            if dry.reading() != before {
+            let reading = dry.reading();
+            if reading != before {
                 change_times.push(action.at);
+            }
+            before = reading;
+            // An `n` that waits becomes `ん` if the typist rests.
+            let rests = actions
+                .get(index + 1)
+                .is_none_or(|next| next.at > action.at + pause);
+            if rests && !dry.composer.alone().is_empty() {
+                change_times.push(action.at + pause);
+                before = format!("{}{}{}", dry.base, dry.composer.reading(), dry.after);
             }
         }
         Lane {
@@ -902,7 +1017,6 @@ fn type_sentence<S: Scorer>(
         words_chosen: 0,
         overwritten: 0,
     };
-    let mut revision = 0u64;
     let mut changed_at = Duration::ZERO;
     let mut wake: Option<Duration> = None;
     let mut next = 0;
@@ -911,22 +1025,20 @@ fn type_sentence<S: Scorer>(
     let mut last_key: Option<Duration> = None;
     let mut decided: Option<(String, String)> = None;
     let mut planned_at_once: Option<String> = None;
-    let look = |live: &Live| AtEnter {
-        displayed: live.text(),
-        planned: live.planned_text(),
-    };
 
     loop {
+        let mut vowel_after_n = false;
         let action_at = actions.get(next).map(|action| action.at);
         let result_at = lane
             .as_ref()
             .and_then(|lane| lane.running.as_ref().map(|(at, _)| *at));
         let earliest = [result_at, wake, action_at].into_iter().flatten().min();
         if at_enter.is_none() && earliest.is_none_or(|now| now > typed.enter_at) {
-            at_enter = Some(look(&live));
+            at_enter = Some(at_enter_of(&live, &mut session, typed.enter_at));
         }
         if planned_at_once.is_none() && next == actions.len() {
-            planned_at_once = Some(live.planned_text());
+            let at = actions.last().map_or(Duration::ZERO, |action| action.at);
+            planned_at_once = Some(at_enter_of(&live, &mut session, at).planned);
         }
         let Some(now) = earliest else { break };
         // Long enough for any model speed that is still worth simulating.
@@ -939,7 +1051,7 @@ fn type_sentence<S: Scorer>(
             let lane = lane.as_mut().expect("a result needs a lane");
             let (_, verified) = lane.running.take().expect("checked above");
             lane.stats.completed += 1;
-            if verified.revision == revision {
+            if verified.revision == live.revision() {
                 lane.stats
                     .latency
                     .push(now.saturating_sub(changed_at).as_nanos() as u64);
@@ -965,20 +1077,30 @@ fn type_sentence<S: Scorer>(
             }
             Cause::Between
         } else if wake == Some(now) {
+            let before = live.revision();
             let step = live.tick(now, &mut session);
+            if live.revision() != before {
+                // A rest made the `n` part of the reading.
+                changed_at = now;
+                if let Some(lane) = lane.as_mut() {
+                    lane.stats.changes += 1;
+                }
+            }
             wake = step.wake.filter(|at| *at > now);
             orders.extend(step.verify);
             Cause::Between
         } else {
             let act = actions[next].act.clone();
             next += 1;
-            let before = editor.reading();
             let pending_before = editor.pending().to_string();
+            let alone = !editor.composer.alone().is_empty();
+            vowel_after_n = alone && matches!(act, Act::Key('a' | 'i' | 'u' | 'e' | 'o'));
             editor.apply(&act);
             let reading = editor.reading();
-            let changed = reading != before;
+            let looks = matches!(act, Act::Look | Act::Choose(_));
+            let changed = !looks && reading != session.reading();
+            let revision = live.revision() + u64::from(changed);
             if changed {
-                revision += 1;
                 changed_at = now;
                 session.set_reading(&reading);
                 if let Some(lane) = lane.as_mut() {
@@ -992,18 +1114,19 @@ fn type_sentence<S: Scorer>(
                     }
                     last_key = Some(now);
                     live.set_caret(editor.caret());
-                    live.typed(now, &mut session, revision, editor.pending())
+                    live.typed(now, &mut session, revision, editor.keys())
                 }
                 Act::Caret(_) if changed || editor.pending() != pending_before => {
                     live.set_caret(editor.caret());
-                    live.typed(now, &mut session, revision, editor.pending())
+                    live.typed(now, &mut session, revision, editor.keys())
                 }
                 Act::Caret(_) => live.moved(now, &mut session, editor.caret()),
                 Act::Look => {
+                    let screen = live.screen();
                     let Some(words) = reference.and_then(|reference| {
                         choice(
-                            &live.pieces(),
-                            &reading,
+                            &screen.pieces,
+                            &screen.reading,
                             editor.caret(),
                             reference,
                             &item.reading,
@@ -1028,6 +1151,9 @@ fn type_sentence<S: Scorer>(
                             act: Act::Choose(words),
                         },
                     );
+                    if live.has_taken_up() {
+                        editor.settle();
+                    }
                     live.set_selecting(now, &mut session, true)
                 }
                 Act::Choose(words) => {
@@ -1057,29 +1183,26 @@ fn type_sentence<S: Scorer>(
                 _ => Cause::User,
             }
         };
-        let reading = editor.reading();
-        let pieces = live.pieces();
+        let screen = live.screen();
+        let caret = editor.caret().map(|_| screen.caret);
         if let Some(decided) = &decided
-            && !shows_choice(&pieces, &reading, editor.caret(), decided)
+            && !shows_choice(&screen.pieces, &screen.reading, caret, decided)
         {
             typed.overwritten += 1;
         }
-        typed.frames.push(Frame::new(
-            now,
-            reading.clone(),
-            pieces,
-            editor.caret(),
-            cause,
-        ));
+        let mut frame = Frame::new(now, screen.reading, screen.pieces, caret, cause);
+        frame.pending = screen.pending;
+        frame.vowel_after_n = vowel_after_n;
+        typed.frames.push(frame);
         if let Some(lane) = lane.as_mut() {
             // The lane takes the newest order; one event rarely makes two.
             if let Some(order) = orders.pop() {
                 ordered.0.push_back((order.revision, now));
-                lane.submit(now, order, &item.context, &reading);
+                lane.submit(now, order, &item.context, &live.reading());
             }
         }
     }
-    typed.at_enter = at_enter.unwrap_or_else(|| look(&live));
+    typed.at_enter = at_enter.unwrap_or_else(|| at_enter_of(&live, &mut session, typed.enter_at));
     typed.planned_at_once = planned_at_once.unwrap_or_default();
     typed.lane = lane.map(|lane| lane.stats).unwrap_or_default();
     typed
@@ -1211,6 +1334,10 @@ pub struct Totals {
     /// Converted text replaced by other text: on a key, and between keys.
     pub rewrites_on_key: usize,
     pub rewrites_between: usize,
+    /// Vowels typed after an `n` (`na`), and how many of them replaced
+    /// converted text on screen: the word they are in included, which is the
+    /// one the `n` may have been shown as `ん` in.
+    pub vowels_after_n: (usize, usize),
     /// Displayed characters from the first replaced one to the cursor.
     pub rewrite_reach: Vec<u64>,
     pub rewrite_edits: u64,
@@ -1379,6 +1506,10 @@ pub(crate) fn measure(
     // part of the reading that changed, and after it.
     for pair in frames.windows(2) {
         let (old, new) = (&pair[0], &pair[1]);
+        if new.vowel_after_n {
+            totals.vowels_after_n.0 += 1;
+            totals.vowels_after_n.1 += usize::from(replaced(old, new));
+        }
         if new.cause == Cause::User {
             continue;
         }
@@ -1579,7 +1710,7 @@ pub(crate) fn measure(
     totals.marks_at_end += marks_of(&last.pieces).len();
 
     // The result.
-    let settled = shown_text(&last.pieces);
+    let settled = last.committed();
     totals.correct_displayed += usize::from(item.expected.contains(&at_enter.displayed));
     totals.correct_at_enter += usize::from(item.expected.contains(&at_enter.planned));
     totals.unseen_at_enter += usize::from(at_enter.displayed != at_enter.planned);
@@ -1721,7 +1852,7 @@ pub fn run_scenario<S: Scorer>(
     // adapts the policy for the next one.
     let mut tuner = Tuner::new();
     for (index, item) in items.iter().enumerate() {
-        let script = Script::new(table, &item.reading);
+        let script = scenario.script(table, &item.reading);
         if script.keys.is_empty() {
             continue;
         }
@@ -1772,7 +1903,7 @@ pub fn run_scenario<S: Scorer>(
         let settled = typed
             .frames
             .last()
-            .map(|frame| shown_text(&frame.pieces))
+            .map(Frame::committed)
             .unwrap_or_default();
         let reference = Reference::find(&mut scratch, &item.reading, &item.expected, &settled);
         alone.set_left_context(&item.context);
@@ -1988,7 +2119,7 @@ pub fn trace<S: Scorer>(
     scenario: &Scenario,
     model: Option<&mut Model<S>>,
 ) {
-    let script = Script::new(table, &item.reading);
+    let script = scenario.script(table, &item.reading);
     let seed = 0x7473_7562 ^ index as u64;
     let times = script.times(scenario.pace, seed);
     let (actions, _, _) = actions(table, &script, &times, scenario.typist, seed, &item.reading);
@@ -2064,6 +2195,8 @@ pub struct Plan {
     pub paces: Vec<Pace>,
     pub speeds: Vec<Speed>,
     pub typists: Vec<Typist>,
+    /// See [`Scenario::one_n`].
+    pub one_n: bool,
     /// Sentences (by position) whose displays are printed one by one.
     pub trace: Vec<usize>,
 }
@@ -2146,6 +2279,7 @@ pub fn study<S: Scorer>(
                         pace: *pace,
                         speed: *speed,
                         typist: *typist,
+                        one_n: plan.one_n,
                     };
                     let totals = run_scenario(dict, &table, items, &scenario, model.as_deref_mut());
                     print_row(label, width, &totals);
@@ -2189,6 +2323,7 @@ pub fn study<S: Scorer>(
                             pace: *pace,
                             speed: *speed,
                             typist: *typist,
+                            one_n: plan.one_n,
                         };
                         trace(dict, &table, item, index, &scenario, model.as_deref_mut());
                     }
@@ -2219,6 +2354,13 @@ fn notes_on(label: &str, totals: &Totals, typist: Typist) -> Vec<String> {
              after the last key in {}; one key interval later in {}",
             totals.at_once.describe(),
             totals.at_enter.describe()
+        ));
+    }
+    let (vowels, rewrote) = totals.vowels_after_n;
+    if vowels > 0 {
+        notes.push(format!(
+            "{label}: a vowel after an `n` (`na`) replaced converted text {rewrote} times in \
+             {vowels}"
         ));
     }
     if let Some(note) = marks_note(label, totals) {
@@ -2677,6 +2819,11 @@ mod tests {
             Ok(Pace::Even(Duration::from_millis(120)))
         );
         assert_eq!(Pace::parse("bursty"), Ok(Pace::Bursty));
+        assert_eq!(
+            Pace::parse("uneven400"),
+            Ok(Pace::Uneven(Duration::from_millis(400)))
+        );
+        assert!(Pace::parse("uneven").is_err() && Pace::parse("uneven0").is_err());
         assert!(Pace::parse("0").is_err() && Pace::parse("fast").is_err());
         assert_eq!(Speed::parse("none"), Ok(Speed::NoModel));
         assert_eq!(Speed::parse("instant"), Ok(Speed::Times(0.0)));

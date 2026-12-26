@@ -20,8 +20,8 @@ use super::Item;
 use super::hosted::{Launch, POLL, Running, call};
 use super::latency::{Samples, format_ns};
 use super::live::{
-    AtEnter, Cause, Frame, Pace, Reference, Script, Totals, Typist, actions, choice, marks_note,
-    measure, print_header, print_legend, print_row, shows_choice,
+    AtEnter, Cause, Frame, Pace, Reference, Script, Totals, Typist, actions, choice, committed,
+    marks_note, measure, print_header, print_legend, print_row, shows_choice,
 };
 use super::machine;
 use tsubame_core::live::{Piece, State};
@@ -43,6 +43,19 @@ pub struct LiveOptions {
     pub policies: Vec<String>,
     pub typists: Vec<Typist>,
     pub paces: Vec<Pace>,
+    /// An `ん` at the end of a sentence is typed with one `n`.
+    pub one_n: bool,
+}
+
+impl LiveOptions {
+    fn script(&self, table: &Arc<RomajiTable>, reading: &str) -> Script {
+        let script = Script::new(table, reading);
+        if self.one_n {
+            script.ending_in_one_n()
+        } else {
+            script
+        }
+    }
 }
 
 /// The core's view of a display.
@@ -74,16 +87,23 @@ fn pieces_of(display: &Display) -> Vec<Piece> {
         .collect()
 }
 
+/// What Enter commits of a display when it takes what is shown.
+fn on_screen(display: &Display) -> String {
+    committed(&display.text(), &display.pending)
+}
+
 fn frame_of(display: &Display, at: Duration, cause: Cause) -> Frame {
     let caret = usize::from(display.caret);
     let caret = (caret < display.reading.chars().count()).then_some(caret);
-    Frame::new(
+    let mut frame = Frame::new(
         at,
         display.reading.clone(),
         pieces_of(display),
         caret,
         cause,
-    )
+    );
+    frame.pending.clone_from(&display.pending);
+    frame
 }
 
 /// One sentence typed through the host.
@@ -148,11 +168,11 @@ pub(super) fn type_sentence(
                 // Enter: what is displayed, and what converting the rest
                 // would display.
                 entered = true;
-                let displayed = last.as_ref().map(Display::text).unwrap_or_default();
+                let displayed = last.as_ref().map(on_screen).unwrap_or_default();
                 let flushed = call("flush", client.edit(Edit::Flush))?;
                 sentence.at_enter = AtEnter {
                     displayed,
-                    planned: flushed.text(),
+                    planned: on_screen(&flushed),
                 };
                 record(&mut sentence, &mut last, &decided, flushed, Cause::User);
             }
@@ -305,7 +325,7 @@ pub fn typing(launch: &Launch, items: &[Item], options: &LiveOptions) -> Result<
         // as `INPUT`s.
         let mut off = Samples::default();
         for (index, item) in items.iter().enumerate() {
-            let script = Script::new(&table, &item.reading);
+            let script = options.script(&table, &item.reading);
             let times = script.times(*pace, 0x7473_7562 ^ index as u64);
             call("cancel", client.cancel())?;
             let start = Instant::now();
@@ -338,7 +358,7 @@ pub fn typing(launch: &Launch, items: &[Item], options: &LiveOptions) -> Result<
                 let mut totals = Totals::default();
                 let mut keys = Samples::default();
                 for (index, item) in items.iter().enumerate() {
-                    let script = Script::new(&table, &item.reading);
+                    let script = options.script(&table, &item.reading);
                     if script.keys.is_empty() {
                         continue;
                     }
@@ -369,7 +389,7 @@ pub fn typing(launch: &Launch, items: &[Item], options: &LiveOptions) -> Result<
                     let settled: String = sentence
                         .frames
                         .last()
-                        .map(|frame| frame.pieces.iter().map(|p| p.text.as_str()).collect())
+                        .map(Frame::committed)
                         .unwrap_or_default();
                     let reference =
                         Reference::find(&mut scratch, &item.reading, &item.expected, &settled);

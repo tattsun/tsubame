@@ -275,8 +275,6 @@ pub(crate) struct Composing {
     /// The policy; `None` if live conversion was off when the composition
     /// started: the reading is then shown as typed.
     pub(crate) policy: Option<Live>,
-    /// The policy's revision of the reading: counts changes of it.
-    pub(crate) seq: u64,
     /// When the last key of the composition came.
     pub(crate) last_key: Option<Instant>,
     /// Verifications ordered and not answered yet: revision, when.
@@ -311,7 +309,6 @@ impl Composing {
             unsure: marks.unsure && config.is_some(),
             model_changed: marks.model_changed && config.is_some(),
             policy: config.map(|config| Live::new(config, verification)),
-            seq: 0,
             last_key: None,
             ordered: VecDeque::new(),
             wake: None,

@@ -330,8 +330,11 @@ bench typing: type the sentences key by key and measure what a typist would see
         --policy <SPEC>   A display policy: a preset (steady, eager, calm, held,
                           raw), settings, or both, as in `steady,hold=2`
                           (repeatable) [default: every preset]
-        --pace <LIST>     Typing paces: milliseconds per key, or `bursty`
+        --pace <LIST>     Typing paces: milliseconds per key, `bursty`, or
+                          `uneven400` for gaps spread around 400 ms
                           [default: 120]
+        --one-n           Type an `ん` that ends a sentence with one `n`, as
+                          most people do before Enter (only --typist exact)
         --typist <LIST>   exact (types every reading right), editing (typos
                           fixed with Backspace or the caret, candidates
                           chosen for words shown wrong) [default: exact]
@@ -1434,7 +1437,7 @@ fn bench_recover(args: &Args, data: &str) -> Result<(), String> {
     let pace = match args.get("pace") {
         Some(text) => match bench::live::Pace::parse(text)? {
             pace @ bench::live::Pace::Even(_) => pace,
-            bench::live::Pace::Bursty => {
+            bench::live::Pace::Uneven(_) | bench::live::Pace::Bursty => {
                 return Err("`--pace` with --recover: milliseconds per key".to_string());
             }
         },
@@ -1708,6 +1711,7 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
         value("policy", None),
         value("pace", None),
         value("typist", None),
+        flag("one-n"),
         value("model-speed", None),
         value("model-pass-ms", None),
         value("model-token-ms", None),
@@ -1810,6 +1814,7 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
         .map(|text| Typist::parse(text))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("`--typist`: {e}"))?;
+    let one_n = one_n(&args, &typists)?;
     let speeds = list("model-speed", if has_model { "1" } else { "none" })
         .iter()
         .map(|text| Speed::parse(text))
@@ -1848,6 +1853,7 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
         paces,
         speeds,
         typists,
+        one_n,
         trace,
     };
     let describe_cost = |cost: Cost| {
@@ -1929,6 +1935,15 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
     promise_kept(promises)
 }
 
+/// `--one-n` of `bench typing`.
+fn one_n(args: &Args, typists: &[bench::live::Typist]) -> Result<bool, String> {
+    let one_n = args.flag("one-n");
+    if one_n && typists.contains(&bench::live::Typist::Editing) {
+        return Err("`--one-n` goes with `--typist exact` only".to_string());
+    }
+    Ok(one_n)
+}
+
 /// `bench typing --through-host --live`.
 fn bench_live_through_host(args: &Args, items: &[bench::Item]) -> Result<(), String> {
     use bench::live::{Pace, Typist};
@@ -1960,6 +1975,7 @@ fn bench_live_through_host(args: &Args, items: &[bench::Item]) -> Result<(), Str
         .map(|text| Typist::parse(text))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("`--typist`: {e}"))?;
+    let one_n = one_n(args, &typists)?;
     let no_lane = args.flag("no-lane");
     let launch = if no_lane {
         let host = bench::ipc::find_host(args.get("host"))?;
@@ -1984,6 +2000,7 @@ fn bench_live_through_host(args: &Args, items: &[bench::Item]) -> Result<(), Str
         policies,
         typists,
         paces,
+        one_n,
     };
     bench::hosted_live::typing(&launch, items, &options)
 }

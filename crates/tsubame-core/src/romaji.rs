@@ -654,6 +654,18 @@ impl Composer {
         &self.pending
     }
 
+    /// The kana the pending keys are if nothing is typed after them: `ん` for
+    /// an `n`, which the next key may still make another kana (`な`). Empty if
+    /// the table makes no kana of them as they stand, and if nothing is
+    /// pending.
+    pub fn alone(&self) -> &str {
+        self.table
+            .rules
+            .get(&self.pending)
+            .filter(|rule| rule.pending.is_empty())
+            .map_or("", |rule| rule.output.as_str())
+    }
+
     /// What to display while typing: kana followed by the pending keys.
     pub fn preedit(&self) -> String {
         format!("{}{}", self.kana, self.pending)
@@ -665,10 +677,10 @@ impl Composer {
     /// followed: `kkk` is letters (and `ww` is `ｗｗ`, already in the kana).
     pub fn reading(&self) -> String {
         let mut reading = self.kana.clone();
-        match self.table.rules.get(&self.pending) {
-            Some(rule) if rule.pending.is_empty() => reading.push_str(&rule.output),
-            _ => reading.push_str(&self.pending),
-        }
+        reading.push_str(match self.alone() {
+            "" => &self.pending,
+            kana => kana,
+        });
         reading
     }
 }
