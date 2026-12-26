@@ -8,9 +8,10 @@
 #
 # TRY_MINUTES: how long. TRY_FIRST: old or new, which begins.
 # TRY_ROUNDS: rounds in a block: into a Chrome just opened, the same with
-# Chrome stopped for a moment in the word, the same with the disk's cache thrown away and the processors busy, into one open
-# already, the same with Chrome stopped for a moment in the word, and with
-# the input method stopped.
+# Chrome stopped for a moment in the word, the same with the disk's cache
+# thrown away and the processors busy, into one open already, the same with
+# Chrome stopped for a moment in the word, and with the input method
+# stopped, and into a copy of Chrome that was never opened before.
 # TRY_SEED: a number; when and how long they are stopped is the same for
 # both builds.
 set -u
@@ -22,7 +23,8 @@ evidence=$2
 mkdir -p "$evidence"
 evidence=$(cd "$evidence" && pwd)
 minutes=${TRY_MINUTES:-30} first=${TRY_FIRST:-old} seed=${TRY_SEED:-1}
-read -r fresh fresh_stopped cold warm app_stopped im_stopped <<< "${TRY_ROUNDS:-3 5 3 6 14 8}"
+read -r fresh fresh_stopped cold warm app_stopped im_stopped copies <<< "${TRY_ROUNDS:-3 5 3 6 14 8 0}"
+copies=${copies:-0}
 installed="$TSUBAME_INPUT_METHODS/tsubame.app"
 own="$HOME/Library/Input Methods/tsubame.app"
 tools=$(mktemp -d /tmp/typing.XXXXXX)
@@ -120,7 +122,7 @@ words() { title | sed -n 's/^typing: \([0-9]*\)|.*/\1/p'; }
 profile="$tools/chrome"
 open_chrome() {
   rm -rf "$profile"
-  open -na "Google Chrome" --args --no-first-run --no-default-browser-check \
+  open -na "${1:-Google Chrome}" --args --no-first-run --no-default-browser-check \
     --user-data-dir="$profile" "$page" > /dev/null 2>&1 &
   wait_for 200 front_is com.google.Chrome || echo "    Chrome is not in front: $("$tools/ax" front)"
   wait_for 200 page_ready || { echo "    the page is not there: $(title)"; return 1; }
@@ -266,26 +268,36 @@ while [ "$SECONDS" -lt "$end" ]; do
     # One round that is not compared: the first of a new process.
     if open_chrome; then round first idle; fi
     close_chrome
-    for _ in $(seq "$fresh"); do
+    for ((r = 0; r < fresh; r++)); do
       if open_chrome; then round fresh idle; fi
       close_chrome
     done
-    for _ in $(seq "$fresh_stopped"); do
+    for ((r = 0; r < fresh_stopped; r++)); do
       if open_chrome; then round fresh app-stopped; fi
       close_chrome
     done
-    for _ in $(seq "$cold"); do
+    for ((r = 0; r < cold; r++)); do
       sudo purge
       busy
       if open_chrome; then round fresh cold; fi
       free
       close_chrome
     done
-    if open_chrome; then
+    for ((r = 0; r < copies; r++)); do
+      # New files: macOS has not looked at them yet, as on a new machine.
+      copy="$tools/copy-$n"
+      mkdir -p "$copy"
+      cp -cR "/Applications/Google Chrome.app" "$copy/"
+      sudo purge
+      if open_chrome "$copy/Google Chrome.app"; then round fresh new-copy; fi
+      close_chrome
+      rm -rf "$copy"
+    done
+    if [ $((warm + app_stopped + im_stopped)) -gt 0 ] && open_chrome; then
       round first idle
-      for _ in $(seq "$warm"); do round warm idle; done
-      for _ in $(seq "$app_stopped"); do round warm app-stopped; done
-      for _ in $(seq "$im_stopped"); do round warm im-stopped; done
+      for ((r = 0; r < warm; r++)); do round warm idle; done
+      for ((r = 0; r < app_stopped; r++)); do round warm app-stopped; done
+      for ((r = 0; r < im_stopped; r++)); do round warm im-stopped; done
     fi
     close_chrome
     sleep 1
