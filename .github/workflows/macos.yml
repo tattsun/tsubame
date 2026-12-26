@@ -160,6 +160,53 @@ jobs:
           path: ${{ runner.temp }}/evidence
           retention-days: 7
 
+  typing:
+    name: the typing check, made to fail
+    if: contains(fromJSON(inputs.only), 'typing')
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tsubame-macos
+          path: target/download
+          run-id: ${{ inputs.built }}
+          github-token: ${{ github.token }}
+      - name: Install
+        run: |
+          mkdir -p target/typed
+          tar -xzf target/download/tsubame-macos.tar.gz -C target/typed
+          packaging/macos/build-pkg.sh target/typed/tsubame-macos/tsubame.app target/typed/tsubame.pkg
+          sudo installer -pkg target/typed/tsubame.pkg -target /
+      - name: Type
+        run: |
+          cd packaging/macos
+          # A word that is not what is expected, in TextEdit and in Chrome;
+          # and an input method that ends for the eleventh time in a minute.
+          sed -e 's|^\[ "$text" = "日本語" \]$|[ "$text" = "日本人" ]|' \
+            -e 's|^step "a host whose answer comes late"$|&\
+          for i in 1 2 3 4 5 6 7 8 9 10; do pkill -x tsubame; open -a Finder; sleep 0.7; open -n "$probe" --args "$tools/more-$i.txt"; wait_for 40 running; sleep 1.5; done; pkill -f "$tools/more-"|' \
+            ci-typing.sh > typing-fails.sh
+          diff ci-typing.sh typing-fails.sh || true
+          chmod +x typing-fails.sh
+          bash -n typing-fails.sh
+          status=0
+          TSUBAME_INSTALLED=1 ./typing-fails.sh "/Library/Input Methods/tsubame.app" "$RUNNER_TEMP/evidence" || status=$?
+          echo "exit $status"
+          head -n 3 "$RUNNER_TEMP/evidence/keys-handed.txt"
+          grep -c . "$RUNNER_TEMP/evidence/keys-handed.txt"
+          pgrep -lx count-keys && exit 1
+          [ "$status" -ne 0 ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: typing-made-to-fail
+          path: ${{ runner.temp }}/evidence
+          retention-days: 7
+
   updater:
     name: the updater's opening, made to go wrong (${{ matrix.script }})
     if: contains(fromJSON(inputs.only), 'updater')
