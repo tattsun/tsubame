@@ -13,6 +13,7 @@ dependency.
 | `site/index.html` | The page, with the [recordings](#the-recordings) |
 | `site/style.css` | Its style sheet, light and dark |
 | `site/play.js` | Plays the recording in the window |
+| `site/mascot.svg` | The mascot, a cheerful swallow, once on the page: at the top, flying out of the window |
 | `site/mark.svg` | tsubame's mark, a swallow (tsubame means swallow): beside the name and as the page's icon. In dark mode it draws itself on a pale badge |
 | `site/apple-touch-icon.png` | The mark at 180 × 180 pixels on sky blue, for iPhone and iPad home screens, which do not take an SVG icon |
 
@@ -27,7 +28,7 @@ the README has the rest; a fact that leaves the page must be there.
 | --- | --- |
 | Fewer homophones to choose again: 402 → 165 of 2,167 sentences wrong by other kanji for the same reading | [evaluation.md](evaluation.md#where-conversions-go-wrong), KNB dev, the kind "different kanji, same reading": the dictionary alone, and with verification. The settings were chosen with these sentences, as the page says; the held-out half is only ever read as totals |
 | 49.9% → 61.1% of 1,901 sentences, 264 right and 50 wrong that were not | [benchmarks.md](benchmarks.md), KNB held-out: the sentences no setting was chosen with |
-| Converts without the conversion key, when the next word is begun or the user pauses, until switched off | `LIVE` in `tsubame-ipc/src/settings.rs`: on by default on both systems ([live-conversion.md](live-conversion.md)). Off in sandboxed applications and in those that run as administrator, which the known limits say |
+| Converts without the conversion key, when the next word is begun or the user pauses, until switched off | `LIVE` in `tsubame-ipc/src/settings.rs`: on by default on both systems ([live-conversion.md](live-conversion.md)). Off in sandboxed applications and in those that run as administrator, as the section says |
 | The model is a program of its own, and a key does not wait for it | [architecture.md](architecture.md#the-neural-lane-in-the-host), on both systems |
 | 0.044 ms for a key, 31.8 ms for the model | [benchmarks.md](benchmarks.md): one keystroke through the host with live conversion on, and the time to a verified result. Medians, of two processors, measured in two ways, as the page says |
 | The display waits for the model for up to about 0.15 s | `patience` in `tsubame-core/src/live/config.rs` ([live-conversion.md](live-conversion.md)). The answer to the key does not |
@@ -35,18 +36,26 @@ the README has the rest; a fact that leaves the page must be there.
 | Converts the same without a network | No program that converts has network code ([architecture.md](architecture.md#processes)) |
 | Which programs see what is typed, and which uses the network | [architecture.md](architecture.md#processes), [updater.md](updater.md#one-program-the-only-one-on-the-network), [ipc-security.md](ipc-security.md). The settings program shows the registered words, what was learned and the input history |
 | The dictionaries that can be imported, the three sets of keys | `tsubame-core/src/user/import.rs`, `tsubame-frontend/src/keymap/`; the settings of both systems offer them |
-| The known limits | The README's requirements and [release notes](../packaging/release-notes) |
+| Not installable with Smart App Control on | The README's steps for Windows |
+
+What tsubame cannot do (the processors and systems it needs, what fails on
+macOS 15 or after an update, that no person has audited its security, that
+much of the code was written with the help of AI) is in the README, in both
+languages, to which the section 「導入」 leads. The page itself says what
+bears on a claim it makes, beside that claim.
 
 **Wording.** The reader is an equal:
 
+- です and ます, also in the descriptions for screen readers and in the
+  `description`; a heading ends without 「。」. Words in a table stay short.
 - A heading says what the user gets, and the text under it shows what that
   rests on. No effect without something that supports it.
 - The right term, also a technical one, rather than a paraphrase; the name of
   a thing as the system or the program has it.
 - A figure stands with its conditions: the version, the data, the machine. A
   result that is not in tsubame's favour is there beside the one that is.
-- Plain statements (〜する, 〜ない). Two or three sentences to a section; the
-  conditions in small type.
+- Plain statements, two or three sentences to a section; the conditions in
+  small type.
 - No jokes, metaphors, appeals to the reader or words of advertising, and no
   comparison with other input methods. They are named only for what can be
   brought from them: their dictionaries and their keys.
@@ -96,10 +105,19 @@ python3 -I -B scripts/site-recording.py --check
 ## The look
 
 - **Black on white, or white on black** as the visitor's system has it, and
-  one colour: the blue of the line under what the model changed (`#0078d4`).
-  Text contrast is at least 6:1, that of the blue line 4.5:1.
-- **Hairlines** divide the sections and stand at the page's edges; the
-  window, the texts and the columns are placed by them. No other decoration.
+  one strong colour: the blue of the line under what the model changed
+  (`#0078d4`). Behind the first screen, and only there, is a very pale sky
+  blue, in the dark a very dark navy (`--sky`). Text contrast is at least
+  6:1, that of the blue line 4.5:1.
+- **Hairlines** divide the sections, the columns and the rows. The window and
+  the buttons have round corners.
+- **One swallow**, the mascot, and no other picture but the mark: it flies
+  out of the window at the top, over its edge. It does not move, and screen
+  readers skip it (`alt=""`). It is laid out in the row with the texts and
+  the buttons, or on a phone floats beside the name, so it can lie on none of
+  them; where it hangs over the window it is between the title and the
+  button, and above the text and the candidate window at every moment of the
+  replay. Look at widths from 320 to 1440 pixels when the top changes.
 - **Type**: the visitor's own sans serif (Yu Gothic, Hiragino), in few sizes.
   Sizes are in `rem`, so that a larger text in the browser's settings works.
 - **The window's contents look as they do on Windows.** The lines under the
@@ -119,22 +137,31 @@ python3 -I -B scripts/site-recording.py --check
 To look at it: `python3 -m http.server --directory site 8000`, then
 <http://localhost:8000/>.
 
-### The mark
+### The mark and the mascot
 
-It was generated with Recraft, an image-generation AI. Under Recraft's terms
-of use (§7.2) the rights in it belong to tsubame's author. The file as
-Recraft made it has the SHA-256 sum
-`e7d763676766eefa8455f2fe6c6ebf305639c06be722a9795cda0151c8c34ecd`.
+Both were generated with Recraft, an image-generation AI. Under Recraft's
+terms of use (§7.2) the rights in them belong to tsubame's author. The files
+as Recraft made them have these SHA-256 sums:
 
-`site/mark.svg` is rebuilt from it with nothing but paths, one gradient and
-the pale badge that dark mode shows: without the metadata, with a `viewBox`
-at the drawing's bounds. The bird's shape and colours are the original's. It
-refers to nothing outside the file.
+| Picture | SHA-256 of the original |
+| --- | --- |
+| Mark | `e7d763676766eefa8455f2fe6c6ebf305639c06be722a9795cda0151c8c34ecd` |
+| Mascot | `661e2f85ef10137f1fe70ff41619238438778a00449cba16ba291bdb3aca2186` |
+
+The files in `site/` are rebuilt from them with nothing but paths and one
+gradient, without the metadata, with a `viewBox` at the drawing's bounds. The
+birds' shapes and colours are the originals'. They refer to nothing outside
+the file. Of its own each has what dark mode shows: the mark a pale badge,
+the mascot a white rim, its own outline drawn wider, so that the navy does
+not sink into the black. The mascot is without the original's white
+background and its four sparkles, and its coordinates are rounded to whole
+units, of which the bird is 1,897 wide, which nearly halves the file and does not
+show at the size it has.
 
 The Windows icon is drawn from `mark.svg` by `scripts/make-icon.py`
 ([windows-frontend.md](windows-frontend.md#the-icon)); CI fails when the two
-disagree. To replace the mark, clean it in the same way, compare it with its
-original at a large size, look at it at 16 pixels too, run
+disagree. To replace a picture, clean it in the same way, compare it with its
+original at a large size, look at the mark at 16 pixels too, run
 `scripts/make-icon.py`, and put the new sum here.
 
 ## The recordings

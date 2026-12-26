@@ -8,7 +8,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>tsubame（つばめ）: WindowsとmacOSの日本語入力</title>
-<meta name="description" content="文脈を読んで変換する、オープンソースの日本語入力。同音異義語の選び直しが減り、変換キーを押さずに書き進められる。変換はパソコンの中だけで行い、入力した文字を外に送らない。無料。Windows 11とmacOS 15以降で動く。">
+<meta name="description" content="文脈を読んで変換する、オープンソースの日本語入力です。同音異義語の選び直しが減り、変換キーを押さずに書き進められます。変換はパソコンの中だけで行い、入力した文字を外に送りません。無料で、Windows 11とmacOS 15以降で動きます。">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
@@ -30,14 +30,17 @@
 <div class="frame">
 
 <header class="head">
-  <div class="say">
-    <h1><img class="mark" src="mark.svg" alt="" width="30" height="30">tsubame</h1>
-    <p>文脈を読んで変換する、<span class="nb">オープンソース</span>の<span class="nb">日本語入力。</span></p>
-    <p class="gain">同音異義語の<span class="nb">選び直しが減り、</span><wbr><span class="nb">変換キーを押さずに</span><span class="nb">書き進められる。</span></p>
-  </div>
-  <div class="get">
-    <p class="btns"><a class="btn main" href="#install">ダウンロード</a><a class="btn" href="https://github.com/tattsun/tsubame">GitHub</a></p>
-    <p class="note"><span class="nb">Windows&nbsp;11（x64）／</span><wbr><span class="nb">macOS&nbsp;15以降（Appleシリコン）</span> <span class="nb also">無料　ベータ版</span></p>
+  <div class="top">
+    <img class="bird" src="mascot.svg" alt="" width="132" height="130">
+    <div class="say">
+      <h1><img class="mark" src="mark.svg" alt="" width="30" height="30">tsubame</h1>
+      <p>文脈を読んで変換する、<wbr><span class="nb">オープンソースの</span><span class="nb">日本語入力です。</span></p>
+      <p class="gain">同音異義語の<span class="nb">選び直しが減り、</span><wbr><span class="nb">変換キーを押さずに</span><span class="nb">書き進められます。</span></p>
+    </div>
+    <div class="get">
+      <p class="btns"><a class="btn main" href="#install">ダウンロード</a><a class="btn" href="https://github.com/tattsun/tsubame">GitHub</a></p>
+      <p class="note"><span class="nb">Windows&nbsp;11（x64）／</span><wbr><span class="nb">macOS&nbsp;15以降（Appleシリコン）</span> <span class="nb also">無料　ベータ版</span></p>
+    </div>
   </div>
 </header>
 
@@ -48,22 +51,22 @@
   <div class="win" id="window">
     <div class="bar"><span class="name" aria-hidden="true">無題</span><button type="button" hidden><svg aria-hidden="true"><use href="#again"/></svg><span>もう一度</span></button></div>
     <div class="vh">
-      <p>書きかけの文書「<!-- recorded: title -->強度試験の結果<!-- /recorded -->」の続きを、tsubameで入力する画面の記録。変換キーを押さなくても、入力した語が順に変換される。辞書が「感想」とした語は言語モデルが「乾燥」に、「資料」とした語は「試料」に訂正し、訂正した語には青い下線が付く。変換候補の一覧では、言語モデルが選んだ「乾燥が」に印が付いている。書き上がった文章は次のとおり。</p>
+      <p>書きかけの文書「<!-- recorded: title -->強度試験の結果<!-- /recorded -->」の続きを、tsubameで入力する画面の記録です。変換キーを押さなくても、入力した語が順に変換されます。辞書が「感想」とした語は言語モデルが「乾燥」に、「資料」とした語は「試料」に訂正し、訂正した語には青い下線が付きます。変換候補の一覧では、言語モデルが選んだ「乾燥が」に印が付いています。書き上がった文章は次のとおりです。</p>
       <p><!-- recorded: spoken -->樹脂に加える添加剤の量を変えて、試料の強度を比較した。添加量を増やすと平均値は上がったが、試料ごとのばらつきも大きくなった。断面を観察すると、強度の低い試料には小さな気泡が残っていた。原料の乾燥が足りず、水分が気泡になったと考えられる。次は原料の乾燥を見直し、新たな試料で結果を確かめる。<!-- /recorded --></p>
     </div>
     <div class="page" aria-hidden="true"><p class="doc"><span class="title"><!-- recorded: title -->強度試験の結果<!-- /recorded --></span><span class="done"><!-- recorded: written -->樹脂に加える添加剤の量を変えて、試料の強度を比較した。添加量を増やすと平均値は上がったが、試料ごとのばらつきも大きくなった。断面を観察すると、強度の低い試料には小さな気泡が残っていた。<!-- /recorded --></span><span class="live"><!-- recorded: window --><span class="done">原料の乾燥が足りず、水分が気泡になったと考えられる。</span><span class="c">次</span><span class="i">は</span><span class="c">原料</span><span class="i">の</span><span class="c m">乾燥</span><span class="i">を</span><span class="c">見直し</span><span class="i">、</span><span class="c">新た</span><span class="i">な</span><span class="c m">試料</span><span class="i">で</span><span class="c">結果</span><span class="i">を</span><span class="c">確かめる</span><span class="i">。</span><span class="caret"></span><!-- /recorded --></span></p></div>
   </div>
-  <p class="cap"><span data-as-of><!-- recorded: version -->v0.5.4<!-- /recorded --></span>での実際の変換を等倍で再生</p>
+  <p class="cap"><span data-as-of><!-- recorded: version -->v0.5.4<!-- /recorded --></span>での実際の変換を、<span class="nb">等倍で</span><span class="nb">再生しています。</span></p>
 </section>
 
 <section class="split conversion" aria-labelledby="conversion">
   <div class="tx">
-    <h2 id="conversion">同音異義語を<span class="nb">選び直す</span><span class="nb">手間が減る。</span></h2>
-    <p>辞書が下書きを作り、言語モデルが文脈を読んで訂正する。ブログの文章2,167文で、同じ読みの別の漢字になる誤りは、辞書のみの402文から165文に減った。</p>
-    <p class="small"><span data-as-of>v0.5.2</span>、調整に使った文で集計。調整に使っていない1,901文では、原文と完全に一致した文が49.9%から61.1%になった。264文が正しくなり、50文が誤りに変わった。<span class="links"><a href="https://github.com/tattsun/tsubame/blob/main/docs/benchmarks.md">測定の方法と全結果</a><a href="https://github.com/tattsun/tsubame/blob/main/docs/evaluation.md#where-conversions-go-wrong">誤りの内訳</a></span></p>
+    <h2 id="conversion">同音異義語を<span class="nb">選び直す</span><span class="nb">手間が減ります</span></h2>
+    <p>辞書が下書きを作り、言語モデルが文脈を読んで訂正します。ブログの文章2,167文で、同じ読みの別の漢字になる誤りは、辞書だけの402文から165文に減りました。</p>
+    <p class="small"><span data-as-of>v0.5.2</span>、調整に使った文での集計です。調整に使っていない1,901文では、原文と完全に一致した文が49.9%から61.1%になりました。264文が正しくなり、50文が誤りに変わりました。<span class="links"><a href="https://github.com/tattsun/tsubame/blob/main/docs/benchmarks.md">測定の方法と全結果</a><a href="https://github.com/tattsun/tsubame/blob/main/docs/evaluation.md#where-conversions-go-wrong">誤りの内訳</a></span></p>
   </div>
   <div class="part">
-    <p class="vh">辞書の下書き「新制度への以降は住民の移行を踏まえて行う。」を、言語モデルが「新制度への移行は住民の意向を踏まえて行う。」に訂正した画面。訂正した2つの語は、どちらも「いこう」と読む。</p>
+    <p class="vh">辞書の下書き「新制度への以降は住民の移行を踏まえて行う。」を、言語モデルが「新制度への移行は住民の意向を踏まえて行う。」に訂正した画面です。訂正した2つの語は、どちらも「いこう」と読みます。</p>
     <div aria-hidden="true">
       <p class="doc draft"><!-- recorded: draft --><span class="c">新制度への</span><span class="c">以降は</span><span class="c">住民の</span><span class="f">移行を</span><span class="c">踏まえて</span><span class="c">行う。</span><!-- /recorded --></p>
       <p class="doc corrected"><!-- recorded: corrected --><span class="c">新制度への</span><span class="c m">移行は</span><span class="c">住民の</span><span class="f m">意向を<span class="list starred"><span class="row sel"><span class="no">1</span><span class="t">意向を</span><svg class="star"><use href="#star"/></svg></span><span class="row"><span class="no">2</span><span class="t">移行を</span></span><span class="row"><span class="no">3</span><span class="t">以降を</span></span><span class="row"><span class="no">4</span><span class="t">遺構を</span></span><span class="row"><span class="no">5</span><span class="t">威光を</span></span><span class="row"><span class="no">6</span><span class="t">遺稿を</span></span><span class="row"><span class="no">7</span><span class="t">移項を</span></span><span class="row"><span class="no">8</span><span class="t">衣桁を</span></span><span class="row"><span class="no">9</span><span class="t">偉功を</span></span><span class="foot"><svg class="pg off"><use href="#before"/></svg><svg class="pg"><use href="#after"/></svg><span class="pos">1/70+</span></span></span></span><span class="c">踏まえて</span><span class="c">行う。</span><!-- /recorded --></p>
@@ -72,21 +75,21 @@
 </section>
 
 <section class="speed" aria-labelledby="speed">
-  <h2 id="speed">変換を待たずに、<span class="nb">入力を</span><span class="nb">続けられる。</span></h2>
-  <p>次の語を入力し始めるか、手を止めると、変換キーを押さなくても変換される。言語モデルは別のプログラムで動き、キー入力への応答はその結果を待たない。</p>
+  <h2 id="speed">変換を待たずに、<span class="nb">入力を</span><span class="nb">続けられます</span></h2>
+  <p>次の語を入力し始めるか、手を止めると、変換キーを押さなくても変換されます。言語モデルは別のプログラムで動き、キー入力への応答はその結果を待ちません。</p>
   <dl>
     <div><dt>1打鍵の処理</dt><dd>0.044 ms</dd><dd class="len key" aria-hidden="true"></dd></div>
     <div><dt>モデルの検証</dt><dd>31.8 ms</dd><dd class="len model" aria-hidden="true"></dd></div>
   </dl>
   <div class="axis" aria-hidden="true"><span>0</span><span>10</span><span>20</span><span>30 ms</span></div>
-  <p class="small">中央値。<span data-as-of>v0.5.2</span>、GitHub ActionsのLinux、GPUなし。2つの値は、CPUと測り方が異なる。アプリの描画は含まない。変換の表示は、既定でモデルの結果を最大0.15秒ほど待つ。自動の変換は設定でオフにできる。</p>
+  <p class="small">中央値です。<span data-as-of>v0.5.2</span>、GitHub ActionsのLinux、GPUなしで測定しました。2つの値は、CPUと測り方が異なります。アプリの描画は含みません。変換の表示は、既定でモデルの結果を最大0.15秒ほど待ちます。自動の変換は設定でオフにできます。一部のストアアプリと、管理者として実行しているアプリでは働きません。</p>
 </section>
 
 <section class="split" aria-labelledby="names">
   <div class="tx">
-    <h2 id="names">人名や地名を、<span class="nb">自分で</span><span class="nb">登録しなくても</span><span class="nb">変換できる。</span></h2>
-    <p>人名、地名、組織名、作品名を<span class="nb">237,915語</span><span class="nb">追加した。</span></p>
-    <p class="small">2026年12月23日時点のWikidataなどによる。最近のゲーム、企業、作品の名前は、ほとんど入っていない。</p>
+    <h2 id="names">人名や地名を、<span class="nb">自分で</span><span class="nb">登録しなくても</span><span class="nb">変換できます</span></h2>
+    <p>人名、地名、組織名、作品名を<span class="nb">237,915語</span><span class="nb">追加しました。</span></p>
+    <p class="small">2026年12月23日時点のWikidataなどによります。最近のゲーム、企業、作品の名前は、ほとんど入っていません。</p>
   </div>
   <div class="part">
     <ul class="vh">
@@ -106,9 +109,9 @@
 
 <section class="split rows" aria-labelledby="network">
   <div class="tx">
-    <h2 id="network">社外に出せない文章も、<span class="nb">パソコンの中だけで</span><span class="nb">変換できる。</span></h2>
-    <p>入力した文字を扱うプログラムは、ネットワークに接続しない。通信するのは更新プログラムだけである。ネットワークにつながっていなくても、変換の結果は変わらない。</p>
-    <p class="small">更新の確認ではGitHubにIPアドレス、時刻、tsubameの版が伝わる。設定で停止できる。<a href="https://github.com/tattsun/tsubame/blob/main/docs/ipc-security.md">設計の詳細</a></p>
+    <h2 id="network">社外に出せない文章も、<span class="nb">パソコンの中だけで</span><span class="nb">変換できます</span></h2>
+    <p>入力した文字を扱うプログラムは、ネットワークに接続しません。通信するのは更新プログラムだけです。ネットワークにつながっていなくても、変換の結果は変わりません。</p>
+    <p class="small">更新の確認では、GitHubにIPアドレス、時刻、tsubameの版が伝わります。設定で止められます。<a href="https://github.com/tattsun/tsubame/blob/main/docs/ipc-security.md">設計の詳細</a></p>
   </div>
   <div class="part">
     <table>
@@ -126,42 +129,26 @@
 
 <section class="split rows" aria-labelledby="moving">
   <div class="tx">
-    <h2 id="moving">使い慣れた辞書と<span class="nb">キー操作のまま移れる。</span></h2>
+    <h2 id="moving">使い慣れた辞書と<span class="nb">キー操作のまま移れます</span></h2>
   </div>
   <div class="part">
     <table>
       <tbody>
-        <tr><th scope="row">ユーザー辞書</th><td>Microsoft IME、Google 日本語入力、Mozcから取り込める。Mac版では、macOSのユーザ辞書も取り込める。</td></tr>
-        <tr><th scope="row">キー操作</th><td>Microsoft IME風、ATOK風、ことえり風から選べる。</td></tr>
-        <tr><th scope="row">ほかの<span class="nb">日本語入力</span></th><td>そのまま残り、いつでも切り替えられる。</td></tr>
-        <tr><th scope="row">費用</th><td>無料。アカウントの登録は不要。</td></tr>
+        <tr><th scope="row">ユーザー辞書</th><td>Microsoft IME、Google 日本語入力、Mozcから取り込めます。Mac版では、macOSのユーザ辞書も取り込めます。</td></tr>
+        <tr><th scope="row">キー操作</th><td>Microsoft IME風、ATOK風、ことえり風から選べます。</td></tr>
+        <tr><th scope="row">ほかの<span class="nb">日本語入力</span></th><td>そのまま残り、いつでも切り替えられます。</td></tr>
+        <tr><th scope="row">費用</th><td>無料です。アカウントの登録も要りません。</td></tr>
       </tbody>
     </table>
-  </div>
-</section>
-
-<section class="split rows" aria-labelledby="limits">
-  <div class="tx">
-    <h2 id="limits">既知の制約</h2>
-  </div>
-  <div class="part">
-    <ul class="limits">
-      <li>Windows版のインストーラーには署名がなく、警告が表示される。スマート アプリ コントロールが有効な環境では導入できない。</li>
-      <li>Windows版の言語モデルは、AVX2対応のCPUを必要とする。</li>
-      <li>一部のストアアプリでは、辞書のみで変換する。これらのアプリと、管理者として実行しているアプリでは、変換キーを押すまで変換されない。</li>
-      <li>macOS 15では、起動直後のアプリで最初の数文字が変換されないことがある。</li>
-      <li>macOSでは、更新のあとログアウトするまで入力できなくなることがある。</li>
-      <li>人によるセキュリティ監査は受けていない。コードの多くは、AIの助けを借りて書いている。</li>
-    </ul>
   </div>
 </section>
 
 <section class="split" id="install" aria-labelledby="install-title">
   <div class="tx">
     <h2 id="install-title">導入</h2>
-    <p>最新版はv0.5.4<span class="nb">（2026年12月27日）。</span></p>
+    <p>最新版はv0.5.4<span class="nb">（2026年12月27日）です。</span></p>
     <p><a href="https://github.com/tattsun/tsubame/releases/tag/v0.5.4">変更点とすべてのファイル</a></p>
-    <p>使い方、更新、アンインストールは<span class="nb"><a href="https://github.com/tattsun/tsubame#readme">README</a>に</span><span class="nb">書いてある。</span></p>
+    <p>使い方、動作環境の詳細、更新、アンインストールは<span class="nb"><a href="https://github.com/tattsun/tsubame#readme">README</a>に</span><span class="nb">書いてあります。</span></p>
   </div>
   <div class="part systems">
     <div>
@@ -169,21 +156,22 @@
       <p><a class="btn main" href="https://github.com/tattsun/tsubame/releases/download/v0.5.4/tsubame-0.5.4-x64.msi">Windows用をダウンロード</a></p>
       <p class="file">tsubame-0.5.4-x64.msi<span class="nb">（約90 MB）</span></p>
       <ol>
-        <li>ダウンロードしたファイルを開く。「WindowsによってPCが保護されました」と出たら、「詳細情報」→「実行」で進む。</li>
-        <li>案内に沿ってインストールする。発行元は「不明」と表示される。</li>
-        <li>Windowsキー＋Spaceでtsubameを選ぶ。</li>
-        <li>開いていたアプリで使えないときは、アプリを起動し直す。</li>
+        <li>ダウンロードしたファイルを開きます。「WindowsによってPCが保護されました」と出たら、「詳細情報」→「実行」で進みます。</li>
+        <li>案内に沿ってインストールします。発行元は「不明」と表示されます。</li>
+        <li>Windowsキー＋Spaceでtsubameを選びます。</li>
+        <li>開いていたアプリで使えないときは、アプリを起動し直してください。</li>
       </ol>
+      <p class="small">スマート アプリ コントロールがオンのパソコンには入れられません。</p>
     </div>
     <div>
       <h3>macOS 15以降<span class="nb">（Appleシリコン）</span></h3>
       <p><a class="btn main" href="https://github.com/tattsun/tsubame/releases/download/v0.5.4/tsubame-0.5.4-macos-arm64.pkg">macOS用をダウンロード</a></p>
       <p class="file">tsubame-0.5.4-macos-arm64.pkg<span class="nb">（約100 MB）</span></p>
       <ol>
-        <li>ダウンロードしたファイルを開き、案内に沿ってインストールする。管理者のパスワードを入力する。</li>
-        <li>アップルメニューからログアウトし、もう一度ログインする。</li>
-        <li>「システム設定」→「キーボード」→「入力ソース」の「編集…」で「＋」を押し、「日本語」の中のtsubameを追加する。</li>
-        <li>メニューバーの入力メニューで「ひらがな (tsubame)」を選ぶ。</li>
+        <li>ダウンロードしたファイルを開き、案内に沿ってインストールします。管理者のパスワードを入力します。</li>
+        <li>アップルメニューからログアウトし、もう一度ログインします。</li>
+        <li>「システム設定」→「キーボード」→「入力ソース」の「編集…」で「＋」を押し、「日本語」の中のtsubameを追加します。</li>
+        <li>メニューバーの入力メニューで「ひらがな (tsubame)」を選びます。</li>
       </ol>
     </div>
   </div>
@@ -191,8 +179,8 @@
 </main>
 
 <footer>
-  <p>tsubameのソースコードは、<a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-MIT">MIT</a>と<a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-APACHE">Apache-2.0</a>のどちらかを選んで使える。同梱の言語モデル<a href="https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf">zenz-v3.2-small</a>（作者 Miwa-Keita）は<a href="https://creativecommons.org/licenses/by-sa/4.0/deed.ja">CC BY-SA 4.0</a>。辞書は、Mozcの辞書データと日本郵便の郵便番号データに、Wikidataなどの名前を足して作った。<a href="https://github.com/tattsun/tsubame/blob/main/THIRD_PARTY_NOTICES">第三者のライセンス表示</a></p>
-  <p>このサイトは、Cookieとアクセス解析を使わず、ほかのサイトから何も読み込まない。スクリプトは画面の再生だけに使い、何も送らない。GitHub Pagesは、訪問者のIPアドレスを記録する。</p>
+  <p>tsubameのソースコードは、<a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-MIT">MIT</a>と<a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-APACHE">Apache-2.0</a>のどちらかを選んで使えます。同梱の言語モデル<a href="https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf">zenz-v3.2-small</a>（作者 Miwa-Keita）は<a href="https://creativecommons.org/licenses/by-sa/4.0/deed.ja">CC BY-SA 4.0</a>です。辞書は、Mozcの辞書データと日本郵便の郵便番号データに、Wikidataなどの名前を足して作りました。<a href="https://github.com/tattsun/tsubame/blob/main/THIRD_PARTY_NOTICES">第三者のライセンス表示</a></p>
+  <p>このサイトは、Cookieとアクセス解析を使わず、ほかのサイトから何も読み込みません。スクリプトは画面の再生だけに使い、何も送りません。GitHub Pagesは、訪問者のIPアドレスを記録します。</p>
   <p class="links"><a href="https://github.com/tattsun/tsubame">GitHub</a><a href="https://github.com/tattsun/tsubame/issues">不具合の報告と要望</a><a href="https://github.com/tattsun/tsubame/security/policy">セキュリティの問題の報告</a></p>
 </footer>
 </div>
