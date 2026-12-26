@@ -295,7 +295,7 @@ tsu_context *tsu_context_new(tsu_model *model, int32_t n_ctx, int32_t n_threads,
     clear_last_error();
     llama_context_params params = llama_context_default_params();
     params.n_ctx = static_cast<uint32_t>(n_ctx);
-    // A whole request is evaluated in one batch.
+    // One call of tsu_context_eval is one batch, of any length that fits.
     params.n_batch = static_cast<uint32_t>(n_ctx);
     params.n_ubatch = static_cast<uint32_t>(n_ctx);
     params.n_seq_max = 1;

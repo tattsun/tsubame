@@ -334,10 +334,25 @@ back. `--no-admit` switches admitted words and numbers off.
 The dictionary lane does not use them: guessing word classes from that text
 makes its results worse.
 
-**Key-value cache.** The scorer computes only from the first token that
-differs from the last sequence. In the model's prompt the reading comes
+**Key-value cache.** The scorer computes only from about the first token
+that differs from the last sequence. In the model's prompt the reading comes
 before the conversion, so after a key press the left context and the earlier
 reading are reused, and the conversion is read again.
+
+**The same answer, whatever was asked before.** llama.cpp picks its kernels by
+the number of tokens in a batch, and they round differently: the same draft,
+continued from a cached prefix or computed as a whole, had margins that were
+0.2 apart in one case of twenty and 0.6 at most. Near a threshold that decides
+whether an objection counts, so the first candidate of a few sentences in two
+thousand depended on what had been typed before them. The scorer therefore
+keeps only what it computed in batches for which the kernels are the same
+ones: 8 to 63 tokens on x86-64, multiples of four up to 63 on ARM. Where fewer
+tokens are new, up to seven cached ones (three on ARM) are computed again. An
+answer is then the same to the bit with anything cached and on any number of
+threads, though not on another kind of processor. The sizes belong to the
+pinned llama.cpp: they are in
+[`batches.rs`](../crates/tsubame-infer/src/batches.rs), and tests fail when
+another version changes them.
 
 **Across key presses.** Words of the last result that the model agreed with,
 and that lie wholly before the point where the reading changed, are the
