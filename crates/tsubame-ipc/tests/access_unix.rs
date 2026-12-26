@@ -18,6 +18,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use common::{TestEndpoint, wait_for};
@@ -55,6 +56,16 @@ fn assert_untrusted<T: std::fmt::Debug>(result: Result<T, TransportError>, expec
     }
 }
 
+/// Accepts one connection on a thread, which gives it back when joined: the
+/// host's end stays open until the test lets go of it. A host's end that is
+/// closed while `Connection::connect` still runs is a case of its own
+/// (`a_host_that_closes_at_once_is_a_failure_to_connect`): macOS no longer
+/// says who such a peer was (`ENOTCONN` or `EINVAL`), nor sets an option on
+/// the socket (`EINVAL`).
+fn accept_one(listener: Listener) -> JoinHandle<Result<Connection, TransportError>> {
+    std::thread::spawn(move || listener.accept())
+}
+
 #[test]
 fn the_host_creates_a_private_directory_and_socket() {
     let test = TestEndpoint::new();
@@ -77,11 +88,11 @@ fn the_host_creates_a_private_directory_and_socket() {
 
     // A frontend of the same user connects, and each side has checked the
     // other.
-    let accepting = std::thread::spawn(move || listener.accept().map(|c| c.peer()));
+    let accepting = accept_one(listener);
     let connection = Connection::connect(&test.endpoint, TIMEOUT).unwrap();
     assert_eq!(connection.peer().pid, Some(std::process::id()));
     let server_side = accepting.join().unwrap().unwrap();
-    assert_eq!(server_side.pid, Some(std::process::id()));
+    assert_eq!(server_side.peer().pid, Some(std::process::id()));
 }
 
 /// The longest path a socket may have: what `sun_path` holds (104 bytes on
@@ -114,7 +125,7 @@ fn a_socket_path_longer_than_a_socket_address_holds_is_refused_at_once() {
     // As long as it may be: served and reached.
     let longest = endpoint(LONGEST_SOCKET_PATH);
     let listener = Listener::bind(&longest).unwrap();
-    let accepting = std::thread::spawn(move || listener.accept().map(|c| c.peer()));
+    let accepting = accept_one(listener);
     // Open until the host has taken it: macOS cannot say who a client that
     // has left was, so the host would skip it and wait for the next one.
     let _client = Connection::connect(&longest, TIMEOUT).unwrap();
@@ -260,7 +271,7 @@ fn a_second_host_is_detected_and_a_dead_one_is_replaced() {
     ));
     // ... and the next host takes over.
     let second = Listener::bind(&test.endpoint).unwrap();
-    let accepting = std::thread::spawn(move || second.accept().map(|_| ()));
+    let accepting = accept_one(second);
     // Kept open until the host has seen it: a client that is gone before
     // the host looks is skipped, not accepted.
     let client = Connection::connect(&test.endpoint, TIMEOUT).unwrap();
@@ -367,7 +378,7 @@ fn upkeep_marks_the_endpoint_as_in_use() {
     // The socket still works, with the modes it had.
     assert_eq!(mode(&socket), 0o600);
     assert_eq!(mode(socket.parent().unwrap()), 0o700);
-    let accepting = std::thread::spawn(move || listener.accept().map(|_| ()));
+    let accepting = accept_one(listener);
     // Kept until it has been accepted: a client that has already left is
     // skipped (macOS cannot say who it was), and accept would wait on.
     let client = Connection::connect(&test.endpoint, TIMEOUT).unwrap();
@@ -412,12 +423,11 @@ fn what_a_peer_sent_before_leaving_is_still_delivered() {
     // socket whose peer has closed).
     let test = TestEndpoint::new();
     let listener = Listener::bind(&test.endpoint).unwrap();
-    let serving = std::thread::spawn(move || {
-        let connection = listener.accept().unwrap();
-        connection.write_all(b"goodbye", TIMEOUT).unwrap();
-    });
+    let accepting = accept_one(listener);
     let client = Connection::connect(&test.endpoint, TIMEOUT).unwrap();
-    serving.join().unwrap();
+    let host = accepting.join().unwrap().unwrap();
+    host.write_all(b"goodbye", TIMEOUT).unwrap();
+    drop(host);
     std::thread::sleep(Duration::from_millis(50));
 
     let mut received = Vec::new();
@@ -431,6 +441,35 @@ fn what_a_peer_sent_before_leaving_is_still_delivered() {
     assert_eq!(received, b"goodbye");
     // Writing to the departed peer is an error, not a signal or a hang.
     assert!(client.write_all(b"anyone?", TIMEOUT).is_err());
+}
+
+#[test]
+fn a_host_that_closes_at_once_is_a_failure_to_connect() {
+    // A host with no room, or one that is stopping, closes a connection as
+    // soon as it has accepted it, whatever the client is doing at that
+    // moment. The client then gets a connection that has ended, or an I/O
+    // error: a frontend tries again soon. It must not get a finding about
+    // the endpoint, after which a frontend stays away from it for long
+    // (inline.rs, `Link::failed`).
+    const ROUNDS: usize = 300;
+    let test = TestEndpoint::new();
+    let listener = Listener::bind(&test.endpoint).unwrap();
+    let closer = listener.closer();
+    let host = std::thread::spawn(move || while listener.accept().is_ok() {});
+    let mut refused = 0;
+    for round in 0..ROUNDS {
+        match Connection::connect(&test.endpoint, TIMEOUT) {
+            Ok(client) => {
+                let ended = client.read(&mut [0u8; 4], Some(TIMEOUT));
+                assert!(matches!(ended, Ok(0)), "round {round}: {ended:?}");
+            }
+            Err(TransportError::Io(_)) => refused += 1,
+            Err(other) => panic!("round {round}: {other:?}"),
+        }
+    }
+    println!("{refused} of {ROUNDS} connections ended before the client had checked them");
+    closer.close();
+    host.join().unwrap();
 }
 
 // ---------------------------------------------------------------------------
