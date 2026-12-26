@@ -10839,6 +10839,11 @@ mod probe {
     /// another's. With `live`, live conversion is switched on or off for
     /// the run (and put back after), so that one build can be timed both
     /// ways; without it, the run types as the user's setting says.
+    ///
+    /// The engine host is there before the first key: the one that is
+    /// running, or one started here. In a job that keeps the programs it
+    /// starts (the CI runner's is one) the text service would start it at a
+    /// key only, and an earlier step may have left none.
     fn timing(
         host: Option<PathBuf>,
         label: &str,
@@ -10846,7 +10851,16 @@ mod probe {
         pause: Duration,
         live: Option<bool>,
     ) -> i32 {
+        let hosted = running_host(host.as_deref()).is_some();
         let mut probe = new_probe(host, None);
+        if !hosted {
+            probe.check(
+                "timing/setup",
+                false,
+                "no engine host is running, and none could be started".into(),
+            );
+            return finish(probe);
+        }
         let frame = probe.frame;
         let rich = probe.control("RICHEDIT50W", ES_MULTILINE, 0);
         // SAFETY: a message to our own control.
@@ -12262,6 +12276,39 @@ mod probe {
         }
     }
 
+    /// The engine host of this process's integrity level, ready to convert:
+    /// the one that is running, or else `host`, started as the text service
+    /// starts it. `None` if it is not ready in 90 seconds.
+    fn running_host(host: Option<&std::path::Path>) -> Option<Client> {
+        let connect = || Client::connect(&Endpoint::new(), ClientOptions::default());
+        if connect().is_err()
+            && let Some(host) = host
+        {
+            let mut arguments: Vec<OsString> = vec![
+                "serve".into(),
+                "--dict".into(),
+                host.with_file_name("tsubame.dic").into_os_string(),
+                "--quiet".into(),
+            ];
+            arguments.extend(Endpoint::new().host_args());
+            let _ = spawn_host(host, &arguments);
+        }
+        let until = Instant::now() + Duration::from_secs(90);
+        loop {
+            if let Ok(client) = connect()
+                && client
+                    .status()
+                    .is_ok_and(|status| status.state == EngineState::Ready)
+            {
+                return Some(client);
+            }
+            if Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
     /// The orchestrator of the sandboxed run, an ordinary process: prepares
     /// the user's host (a word in the user dictionary, one lesson), runs
     /// `sandboxed-child` in a sandbox of the kind `kind`, and checks that the
@@ -12289,33 +12336,7 @@ mod probe {
         );
 
         // The ordinary host. An earlier test may have ended it.
-        let connect = || Client::connect(&Endpoint::new(), ClientOptions::default());
-        if connect().is_err()
-            && let Some(host) = &host
-        {
-            let mut arguments: Vec<OsString> = vec![
-                "serve".into(),
-                "--dict".into(),
-                host.with_file_name("tsubame.dic").into_os_string(),
-                "--quiet".into(),
-            ];
-            arguments.extend(Endpoint::new().host_args());
-            let _ = spawn_host(host, &arguments);
-        }
-        let until = Instant::now() + Duration::from_secs(90);
-        let client = loop {
-            if let Ok(client) = connect()
-                && client
-                    .status()
-                    .is_ok_and(|status| status.state == EngineState::Ready)
-            {
-                break Some(client);
-            }
-            if Instant::now() >= until {
-                break None;
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        };
+        let client = running_host(host.as_deref());
         check(
             "setup-host",
             client.is_some(),
