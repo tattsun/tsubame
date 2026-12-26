@@ -159,7 +159,8 @@ jobs:
   # again with it, and a macOS part that is run again after Windows was
   # published must not sign and publish Windows again. No `if:`: a signing
   # job is skipped when a job it needs was. With one part it ends at once.
-  # In a rehearsal it waits as in a release, and nothing waits for it.
+  # In a rehearsal it waits as in a release; there only windows-verify runs
+  # after it, because it waits for the result of windows-sign.
   ask-together:
     name: one approval for both parts, asked for when they are ready
     needs: on-main

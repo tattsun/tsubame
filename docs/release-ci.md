@@ -170,8 +170,9 @@ signing, have both ended, in whatever way; with one part, at once.
 Windows is published later for it, by as much as macOS is ready later: 10 to
 20 minutes so far, and less when nobody would have approved at once. If the
 job itself is lost, its runner for example, nobody is asked, and the failed
-jobs, run again, ask at once. In a rehearsal it waits as in a release, but
-nothing waits for it.
+jobs, run again, ask at once. In a rehearsal it waits as in a release; there
+only `windows-verify` runs after it, because it waits for the result of
+`windows-sign`, which is skipped once `ask-together` has ended.
 [`ci-ask-together-test.py`](../scripts/ci-ask-together-test.py) tries it in
 every pull request.
 
