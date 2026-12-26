@@ -109,8 +109,10 @@ python3 -I -B scripts/site-recording.py --check
   (`#0078d4`). Behind the first screen, and only there, is a very pale sky
   blue, in the dark a very dark navy (`--sky`). Text contrast is at least
   6:1, that of the blue line 4.5:1.
-- **Hairlines** divide the sections, the columns and the rows. The window and
-  the buttons have round corners.
+- **Hairlines** divide the sections, the columns and the rows. There is none
+  between the top and the window: the sky blue holds the two together, and a
+  line would run behind the swallow. The window and the buttons have round
+  corners.
 - **One swallow**, the mascot, and no other picture but the mark: it flies
   out of the window at the top, over its edge. It does not move, and screen
   readers skip it (`alt=""`). It is laid out in the row with the texts and

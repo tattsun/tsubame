@@ -61,9 +61,10 @@ ul, ol { padding: 0; }
    below the window starts where its text does. */
 .frame { width: min(1168px, 100% - 96px); margin: 0 auto; }
 section { position: relative; }
-.head::before, .hero::before, section::after { content: ""; position: absolute; left: 50%; width: 100vw; margin-left: -50vw; pointer-events: none; }
-.head::before, .hero::before { z-index: -1; inset-block: 0; background: var(--sky); }
-.hero::before { border-top: 1px solid var(--rule); }
+.hero::before, section::after { content: ""; position: absolute; left: 50%; width: 100vw; margin-left: -50vw; pointer-events: none; }
+/* One piece behind the top as well: two would show a seam at a scale like
+   125 %. What stands out above the page is not seen. */
+.hero::before { z-index: -1; inset-block: -100rem 0; background: var(--sky); }
 section::after { bottom: 0; height: 1px; background: var(--rule); }
 
 /* The top. The swallow is beside the name; with more room beside the
