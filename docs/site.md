@@ -171,11 +171,11 @@ one in place of the list that is there:
 </ul>
 ```
 
-**If it names the release before**, replace the version (here 0.5.2 by
-0.5.3), then the date and, if they moved, the sizes:
+**If it names the release before**, replace the version (here 0.5.3 by
+0.5.4), then the date and, if they moved, the sizes:
 
 ```
-sed -i 's/0\.5\.2/0.5.3/g' site/index.html
+sed -i 's/0\.5\.3/0.5.4/g' site/index.html
 ```
 
 The date is the day of publication in Japan's time. Sizes are those of
