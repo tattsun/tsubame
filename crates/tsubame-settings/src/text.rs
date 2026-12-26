@@ -814,7 +814,11 @@ pub fn safety_on(lang: Lang, system: System, safety: Safety, settings: &Settings
             let mut lines =
                 vec!["tsubame が通信するのは、更新の確認とダウンロードだけです。".to_string()];
             if let Some(updates) = settings.updates() {
-                lines.extend(network_state_on(System::MacOs, updates));
+                lines.extend(network_state_on(
+                    System::MacOs,
+                    updates,
+                    env!("CARGO_PKG_VERSION"),
+                ));
             }
             lines.join("\n")
         }
@@ -1724,7 +1728,7 @@ pub fn safety(lang: Lang, safety: Safety, settings: &Settings) -> String {
         Safety::Network => {
             lines.push("tsubame が通信するのは、更新の確認とダウンロードだけです。".to_string());
             if let Some(updates) = settings.updates() {
-                lines.extend(network_state(updates));
+                lines.extend(network_state(updates, env!("CARGO_PKG_VERSION")));
             }
         }
         Safety::Private => {
@@ -1822,14 +1826,15 @@ pub fn safety_lines(safety: Safety) -> usize {
     }
 }
 
-/// Whether the updater checks, and what it last found.
-fn network_state(updates: &Updates) -> Vec<String> {
-    network_state_on(System::Windows, updates)
+/// Whether the updater checks, and what it last found, for a tsubame of
+/// this `version`.
+fn network_state(updates: &Updates, version: &str) -> Vec<String> {
+    network_state_on(System::Windows, updates, version)
 }
 
 /// [`network_state`], in `system`'s window: on the Mac each user's
 /// updater, which checks unless switched off, and its own sentences.
-fn network_state_on(system: System, updates: &Updates) -> Vec<String> {
+fn network_state_on(system: System, updates: &Updates, version: &str) -> Vec<String> {
     if system == System::MacOs {
         let mut lines = vec![
             match (updates.policy, updates.on()) {
@@ -1843,11 +1848,7 @@ fn network_state_on(system: System, updates: &Updates) -> Vec<String> {
             .to_string(),
         ];
         match &updates.last {
-            Some(_) => lines.extend(mac_last_check(
-                "最後に確認した日時",
-                updates,
-                env!("CARGO_PKG_VERSION"),
-            )),
+            Some(_) => lines.extend(mac_last_check("最後に確認した日時", updates, version)),
             None => lines.push("まだ一度も確認していません。".to_string()),
         }
         return lines;
@@ -1873,7 +1874,7 @@ fn network_state_on(system: System, updates: &Updates) -> Vec<String> {
     match &updates.last {
         Some(last) => {
             lines.push(format!("最後に確認した日時: {}", checked_at(last)));
-            lines.push(check_found(last, env!("CARGO_PKG_VERSION")).whole());
+            lines.push(check_found(last, version).whole());
         }
         None => lines.push("まだ一度も確認していません。".to_string()),
     }
@@ -3509,7 +3510,7 @@ mod tests {
                 "{lines}"
             );
             // The card of the 安全のしくみ page says the same.
-            let card = network_state(&updates).join("\n");
+            let card = network_state(&updates, "0.5.3").join("\n");
             assert!(!card.contains("English"), "{card}");
             assert!(card.contains(&more.unwrap_or_default()), "{card}");
         }
@@ -3617,7 +3618,10 @@ mod tests {
         assert!(details(&updates).ends_with("最後の確認: 2026-12-25 01:23 (UTC)"));
         updates.last.as_mut().unwrap().local = Some("2026-12-25 10:23".into());
         assert!(details(&updates).ends_with("最後の確認: 2026-12-25 10:23"));
-        assert!(network_state(&updates).contains(&"最後に確認した日時: 2026-12-25 10:23".into()));
+        assert!(
+            network_state(&updates, "0.5.3")
+                .contains(&"最後に確認した日時: 2026-12-25 10:23".into())
+        );
         let page = mac_updates(Lang::Ja, "0.5.3", Some(&updates));
         assert!(
             page.contains("最後の確認: 2026-12-25 10:23\n最新です。"),
