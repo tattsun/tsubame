@@ -463,8 +463,10 @@ service (`tsubame_tsf.dll`, 64-bit) of the version given, from that version's
 own source and lock file, and times keys through both builds on the same
 runner, with the same installed host: `tsubame-tsf-probe timing` runs twelve
 times, in the order `base, this, this, base` three times over, each run a
-process of its own at medium integrity. `scripts/key-timing.py` prints the
-comparison in the job's summary.
+process of its own at medium integrity. The probe makes sure of an engine
+host of that level before it types: the one that is running, or one it
+starts, since a job's earlier steps may leave none. `scripts/key-timing.py`
+prints the comparison in the job's summary.
 
 A run types twelve everyday words into a rich edit and a plain edit control,
 twice each, at one key every 40 ms and again as bursts, with learning off. In
