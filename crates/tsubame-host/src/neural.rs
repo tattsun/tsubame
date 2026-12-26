@@ -35,11 +35,23 @@
 //! # What a frontend sees
 //!
 //! Nothing, unless it switches late updates on. Then, for every reading
-//! (outside secure input), the host pushes one `UPDATE` once the model has
+//! (outside secure input), the host pushes an `UPDATE` once the model has
 //! read the draft: the verified conversion first, the dictionary's other
 //! candidates after it, tagged with the revision. A `CANDIDATES` request
 //! for that revision also puts the verified conversion first from then on.
 //! Whether and when a frontend shows any of it is the frontend's business.
+//!
+//! What a reading comes out as is not to depend on how busy the machine was,
+//! nor on how fast it was typed. So there is *overtime*
+//! ([`NeuralOptions::overtime`]), as long as nobody else needs the lane and
+//! the user has not begun to work on the conversion. A verification whose
+//! time is up before it is done has an update pushed with what it found by
+//! then, and goes on. One that started from what was found for the readings
+//! before (which makes it fast, but which of those were verified is a matter
+//! of the user's speed) has its result pushed, and is done again from
+//! nothing. If either finds something else in the end, that is a second
+//! `UPDATE`. After Space the first is left out, so that a conversion on
+//! screen changes once at the most. A live composition has no overtime.
 //!
 //! # What can go wrong, and what happens then
 //!
@@ -75,11 +87,11 @@ use tsubame_ipc::transport::Connection;
 use tsubame_ipc::worker::{self, Worker};
 use tsubame_neural::wire::StartFailure;
 use tsubame_neural::{
-    DEFAULT_MODEL, Fault, Interrupter, Lattice, ModelSpec, RemoteOptions, RemoteScorer, Scorer,
-    StartError, Status, Verifier, VerifyOptions, VerifyRequest,
+    DEFAULT_MODEL, Fault, Interrupter, Lattice, ModelSpec, MoreTime, RemoteOptions, RemoteScorer,
+    Scorer, StartError, Status, Verifier, VerifyOptions, VerifyRequest,
 };
 
-use crate::conn::Conn;
+use crate::conn::{Conn, Delivery, Found};
 use crate::event::Event;
 use crate::{Shared, lock};
 
@@ -153,13 +165,29 @@ pub struct NeuralOptions {
     pub model_name: String,
     /// Threads the model computes with.
     pub threads: usize,
-    /// The time one verification may take. Three fifths of it are the
-    /// verifier's time budget (`VerifyOptions::time_budget`: no new pass
-    /// is started after it, nor one that the last pass says would end
-    /// after it); an answer of the inference process that is still
-    /// outstanding when all of it is used up is abandoned. `None`: no
-    /// limit (benchmarks, which must not depend on the machine's speed).
+    /// The time one verification may take before its result is wanted.
+    /// Three fifths of it are the verifier's time budget
+    /// (`VerifyOptions::time_budget`: no new pass is started after it, nor
+    /// one that the last pass says would end after it); an answer of the
+    /// inference process that is still outstanding when all of it is used
+    /// up is abandoned. What has been found by then is pushed, and the
+    /// verification may go on in `overtime`. `None`: no limit (benchmarks,
+    /// which must not depend on the machine's speed).
     pub budget: Option<Duration>,
+    /// Until when the lane may look further into a reading that it has a
+    /// first result for, while nobody else needs it; counted from the key
+    /// that asked for the verification. It goes on with a verification that
+    /// has used up `budget`, or does one again that started from what
+    /// earlier readings had led to. What it finds then replaces the first
+    /// result.
+    ///
+    /// The end is that of the frontends' patience: they look for updates
+    /// for 1.5 s after Space, which comes after that key. Whatever is found
+    /// later would never be on screen, and the host would take it for what
+    /// the user saw. Zero: a verification ends with its budget, and is done
+    /// once. Not for live compositions, whose display policy has budgets of
+    /// its own and asks again.
+    pub overtime: Duration,
     /// How the verification loop spends its effort. Its time budget is
     /// replaced by the one derived from `budget`, if that is set.
     pub verify: VerifyOptions,
@@ -210,6 +238,7 @@ impl NeuralOptions {
             model_name: DEFAULT_MODEL.to_string(),
             threads: Self::default_threads(),
             budget: Some(Duration::from_millis(500)),
+            overtime: Duration::from_millis(1500),
             verify: VerifyOptions::default(),
             start_timeout: Duration::from_secs(60),
             restart_delay: Duration::from_millis(500),
@@ -326,6 +355,10 @@ struct LaneLattice<'a> {
     session: &'a mut Session,
     conn: &'a Conn,
     generation: u64,
+    /// In overtime ([`NeuralOptions::overtime`]) the loop also gives up
+    /// when this says that its result is not wanted any more.
+    unwanted: &'a dyn Fn() -> bool,
+    overtime: bool,
 }
 
 impl Lattice for LaneLattice<'_> {
@@ -350,11 +383,63 @@ impl Lattice for LaneLattice<'_> {
     }
 
     fn is_stale(&mut self) -> bool {
-        self.conn.is_outdated(self.generation)
+        self.conn.is_outdated(self.generation) || (self.overtime && (self.unwanted)())
+    }
+}
+
+/// What the connection of a job is told of its verification: one result,
+/// or two, if the lane goes on with what it has found.
+struct Answer<'a> {
+    shared: &'a Shared,
+    conn: &'a Conn,
+    generation: u64,
+    reading: &'a str,
+    /// The first of two, and whether the connection has it.
+    first: Option<(Found, bool)>,
+}
+
+impl Answer<'_> {
+    fn deliver(&self, found: &Found, last: bool) -> Delivery {
+        self.conn
+            .deliver_verified(self.shared, self.generation, self.reading, found, last)
+    }
+
+    /// A result that the lane goes on with.
+    fn so_far(&mut self, found: Found) {
+        match self.deliver(&found, false) {
+            Delivery::Done => self.first = Some((found, true)),
+            Delivery::Later => self.first = Some((found, false)),
+            Delivery::Refused => {}
+        }
+    }
+
+    /// The last result. Returns whether the connection has got any.
+    fn last(self, found: &Found) -> bool {
+        match &self.first {
+            // Nothing new: nothing is sent.
+            Some((first, true))
+                if first.candidate.text == found.candidate.text
+                    && first.candidate.segments == found.candidate.segments =>
+            {
+                true
+            }
+            Some((_, told)) => self.deliver(found, true) == Delivery::Done || *told,
+            None => self.deliver(found, true) == Delivery::Done,
+        }
+    }
+
+    /// The lane has found no more: the first result stands, if there is
+    /// one. Returns it if the connection has got it.
+    fn settle(self) -> Option<Found> {
+        let (first, told) = self.first.as_ref()?;
+        let has_it = *told || self.deliver(first, true) == Delivery::Done;
+        self.first.filter(|_| has_it).map(|(first, _)| first)
     }
 }
 
 struct Job {
+    /// When it was asked for.
+    since: Instant,
     conn: Arc<Conn>,
     /// The state of the connection this is about; see `Conn::generation`.
     generation: u64,
@@ -389,6 +474,9 @@ struct Inner {
     queue: VecDeque<Job>,
     /// The connection and generation of the job being verified.
     running: Option<(u64, u64)>,
+    /// The verification that is running has had its time, and goes on only
+    /// while nobody else needs the lane ([`NeuralOptions::overtime`]).
+    overtime: bool,
     interrupter: Option<Interrupter<Connection>>,
     worker: Option<Worker>,
     /// Someone typed while the lane could not verify.
@@ -405,12 +493,76 @@ struct Inner {
     status: NeuralStatus,
 }
 
+impl Inner {
+    /// Counts a verification: whether its result reached the connection,
+    /// and whether the model changed the draft.
+    fn count(&mut self, delivered: bool, changed: bool) {
+        let status = &mut self.status;
+        if delivered {
+            status.verified = status.verified.saturating_add(1);
+            if changed {
+                status.changed = status.changed.saturating_add(1);
+            }
+        } else {
+            status.abandoned = status.abandoned.saturating_add(1);
+        }
+    }
+
+    /// Tells the verification that is running to stop.
+    fn interrupt(&mut self) {
+        if let Some(interrupter) = &self.interrupter {
+            interrupter.interrupt();
+            self.interrupted.get_or_insert_with(Instant::now);
+        }
+    }
+}
+
 /// The queue and state of the neural lane.
 pub(crate) struct NeuralLane {
     options: NeuralOptions,
     inner: Mutex<Inner>,
     wake: Condvar,
     stop: AtomicBool,
+}
+
+/// When the lane rests ([`NeuralOptions::slow_after`]).
+struct Patience {
+    /// Verifications in a row whose first pass ran out of time.
+    slow: u32,
+    slow_after: u32,
+    /// After a rest: the next verification decides whether the lane rests
+    /// again at once.
+    on_trial: bool,
+    /// The next rest.
+    pause: Duration,
+    max_pause: Duration,
+}
+
+impl Patience {
+    /// As after a verification that had its time.
+    fn new(options: &NeuralOptions) -> Patience {
+        Patience {
+            slow: 0,
+            slow_after: options.slow_after,
+            on_trial: false,
+            pause: options.pause,
+            max_pause: options.max_pause,
+        }
+    }
+
+    /// Starts a rest if it is time for one, and returns how long it is.
+    fn rest(&mut self, inner: &mut Inner) -> Option<Duration> {
+        if !(self.on_trial || self.slow >= self.slow_after) || inner.phase != Phase::Ready {
+            return None;
+        }
+        self.slow = 0;
+        self.on_trial = true;
+        let pause = self.pause;
+        self.pause = (pause * 2).min(self.max_pause);
+        inner.phase = Phase::Paused(Instant::now() + pause);
+        inner.queue.clear();
+        Some(pause)
+    }
 }
 
 /// How one inference process's time ended.
@@ -456,6 +608,7 @@ impl NeuralLane {
                 phase: Phase::Starting,
                 queue: VecDeque::new(),
                 running: None,
+                overtime: false,
                 interrupter: None,
                 worker: None,
                 interest: false,
@@ -550,10 +703,8 @@ impl NeuralLane {
             if let Some((id, running)) = inner.running
                 && id == conn.id
                 && (running != generation || interrupt)
-                && let Some(interrupter) = &inner.interrupter
             {
-                interrupter.interrupt();
-                inner.interrupted.get_or_insert_with(Instant::now);
+                inner.interrupt();
             }
             inner.queue.retain(|job| job.conn.id != conn.id);
             let Some(request) = request else {
@@ -574,7 +725,12 @@ impl NeuralLane {
                 }
                 Phase::Starting | Phase::Paused(_) | Phase::Off(_) => return,
             }
+            // Whoever waits for the lane does not wait for overtime.
+            if inner.overtime {
+                inner.interrupt();
+            }
             inner.queue.push_back(Job {
+                since: Instant::now(),
                 conn: Arc::clone(conn),
                 generation,
                 request,
@@ -589,14 +745,31 @@ impl NeuralLane {
     /// Called when a connection ends.
     pub(crate) fn forget(&self, conn: u64) {
         let mut inner = lock(&self.inner);
-        if let Some((id, _)) = inner.running
-            && id == conn
-            && let Some(interrupter) = &inner.interrupter
-        {
-            interrupter.interrupt();
-            inner.interrupted.get_or_insert_with(Instant::now);
+        if inner.running.is_some_and(|(id, _)| id == conn) {
+            inner.interrupt();
         }
         inner.queue.retain(|job| job.conn.id != conn);
+    }
+
+    /// Called when the user has taken the conversion of connection `conn`
+    /// in hand: a frontend changes nothing by itself any more, so a
+    /// verification in overtime works for nobody.
+    pub(crate) fn no_more(&self, conn: u64) {
+        let mut inner = lock(&self.inner);
+        if inner.overtime && inner.running.is_some_and(|(id, _)| id == conn) {
+            inner.interrupt();
+        }
+    }
+
+    /// The running verification has used up its time: whether it may go on.
+    /// Not if someone waits for the lane, or has told it to stop.
+    fn enter_overtime(&self) -> bool {
+        let mut inner = lock(&self.inner);
+        inner.overtime = inner.queue.is_empty()
+            && inner.interrupted.is_none()
+            && inner.phase == Phase::Ready
+            && !self.stopped();
+        inner.overtime
     }
 
     /// Ends the lane: the thread returns, the inference process is killed.
@@ -614,6 +787,15 @@ impl NeuralLane {
         self.wake.notify_all();
     }
 
+    /// The first pass of a verification did not end in the time a
+    /// verification has. Returns how long the lane rests now, if it does.
+    fn ran_out(&self, patience: &mut Patience) -> Option<Duration> {
+        let mut inner = lock(&self.inner);
+        inner.status.timeouts = inner.status.timeouts.saturating_add(1);
+        patience.slow += 1;
+        patience.rest(&mut inner)
+    }
+
     fn enter(&self, phase: Phase) {
         lock(&self.inner).phase = phase;
     }
@@ -628,6 +810,7 @@ impl NeuralLane {
             inner.interest |= !inner.queue.is_empty();
             inner.queue.clear();
             inner.running = None;
+            inner.overtime = false;
             inner.interrupter = None;
             inner.interrupted = None;
             inner.lost = false;
@@ -651,6 +834,7 @@ impl NeuralLane {
             }
             if let Some(job) = inner.queue.pop_front() {
                 inner.running = Some((job.conn.id, job.generation));
+                inner.overtime = false;
                 inner.interrupted = None;
                 if let Some(interrupter) = &inner.interrupter {
                     interrupter.reset();
@@ -924,10 +1108,13 @@ impl NeuralLane {
         // The lane's lattice: the same dictionary and the same user data as
         // every connection's. It never commits, so it never learns.
         let user = shared.store().map(|store| Arc::clone(&store.user));
-        let mut session = match &user {
+        let new_session = || match &user {
             Some(user) => Session::with_user_data(Arc::clone(user)),
             None => Session::new(Arc::clone(&dictionary)),
         };
+        let mut session = new_session();
+        // For a reading that is verified a second time, from nothing.
+        let mut afresh = new_session();
         // The user data the verifier's carried result was made with.
         let user_generation = || user.as_ref().map_or(0, |user| user.generation());
         // A search for a text with digits in it is offered the numbers the
@@ -936,19 +1123,18 @@ impl NeuralLane {
         // is what `Verifier::verify` does with its own session.
         if !verifier.options().admission.numbers {
             session.set_rewriter(tsubame_core::Rewriter::off());
+            afresh.set_rewriter(tsubame_core::Rewriter::off());
         }
-        let mut pause = self.options.pause;
-        // After a rest: the next verification decides whether the lane
-        // rests again at once.
-        let mut on_trial = slow_start;
+        let mut patience = Patience::new(&self.options);
+        let mut paused = None;
         {
             let mut inner = lock(&self.inner);
             inner.interrupter = Some(interrupter);
-            inner.phase = if slow_start {
-                Phase::Paused(Instant::now() + pause)
-            } else {
-                Phase::Ready
-            };
+            inner.phase = Phase::Ready;
+            if slow_start {
+                patience.on_trial = true;
+                paused = patience.rest(&mut inner);
+            }
         }
         shared.emit(&Event::NeuralReady {
             threads: ready.threads,
@@ -958,17 +1144,15 @@ impl NeuralLane {
             load_millis: ready.load_millis,
             warm_micros: ready.warm_micros,
         });
-        if slow_start {
+        if let Some(pause) = paused {
             shared.emit(&Event::NeuralPaused {
                 millis: u64::from(millis(pause)),
             });
-            pause = (pause * 2).min(self.options.max_pause);
         }
 
         let mut served = false;
         let mut last_conn = None;
         let mut last_generation = user_generation();
-        let mut slow = 0u32;
         loop {
             let job = match self.next_job() {
                 Next::Job(job) => job,
@@ -981,6 +1165,7 @@ impl NeuralLane {
                 }
             };
             let generation = user_generation();
+            let live = job.request.live;
             if last_conn != Some(job.conn.id)
                 || session.position() != job.request.position
                 || generation != last_generation
@@ -996,7 +1181,6 @@ impl NeuralLane {
                 last_conn = Some(job.conn.id);
                 last_generation = generation;
             }
-            let live = job.request.live;
             let request = match &live {
                 // The policy's revision, what it has locked and its budget.
                 Some(order) => VerifyRequest {
@@ -1020,21 +1204,138 @@ impl NeuralLane {
             verifier
                 .scorer_mut()
                 .set_deadline(self.options.budget.map(|budget| began + budget));
-            let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut answer = Answer {
+                shared,
+                conn: &job.conn,
+                generation: job.generation,
+                reading: &request.reading,
+                first: None,
+            };
+            // How the time that a verification has was used, once it is over
+            // or the verification is: nothing that follows in overtime
+            // counts for the lane's rests.
+            let mut judged = None;
+            let mut judge = |status: &Status| {
+                *judged.get_or_insert_with(|| match status {
+                    Status::Agreed | Status::Unresolved | Status::LimitReached => {
+                        served = true;
+                        patience = Patience::new(&self.options);
+                        None
+                    }
+                    Status::TimedOut => self.ran_out(&mut patience),
+                    Status::Cancelled | Status::Skipped | Status::Failed(_) => None,
+                })
+            };
+            let until = job.since + self.options.overtime;
+            // Private mode, and other user data than the result is made
+            // with, end overtime. (What else ends it, a changed reading or
+            // place, a closed connection, is the connection's to know.)
+            let unwanted = || shared.private_mode() || user_generation() != generation;
+            // Whether there is overtime for this verification, now that its
+            // time is over. A live composition has none: its display policy
+            // asks again.
+            let overtime = |paused: Option<Duration>| {
+                live.is_none()
+                    && paused.is_none()
+                    && Instant::now() < until
+                    && !unwanted()
+                    && job.conn.takes_updates(job.generation)
+                    && self.enter_overtime()
+            };
+            // Words that an earlier verification added are part of the
+            // lattice it is done on.
+            let mut extended = false;
+            let first = catch_unwind(AssertUnwindSafe(|| {
                 session.set_position(&job.request.position);
                 session.set_reading(&request.reading);
+                extended = !session.added_words().is_empty();
                 let mut lattice = LaneLattice {
                     session: &mut session,
                     conn: &job.conn,
                     generation: job.generation,
+                    unwanted: &unwanted,
+                    overtime: false,
                 };
-                verifier.verify_on(&mut lattice, &request)
+                verifier.verify_on_or_ask(&mut lattice, &request, |lattice, so_far| {
+                    let paused = judge(&so_far.status);
+                    // It is done again from the start below.
+                    if so_far.carried || extended || !overtime(paused) {
+                        return None;
+                    }
+                    lattice.overtime = true;
+                    if so_far.status == Status::LimitReached
+                        && let Some(candidate) = so_far.candidate.clone()
+                    {
+                        let added = lattice.session.added_words();
+                        answer.so_far(Found { candidate, added });
+                    }
+                    Some(MoreTime {
+                        budget: until.saturating_duration_since(began),
+                        deadline: Some(until),
+                    })
+                })
             }));
+            let mut verified = first.map(|verified| {
+                let found = verified.candidate.clone().map(|candidate| Found {
+                    candidate,
+                    added: session.added_words(),
+                });
+                (verified, found)
+            });
+            // Earlier readings had a say in this result, and which of them
+            // were verified depends on how fast the user typed. So the
+            // reading is verified once more, from nothing.
+            if let Ok((first, found)) = &mut verified
+                && (first.carried || extended)
+                && matches!(
+                    first.status,
+                    Status::Agreed | Status::Unresolved | Status::LimitReached | Status::TimedOut
+                )
+                && overtime(judge(&first.status))
+            {
+                if first.status != Status::TimedOut
+                    && let Some(found) = found.take()
+                {
+                    answer.so_far(found);
+                }
+                verifier.scorer_mut().set_deadline(Some(until));
+                let request = VerifyRequest {
+                    time_budget: Some(until.saturating_duration_since(Instant::now())),
+                    ..request.clone()
+                };
+                let second = catch_unwind(AssertUnwindSafe(|| {
+                    afresh.set_position(&job.request.position);
+                    afresh.set_reading("");
+                    afresh.set_reading(&request.reading);
+                    let mut lattice = LaneLattice {
+                        session: &mut afresh,
+                        conn: &job.conn,
+                        generation: job.generation,
+                        unwanted: &unwanted,
+                        overtime: true,
+                    };
+                    verifier.verify_afresh_on(&mut lattice, &request)
+                }));
+                verified = second.map(|second| {
+                    let found = second.candidate.clone().map(|candidate| Found {
+                        candidate,
+                        added: afresh.added_words(),
+                    });
+                    (second, found)
+                });
+                // The next key goes on from there.
+                if let Ok((second, _)) = &verified
+                    && verifier.is_done(second)
+                {
+                    std::mem::swap(&mut session, &mut afresh);
+                }
+            }
             verifier.scorer_mut().set_deadline(None);
             let took = micros(began.elapsed());
             {
                 let mut inner = lock(&self.inner);
                 inner.running = None;
+                inner.overtime = false;
                 let stopping = inner.interrupted.take().map(|at| micros(at.elapsed()));
                 let status = &mut inner.status;
                 status.longest_micros = status.longest_micros.max(took);
@@ -1042,65 +1343,38 @@ impl NeuralLane {
                     status.cancel_micros = status.cancel_micros.max(stopping);
                 }
             }
-            let Ok(verified) = result else {
+            let Ok((verified, found)) = verified else {
                 return End::Fault {
                     reason: "the verification loop failed",
                     served,
                 };
             };
 
-            let mut paused = None;
+            let paused = judge(&verified.status);
             match verified.status {
-                Status::Agreed | Status::Unresolved | Status::LimitReached => {
-                    slow = 0;
-                    pause = self.options.pause;
-                    on_trial = false;
+                // A result the connection has is replaced by the last one only,
+                // not by another half of the way.
+                Status::Agreed | Status::Unresolved | Status::LimitReached
+                    if answer.first.is_none() || verifier.is_done(&verified) =>
+                {
                     served = true;
-                    let changed = verified.changed();
                     let delivered = if live.is_some() {
                         job.conn.deliver_live(shared, job.generation, &verified)
                     } else {
-                        verified.candidate.is_some_and(|candidate| {
-                            job.conn.deliver_verified(
-                                shared,
-                                job.generation,
-                                &request.reading,
-                                candidate,
-                                &session.added_words(),
-                            )
-                        })
+                        found.is_some_and(|found| answer.last(&found))
                     };
                     let mut inner = lock(&self.inner);
-                    let status = &mut inner.status;
-                    status.last_micros = took;
-                    if delivered {
-                        status.verified = status.verified.saturating_add(1);
-                        if changed {
-                            status.changed = status.changed.saturating_add(1);
-                        }
-                    } else {
-                        status.abandoned = status.abandoned.saturating_add(1);
+                    inner.status.last_micros = took;
+                    inner.count(delivered, verified.changed());
+                }
+                status => {
+                    if let Some(first) = answer.settle() {
+                        let changed = first.candidate.text != verified.draft;
+                        lock(&self.inner).count(true, changed);
+                    } else if status == Status::Cancelled {
+                        lock(&self.inner).count(false, false);
                     }
                 }
-                Status::Cancelled => {
-                    let mut inner = lock(&self.inner);
-                    inner.status.abandoned = inner.status.abandoned.saturating_add(1);
-                }
-                Status::TimedOut => {
-                    slow += 1;
-                    let mut inner = lock(&self.inner);
-                    inner.status.timeouts = inner.status.timeouts.saturating_add(1);
-                    if (on_trial || slow >= self.options.slow_after) && inner.phase == Phase::Ready
-                    {
-                        slow = 0;
-                        on_trial = true;
-                        inner.phase = Phase::Paused(Instant::now() + pause);
-                        inner.queue.clear();
-                        paused = Some(pause);
-                        pause = (pause * 2).min(self.options.max_pause);
-                    }
-                }
-                Status::Skipped | Status::Failed(_) => {}
             }
             if let Some(pause) = paused {
                 shared.emit(&Event::NeuralPaused {

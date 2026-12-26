@@ -850,10 +850,18 @@ the dictionary's first candidate and says where it would have written
 something else, and the host looks for the best conversion the model does
 not object to ([the lane's README](../crates/tsubame-neural/README.md)).
 
-* **One update per reading, when the model is done.** It is `last`. Its
-  first candidate is the *verified* conversion, often the one the frontend
-  already has first; the dictionary's own candidates follow. An update is
-  never promised: a reading the model had no time for gets none.
+* **One update per reading, or two.** An update's first candidate is the
+  *verified* conversion, often the one the frontend already has first; the
+  dictionary's own candidates follow. It is `last` when the model is done.
+  Otherwise the host has something to say but looks further into it: the
+  model's time was used up, or the result may depend on what was typed before
+  ([why](architecture.md#the-neural-lane)). If it finds something else, that
+  is pushed too, and is `last`. An update is never promised, neither the first
+  (a reading the model had no time for gets none) nor one after an update that
+  is not `last`.
+* **One update after Space.** Once `PHRASES` without fixed phrases has been
+  asked about a reading, the host pushes one more update for it at the most:
+  the `last`. So a conversion on screen changes once and not twice.
 * **The best there is, in every reply.** Once a reading has been verified,
   `CANDIDATE_LIST` (if the conversion starts with the `prefix` asked for)
   and the `COMPOSITION` of a request that left the kana as they were have
@@ -865,8 +873,12 @@ not object to ([the lane's README](../crates/tsubame-neural/README.md)).
   moment later, the update is sent for the revision current by then. A
   trailing `n` is verified as `ん`.
 
-The host gives the model a limited time per reading (500 ms by default) and
-abandons a verification when the kana change. In a live composition it hands
+The host gives the model a limited time per reading: 500 ms by default, and
+until 1.5 s after the key that changed the kana while no other connection
+needs the model. It abandons a verification when the kana change, and pushes
+nothing more for a reading once `PHRASE_CANDIDATES`, `PHRASE_PAGE` or `PHRASES`
+with fixed phrases has been asked about it: the user is then at work on the
+conversion. In a live composition it hands
 results for an older reading to the display policy, which uses what still
 applies. When updates stop (no model, a slow machine, an inference process
 being restarted), requests are answered by the dictionary at the same speed

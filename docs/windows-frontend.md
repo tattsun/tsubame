@@ -492,6 +492,8 @@ same reading is better, the host pushes it (`UPDATE`):
   list not opened. Then the phrases on screen are replaced by the update's,
   and what was shown before stays reachable as the next candidate.
   After any of those, an update is dropped: nothing the user chose changes.
+* There is one such update after Space at the most: the host sends its final
+  answer only, and nothing if that is on screen already.
 * An update can still arrive between the user reading the screen and pressing
   Enter. The 1.5 s limit bounds how late that can happen.
 

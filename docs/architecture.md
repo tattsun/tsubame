@@ -195,6 +195,11 @@ application down.
   verification gets 500 ms, and is given up when the reading changes. When
   verifications keep running out of time, the lane rests for 2 to 16 seconds
   and tries again.
+* **It finishes what it started, if nobody waits**
+  ([overtime](#the-neural-lane)): what it has after those 500 ms is pushed, and
+  the verification goes on until 1.5 seconds after the key. In that time it
+  also makes sure that the result does not depend on how the sentence was
+  typed.
 * **It keeps what the user taught.** The loop's lattice has the user's
   dictionary and what was learned in it, and a word the user corrected away
   from is not brought back ([learning.md](learning.md#with-the-neural-lane)).
@@ -354,6 +359,32 @@ pinned llama.cpp: they are in
 [`batches.rs`](../crates/tsubame-infer/src/batches.rs), and tests fail when
 another version changes them.
 
+**Overtime.** A verification starts no pass that would end after 300 ms, and
+gives up one that is still running after 500 ms. What it has by then is a
+conversion that the model has read only in part, and how far depends on how
+busy the machine was. So the host pushes it and lets the loop go on from
+there. The final result is the one that a verification without a limit would
+have had, and it replaces the first (`NeuralOptions::overtime`).
+
+* Overtime is for when nobody else needs the lane. The next kana, a request of
+  another connection and a closed connection end it at once, and it does not
+  begin while a request waits. A change of the user's data and private mode end
+  it with the pass that is running.
+* It ends 1.5 seconds after the key that asked for the verification. That is
+  as long as the frontends look for an update after Space, which comes after
+  that key: a later result would not be shown.
+* It ends when the user opens the list of a phrase or moves its end, because a
+  frontend changes nothing by itself after that.
+* Whatever ends it before it is done, the first result stands.
+* For the lane's rests only the first 500 ms count. A verification that did
+  not finish one pass in them counts as one that ran out of time even if
+  overtime brings its result, and overtime that reaches its end does not
+  count.
+* A live composition has none. Its display policy sets the time of each
+  request and asks again.
+* Nor has a sandboxed application's connection: nothing it sends reaches the
+  lane at all.
+
 **Across key presses.** Words of the last result that the model agreed with,
 and that lie wholly before the point where the reading changed, are the
 starting constraint of the next verification. That ends before the first
@@ -362,6 +393,36 @@ where the longer reading now has a dictionary word that reaches into what was
 typed since ([live-conversion.md](live-conversion.md#an-answer-from-before-the-word-was-there)).
 Refusals are remembered from one key press to the next only 12 kana or more
 behind the cursor: nearer to it, the next kana may make the word possible.
+
+**The same sentence, the same conversion.** The model has mostly agreed with
+the beginning of a sentence by the time its last kana is typed, so its answer
+is there before Space. But where the loop ends can depend on where it starts,
+and which of the readings on the way were verified depends on how fast the
+user typed. So the same long sentence came out differently now and then. A
+verification in which earlier readings had a say is therefore done a second
+time in overtime, from the dictionary's draft (`Verifier::verify_afresh_on`),
+and if that ends elsewhere, its result replaces the first.
+
+* The two differ for one sentence in nine (236 of the 2,167 of KNB dev, with
+  every kana verified on the way). The second is the right one no less often:
+  1,247 sentences against 1,236, and 174 against 172 of the 200 of
+  AJIMEE-Bench.
+* The model computes 12 to 17% more while a sentence is typed. It reads no
+  draft twice for one reading, and the next kana interrupts it.
+* Starting every verification from the dictionary's draft would cost no second
+  one, but its answer comes later. With one inference thread and Space 150 ms
+  after the last key, the conversion on screen then changed for 18 of 54
+  sentences of 40 kana and more, and for 4 of them as it is.
+* A live composition is verified once. The words the model confirmed are on
+  screen there, and to keep them there is worth more.
+
+What is on screen changes once at the most after Space: a first result that is
+found after it waits for the last one, and is shown only if none comes
+(`Conn::deliver_verified`).
+
+A sentence can still come out differently on a machine that is too slow or too
+busy for the model: if the lane rests, the dictionary's conversion stays, and
+if a verification is not done after 1.5 seconds, what it had found at first.
 
 **Off the path of a key press.** `Lane` runs the verifier on a thread of its
 own. A new request replaces one that is still waiting and stops a pass that

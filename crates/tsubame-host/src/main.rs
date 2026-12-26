@@ -85,7 +85,8 @@ serve: listen for frontends of the current user and convert for them
         --neural-threads <N>    Threads the model computes with at most; fewer
                                 while they do not all get to run
                                 [default: half the processors, at most 4]
-        --neural-budget-ms <MS> Time one verification may take; 0: no limit
+        --neural-budget-ms <MS> Time one verification may take before what it
+                                has found is pushed; 0: no limit
                                 [default: 500]
         --neural-shown-after-ms <MS>
                                 A verified conversion counts as seen by the

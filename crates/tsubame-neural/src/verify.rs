@@ -52,7 +52,7 @@ use tsubame_core::live::Verification;
 use tsubame_core::{Candidate, Dictionary, Entry, Rewriter, Session};
 
 use crate::admit::{self, Admission};
-use crate::scorer::{Disagreement, ScoreError, ScoreRequest, Scorer, Usage};
+use crate::scorer::{Disagreement, Score, ScoreError, ScoreRequest, Scorer, Usage};
 
 /// How a [`Verifier`] spends its effort.
 #[derive(Debug, Clone, PartialEq)]
@@ -336,6 +336,11 @@ pub struct Verified {
     pub revision: u64,
     /// The reading this result converts (the request's, echoed).
     pub reading: String,
+    /// What earlier requests established had a say in it: the loop started
+    /// from their words or took their refusals as given. So which readings
+    /// were verified before may matter; [`Verifier::verify_afresh_on`] finds
+    /// the result for which it does not.
+    pub carried: bool,
     /// The dictionary lane's own best candidate for the reading: what was on
     /// screen before this result.
     pub draft: String,
@@ -689,6 +694,50 @@ struct Step {
     constraint: String,
 }
 
+/// How much longer a request may take; see [`Verifier::verify_on_or_ask`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoreTime {
+    /// The request's time budget from now on, counted from its start as
+    /// [`VerifyRequest::time_budget`] is.
+    pub budget: Duration,
+    /// The scorer's deadline from now on ([`Scorer::set_deadline`]).
+    pub deadline: Option<Instant>,
+}
+
+/// The time of one request.
+struct Allowance<'a, L: ?Sized> {
+    budget: Option<Duration>,
+    out_of_time: &'a mut dyn FnMut(&mut L, &Verified) -> Option<MoreTime>,
+    /// `out_of_time` has been asked.
+    asked: bool,
+}
+
+impl<L: Lattice + ?Sized> Allowance<'_, L> {
+    /// Whether nothing is left of it `elapsed` after the request's start.
+    fn is_spent_at(&self, elapsed: Duration) -> bool {
+        self.budget.is_some_and(|budget| elapsed >= budget)
+    }
+
+    /// The time is used up: whether the caller gives more.
+    fn more<S: Scorer>(
+        &mut self,
+        lattice: &mut L,
+        scorer: &mut S,
+        so_far: impl FnOnce(&mut L) -> Verified,
+    ) -> bool {
+        if std::mem::replace(&mut self.asked, true) {
+            return false;
+        }
+        let so_far = so_far(lattice);
+        let Some(more) = (self.out_of_time)(lattice, &so_far) else {
+            return false;
+        };
+        self.budget = Some(more.budget);
+        scorer.set_deadline(more.deadline);
+        true
+    }
+}
+
 /// Runs verification requests against one model.
 #[derive(Debug)]
 pub struct Verifier<S> {
@@ -698,7 +747,37 @@ pub struct Verifier<S> {
     scorer: S,
     options: VerifyOptions,
     carry: Option<Carry>,
+    read: Read,
     clock: Clock,
+}
+
+/// What the scorer said in the last request, for
+/// [`Verifier::verify_afresh_on`]. Its answers do not depend on what it was
+/// asked before, so none is worth asking for twice.
+#[derive(Debug, Default)]
+struct Read {
+    left_context: String,
+    reading: String,
+    /// By the text of the draft.
+    scores: Vec<(String, Score)>,
+}
+
+impl Read {
+    fn is_about(&self, request: &VerifyRequest) -> bool {
+        self.left_context == request.left_context && self.reading == request.reading
+    }
+
+    /// Starts over, for `request`.
+    fn turn_to(&mut self, request: &VerifyRequest) {
+        self.left_context.clone_from(&request.left_context);
+        self.reading.clone_from(&request.reading);
+        self.scores.clear();
+    }
+
+    fn score_of(&self, draft: &str) -> Option<&Score> {
+        let (_, score) = self.scores.iter().find(|(text, _)| text == draft)?;
+        Some(score)
+    }
 }
 
 impl<S: Scorer> Verifier<S> {
@@ -708,6 +787,7 @@ impl<S: Scorer> Verifier<S> {
             scorer,
             options,
             carry: None,
+            read: Read::default(),
             clock: Clock::default(),
         }
     }
@@ -766,13 +846,16 @@ impl<S: Scorer> Verifier<S> {
         }
         self.session.set_left_context(&request.left_context);
         self.session.set_reading(&request.reading);
+        self.read.turn_to(request);
         run(
             &mut self.session,
             &mut self.scorer,
             &self.options,
             &self.clock,
             &mut self.carry,
+            &mut self.read,
             request,
+            &mut |_, _| None,
         )
     }
 
@@ -787,14 +870,82 @@ impl<S: Scorer> Verifier<S> {
         lattice: &mut L,
         request: &VerifyRequest,
     ) -> Verified {
+        self.verify_on_or_ask(lattice, request, |_, _| None)
+    }
+
+    /// As [`Verifier::verify_on`], and when the request's time is used up
+    /// before the loop is done, `out_of_time` is given the result as it is
+    /// then (what [`Verifier::verify_on`] would return) and says whether to
+    /// go on. If so the loop does, from where it is: the final result is
+    /// the one a request with that much time from the start would have had.
+    /// If it is interrupted then, the next request starts from the result
+    /// as it was when the time was used up.
+    ///
+    /// It is asked once per request, when the time budget does not allow
+    /// another pass or the scorer's deadline
+    /// ([`Scorer::set_deadline`]) ended one. The result's status is
+    /// [`Status::LimitReached`] or, if that was the first pass,
+    /// [`Status::TimedOut`].
+    pub fn verify_on_or_ask<L: Lattice + ?Sized>(
+        &mut self,
+        lattice: &mut L,
+        request: &VerifyRequest,
+        mut out_of_time: impl FnMut(&mut L, &Verified) -> Option<MoreTime>,
+    ) -> Verified {
+        self.read.turn_to(request);
         run(
             lattice,
             &mut self.scorer,
             &self.options,
             &self.clock,
             &mut self.carry,
+            &mut self.read,
             request,
+            &mut out_of_time,
         )
+    }
+
+    /// As [`Verifier::verify_on`] right after [`Verifier::reset`]: a result
+    /// in which no earlier request had a say. `lattice` must be one without
+    /// words that were added in an earlier request.
+    ///
+    /// Drafts that the last request had the scorer read, if it was for the
+    /// same reading, are not read again. The next request starts from this
+    /// result if the loop is done with it, and otherwise from where it
+    /// would have started without this one.
+    pub fn verify_afresh_on<L: Lattice + ?Sized>(
+        &mut self,
+        lattice: &mut L,
+        request: &VerifyRequest,
+    ) -> Verified {
+        if !self.read.is_about(request) {
+            self.read.turn_to(request);
+        }
+        let before = self.carry.take();
+        let result = run(
+            lattice,
+            &mut self.scorer,
+            &self.options,
+            &self.clock,
+            &mut self.carry,
+            &mut self.read,
+            request,
+            &mut |_, _| None,
+        );
+        if !self.is_done(&result) {
+            self.carry = before;
+        }
+        result
+    }
+
+    /// Whether the loop came to its end with `result`: with more time it
+    /// would have been the same.
+    pub fn is_done(&self, result: &Verified) -> bool {
+        match result.status {
+            Status::Agreed | Status::Unresolved => true,
+            Status::LimitReached => result.passes as usize >= self.options.inference_limit.max(1),
+            _ => false,
+        }
     }
 }
 
@@ -881,17 +1032,82 @@ fn before_outgrown(carry: &Carry, carried: &str, draft: &Candidate, reading: &st
     bytes
 }
 
-/// One request: the loop described at the top of this module.
+/// Where the loop is with a request: what a result is made of.
+struct Reached<'a> {
+    /// The dictionary's own conversion under what is locked.
+    base: &'a Candidate,
+    draft: &'a Candidate,
+    /// The model's objections that are known to hold for `draft`.
+    known: &'a [Disagreement],
+    locked: usize,
+    confirmed: usize,
+    admitted: &'a [AdmittedWord],
+}
+
+impl Reached<'_> {
+    /// The result as it is here, with the counters of `so_far`.
+    fn result<L: Lattice + ?Sized>(
+        &self,
+        lattice: &mut L,
+        options: &VerifyOptions,
+        request: &VerifyRequest,
+        so_far: &Verified,
+        status: Status,
+    ) -> Verified {
+        let mut result = Verified {
+            candidate: Some(self.draft.clone()),
+            confirmed: self.confirmed,
+            // Admitted words stay only if they are still in the final text.
+            admitted: self
+                .admitted
+                .iter()
+                .filter(|word| self.draft.text.contains(&word.surface))
+                .cloned()
+                .collect(),
+            ..so_far.clone()
+        };
+        if matches!(
+            status,
+            Status::Agreed | Status::Unresolved | Status::LimitReached
+        ) {
+            if request.doubts && !options.doubts.is_off() {
+                result.doubts = doubts(
+                    lattice,
+                    options,
+                    self.draft,
+                    self.known,
+                    self.locked,
+                    self.confirmed,
+                );
+                result.marks = result.doubts.iter().map(|d| d.mark.clone()).collect();
+            }
+            result.changes = changed_stretches(self.base, self.draft, self.locked, self.confirmed);
+        }
+        result.status = status;
+        result
+    }
+}
+
+/// One request: the loop described at the top of this module. A draft that
+/// is in `read` is not read again; `out_of_time` is
+/// [`Verifier::verify_on_or_ask`]'s.
+#[allow(clippy::too_many_arguments)]
 fn run<L: Lattice + ?Sized, S: Scorer>(
     lattice: &mut L,
     scorer: &mut S,
     options: &VerifyOptions,
     clock: &Clock,
     carry_slot: &mut Option<Carry>,
+    read: &mut Read,
     request: &VerifyRequest,
+    out_of_time: &mut dyn FnMut(&mut L, &Verified) -> Option<MoreTime>,
 ) -> Verified {
     let started = clock.now();
-    let time_budget = request.time_budget.or(options.time_budget);
+    let mut time = Allowance {
+        budget: request.time_budget.or(options.time_budget),
+        out_of_time,
+        asked: false,
+    };
     let sync_draft = lattice.best();
     let mut result = Verified {
         revision: request.revision,
@@ -899,6 +1115,7 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
         draft: sync_draft
             .as_ref()
             .map_or(String::new(), |c| c.text.clone()),
+        carried: false,
         candidate: None,
         status: Status::Skipped,
         confirmed: 0,
@@ -966,6 +1183,7 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
         }
         _ => HashSet::new(),
     };
+    result.carried = draft != base || !rejected.is_empty();
     // The dead ends of this request that later keystrokes may rely on.
     let mut settled: HashSet<String> = rejected.clone();
     let reading_len = request.reading.chars().count();
@@ -985,37 +1203,96 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
     let mut known: Vec<Disagreement> = Vec::new();
     let mut unresolved = false;
 
+    // What the next request may start from, as things are.
+    macro_rules! carry {
+        () => {
+            Carry {
+                left_context: request.left_context.clone(),
+                reading: request.reading.chars().collect(),
+                confirmed: carried_end(&draft, &known, locked, confirmed, options.carry_stop),
+                candidate: draft.clone(),
+                rejected: settled.clone(),
+            }
+        };
+    }
+    // That when the time was used up, if there was more.
+    let mut in_time: Option<Carry> = None;
+    // The time is used up: whether there is more, for whoever says so given
+    // the result as it is now.
+    macro_rules! more_time {
+        () => {{
+            let more = time.more(lattice, scorer, |lattice: &mut L| {
+                let reached = Reached {
+                    base: &base,
+                    draft: &draft,
+                    known: &known,
+                    locked,
+                    confirmed,
+                    admitted: &admitted,
+                };
+                let status = failure(ScoreError::TimedOut, result.passes);
+                reached.result(lattice, options, request, &result, status)
+            });
+            if more && result.passes > 0 {
+                in_time = Some(carry!());
+            }
+            more
+        }};
+    }
+
     'passes: loop {
         let disagreements = match pending.take() {
             Some(remaining) => remaining,
             None => {
-                // A pass expected to end after the budget would only be
-                // abandoned unfinished: it is not started.
-                let out_of_time = time_budget.is_some_and(|budget| {
-                    result.passes > 0
-                        && clock
+                if result.passes as usize >= limit {
+                    break;
+                }
+                if result.passes > 0 {
+                    // A pass expected to end after the budget would only be
+                    // abandoned unfinished: it is not started.
+                    let end = |scorer: &S| {
+                        clock
                             .now()
                             .saturating_sub(started)
                             .saturating_add(scorer.expected_pass().unwrap_or_default())
-                            >= budget
-                });
-                if result.passes as usize >= limit || out_of_time {
+                    };
+                    if time.is_spent_at(end(scorer))
+                        && !(more_time!() && !time.is_spent_at(end(scorer)))
+                    {
+                        break;
+                    }
+                }
+                if lattice.is_stale() {
+                    status = Status::Cancelled;
                     break;
                 }
-                match scorer.score(&ScoreRequest {
-                    left_context: request.left_context.clone(),
-                    reading: request.reading.clone(),
-                    draft: draft.text.clone(),
-                }) {
-                    Ok(score) => {
-                        result.passes += 1;
-                        result.usage.add(score.usage);
-                        known.clone_from(&score.disagreements);
-                        score.disagreements
-                    }
-                    Err(error) => {
-                        status = failure(error, result.passes);
-                        break;
+                if let Some(score) = read.score_of(&draft.text) {
+                    // Counted like a pass, so that the loop ends where it
+                    // would have ended had it been one.
+                    result.passes += 1;
+                    known.clone_from(&score.disagreements);
+                    known.clone()
+                } else {
+                    match scorer.score(&ScoreRequest {
+                        left_context: request.left_context.clone(),
+                        reading: request.reading.clone(),
+                        draft: draft.text.clone(),
+                    }) {
+                        Ok(score) => {
+                            result.passes += 1;
+                            result.usage.add(score.usage);
+                            known.clone_from(&score.disagreements);
+                            read.scores.push((draft.text.clone(), score));
+                            known.clone()
+                        }
+                        // The same draft again: the deadline ended the pass.
+                        Err(ScoreError::TimedOut) if more_time!() => {
+                            continue;
+                        }
+                        Err(error) => {
+                            status = failure(error, result.passes);
+                            break;
+                        }
                     }
                 }
             }
@@ -1177,18 +1454,26 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
             // Perhaps the dictionary lacks the word; see `admit`.
             if admissions_left > 0 {
                 admissions_left -= 1;
-                match admit::try_admit(
-                    &options.admission,
-                    &mut *lattice,
-                    &mut *scorer,
-                    request,
-                    admit::Objection {
-                        draft: &target.0,
-                        at: target.1,
-                        proposal: &proposal,
-                    },
-                    &mut result.usage,
-                ) {
+                let admission = loop {
+                    match admit::try_admit(
+                        &options.admission,
+                        lattice,
+                        scorer,
+                        request,
+                        admit::Objection {
+                            draft: &target.0,
+                            at: target.1,
+                            proposal: &proposal,
+                        },
+                        &mut result.usage,
+                    ) {
+                        // The deadline ended the question before anything
+                        // came of it: it is asked again.
+                        Err(ScoreError::TimedOut) if more_time!() => {}
+                        answer => break answer,
+                    }
+                };
+                match admission {
                     Ok(Some(admission)) => {
                         steps.clear();
                         known = still_applying(&known, &draft.text, &admission.candidate.text);
@@ -1225,42 +1510,25 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
         break;
     }
 
-    // Admitted words stay only if they are still in the final text.
-    admitted.retain(|word| draft.text.contains(&word.surface));
     if lattice.is_stale() {
         status = Status::Cancelled;
     }
-    if matches!(
-        status,
-        Status::Agreed | Status::Unresolved | Status::LimitReached
-    ) && request.doubts
-        && !options.doubts.is_off()
-    {
-        result.doubts = doubts(&mut *lattice, options, &draft, &known, locked, confirmed);
-        result.marks = result.doubts.iter().map(|d| d.mark.clone()).collect();
-    }
-    if matches!(
-        status,
-        Status::Agreed | Status::Unresolved | Status::LimitReached
-    ) {
-        result.changes = changed_stretches(&base, &draft, locked, confirmed);
-    }
-    *carry_slot = match status {
-        Status::Agreed | Status::Unresolved | Status::LimitReached => Some(Carry {
-            left_context: request.left_context.clone(),
-            reading: request.reading.chars().collect(),
-            confirmed: carried_end(&draft, &known, locked, confirmed, options.carry_stop),
-            candidate: draft.clone(),
-            rejected: settled,
-        }),
-        // Keep what an interrupted request had to start from.
-        Status::Cancelled | Status::TimedOut => carry_slot.take(),
+    let reached = Reached {
+        base: &base,
+        draft: &draft,
+        known: &known,
+        locked,
+        confirmed,
+        admitted: &admitted,
+    };
+    let result = reached.result(lattice, options, request, &result, status);
+    *carry_slot = match result.status {
+        Status::Agreed | Status::Unresolved | Status::LimitReached => Some(carry!()),
+        // What it found in its time, or else what an interrupted request had
+        // to start from.
+        Status::Cancelled | Status::TimedOut => in_time.or_else(|| carry_slot.take()),
         Status::Skipped | Status::Failed(_) => None,
     };
-    result.candidate = Some(draft);
-    result.status = status;
-    result.confirmed = confirmed;
-    result.admitted = admitted;
     result
 }
 
