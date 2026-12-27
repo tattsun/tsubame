@@ -47,7 +47,7 @@ step_typed() {
   # sed reads to the end: head would close the pipe on the host.
   "$host" status --mach-service "$TSUBAME_HOST_LABEL" 2>&1 | sed -n 1,5p
   status=0
-  TSUBAME_INSTALLED=1 packaging/macos/ci-typing.sh "$installed" target/evidence || status=1
+  TSUBAME_INSTALLED=1 TSUBAME_PKG="$PWD/$work/tsubame.pkg" packaging/macos/ci-typing.sh "$installed" target/evidence || status=1
   sudo installer -pkg "$work/tsubame-uninstall.pkg" -target / || status=1
   [ ! -e "$installed" ] || { echo "$installed is still there"; status=1; }
   exit "$status"

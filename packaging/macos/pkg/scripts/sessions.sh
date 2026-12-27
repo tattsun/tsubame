@@ -13,13 +13,47 @@ gui_users() {
     sort -un
 }
 
-# stop_for <uid>: unloads the engine host's agent and the updater's from
-# the user's session (which ends the host, and an updater's run) and ends
-# the user's input method. None needs to be running.
-stop_for() {
+# stop_agents_for <uid>: unloads the engine host's agent and the updater's
+# from the user's session, which ends the host, and an updater's run.
+# Neither needs to be running.
+stop_agents_for() {
   launchctl bootout "gui/$1/$TSUBAME_HOST_LABEL" 2> /dev/null || true
   launchctl bootout "gui/$1/$TSUBAME_UPDATE_ID" 2> /dev/null || true
+}
+
+# end_input_method_for <uid>: ends the user's input method, if it runs.
+# macOS starts it again from the bundle that is there then, when an
+# application next needs it.
+end_input_method_for() {
   pkill -U "$1" -f "$TSUBAME_IM_PROCESS" 2> /dev/null || true
+}
+
+# keep_for_root: what is installed becomes root's, and writable by nobody
+# else, before Installer puts the new files into it: it leaves a folder that
+# is there as it is, whoever's it is. A link is deleted (the bundle has
+# none), so that no file is put where it points. After a package there is
+# nothing to change; a copy put there by hand may be anybody's.
+keep_for_root() {
+  bundle="$TSUBAME_INPUT_METHODS/tsubame.app"
+  [ -e "$bundle" ] || [ -L "$bundle" ] || return 0
+  find "$bundle" ! -user root -exec chown -h root:wheel {} +
+  find "$bundle" -type l -exec rm -f {} +
+  [ ! -d "$bundle" ] || find "$bundle" \( -perm -020 -o -perm -002 \) -exec chmod go-w {} +
+}
+
+# remove_left_over <list>: deletes from the installed bundle whatever the
+# list, the new bundle's files and folders (build-pkg.sh), does not name:
+# what an earlier version had and this one has not. Installer leaves it,
+# since it puts the new files into the folder that is there, and one file
+# too many breaks the bundle's signature. The seals (_CodeSignature) are
+# not in the list and are not looked at: every bundle has its own.
+remove_left_over() {
+  bundle="$TSUBAME_INPUT_METHODS/tsubame.app"
+  [ -s "$1" ] && [ -d "$bundle" ] || return 0
+  (cd "$bundle" && find . -mindepth 1 ! -path '*/_CodeSignature' ! -path '*/_CodeSignature/*') |
+    while IFS= read -r path; do
+      grep -qxF -- "$path" "$1" || rm -rf -- "$bundle/$path"
+    done
 }
 
 # load_for <uid> <label>: loads the agent <label> from /Library/LaunchAgents
@@ -33,6 +67,25 @@ load_for() {
   else
     echo "tsubame: could not load $2 for user $1; it is loaded at the next login"
   fi
+}
+
+# wait_for_host_of <uid>: until the engine host that load_for had launchd
+# start says that it is ready, for at most ten seconds. It takes a second
+# or two to start from new files. An input method that starts before that
+# gets no answer, asks again only after a pause, and lets keys through
+# unconverted meanwhile. The host's own program, just installed and owned
+# by root, asks, as the user: the host answers nobody else.
+wait_for_host_of() {
+  until_when=$(($(date +%s) + 10))
+  while ! launchctl asuser "$1" sudo -u "#$1" -H "$TSUBAME_INPUT_METHODS/tsubame.app/Contents/MacOS/tsubame-host" \
+    status --mach-service "$TSUBAME_HOST_LABEL" > /dev/null 2>&1; do
+    if [ "$(date +%s)" -ge "$until_when" ]; then
+      echo "tsubame: the engine host of user $1 is not ready yet"
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "tsubame: the engine host of user $1 is ready"
 }
 
 # remove_updates_for <uid>: the updater's preferences and its container

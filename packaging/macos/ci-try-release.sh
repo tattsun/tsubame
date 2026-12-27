@@ -14,7 +14,8 @@
 #    through its Mach service (the host and the input method, built for
 #    the team, accept only each other's team signatures, so this is where
 #    a release first runs);
-# 3. typed through (ci-typing.sh with TSUBAME_INSTALLED=1), after which
+# 3. typed through (ci-typing.sh with TSUBAME_INSTALLED=1), and again once
+#    the package was installed over itself, as an update is, after which
 #    the host has the inference program that launchd started for it, the
 #    bundle's XPC service (the host and the service, too, accept only
 #    each other's team signatures), and the host says that its own
@@ -129,7 +130,7 @@ fi
 "$host" signing | sed -n 1,3p
 
 step "typed through"
-TSUBAME_INSTALLED=1 "$here/ci-typing.sh" "$installed" "$evidence" || problem "the typing test through the signed bundle failed"
+TSUBAME_INSTALLED=1 TSUBAME_PKG="$pkg" "$here/ci-typing.sh" "$installed" "$evidence" || problem "the typing test through the signed bundle failed"
 
 step "the inference process"
 # Loading the model takes a few seconds; the host asks for the service as

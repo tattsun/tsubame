@@ -1,14 +1,18 @@
 #!/bin/sh
 # The installer package, before its files are put in place (as root): ends
-# the engine host and the input method in every graphical session, so that
-# no program of an earlier tsubame runs while its files are replaced.
+# the engine host in every graphical session, so that it does not run while
+# its files are replaced, and sees to it that the installed folder is
+# root's. The input method goes on until the new files are there
+# (postinstall): ended here, macOS could start it again from a bundle that
+# is half the earlier version's.
 set -u
 here=$(dirname "$0")
 . "$here/ids.sh"
 . "$here/sessions.sh"
 on_this_mac "${3:-/}"
 for uid in $(gui_users); do
-  stop_for "$uid"
-  echo "tsubame preinstall: stopped tsubame for user $uid"
+  stop_agents_for "$uid"
+  echo "tsubame preinstall: stopped the engine host for user $uid"
 done
+keep_for_root
 exit 0

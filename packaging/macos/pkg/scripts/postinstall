@@ -1,22 +1,27 @@
 #!/bin/sh
-# The installer package, after its files are in place (as root): in every
-# graphical session, removes a per-user copy of tsubame in the user's own
-# Library, loads the agents of the engine host and of the updater from
-# /Library/LaunchAgents, and ends the input method, which macOS then starts
-# again from the new bundle when it is next needed. Users who are not
-# logged in get the agents at their next login. A failure here is logged
-# (/var/log/install.log) and does not fail the installation: the files are
-# in place, and the next login loads the agents.
+# The installer package, after its files are in place (as root): deletes
+# what only an earlier version had, and in every graphical session removes
+# a per-user copy of tsubame in the user's own Library, loads the agents of
+# the engine host and of the updater from /Library/LaunchAgents, waits for
+# the host to be ready, and ends the input method, once. macOS starts it
+# again from the new files when an application next needs it, so after an
+# update the user goes on typing without logging out
+# (docs/macos-installer.md, "Updating without logging out"). Users who are
+# not logged in get the agents at their next login. A failure here is
+# logged (/var/log/install.log) and does not fail the installation: the
+# files are in place, and the next login loads the agents.
 set -u
 here=$(dirname "$0")
 . "$here/ids.sh"
 . "$here/sessions.sh"
 on_this_mac "${3:-/}"
+remove_left_over "$here/bundle-files.txt"
 for uid in $(gui_users); do
   remove_old_for "$uid"
-  stop_for "$uid"
+  stop_agents_for "$uid"
   load_for "$uid" "$TSUBAME_HOST_LABEL"
   load_for "$uid" "$TSUBAME_UPDATE_ID"
-  pkill -U "$uid" -f "$TSUBAME_IM_PROCESS" 2> /dev/null || true
+  wait_for_host_of "$uid"
+  end_input_method_for "$uid"
 done
 exit 0

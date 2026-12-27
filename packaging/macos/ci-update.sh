@@ -603,9 +603,7 @@ if sudo -n true 2> /dev/null; then
     '<key>CFBundleShortVersionString</key><string>1.0.0</string><key>CFBundleVersion</key><string>1.0.0</string>' \
     '</dict></plist>' > "$app/Info.plist"
   chmod -R go-w,a+rX "$work/again/root"
-  pkgbuild --quiet --analyze --root "$work/again/root" "$work/again/component.plist"
-  plutil -replace 0.BundleIsRelocatable -bool NO "$work/again/component.plist"
-  plutil -replace 0.BundleIsVersionChecked -bool NO "$work/again/component.plist"
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><array/></plist>' > "$work/again/component.plist"
   target="/Library/Application Support/$TSUBAME_UPDATE_ID.again"
   pkgbuild --quiet --root "$work/again/root" --component-plist "$work/again/component.plist" \
     --identifier "$TSUBAME_UPDATE_ID.again" --version 1.0.0 --install-location "$target" "$work/again/again.pkg"

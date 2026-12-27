@@ -30,24 +30,29 @@ as every package's do, in every graphical session (a `loginwindow` process
 of the user's):
 
 * `preinstall` unloads the agents, which ends the host and an updater's
-  run, and ends the input method: no program of tsubame runs while its
-  files are replaced.
-* `postinstall` removes a per-user copy
+  run, and sees to it that the installed folder is root's. The input
+  method goes on until the new files are there.
+* `postinstall` deletes the files that only an earlier version had
+  ([below](#updating-without-logging-out)), removes a per-user copy
   (`~/Library/Input Methods/tsubame.app` and its agent's list), loads both
-  agents (`launchctl bootstrap gui/<uid>`) and ends the input method, which
-  macOS starts again from the new bundle when it is next needed. It removes
-  as the user, not as root, so that a link in the user's folders cannot
-  point root's `rm` elsewhere. A failure goes to Installer's log
+  agents (`launchctl bootstrap gui/<uid>`), waits up to ten seconds for the
+  host to answer that it is ready, and ends the input method, once; macOS
+  starts it again from the new files when an application next needs it. It
+  removes the per-user copy, and asks the host, as the user, not as root: a
+  link in the user's folders cannot point root's `rm` elsewhere, and
+  nothing of the user's runs as root. A failure goes to Installer's log
   (`/var/log/install.log`) and does not fail the installation. A user who
   is not logged in gets the agents at the next login.
 
 Its pages, in Japanese and English
 ([`pkg/install`](../packaging/macos/pkg/install)), say what is installed,
 that tsubame asks github.com once a day for a newer version and how to
-switch that off, and what to do next: log out and in, add tsubame in System
-Settings (Keyboard → Text Input → Input Sources → Edit… → + → Japanese →
-tsubame → Add), and choose ひらがな (tsubame) in the input menu. An update
-needs only the first.
+switch that off, and what to do next after a first installation: log out
+and in, add tsubame in System Settings (Keyboard → Text Input → Input
+Sources → Edit… → + → Japanese → tsubame → Add), and choose ひらがな
+(tsubame) in the input menu. macOS looks for new input methods at login,
+and there is no way around that. An update needs none of it, only that the
+user waits with typing until it is installed.
 
 Decisions in it:
 
@@ -55,19 +60,84 @@ Decisions in it:
   macOS 15 or later; Installer refuses the rest before anything is
   installed
   ([`distribution.xml.in`](../packaging/macos/pkg/install/distribution.xml.in)).
-* **The bundle is not relocatable** (`BundleIsRelocatable` false).
-  Installer otherwise puts a bundle wherever it finds another copy with the
-  same identifier: a build folder, a copy in a user's Library.
+* **The bundle is plain files and folders to Installer**, not a bundle (the
+  component list names none): so that an update needs no logout
+  ([below](#updating-without-logging-out)). Installer also puts a bundle
+  wherever it finds another copy with the same identifier, a build folder
+  or a copy in a user's Library, unless told not to; files go where the
+  package says.
 * **Installer does not force a logout** (`onConclusion="none"`).
   `RequireLogout` would leave the user only a *Log Out* button at the end,
-  with whatever they had open. The pages say to log out instead.
+  with whatever they had open. The pages say to log out after a first
+  installation instead.
 * **It does not enable tsubame.** When a program enables an input method,
   macOS asks whether to allow that program, under the program's name, or
   does not enable it at all. The user adds it in System Settings, as with
   every input method that does not come with macOS.
-* **Any version installs over any other** (`BundleOverwriteAction` upgrade,
-  `BundleIsVersionChecked` false): going back to an earlier version by hand
-  is allowed.
+* **Any version installs over any other**: Installer compares the versions
+  of bundles only, and there is none. Going back to an earlier version by
+  hand is allowed, but a package made before this one (0.5.4 and earlier)
+  replaces the folder, and needs a logout.
+
+## Updating without logging out
+
+After an update the user goes on typing, with the new version: in the
+applications that are open and in new ones, with tsubame still selected.
+
+It takes that `/Library/Input Methods/tsubame.app`, the folder, never goes
+away. When a package's component list names a bundle, Installer moves the
+installed folder away and the new one into its place. For some hundredths
+of a second there is none, and macOS, which watches the folders input
+methods are in, writes its list of input sources anew at that moment,
+without tsubame: it selects another input source, and the agent that starts
+input methods (`imklaunchagent`) refuses to start tsubame
+(`LaunchInputMethod() Error, status=-50`), for open and new applications
+alike. It looks again two seconds later and does not take tsubame back; the
+next login does. Whether the input method ran, or was ended before or
+after, made no difference, and none of these brought typing back in the
+applications that were open (measured on macOS 15 and 26): waiting, going
+to another application, telling macOS of the input method again
+(`TISRegisterInputSource`), or starting `imklaunchagent` again, which its
+manual page says not to do.
+
+So the package holds files and folders, which Installer puts into the
+folder that is there, one by one. That leaves four things to the package's
+scripts:
+
+* **What only an earlier version had stays behind**, and one file too many
+  breaks the bundle's signature. `build-pkg.sh` writes a list of the new
+  bundle's files and folders into the package, and `postinstall` deletes
+  what is not in it.
+* **For a moment the bundle is partly new and partly old.** The input method
+  that is running keeps the program it was started from. It is ended only
+  once, when all files are in place, so that macOS does not start a bundle
+  that is half replaced. If the installation is cut off in between (the
+  power goes), the bundle's signature does not verify, and the package has
+  to be installed again.
+* **The new engine host takes a second or two to start** from files that
+  were never read. An input method that starts before it answers waits a
+  second, then two, before it asks again, and lets keys through unconverted
+  meanwhile. So the host has to be ready before the input method ends.
+* **Installer leaves the folders that are there as they are**, with their
+  owner and their mode. `preinstall` gives what is not root's to root, takes
+  from others the right to write, and deletes links. After a package there
+  is nothing to change; a copy put there by hand may be anybody's.
+
+macOS counts how often an input method ends: at the eleventh update in one
+login session, all within three minutes, it did not start tsubame any more.
+Its manual page speaks of "a short timespan" (`man imklaunchagent`), so
+updates days apart should not add up; how long it remembers was not
+measured.
+
+Nothing can be converted while the package is being installed: the host is
+stopped. A word that is being typed is put into its application when the
+user goes to Installer's window, as with any other. For one who goes back
+to an application and types there until the end: what was typed so far
+stays on screen when the input method ends, the next key takes the place of
+the word that was not finished, and the first letters after it arrive as
+typed, until the new input method runs (macOS starts it at the first key).
+Nothing goes into another application. Installer's first page says to wait
+with typing.
 
 ## What the uninstaller does
 
@@ -95,8 +165,9 @@ package.
 was typed through, and installed with macOS's own `installer` as root, as
 Installer runs them.
 
-1. Over what is there: `install.sh`'s copy in `/Library`, and a per-user
-   copy with an agent list in the user's Library.
+1. Over a copy in `/Library`, with files added that only an earlier version
+   would have, and a per-user copy with an agent list in the user's
+   Library.
 2. The uninstaller.
 3. Again where only such a per-user copy is, so that a bundle put anywhere
    but `/Library/Input Methods` would be missed.
@@ -104,9 +175,16 @@ Installer runs them.
 
 After each install, the bundle is the one built, its signature verifies,
 everything is root's and writable by nobody else, the per-user copies are
-gone, launchd has both agents, the host answers through its Mach service,
-and the receipt names it. After each removal, none of that is left and the
-host does not run.
+gone, launchd has both agents, the host answers through its Mach service as
+soon as the installer has ended, and the receipt names it. After each
+removal, none of that is left and the host does not run.
+
+Before that, [`ci-typing.sh`](../packaging/macos/ci-typing.sh) ends with an
+update: the package is installed over the tsubame that was typed through,
+and `nihongo`, Space, Return must give 日本語 in two applications that were
+open and in a new one, without logging out, through the program just
+installed, with tsubame still selected. `package-typed` and the release
+workflow's `macos-try` do the same with their packages.
 
 The signed and notarized packages of a release are tried by the release
 workflow ([release-ci.md](release-ci.md#macos)). Not checked by CI:

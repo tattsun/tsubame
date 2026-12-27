@@ -5,9 +5,9 @@
 #
 #   ci-pkg.sh <tsubame.app> <evidence folder> [<the same bundle, unsigned>]
 #
-# 1. installs over what is there (on CI: the copy install.sh put into
-#    /Library, and a per-user copy in the user's own Library, which the
-#    package must remove, and must not install into);
+# 1. installs over a copy in /Library, with files that only an earlier
+#    version had, and a per-user copy in the user's own Library, all of
+#    which the package must remove; nor may it install into the latter;
 # 2. removes it with the uninstaller;
 # 3. installs it again where only such a per-user copy is, and removes it
 #    again.
@@ -97,6 +97,10 @@ run_pkg() {
 check_installed() {
   step "check: installed"
   [ -d "$installed" ] || { problem "no $installed"; return; }
+  # The package ends only when its host answers, so that the input method
+  # that starts next is not left without one.
+  "$host" status --mach-service "$TSUBAME_HOST_LABEL" > /dev/null 2>&1 ||
+    problem "the host was not ready when the installer ended"
   # The bundle built, not a copy elsewhere (Installer moves a bundle to
   # another copy of the same identifier unless told not to).
   diff -r "$app" "$installed" > "$work/diff.txt" 2>&1 ||
@@ -169,7 +173,22 @@ plant_old_copy() {
 step "before"
 ls -ld "$installed" "$list" 2>&1 || true
 plant_old_copy
+# An installed tsubame (the steps before may have removed theirs) with what
+# only an earlier version had: a program, and a bundle of its own. If the
+# package leaves it, the bundle's signature does not verify. Installer puts
+# its files into these folders: they must be root's afterwards, whoever's
+# they were, and nothing may be put where a link among them points.
+[ -d "$installed" ] || sudo ditto "$app" "$installed"
+sudo mkdir -p "$installed/Contents/Helpers/Earlier.app/Contents/_CodeSignature"
+sudo touch "$installed/Contents/MacOS/tsubame-earlier" "$installed/Contents/Helpers/Earlier.app/Contents/Info.plist" \
+  "$installed/Contents/Helpers/Earlier.app/Contents/_CodeSignature/CodeResources"
+mkdir "$work/elsewhere"
+sudo rm -rf "$installed/Contents/XPCServices"
+sudo ln -s "$work/elsewhere" "$installed/Contents/XPCServices"
+sudo chown -R "$(id -u)" "$installed"
+sudo chmod -R g+w "$installed"
 run_pkg "$work/tsubame.pkg" "over the copies already there" && check_installed
+[ -z "$(ls -A "$work/elsewhere")" ] || problem "files were put where a link in the installed folder pointed"
 run_pkg "$work/tsubame-uninstall.pkg" "the uninstaller" && check_removed
 # Now with nothing in /Library: a bundle put anywhere else is missed there.
 plant_old_copy
@@ -177,7 +196,7 @@ run_pkg "$work/tsubame.pkg" "where only a per-user copy is" && check_installed
 run_pkg "$work/tsubame-uninstall.pkg" "the uninstaller, again" && check_removed
 
 # What the packages' scripts said (Installer writes it to its log).
-sudo grep -a -E 'tsubame (preinstall|postinstall|uninstall)' /var/log/install.log |
+sudo grep -a -E 'tsubame( preinstall| uninstall)?: ' /var/log/install.log |
   tail -n 40 > "$evidence/pkg-scripts.txt" || true
 step "what the scripts said"
 cat "$evidence/pkg-scripts.txt"

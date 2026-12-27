@@ -172,10 +172,11 @@ Details: [your data and how to delete it](docs/user-data.md),
 - **Updates**: when automatic checks are on and a new version is out,
   tsubame downloads it, checks it and opens it in Installer, behind the
   window you are using; look for Installer in the Dock. Enter an
-  administrator's password to install it, then log out and in; until then you
-  may not be able to type with tsubame. Your words and what tsubame learned
-  stay. Installer opens once for each version. If
-  you closed it, or to update by hand, download the package from the
+  administrator's password to install it, and go on typing with the new
+  version; there is no need to log out. If you cannot type with tsubame
+  afterwards, log out and in. Your words and what tsubame learned stay.
+  Installer opens once for each version. If you closed it, or to update by
+  hand, download the package from the
   [latest release](https://github.com/tattsun/tsubame/releases/latest) and
   open it.
 - **From v0.5.1**: v0.5.1 has no automatic updates, so install the latest
