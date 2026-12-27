@@ -1,18 +1,20 @@
 #!/bin/sh
-# The installer package, before its files are put in place (as root): ends
-# the engine host in every graphical session, so that it does not run while
-# its files are replaced, and sees to it that the installed folder is
-# root's. The input method goes on until the new files are there
-# (postinstall): ended here, macOS could start it again from a bundle that
-# is half the earlier version's.
+# The installer package, before its files are put in place (as root):
+# deletes an installed bundle that is not wholly root's, for Installer to
+# put a new one there, and ends the engine host in every graphical session,
+# so that it does not run while its files are replaced. The input method
+# goes on until the new files are there (postinstall): ended here, macOS
+# could start it again from a bundle that is half the earlier version's.
+# Fails, and with it the installation, only if such a bundle cannot be
+# deleted; the earlier tsubame's agents are left alone then.
 set -u
 here=$(dirname "$0")
 . "$here/ids.sh"
 . "$here/sessions.sh"
 on_this_mac "${3:-/}"
+remove_unless_roots || exit 1
 for uid in $(gui_users); do
   stop_agents_for "$uid"
   echo "tsubame preinstall: stopped the engine host for user $uid"
 done
-keep_for_root
 exit 0

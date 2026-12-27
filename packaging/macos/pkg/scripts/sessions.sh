@@ -28,17 +28,28 @@ end_input_method_for() {
   pkill -U "$1" -f "$TSUBAME_IM_PROCESS" 2> /dev/null || true
 }
 
-# keep_for_root: what is installed becomes root's, and writable by nobody
-# else, before Installer puts the new files into it: it leaves a folder that
-# is there as it is, whoever's it is. A link is deleted (the bundle has
-# none), so that no file is put where it points. After a package there is
-# nothing to change; a copy put there by hand may be anybody's.
-keep_for_root() {
+newline='
+'
+
+# remove_unless_roots: Installer puts the new files into the folder that is
+# there. If anything in it is not as a package leaves it (root's, for nobody
+# else to write, without access control lists, links or names of more than
+# one line), the whole bundle is deleted, and Installer puts a new one
+# there. After a package nothing is, and nothing is touched. Fails if the
+# bundle, or a part of it, cannot be deleted: nothing may be installed into
+# that.
+remove_unless_roots() {
   bundle="$TSUBAME_INPUT_METHODS/tsubame.app"
   [ -e "$bundle" ] || [ -L "$bundle" ] || return 0
-  find "$bundle" ! -user root -exec chown -h root:wheel {} +
-  find "$bundle" -type l -exec rm -f {} +
-  [ ! -d "$bundle" ] || find "$bundle" \( -perm -020 -o -perm -002 \) -exec chmod go-w {} +
+  # What find cannot read or do counts as well.
+  other=$(find "$bundle" \( ! -user root -o -perm -020 -o -perm -002 -o -acl -o -type l -o -name "*$newline*" \) -print 2>&1 | head -n 1)
+  [ -n "$other" ] || return 0
+  rm -rf "$bundle"
+  if [ -e "$bundle" ] || [ -L "$bundle" ]; then
+    echo "tsubame: $bundle was put there or changed by hand, and cannot be deleted; nothing was installed. Delete it, then install again." >&2
+    return 1
+  fi
+  echo "tsubame: deleted $bundle, which was not as a package leaves it; a new one is installed"
 }
 
 # remove_left_over <list>: deletes from the installed bundle whatever the
@@ -46,14 +57,24 @@ keep_for_root() {
 # what an earlier version had and this one has not. Installer leaves it,
 # since it puts the new files into the folder that is there, and one file
 # too many breaks the bundle's signature. The seals (_CodeSignature) are
-# not in the list and are not looked at: every bundle has its own.
+# not in the list and are not looked at: every bundle has its own. Each
+# path goes from find to rm as it is, never through lines of text, and is
+# one below the bundle.
 remove_left_over() {
   bundle="$TSUBAME_INPUT_METHODS/tsubame.app"
-  [ -s "$1" ] && [ -d "$bundle" ] || return 0
-  (cd "$bundle" && find . -mindepth 1 ! -path '*/_CodeSignature' ! -path '*/_CodeSignature/*') |
-    while IFS= read -r path; do
-      grep -qxF -- "$path" "$1" || rm -rf -- "$bundle/$path"
-    done
+  [ -s "$1" ] && [ -d "$bundle" ] && [ ! -L "$bundle" ] || return 0
+  find "$bundle" -mindepth 1 -depth ! -path '*/_CodeSignature' ! -path '*/_CodeSignature/*' -exec sh -c '
+    bundle=$1 list=$2 newline=$3
+    shift 3
+    for path; do
+      name=${path#"$bundle"/}
+      case $name in
+        "" | "$path" | .. | ../* | */.. | */../*) continue ;; # not below the bundle
+        *"$newline"*) ;;                                      # no line of the list
+        *) if grep -qxF -- "./$name" "$list"; then continue; fi ;;
+      esac
+      rm -rf -- "$path"
+    done' sh "$bundle" "$1" "$newline" {} +
 }
 
 # load_for <uid> <label>: loads the agent <label> from /Library/LaunchAgents
