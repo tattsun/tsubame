@@ -200,8 +200,6 @@ ol li + li { margin-top: 8px; }
 .wire { --w: 44px; position: absolute; z-index: 1; bottom: calc(var(--w) * -.389); display: flex; align-items: flex-end; }
 img.wire, .wire img { width: var(--w); height: auto; }
 .wire .r { transform: scaleX(-1); }
-/* "a" on the root element: only those in seven places. */
-[data-swallows="a"] .b { display: none; }
 .conversion .part { position: relative; }
 .w1 { left: calc(100% * 5 / 13 + 96px); }
 .by { position: absolute; width: 76px; right: 64px; top: 322px; }
@@ -245,7 +243,7 @@ footer p + p { margin-top: 12px; }
   .eaves { margin: -56px 0 0 12px; }
   .below { display: block; }
   .below > img { float: right; margin: 0 0 0 12px; }
-  [data-swallows="b"] .moving .part { padding-bottom: 72px; }
+  .moving .part { padding-bottom: 72px; }
 }
 @media (max-width: 40em) {
   .systems { display: block; }
@@ -270,7 +268,7 @@ footer p + p { margin-top: 12px; }
   .below > .leaving { width: 74px; margin: -6px 18px 0 0; }
   .last { right: 26px; }
   .feather { width: 34px; margin: 4px 0 0 12px; }
-  [data-swallows="b"] .moving .part { padding-bottom: 56px; }
+  .moving .part { padding-bottom: 56px; }
   h1 { font-size: 1.25rem; }
   .mark { width: 1.6875rem; height: 1.6875rem; }
   .say p { font-size: 1.125rem; margin-top: 6px; }
