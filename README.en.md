@@ -10,12 +10,18 @@ running locally, reads what the dictionary converted and corrects it.
 
 - **A language model checks each conversion.** The dictionary answers every
   key at once; then the model (zenz-v3.2-small) reads the result in context
-  and fixes it. Typing never waits for the model. Sentences converted
-  exactly right: 54.0% with the dictionary alone and 87.5% with the model on
-  AJIMEE-Bench (200 sentences), 46.5% and 57.7% on 2,167 sentences from
-  blogs (version 0.5.2, measured in CI; [details](docs/benchmarks.md)).
+  and fixes it. Typing never waits for the model, and the model does not
+  change a word you registered or a conversion you corrected. Sentences
+  converted exactly right: 54.0% with the dictionary alone and 87.5% with the
+  model on AJIMEE-Bench (200 sentences), 46.5% and 57.7% on 2,167 sentences
+  from blogs (version 0.5.2, measured in CI; [details](docs/benchmarks.md)).
 - **Live conversion:** text converts as you type, without Space, when you
   begin the next word or pause. It can be switched off.
+- **On Windows you see what the model changed.** During live conversion a
+  blue line is under it, and in the candidate list a ✦ stands beside the
+  candidate the model chose. The line goes when you commit the text or choose
+  a candidate yourself. The model is not always right: choose another from
+  the list when it is not.
 - **Names in the dictionary:** 237,915 names of people, VTubers, characters,
   places, companies and works, added from Wikidata and three small lists
   ([details](docs/names.md)).
@@ -32,7 +38,9 @@ running locally, reads what the dictionary converted and corrects it.
 - **In Windows programs that run as administrator** the keys are Microsoft
   IME's, and your user dictionary, learning and live conversion are not
   available.
-- **Nothing you type leaves your computer** ([Privacy](#privacy)).
+- **Nothing you type leaves your computer** ([Privacy](#privacy)), and
+  tsubame works without a network connection.
+- **Free of charge**, without an account.
 
 ## Requirements
 
@@ -42,9 +50,9 @@ running locally, reads what the dictionary converted and corrects it.
 - **A Mac with Apple silicon (M1 or later), macOS 15 or later.** On macOS 15
   the first few characters typed in an app that has just opened may go in
   unconverted.
-- **Beta.** You may like to keep another IME installed, to switch back at
-  any time (Windows key + Space on Windows, the input menu in the menu bar
-  on the Mac).
+- **Beta:** there may be bugs. Installing tsubame leaves your other IMEs as
+  they are; keep one, to switch back at any time (Windows key + Space on
+  Windows, the input menu in the menu bar on the Mac).
 - **Much of the code was written with the help of AI**, and no person has
   audited its security.
 
@@ -164,8 +172,9 @@ Details: [your data and how to delete it](docs/user-data.md),
 - **Updates**: when automatic checks are on and a new version is out,
   tsubame downloads it, checks it and opens it in Installer, behind the
   window you are using; look for Installer in the Dock. Enter an
-  administrator's password to install it, then log out and in. Your words
-  and what tsubame learned stay. Installer opens once for each version. If
+  administrator's password to install it, then log out and in; until then you
+  may not be able to type with tsubame. Your words and what tsubame learned
+  stay. Installer opens once for each version. If
   you closed it, or to update by hand, download the package from the
   [latest release](https://github.com/tattsun/tsubame/releases/latest) and
   open it.

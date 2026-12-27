@@ -32,7 +32,7 @@ converts is measured by `quality.yml`, and no merge waits for it.
 | --- | --- |
 | `tests (Linux)` | every test of the workspace, with those that need a second user, and the documentation's |
 | `fmt, clippy (Linux, Windows, macOS)` | formatting; clippy for Linux, 64-bit and 32-bit Windows and macOS, which needs none of those systems because it links nothing |
-| `rules, licenses, docs, oldest Rust` | the workflows' rules ([`scripts/check-workflows.py`](../scripts/check-workflows.py)) and the scripts' self-tests; the links between the documents and those of the site ([`scripts/check-links.py`](../scripts/check-links.py)); that the Windows icon is what `scripts/make-icon.py` draws; the COM declarations against Microsoft's bindings; cargo-deny; that the engine host does not link the model's runtime; `cargo doc`; `cargo check` with the oldest supported Rust |
+| `rules, licenses, docs, oldest Rust` | the workflows' rules ([`scripts/check-workflows.py`](../scripts/check-workflows.py)) and the scripts' self-tests; the links between the documents and those of the site ([`scripts/check-links.py`](../scripts/check-links.py)); that the site's window shows what its recording holds ([`scripts/site-recording.py`](../scripts/site-recording.py)); that the Windows icon is what `scripts/make-icon.py` draws; the COM declarations against Microsoft's bindings; cargo-deny; that the engine host does not link the model's runtime; `cargo doc`; `cargo check` with the oldest supported Rust |
 
 They are meant to end within a minute of a push. A job that `needs:` another
 waits for a runner twice, so each of the three starts by itself and is itself
@@ -55,6 +55,8 @@ deadline has something in it that never answers, or tells the code the time.
 
 `check-links.py` does not fetch external links. Run it before pushing a
 change to the documents or the site: `python3 -I -B scripts/check-links.py`.
+For the site there is one more, `scripts/site-recording.py --check`
+([site.md](site.md#the-recordings)).
 
 #### Build caches
 
