@@ -13,7 +13,8 @@ code { font: 12px ui-monospace, monospace; }
 <p>So that every user of this Mac can use it, the input method goes into <code>/Library/Input Methods</code>, and the program that converts is registered to start when a user logs in. Installing needs an administrator's password.</p>
 <p>It runs on Macs with Apple silicon, with macOS 15 or later.</p>
 <p>Once a day it asks github.com whether there is a newer version. If there is, it downloads it, checks it, and opens it in Installer. Nothing that identifies this Mac or you is sent; GitHub sees the IP address, the time and tsubame's version. You can switch this off in the tsubame settings app, on its 更新 (updates) page.</p>
-<p>When the installation has finished, log out and log in again: macOS reads new input sources when you log in.</p>
+<p>If you are installing tsubame for the first time, log out and log in again when the installation has finished: macOS reads new input sources when you log in.</p>
+<p>If you are updating from an earlier version, you do not need to log out. tsubame cannot convert while it is being installed, so wait until the installation has finished before you type.</p>
 <p>This is a beta. Keep another input source as well, so that you can switch to it at any time.</p>
 </body>
 </html>

@@ -776,8 +776,10 @@ Never against the real releases:
   switched off, asks nothing, and `verify-release` takes the release's own
   manifest and its signed and notarized package.
 
-An update from one release to the next through Installer, a standard account
-and a real configuration profile are not covered by CI; the steps for a
+CI installs the package over an installed tsubame and types on
+([macos-installer.md](macos-installer.md#updating-without-logging-out)). An
+update from one release to the next through Installer's window, a standard
+account and a real configuration profile are not covered; the steps for a
 person are in [macos-testing.md](macos-testing.md).
 
 ### The threat model

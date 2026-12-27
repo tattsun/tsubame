@@ -290,7 +290,7 @@ step_updater() {
 
 # The installer package and the uninstaller package
 # (docs/macos-installer.md), made from the bundle typed through above and
-# installed by macOS's installer: over install.sh's copy and a per-user
+# installed by macOS's installer: over an earlier copy and a per-user
 # one, then where only a per-user copy is; each time removed again by the
 # uninstaller. Also the release's check that a package made around the
 # signed bundle is the one made from the unsigned bundle but for the

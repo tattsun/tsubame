@@ -16,7 +16,8 @@ if [ -z "$TSUBAME_INPUT_METHODS" ] || [ -z "$TSUBAME_LAUNCH_AGENTS" ] || [ -z "$
   exit 1
 fi
 for uid in $(gui_users); do
-  stop_for "$uid"
+  stop_agents_for "$uid"
+  end_input_method_for "$uid"
   remove_old_for "$uid"
   remove_updates_for "$uid"
   echo "tsubame uninstall: stopped tsubame for user $uid"

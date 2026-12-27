@@ -8,11 +8,11 @@
 # The installer puts the bundle, as it is, into /Library/Input Methods and
 # the launchd agents of the engine host and of the updater (agent-plist.sh)
 # into /Library/LaunchAgents, owned by root; its scripts (pkg/scripts) stop
-# an earlier tsubame first and load the agents into each graphical session
-# afterwards. The uninstaller has no files, only a script that removes all
-# of that. Both run on the Mac's own disk, on Apple silicon with macOS 15
-# or later, and show pages in Japanese and English (pkg/install,
-# pkg/uninstall).
+# an earlier engine host first, and afterwards load the agents into each
+# graphical session and have the input method start again. The uninstaller
+# has no files, only a script that removes all of that. Both run on the
+# Mac's own disk, on Apple silicon with macOS 15 or later, and show pages
+# in Japanese and English (pkg/install, pkg/uninstall).
 #
 # Whatever programs the bundle holds go in with it: sign the bundle before
 # (sign-programs.sh), because a package's signature does not cover the code
@@ -83,27 +83,24 @@ else
     plutil -lint -s "$list"
   done
 
-  # Installer moves a bundle to wherever it finds another copy with the
-  # same identifier (a build folder, an earlier copy in a user's Library)
-  # unless told not to: this one goes into /Library/Input Methods only.
+  # The bundle goes into the package as plain files and folders, not as a
+  # bundle (no entry in the component list): Installer would take the
+  # folder of an installed one away and put the new one in its place, and
+  # macOS, which looks at its input methods just then, would drop tsubame
+  # from them until the next login (docs/macos-installer.md, "Updating
+  # without logging out"). Nor does Installer then put it wherever it finds
+  # another copy with the same identifier. What only an earlier version had
+  # stays behind that way: postinstall deletes what this list does not name.
+  # The seals are not in it, so that it is the same for the bundle before
+  # and after it is signed (compare-pkg.py).
+  (cd "$methods/tsubame.app" && find . -mindepth 1 ! -path '*/_CodeSignature' ! -path '*/_CodeSignature/*') |
+    LC_ALL=C sort > "$work/scripts/bundle-files.txt"
+  grep -qxF ./Contents/MacOS/tsubame "$work/scripts/bundle-files.txt" || fail "the list of the bundle's files does not name the input method"
   cat > "$work/component.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<array>
-  <dict>
-    <key>RootRelativeBundlePath</key>
-    <string>${TSUBAME_INPUT_METHODS#/}/tsubame.app</string>
-    <key>BundleIsRelocatable</key>
-    <false/>
-    <key>BundleIsVersionChecked</key>
-    <false/>
-    <key>BundleHasStrictIdentifier</key>
-    <true/>
-    <key>BundleOverwriteAction</key>
-    <string>upgrade</string>
-  </dict>
-</array>
+<array/>
 </plist>
 PLIST
   plutil -lint -s "$work/component.plist"

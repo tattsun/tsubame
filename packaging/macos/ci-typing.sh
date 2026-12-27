@@ -38,8 +38,11 @@
 # reach the window as typed), its 入力履歴を消去… and 学習した内容を消去…
 # ask first and clear, 設定を開く… in the input menu opens the settings
 # app of the bundle the input method runs from, started by Launch
-# Services (its parent is launchd), and a new input method process whose
-# host answered it late composes every key typed seconds later. What the
+# Services (its parent is launchd), a new input method process whose
+# host answered it late composes every key typed seconds later, and once
+# the installer package has put its files over the tsubame typed through,
+# as an update does, typing goes on without logging out, through the new
+# files, in applications that were open and in a new one. What the
 # candidate window selects is checked against the host's dictionary: the
 # test one, or another (Mozc's).
 #
@@ -54,6 +57,8 @@
 # signed installer package (release.yml's macos-try,
 # ci-try-release.sh), and is not installed again: <tsubame.app> is the
 # installed one.
+# TSUBAME_PKG: the installer package to install over it at the end (without
+# it, one is built from <tsubame.app>).
 set -uo pipefail
 
 app=$1
@@ -316,8 +321,8 @@ cat > "$probe/Contents/Info.plist" << PLIST
 PLIST
 codesign --force --sign - "$probe"
 # The secure input windows are applications of their own (see below), and
-# so are the windows typed into as soon as they come to the front, and the
-# two of which one is left for the other.
+# so are the windows typed into as soon as they come to the front, the
+# two of which one is left for the other, and the three of the update.
 secure_app="$tools/text-probe-secure.app"
 secure_later_app="$tools/text-probe-secure-later.app"
 first_app="$tools/text-probe-first.app"
@@ -325,7 +330,11 @@ back_app="$tools/text-probe-back.app"
 windows_app="$tools/text-probe-windows.app"
 left_app="$tools/text-probe-left.app"
 next_app="$tools/text-probe-next.app"
-for copy in "$secure_app" "$secure_later_app" "$first_app" "$back_app" "$windows_app" "$left_app" "$next_app"; do
+updated_app="$tools/text-probe-updated.app"
+updated_too_app="$tools/text-probe-updated-too.app"
+after_update_app="$tools/text-probe-after-update.app"
+for copy in "$secure_app" "$secure_later_app" "$first_app" "$back_app" "$windows_app" "$left_app" "$next_app" \
+  "$updated_app" "$updated_too_app" "$after_update_app"; do
   cp -R "$probe" "$copy"
   plutil -replace CFBundleIdentifier -string "$TSUBAME_BUNDLE_ID.$(basename "$copy" .app)" \
     "$copy/Contents/Info.plist"
@@ -1992,6 +2001,104 @@ in_late=$?
 [ -n "$late_host" ] && kill -CONT "$late_host" 2> /dev/null
 pkill -f "$late_state" || true
 
+# An update: the installer package puts its files over the tsubame that is
+# typed through. The user must be able to go on without logging out
+# (docs/macos-installer.md, "Updating without logging out"), in
+# applications that were open and in one opened afterwards, with tsubame
+# still selected, and through the program just installed.
+# First the state of a user who has logged in since tsubame was installed:
+# only the copy in /Library, and macOS's agent that starts input methods
+# begun anew, which counts how often one ended (the steps above ended it).
+bundle="$TSUBAME_INPUT_METHODS/tsubame.app"
+key_window_of() { grep -qxF "key=true" "$tools/$1.txt" 2> /dev/null; }
+# All of the text: a Return that no input method took puts a line break in.
+text_in() { sed -n '/^text=/,/^marked=/p' "$tools/$1.txt" 2> /dev/null | sed '$d'; }
+words_in() { text_in "$1" | grep -o 日本語 | grep -c .; }
+more_words_in() { [ "$(words_in "$1")" -gt "$2" ]; }
+# typed_on <application>: opens it or brings it to the front, as the Dock
+# does, and types nihongo, Space, Return until that gives 日本語, for at
+# most 10 s.
+typed_on() {
+  local name before from=$SECONDS tries=0
+  name=$(basename "$1" .app)
+  open "$1" --args "$tools/$name.txt"
+  wait_for 100 key_window_of "$name" || echo "    $name: its window did not become the key window"
+  sleep "$new_app_wait"
+  while [ $((SECONDS - from)) -lt 10 ]; do
+    tries=$((tries + 1))
+    before=$(words_in "$name")
+    "$tools/type-keys" nihongo space return
+    if wait_for 10 more_words_in "$name" "$before"; then
+      echo "    $name: 日本語, at try $tries, $((SECONDS - from)) s after it came to the front"
+      return 0
+    fi
+  done
+  echo "    $name: no 日本語 in 10 s; it holds $(text_in "$name")"
+  return 1
+}
+# The program file of the input method's process, and the one installed, by
+# their numbers in the file system: the path stays the same.
+program_running() {
+  lsof -a -p "$(pgrep -x tsubame | head -n 1)" -d txt -F in 2> /dev/null |
+    awk '/^i/ { file = substr($0, 2) } /^n.*\/Contents\/MacOS\/tsubame$/ { print file; exit }'
+}
+program_installed() { stat -f %i "$bundle/Contents/MacOS/tsubame"; }
+# macOS's agent for input methods begun anew, and tsubame typed through in
+# two applications opened after that. (Now and then an application keeps the
+# U.S. source selected in between, before anything is updated.)
+as_after_login() {
+  pkill -f "$tools/text-probe"
+  rm -f "$tools/$(basename "$updated_app" .app).txt" "$tools/$(basename "$updated_too_app" .app).txt"
+  "$tools/tis" select com.apple.keylayout.US
+  launchctl kickstart -k "gui/$(id -u)/com.apple.imklaunchagent" 2> /dev/null || killall imklaunchagent
+  pkill -x tsubame
+  sleep 1
+  "$tools/tis" select "$TSUBAME_BUNDLE_ID.Japanese"
+  typed_on "$updated_too_app" && typed_on "$updated_app"
+}
+update_probe() {
+  local pkg=${TSUBAME_PKG:-} from failed=0
+  if [ -z "$pkg" ]; then
+    pkg="$tools/update.pkg"
+    "$here/build-pkg.sh" "$app" "$pkg" > "$tools/build-pkg.txt" 2>&1 ||
+      { cat "$tools/build-pkg.txt"; echo "    the package was not built"; return 1; }
+  fi
+  rm -rf "$HOME/Library/Input Methods/tsubame.app"
+  "$tools/tis" register "$bundle"
+  as_after_login || { echo "    again, from the start"; as_after_login; } ||
+    { echo "    not reached: tsubame could not be typed through before the update"; return 1; }
+  # Installer has the front while it puts the files in place.
+  open -a Finder
+  sleep 1
+  from=$(clock)
+  echo "    the input method runs file $(program_running) (process $(pgrep -x tsubame)); installing"
+  sudo installer -pkg "$pkg" -target / > "$evidence/update-installer.txt" 2>&1 ||
+    { cat "$evidence/update-installer.txt"; echo "    installer refused or failed"; return 1; }
+  typed_on "$updated_app" || failed=1
+  typed_on "$updated_too_app" || failed=1
+  typed_on "$after_update_app" || failed=1
+  echo "    the input method runs file $(program_running) (process $(pgrep -x tsubame || echo none)); installed is file $(program_installed)"
+  [ "$(program_running)" = "$(program_installed)" ] || { echo "    it does not run the program just installed"; failed=1; }
+  case "$("$tools/tis" current)" in
+    "$TSUBAME_BUNDLE_ID.Japanese "*) ;;
+    *) echo "    tsubame is no longer selected, but $("$tools/tis" current)"; failed=1 ;;
+  esac
+  if [ "$failed" -ne 0 ]; then
+    shot update
+    echo "    tsubame's input sources, as macOS lists them now:"
+    "$tools/tis" list "$TSUBAME_BUNDLE_ID" 2>&1 | sed 's/^/      /'
+    log show --start "${from%.*}" --style compact --predicate 'process == "imklaunchagent"' > "$evidence/update-agent.txt" 2> /dev/null || true
+    echo "    macOS's agent for input methods since the update:"
+    grep -E "IMDiedCallback|died too many times|LaunchInputMethod|LAUNCH:" "$evidence/update-agent.txt" |
+      tail -n 12 | cut -c1-240 | sed 's/^/      /'
+  fi
+  return "$failed"
+}
+step "an update: the installer package over the tsubame typed through"
+bounded 150 update_probe
+in_update=$?
+pkill -f "$tools/text-probe" || true
+
 step "the host"
 "$here/agent.sh" status || true
 
@@ -2059,6 +2166,8 @@ step "result"
   echo "設定を開く… in the input menu did not open the settings app of the bundle: see the step above"
 [ "$in_late" -eq 0 ] && echo "a new input method whose host answered late, then nothing typed for 4 s: every key of nihongo was composed" ||
   echo "a new input method whose host answered late: the keys typed 4 s later were not all composed, or the case was not reached: see the step above"
+[ "$in_update" -eq 0 ] && echo "after the installer package was put over it, as an update is, typing went on without logging out, through the new program, in the applications that were open and in a new one" ||
+  echo "after the installer package was put over it, as an update is, typing did not go on as it should: see the step above"
 [ "$from_library" -eq 0 ] &&
   echo "not checked: enabling the copy in /Library, for which System Settings asked nothing (the same bundle in ~/Library was allowed instead; the input method then ran from ${im_program:-nowhere})"
 if [ "$process_unchecked" -eq 1 ]; then
@@ -2076,6 +2185,6 @@ done
   [ "$in_modes" -eq 0 ] && [ "$in_forms" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
   [ "$in_hostile" -eq 0 ] && [ "$in_secure" -eq 0 ] && [ "$in_fed" -eq 0 ] &&
   [ "$in_first" -eq 0 ] && [ "$in_left" -eq 0 ] && [ "$in_privacy" -eq 0 ] && [ "$in_menu" -eq 0 ] && [ "$in_late" -eq 0 ] &&
-  [ "$in_process_name" -eq 0 ] &&
+  [ "$in_update" -eq 0 ] && [ "$in_process_name" -eq 0 ] &&
   [ "$in_terminal" -eq 0 ] && [ "$in_safari" -eq 0 ] &&
   [ "$in_chrome" -eq 0 ]

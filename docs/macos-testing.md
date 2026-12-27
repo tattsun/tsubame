@@ -266,8 +266,9 @@ from the release with a browser:
    "/Library/Input Methods/tsubame.app/Contents/MacOS/tsubame-host" serve --runtime-dir "$(mktemp -d)" --no-neural --no-user-data
    ```
 
-4. The same package installed again over itself: after logging out and in,
-   conversion works and what was learned is still there.
+4. The package of a newer version installed over it, or the same one again:
+   without logging out, conversion works in the applications that were
+   open, and what was learned is still there.
 5. `tsubame-uninstall.pkg` opens with no warning and removes tsubame: the
    bundle and both agents are gone, `pkgutil --pkg-info
    io.github.tattsun.tsubame.pkg` finds nothing, and the user's data is
@@ -334,8 +335,9 @@ With a release installed ([updater.md](updater.md#macos)):
    was checked by the clock in the menu bar. The next day's check does not
    open Installer again.
 3. Installing from there asks for an administrator's password, on a
-   standard account for an administrator's name too. After logging out and
-   in, the new version works and what was learned is still there.
+   standard account for an administrator's name too. Then, without logging
+   out, the new version works in the applications that were open, tsubame
+   is still selected, and what was learned is still there.
 4. Switched off (the 更新 page, or `defaults write
    io.github.tattsun.tsubame.update AutomaticChecks -bool false`),
    `"$updater" scheduled --now` says `automatic updates are off`. A

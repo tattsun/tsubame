@@ -104,8 +104,10 @@ sudo chmod -R go-w "$installed"
 codesign --verify --strict "$installed" || fail "the installed copy's signature does not verify"
 "$here/agent.sh" install "$installed"
 if [ -n "$replacing" ]; then
-  # An input method that is running keeps the old program until it ends;
-  # macOS starts the new one when it is next needed.
+  # An input method that is running keeps the old program until it ends.
+  # macOS dropped tsubame from its input methods when the folder went, and
+  # starts the new one after the next login (docs/macos-installer.md,
+  # "Updating without logging out").
   end_input_method
 fi
 
