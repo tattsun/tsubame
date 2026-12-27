@@ -250,8 +250,10 @@ sudo chmod -R g+w "$installed"
 sudo chmod +a "everyone allow read" "$installed/Contents/MacOS"
 before=$(stat -f %i "$installed")
 
+# With a flag that keeps root from deleting it too (rm, as root, takes off
+# uchg, the Finder's "Locked").
 step "install: where the copy cannot be deleted"
-sudo chflags uchg "$installed/Contents/Info.plist"
+sudo chflags schg "$installed/Contents/Info.plist" || problem "the flag could not be set"
 if sudo installer -pkg "$work/tsubame.pkg" -target / > "$work/installer.txt" 2>&1; then
   problem "it was installed into a copy that could not be deleted"
 fi
@@ -259,7 +261,7 @@ cat "$work/installer.txt"
 [ ! -e "$installed/Contents/MacOS/tsubame" ] || problem "there is a program in what could not be deleted"
 sudo grep -a -F "tsubame: $installed was put there or changed by hand, and cannot be deleted" /var/log/install.log | tail -n 1 | grep . ||
   problem "Installer's log does not say why"
-sudo chflags nouchg "$installed/Contents/Info.plist"
+sudo chflags noschg "$installed/Contents/Info.plist" || problem "the flag could not be taken off"
 
 run_pkg "$work/tsubame.pkg" "over a copy that is not as a package leaves it" && check_installed
 [ "$(stat -f %i "$installed")" != "$before" ] || problem "that copy's folder was kept"

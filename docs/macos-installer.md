@@ -124,10 +124,9 @@ scripts:
   to be as a package leaves them: root's, for nobody else to write, without
   access control lists, links or names of more than one line. If anything in
   the bundle is not, `preinstall` deletes the whole bundle and Installer
-  puts a new one there; if it cannot be deleted (a file is locked), nothing
-  is installed, and Installer's log says why. That concerns a copy put there
-  by hand, whose user logs out and in once. After a package nothing is
-  touched.
+  puts a new one there; if it cannot be deleted, nothing is installed, and
+  Installer's log says why. That concerns a copy put there by hand, whose
+  user logs out and in once. After a package nothing is touched.
 
 macOS counts how often an input method ends: at the eleventh update in one
 login session, all within three minutes, it did not start tsubame any more.
@@ -173,8 +172,8 @@ Installer runs them.
 
 1. What the scripts do to the installed folder, on small stand-ins.
 2. Over a copy in `/Library` that is not as a package leaves it: refused
-   while a file in it is locked, then replaced as a whole. A per-user copy
-   with an agent list is in the user's Library.
+   while a file in it cannot be deleted, then replaced as a whole. A
+   per-user copy with an agent list is in the user's Library.
 3. Over that, with files added that only an earlier version would have: they
    go, and the folder stays the same one.
 4. The uninstaller.
