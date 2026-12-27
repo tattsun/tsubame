@@ -11,10 +11,11 @@ dependency.
 | File | What it is |
 | --- | --- |
 | `site/index.html` | The page, with the [recordings](#the-recordings) |
-| `site/style.css` | Its style sheet, light and dark |
+| `site/style.css` | Its style sheet |
 | `site/play.js` | Plays the recording in the window |
-| `site/mascot.svg` | The mascot, a cheerful swallow, once on the page: at the top, flying out of the window |
-| `site/mark.svg` | tsubame's mark, a swallow (tsubame means swallow): beside the name and as the page's icon. In dark mode it draws itself on a pale badge |
+| `site/mascot.svg` | The mascot, a cheerful swallow: at the top, flying out of the window |
+| `site/swallow-*.svg`, `site/nest-*.svg`, `site/feather.svg` | [The other swallows](#the-other-swallows), their nests and a feather, on the rules and in the free places of the sections |
+| `site/mark.svg` | tsubame's mark, a swallow (tsubame means swallow): beside the name and as the page's icon. On a dark ground, such as the tabs of a dark browser, it draws itself on a pale badge |
 | `site/apple-touch-icon.png` | The mark at 180 × 180 pixels on sky blue, for iPhone and iPad home screens, which do not take an SVG icon |
 
 ## What it says
@@ -104,22 +105,34 @@ python3 -I -B scripts/site-recording.py --check
 
 ## The look
 
-- **Black on white, or white on black** as the visitor's system has it, and
-  one strong colour: the blue of the line under what the model changed
-  (`#0078d4`). Behind the first screen, and only there, is a very pale sky
-  blue, in the dark a very dark navy (`--sky`). Text contrast is at least
-  6:1, that of the blue line 4.5:1.
+- **Black on white**, also where the visitor's system is dark
+  (`color-scheme: light`), and in what is written and shown one strong colour:
+  the blue of the line under what the model changed (`#0078d4`). Behind the
+  first screen, and only there, is a very pale sky blue (`--sky`). Text
+  contrast is at least 6:1, that of the blue line 4.5:1.
 - **Hairlines** divide the sections, the columns and the rows. There is none
   between the top and the window: the sky blue holds the two together, and a
   line would run behind the swallow. The window and the buttons have round
   corners.
-- **One swallow**, the mascot, and no other picture but the mark: it flies
-  out of the window at the top, over its edge. It does not move, and screen
-  readers skip it (`alt=""`). It is laid out in the row with the texts and
-  the buttons, or on a phone floats beside the name, so it can lie on none of
-  them; where it hangs over the window it is between the title and the
-  button, and above the text and the candidate window at every moment of the
-  replay. Look at widths from 320 to 1440 pixels when the top changes.
+- **Swallows** all over the page: the mascot at the top, and smaller ones in
+  the sections. They are the playful part, and the only one: the text does not
+  speak of them, they say nothing, and there is no scenery round them. None
+  moves, and screen readers skip them (`alt=""`).
+- **The mascot** flies out of the window at the top, over its edge. It is laid
+  out in the row with the texts and the buttons, or on a phone floats beside
+  the name, so it can lie on none of them; where it hangs over the window it
+  is between the title and the button, and above the text and the candidate
+  window at every moment of the replay.
+- **The others have a reason to be where they are**: a rule between two
+  sections is a wire to perch on; one looks up at the corrected sentence; a
+  fast one is beside the speed, away from the lengths and the scale; the names
+  have a nest with young; what stays in the computer has a swallow in its nest
+  under the eaves, which are the rule above it; a flock is on its way where
+  the section is about moving. Not every rule has a bird. A drawing lies on no
+  text, button, table, candidate window or other drawing: it floats in the
+  text, has a place of its own in the layout, or stands in room that is kept
+  free. Look at widths from 320 to 1440 pixels, and with larger text, when a
+  section changes.
 - **Type**: the visitor's own sans serif (Yu Gothic, Hiragino), in few sizes.
   Sizes are in `rem`, so that a larger text in the browser's settings works.
 - **The window's contents look as they do on Windows.** The lines under the
@@ -153,18 +166,30 @@ as Recraft made them have these SHA-256 sums:
 The files in `site/` are rebuilt from them with nothing but paths and one
 gradient, without the metadata, with a `viewBox` at the drawing's bounds. The
 birds' shapes and colours are the originals'. They refer to nothing outside
-the file. Of its own each has what dark mode shows: the mark a pale badge,
-the mascot a white rim, its own outline drawn wider, so that the navy does
-not sink into the black. The mascot is without the original's white
-background and its four sparkles, and its coordinates are rounded to whole
-units, of which the bird is 1,897 wide, which nearly halves the file and does not
-show at the size it has.
+the file. The mark has a pale badge of its own for dark grounds. The mascot is
+without the original's white background and its four sparkles, and its
+coordinates are rounded to whole units, of which the bird is 1,897 wide, which
+nearly halves the file and does not show at the size it has.
 
 The Windows icon is drawn from `mark.svg` by `scripts/make-icon.py`
 ([windows-frontend.md](windows-frontend.md#the-icon)); CI fails when the two
 disagree. To replace a picture, clean it in the same way, compare it with its
 original at a large size, look at the mark at 16 pixels too, run
 `scripts/make-icon.py`, and put the new sum here.
+
+### The other swallows
+
+They were written for this page as SVG, by hand and without an image
+generator, and are under the repository's licences. They belong to the
+mascot's family: its colours (outline `#141a49`, back `#4a5277`, belly
+`#fefefd`, throat and forehead `#dc5b5b`, beak `#fbd091`; the mud of the nests
+`#bb8557` and three shades beside it), round heads with its eyes, and an
+outline of about 1.5 pixels at the size each has on the page. Each must be a
+swallow at that size too: a forked tail, a red throat, a dark back, a white
+belly. A new one is compared with the others, large and at its real size.
+
+A perched one has the wire at 219 of its 300 units: `.wire` in `style.css`
+sets it on the rule by that.
 
 ## The recordings
 

@@ -2,7 +2,7 @@
 @font-face { font-family: "YuGothic M"; src: local("Yu Gothic Medium"), local("YuGothic-Medium"), local("YuGothic Medium"); }
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #fff;
   --ink: #1a1a1a;
   --ink2: #5d5d5d;
@@ -25,24 +25,6 @@
   --in: 56px; /* from the frame to the text */
   --mat: 20px; /* from the frame to the window */
   --fs: 1.75rem; /* what is typed */
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #000;
-    --ink: #f2f2f2;
-    --ink2: #a3a3a3;
-    --rule: #2e2e2e;
-    --edge: #565656;
-    --bar: #141414;
-    --sky: #070c17;
-    --fly: #2c2c2c;
-    --fly-line: #3e3e3e;
-    --fly-sel: #383838;
-    --fly-t: #fff;
-    --fly-t2: #cfcfcf;
-    --fly-off: #787878;
-    --fly-acc: #60cdff;
-  }
 }
 
 * { box-sizing: border-box; margin: 0; }
@@ -168,7 +150,7 @@ h2 { font-size: 1.375rem; line-height: 1.75; font-weight: 600; }
 /* Lengths on one scale, 32 ms wide */
 .speed { padding: 64px 0 60px; }
 .speed h2, .speed p { padding: 0 var(--in); }
-.speed h2 + p { max-width: calc(46em + 2 * var(--in)); margin-top: 20px; }
+.speed h2 + p { max-width: calc(46em + 2 * var(--in)); margin-top: 20px; text-wrap: pretty; }
 dl { margin-top: 36px; }
 dl > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; padding: 0 var(--in); margin-top: 26px; }
 dd { font-size: 1.375rem; line-height: 1.5; font-variant-numeric: tabular-nums; }
@@ -205,11 +187,37 @@ thead th { font-size: .8125rem; color: var(--ink2); }
 .systems > div { padding: 70px 28px 64px 40px; }
 .systems > div + div { border-left: 1px solid var(--rule); padding-left: 28px; }
 h3 { font-size: 1rem; line-height: 1.6; font-weight: 600; margin-bottom: 16px; }
-.systems .btn { width: 100%; min-width: 0; }
+.systems .btn { width: 100%; min-width: 0; padding-inline: 8px; }
 .file { font-size: .8125rem; line-height: 1.6; color: var(--ink2); margin-top: 9px; }
 ol { padding-left: 1.4em; margin-top: 22px; font-size: .9375rem; line-height: 1.8; }
 ol li + li { margin-top: 8px; }
 .systems .small { margin-top: 16px; }
+
+/* The swallows. On a wire: the rule under a section, which runs under the
+   feet of the drawings, 81 of 300 units above their lower edge. The others
+   float in the texts, or stand where nothing else can. */
+.wire, .by, .fast, .chicks, .eaves, .flock, .leaving, .feather { height: auto; pointer-events: none; }
+.wire { --w: 44px; position: absolute; z-index: 1; bottom: calc(var(--w) * -.389); display: flex; align-items: flex-end; }
+img.wire, .wire img { width: var(--w); height: auto; }
+.wire .r { transform: scaleX(-1); }
+/* "a" on the root element: only those in seven places. */
+[data-swallows="a"] .b { display: none; }
+.conversion .part { position: relative; }
+.w1 { left: calc(100% * 5 / 13 + 96px); }
+.by { position: absolute; width: 76px; right: 64px; top: 322px; }
+.fast { float: right; width: 150px; margin: -6px 64px 0 32px; }
+.three { right: 48px; gap: 10px; }
+.brood { display: grid; grid-template-rows: auto auto auto 1fr; }
+.chicks { width: 112px; align-self: end; margin: 20px 0 -64px 4px; }
+.eaves { float: right; width: 96px; margin: -44px -30px 0 12px; }
+/* Wide enough for two columns: what flies is under the text. */
+.below { display: grid; align-content: start; }
+.below > img { order: 1; }
+.flock { width: 250px; margin: 20px 0 0 20px; }
+.two { right: 72px; gap: 34px; }
+.leaving { width: 92px; margin: 64px 0 0 176px; transform: rotate(-9deg); }
+.last { left: 112px; gap: 14px; }
+.feather { float: right; width: 44px; margin: 34px 150px 0 32px; }
 
 footer { padding: 40px var(--in) 56px; font-size: .8125rem; line-height: 1.85; color: var(--ink2); }
 footer p { max-width: 62em; }
@@ -229,6 +237,15 @@ footer p + p { margin-top: 12px; }
   .rows .part { padding: 10px 0; }
   th:first-child { padding-left: var(--in); }
   .systems > div { padding: 40px 28px 48px var(--in); }
+  .w1 { left: var(--in); }
+  .by { right: 26px; top: 270px; }
+  .two { right: auto; left: 72px; }
+  .last { left: auto; right: 72px; }
+  .chicks { justify-self: end; margin: 0 0 -44px 24px; }
+  .eaves { margin: -56px 0 0 12px; }
+  .below { display: block; }
+  .below > img { float: right; margin: 0 0 0 12px; }
+  [data-swallows="b"] .moving .part { padding-bottom: 72px; }
 }
 @media (max-width: 40em) {
   .systems { display: block; }
@@ -240,6 +257,20 @@ footer p + p { margin-top: 12px; }
   .frame { width: calc(100% - 16px); }
   .head { padding: 16px var(--in) 12px; }
   .get { margin-top: 12px; }
+  .wire { --w: 38px; }
+  .w1 { left: calc(var(--in) + 8.6rem); } /* right of the list where it is at the left */
+  .by { width: 62px; right: 14px; top: 3.25rem; } /* beside the draft's second line */
+  .fast { width: 104px; margin: -18px 14px 0 10px; }
+  .three { right: 30px; gap: 7px; }
+  .brood { grid-template: auto auto auto / 1fr auto; }
+  .brood > h2, .brood > h2 + p { grid-column: 1 / -1; }
+  .chicks { width: 88px; margin: 0 -4px -36px 12px; }
+  .eaves { width: 90px; margin: -44px -10px 0 8px; }
+  .below > .flock { width: 150px; margin: -38px -6px 0 0; }
+  .below > .leaving { width: 74px; margin: -6px 18px 0 0; }
+  .last { right: 26px; }
+  .feather { width: 34px; margin: 4px 0 0 12px; }
+  [data-swallows="b"] .moving .part { padding-bottom: 56px; }
   h1 { font-size: 1.25rem; }
   .mark { width: 1.6875rem; height: 1.6875rem; }
   .say p { font-size: 1.125rem; margin-top: 6px; }
@@ -279,15 +310,23 @@ footer p + p { margin-top: 12px; }
 @media (max-width: 17em) { .btns { flex-wrap: wrap; } .btns .btn { flex-basis: 100%; } .corrected { min-height: calc(7.9rem + 300 * var(--u)); } }
 @media (max-width: 21.3em) { .say p { font-size: 1rem; } .say .gain { font-size: .875rem; } .bird { width: 66px; margin-left: 8px; } .page .doc { font-size: calc((100vw - 60px) / 13.05); } }
 
+/* The sentences in one line: beside the list. */
+@media (min-width: 29.8em) and (max-width: 32.5em) { .by { right: auto; left: 104px; top: 11rem; } }
+/* Small enough to leave the headings their lines. */
+@media (min-width: 62.6em) and (max-width: 74em) { .eaves { width: 68px; margin-bottom: -4px; } }
+@media (max-width: 22.4em) { .fast { width: 84px; } .eaves { width: 66px; } .below > .flock { width: 112px; margin-top: -28px; } .below > .leaving { width: 66px; } }
+/* Where the text is so large, the list needs the room. */
+@media (max-width: 19.9em) { .w1, .by { display: none; } }
+
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .caret { animation: none; }
 }
 @media print {
   /* Five sheets of A4, each section whole. */
-  :root { font-size: 87.5%; color-scheme: light; --bg: #fff; --ink: #000; --ink2: #444; --rule: #bbb; --edge: #888; --bar: #fff; --sky: #fff; --fly: #fff; --fly-line: #bbb; --fly-sel: #eee; --fly-t: #000; --fly-t2: #444; --fly-off: #999; --fly-acc: #005fb8; }
+  :root { font-size: 87.5%; --bg: #fff; --ink: #000; --ink2: #444; --rule: #bbb; --edge: #888; --bar: #fff; --sky: #fff; --fly: #fff; --fly-line: #bbb; --fly-sel: #eee; --fly-t: #000; --fly-t2: #444; --fly-off: #999; --fly-acc: #005fb8; }
   * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-  .bar button, .caret { display: none; }
+  .bar button, .caret, .wire, .eaves { display: none; } /* a rule may be where the sheet ends */
   .page { min-height: 0; }
   .tx, .rows .tx { padding-top: 26px; padding-bottom: 20px; }
   .speed { padding: 26px 0 20px; }
