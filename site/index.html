@@ -62,7 +62,7 @@
   <div class="tx">
     <h2 id="conversion">同音異義語を<span class="nb">選び直す</span><span class="nb">手間が減ります</span></h2>
     <p>辞書が下書きを作り、言語モデルが文脈を読んで訂正します。ブログの文章2,167文で、同じ読みの別の漢字になる誤りは、辞書だけの402文から165文に減りました。</p>
-    <p class="small"><span data-as-of>v0.5.2</span>、調整に使った文での集計です。調整に使っていない1,901文では、原文と完全に一致した文が49.9%から61.1%になりました。264文が正しくなり、50文が誤りに変わりました。<span class="links"><a href="https://github.com/tattsun/tsubame/blob/main/docs/benchmarks.md">測定の方法と全結果</a><a href="https://github.com/tattsun/tsubame/blob/main/docs/evaluation.md#where-conversions-go-wrong">誤りの内訳</a></span></p>
+    <p class="small"><span data-as-of>v0.5.2</span>、開発用の2,167文で測定しました。別の1,901文では、原文と完全に一致した文が49.9%から61.1%に<span class="nb">増えました。</span><span class="links"><a href="https://github.com/tattsun/tsubame/blob/main/docs/benchmarks.md">測定の方法と全結果</a><a href="https://github.com/tattsun/tsubame/blob/main/docs/evaluation.md#where-conversions-go-wrong">誤りの内訳</a></span></p>
   </div>
   <div class="part">
     <p class="vh">辞書の下書き「新制度への以降は住民の移行を踏まえて行う。」を、言語モデルが「新制度への移行は住民の意向を踏まえて行う。」に訂正した画面です。訂正した2つの語は、どちらも「いこう」と読みます。</p>
@@ -84,7 +84,7 @@
     <div><dt>モデルの検証</dt><dd>31.8 ms</dd><dd class="len model" aria-hidden="true"></dd></div>
   </dl>
   <div class="axis" aria-hidden="true"><span>0</span><span>10</span><span>20</span><span>30 ms</span></div>
-  <p class="small">中央値です。<span data-as-of>v0.5.2</span>、GitHub ActionsのLinux、GPUなしで測定しました。2つの値は、CPUと測り方が異なります。アプリの描画は含みません。変換の表示は、既定でモデルの結果を最大0.15秒ほど待ちます。自動の変換は設定でオフにできます。一部のストアアプリと、管理者として実行しているアプリでは働きません。</p>
+  <p class="small">中央値です。<span data-as-of>v0.5.2</span>、GitHub ActionsのLinux、GPUなしで、それぞれ別に測定しました。自動の変換は設定でオフにできます。<a href="https://github.com/tattsun/tsubame/blob/main/docs/benchmarks.md#latency-through-the-engine-host">測定の方法</a></p>
   <div class="wire three"><img src="swallow-perched.svg" alt="" width="44" height="63"><img src="swallow-front.svg" alt="" width="44" height="63"><img class="r" src="swallow-perched.svg" alt="" width="44" height="63"></div>
 </section>
 
@@ -92,7 +92,7 @@
   <div class="tx brood">
     <h2 id="names">人名や地名を、<span class="nb">自分で</span><span class="nb">登録しなくても</span><span class="nb">変換できます</span></h2>
     <p>人名、地名、組織名、作品名を<span class="nb">237,915語</span><span class="nb">追加しました。</span></p>
-    <p class="small">2026年12月23日時点のWikidataなどによります。最近のゲーム、企業、作品の名前は、ほとんど<span class="nb">入っていません。</span></p>
+    <p class="small">2026年12月23日時点のWikidata<span class="nb">などによります。</span></p>
     <img class="chicks" src="nest-chicks.svg" alt="" width="108" height="75">
   </div>
   <div class="part">

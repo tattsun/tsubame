@@ -27,23 +27,25 @@ the README has the rest; a fact that leaves the page must be there.
 
 | On the site | Where it holds |
 | --- | --- |
-| Fewer homophones to choose again: 402 → 165 of 2,167 sentences wrong by other kanji for the same reading | [evaluation.md](evaluation.md#where-conversions-go-wrong), KNB dev, the kind "different kanji, same reading": the dictionary alone, and with verification. The settings were chosen with these sentences, as the page says; the held-out half is only ever read as totals |
-| 49.9% → 61.1% of 1,901 sentences, 264 right and 50 wrong that were not | [benchmarks.md](benchmarks.md), KNB held-out: the sentences no setting was chosen with |
-| Converts without the conversion key, when the next word is begun or the user pauses, until switched off | `LIVE` in `tsubame-ipc/src/settings.rs`: on by default on both systems ([live-conversion.md](live-conversion.md)). Off in sandboxed applications and in those that run as administrator, as the section says |
-| The model is a program of its own, and a key does not wait for it | [architecture.md](architecture.md#the-neural-lane-in-the-host), on both systems |
-| 0.044 ms for a key, 31.8 ms for the model | [benchmarks.md](benchmarks.md): one keystroke through the host with live conversion on, and the time to a verified result. Medians, of two processors, measured in two ways, as the page says |
-| The display waits for the model for up to about 0.15 s | `patience` in `tsubame-core/src/live/config.rs` ([live-conversion.md](live-conversion.md)). The answer to the key does not |
-| 237,915 names, and what is hardly among them | [names.md](names.md) |
+| Fewer homophones to choose again: 402 → 165 of 2,167 sentences wrong by other kanji for the same reading | [evaluation.md](evaluation.md#where-conversions-go-wrong), KNB dev, the kind "different kanji, same reading": the dictionary alone, and with verification. These are the sentences to develop with, as the page says: the settings were chosen with them. The held-out half is only ever read as totals |
+| 49.9% → 61.1% of 1,901 other sentences | [benchmarks.md](benchmarks.md#accuracy-with-the-neural-lane), KNB held-out: the sentences no setting was chosen with. How many became right and how many wrong is there |
+| Converts without the conversion key, when the next word is begun or the user pauses, until switched off | `LIVE` in `tsubame-ipc/src/settings.rs`: on by default on both systems ([live-conversion.md](live-conversion.md)). Where it does not work (sandboxed applications, those that run as administrator) is in the README |
+| The model is a program of its own, and a key does not wait for it | [architecture.md](architecture.md#the-neural-lane-in-the-host), on both systems. It is the answer to the key that does not wait; what is shown does, for a moment (`patience` in [live-conversion.md](live-conversion.md#settings-and-presets)) |
+| 0.044 ms for a key, 31.8 ms for the model | [benchmarks.md](benchmarks.md): one keystroke through the host with live conversion on, and the time to a verified result. Medians, each measured on its own; the page links to where the processors and the ways of measuring are |
+| 237,915 names, as of 23 December 2026 | [names.md](names.md), also for what is hardly among them |
 | Converts the same without a network | No program that converts has network code ([architecture.md](architecture.md#processes)) |
 | Which programs see what is typed, and which uses the network | [architecture.md](architecture.md#processes), [updater.md](updater.md#one-program-the-only-one-on-the-network), [ipc-security.md](ipc-security.md). The settings program shows the registered words, what was learned and the input history |
 | The dictionaries that can be imported, the three sets of keys | `tsubame-core/src/user/import.rs`, `tsubame-frontend/src/keymap/`; the settings of both systems offer them |
 | Not installable with Smart App Control on | The README's steps for Windows |
 
-What tsubame cannot do (the processors and systems it needs, what fails on
-macOS 15 or after an update, that no person has audited its security, that
-much of the code was written with the help of AI) is in the README, in both
-languages, to which the section 「導入」 leads. The page itself says what
-bears on a claim it makes, beside that claim.
+The page says what the user gets, and under what conditions a figure was
+measured. What tsubame cannot do, and results that are not in its favour, are
+in the README, in both languages, and in these documents: the page leads there
+from the figures and from the section 「導入」. Two things are on the page all
+the same, because the user needs them there: what one can stumble over when
+installing, and what concerns privacy. Leaving a limit to the README must not
+make a sentence of the page untrue, or give a wrong idea of tsubame: then the
+sentence changes.
 
 **Wording.** The reader is an equal:
 
@@ -53,10 +55,9 @@ bears on a claim it makes, beside that claim.
   rests on. No effect without something that supports it.
 - The right term, also a technical one, rather than a paraphrase; the name of
   a thing as the system or the program has it.
-- A figure stands with its conditions: the version, the data, the machine. A
-  result that is not in tsubame's favour is there beside the one that is.
+- A figure stands with its conditions: the version, the data, the machine.
 - Plain statements, two or three sentences to a section; the conditions in
-  small type.
+  small type, in as few words, without provisos that belong in the README.
 - No jokes, metaphors, appeals to the reader or words of advertising, and no
   comparison with other input methods. They are named only for what can be
   brought from them: their dictionaries and their keys.

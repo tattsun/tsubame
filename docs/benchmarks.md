@@ -345,7 +345,10 @@ readings it does add to (`100えん`, `きょう`, `やじるし`, a calculation
 `bench latency` ends by starting a real `tsubame-host` process, connecting to
 it the way a frontend does, and typing the same readings through it. One
 keystroke is then a request and a reply across the process boundary.
-`tsubame bench ipc` runs only this part.
+`tsubame bench ipc` runs only this part. What an application takes to draw the
+text is not in these times, and neither is the model: how long a verified
+conversion takes is measured on its own, in one process and on another
+processor ([Time to a verified result](#time-to-a-verified-result)).
 
 | Call (Unix domain socket, AMD EPYC 9V74) | p50 | p95 | p99 |
 | --- | --- | --- | --- |
