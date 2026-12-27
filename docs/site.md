@@ -3,10 +3,10 @@
 `site/` is tsubame's official site, <https://tattsun.github.io/tsubame/>:
 one page, in Japanese, for people who type Japanese on Windows or a Mac. A
 window with tsubame at work comes first; each section below says what the user
-gets, and shows what stands behind it. Plain HTML and CSS with one small
-script, written by hand, but for the recordings, which a script of this
-repository writes into the page. There is no build step, no generator and no
-dependency.
+gets, and shows what stands behind it, and all notes are together at the end.
+Plain HTML and CSS with one small script, written by hand, but for the
+recordings, which a script of this repository writes into the page. There is
+no build step, no generator and no dependency.
 
 | File | What it is |
 | --- | --- |
@@ -27,25 +27,31 @@ the README has the rest; a fact that leaves the page must be there.
 
 | On the site | Where it holds |
 | --- | --- |
-| Fewer homophones to choose again: 402 → 165 of 2,167 sentences wrong by other kanji for the same reading | [evaluation.md](evaluation.md#where-conversions-go-wrong), KNB dev, the kind "different kanji, same reading": the dictionary alone, and with verification. These are the sentences to develop with, as the page says: the settings were chosen with them. The held-out half is only ever read as totals |
-| 49.9% → 61.1% of 1,901 other sentences | [benchmarks.md](benchmarks.md#accuracy-with-the-neural-lane), KNB held-out: the sentences no setting was chosen with. How many became right and how many wrong is there |
-| Converts without the conversion key, when the next word is begun or the user pauses, until switched off | `LIVE` in `tsubame-ipc/src/settings.rs`: on by default on both systems ([live-conversion.md](live-conversion.md)). Where it does not work (sandboxed applications, those that run as administrator) is in the README |
+| Fewer homophones to choose again: 402 → 165 of 2,167 sentences wrong by other kanji for the same reading | [evaluation.md](evaluation.md#where-conversions-go-wrong), KNB dev, the kind "different kanji, same reading": the dictionary alone, and with verification. These are the sentences to develop with, as the notes say: the settings were chosen with them. The held-out half is only ever read as totals |
+| Converts without the conversion key, when the next word is begun or the user pauses | `LIVE` in `tsubame-ipc/src/settings.rs`: on by default on both systems ([live-conversion.md](live-conversion.md)). That it can be switched off, and where it does not work (sandboxed applications, those that run as administrator), is in the README |
 | The model is a program of its own, and a key does not wait for it | [architecture.md](architecture.md#the-neural-lane-in-the-host), on both systems. It is the answer to the key that does not wait; what is shown does, for a moment (`patience` in [live-conversion.md](live-conversion.md#settings-and-presets)) |
-| 0.044 ms for a key, 31.8 ms for the model | [benchmarks.md](benchmarks.md): one keystroke through the host with live conversion on, and the time to a verified result. Medians, each measured on its own; the page links to where the processors and the ways of measuring are |
+| 0.044 ms for a key, 31.8 ms for the model | [benchmarks.md](benchmarks.md): one keystroke through the host with live conversion on, and the time to a verified result. Medians, each measured on its own; the notes lead to where the processors and the ways of measuring are |
 | 237,915 names, as of 23 December 2026 | [names.md](names.md), also for what is hardly among them |
 | Converts the same without a network | No program that converts has network code ([architecture.md](architecture.md#processes)) |
 | Which programs see what is typed, and which uses the network | [architecture.md](architecture.md#processes), [updater.md](updater.md#one-program-the-only-one-on-the-network), [ipc-security.md](ipc-security.md). The settings program shows the registered words, what was learned and the input history |
 | The dictionaries that can be imported, the three sets of keys | `tsubame-core/src/user/import.rs`, `tsubame-frontend/src/keymap/`; the settings of both systems offer them |
 | Not installable with Smart App Control on | The README's steps for Windows |
 
-The page says what the user gets, and under what conditions a figure was
-measured. What tsubame cannot do, and results that are not in its favour, are
-in the README, in both languages, and in these documents: the page leads there
-from the figures and from the section 「導入」. Two things are on the page all
-the same, because the user needs them there: what one can stumble over when
-installing, and what concerns privacy. Leaving a limit to the README must not
-make a sentence of the page untrue, or give a wrong idea of tsubame: then the
-sentence changes.
+The page says what the user gets. What tsubame cannot do, and results that are
+not in its favour, are in the README, in both languages, and in these
+documents: the page leads there from the notes and from the section 「導入」.
+Two things are on the page all the same, because the user needs them there:
+what one can stumble over when installing, and what concerns privacy. Leaving a
+limit to the README must not make a sentence of the page untrue, or give a
+wrong idea of tsubame: then the sentence changes.
+
+**The notes.** No note stands among the texts: a page that is interrupted all
+the time is hard to read. Heading, text and picture or table are enough to read
+on. The conditions a figure was measured under (the version, the data, the
+machine), the date of the names, the version that was recorded and the finer
+points of privacy are in the list 「補足」 at the end of the page, each once,
+with the licences and what the site promises. Nothing in the text points
+there: no asterisk, no number, no "see the notes".
 
 **Wording.** The reader is an equal:
 
@@ -55,9 +61,9 @@ sentence changes.
   rests on. No effect without something that supports it.
 - The right term, also a technical one, rather than a paraphrase; the name of
   a thing as the system or the program has it.
-- A figure stands with its conditions: the version, the data, the machine.
-- Plain statements, two or three sentences to a section; the conditions in
-  small type, in as few words, without provisos that belong in the README.
+- Plain statements, two or three sentences to a section, and no small type
+  under them: a condition goes to the notes, in as few words, a proviso to the
+  README.
 - No jokes, metaphors, appeals to the reader or words of advertising, and no
   comparison with other input methods. They are named only for what can be
   brought from them: their dictionaries and their keys.
@@ -88,7 +94,7 @@ Privacy is the product's promise, so the site keeps it too:
   type="application/json">`, which no browser runs) and not a file to fetch,
   and why the page cannot ask GitHub's API for the newest release: what it
   says about a release is written in it. `referrer` is `no-referrer`.
-- The footer says so, and that GitHub Pages
+- The notes say so, and that GitHub Pages
   [records visitors' IP addresses](https://docs.github.com/en/pages/getting-started-with-github-pages/about-github-pages).
 
 [`scripts/check-links.py`](../scripts/check-links.py) holds the site to this
@@ -207,8 +213,8 @@ itself adds, the drawing, is the page's.
 **When to record again**: when tsubame would not do any more what the page
 shows (a change of the model, the dictionary, the display policy or the
 state machine that moves one of these texts), or when a text is to change.
-A release alone is no reason. The line under the window names the version
-that was recorded, and it stays true.
+A release alone is no reason. The notes name the version that was recorded,
+and that stays true.
 
 ```sh
 # The dictionary, the model, the host and the inference program:
@@ -251,7 +257,7 @@ so that a diff shows what moved:
 ```
 
 CI runs `--check`: the still picture, the text for screen readers and the
-version under the window are those of the replay, and every example shows the
+version in the notes are those of the replay, and every example shows the
 text that the script types.
 
 ## The downloads
@@ -284,8 +290,9 @@ The date is the day of publication in Japan's time. Sizes are those of
 GitHub's release page (a megabyte of 1,048,576 bytes), to the nearest 10 MB;
 the README has them too.
 
-The versions elsewhere on the page say what was measured or recorded, and
-stay. They are in elements with `data-as-of`, which tells the check so.
+The versions in the notes at the end of the page say what was measured or
+recorded, and stay. They are in elements with `data-as-of`, which tells the
+check so.
 
 If the macOS part of a release comes later than the Windows part, wait for
 it, or leave the macOS lines on the release before

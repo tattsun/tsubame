@@ -17,7 +17,7 @@ written below: nothing wrong or invented gets on the site.
 `write` puts the recordings of DIR into site/index.html, between the
 comments `<!-- recorded: NAME -->` and `<!-- /recorded -->`. `--check`, which
 CI runs, reads the page alone: what stands still in the window, what is read
-aloud and the version named under it are what the recording ends with.
+aloud and the version the notes name are what the recording ends with.
 
 Standard library only. Unix only: the host's runtime directory is a socket's.
 """
