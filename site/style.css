@@ -85,8 +85,7 @@ h1 { font-size: 1.375rem; line-height: 1.2; font-weight: 600; letter-spacing: .0
 }
 
 /* The window */
-.hero { z-index: 1; padding: var(--mat) var(--mat) 0; }
-.cap { padding: 9px calc(var(--in) - var(--mat)) 11px; font-size: .78125rem; line-height: 1.6; color: var(--ink2); }
+.hero { z-index: 1; padding: var(--mat) var(--mat) 28px; }
 .win { position: relative; border: 1px solid var(--edge); border-radius: 16px; background: var(--bg); }
 .bar { position: relative; min-height: 38px; border-bottom: 1px solid var(--rule); border-radius: 15px 15px 0 0; background: var(--bar); display: flex; justify-content: flex-end; }
 .name { position: absolute; inset: 0; display: grid; place-items: center; font-size: .8125rem; line-height: 1; color: var(--ink2); pointer-events: none; }
@@ -139,7 +138,6 @@ h1 { font-size: 1.375rem; line-height: 1.2; font-weight: 600; letter-spacing: .0
 h2 { font-size: 1.375rem; line-height: 1.75; font-weight: 600; }
 .tx p { margin-top: 20px; }
 .tx p + p { margin-top: 14px; }
-.small { font-size: .8125rem; line-height: 1.8; color: var(--ink2); }
 
 /* The same window, cut to its lines */
 .conversion .doc { font-size: min(var(--fs), calc((100cqw - 80px) / 22.2)); padding: 24px 40px 28px; }
@@ -148,16 +146,16 @@ h2 { font-size: 1.375rem; line-height: 1.75; font-weight: 600; }
 .corrected { min-height: calc(6.9rem + 300 * var(--u)); }
 
 /* Lengths on one scale, 32 ms wide */
-.speed { padding: 64px 0 60px; }
+.speed { padding: 64px 0 84px; }
 .speed h2, .speed p { padding: 0 var(--in); }
 .speed h2 + p { max-width: calc(46em + 2 * var(--in)); margin-top: 20px; text-wrap: pretty; }
-dl { margin-top: 36px; }
-dl > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; padding: 0 var(--in); margin-top: 26px; }
-dd { font-size: 1.375rem; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.speed dl { margin-top: 36px; }
+.speed dl > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; padding: 0 var(--in); margin-top: 26px; }
+.speed dd { font-size: 1.375rem; line-height: 1.5; font-variant-numeric: tabular-nums; }
 .len { height: 15px; margin-top: 8px; flex: none; }
 .key { width: max(1px, 100% * .044 / 32); background: var(--ink); margin-right: 90%; }
 .model { width: calc(100% * 31.8 / 32); border: solid var(--ink); border-width: 0 1.5px; background: linear-gradient(var(--ink), var(--ink)) 0 50% / 100% 1.5px no-repeat; }
-.axis { position: relative; min-height: 30px; margin: 22px var(--in) 34px; border-top: 1px solid var(--rule); font-size: .75rem; line-height: 1.5; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.axis { position: relative; min-height: 30px; margin: 22px var(--in) 0; border-top: 1px solid var(--rule); font-size: .75rem; line-height: 1.5; color: var(--ink2); font-variant-numeric: tabular-nums; }
 .axis span { position: absolute; white-space: nowrap; top: 0; padding-top: 8px; left: calc(100% * 10 / 32 * var(--n, 0)); }
 .axis span::before { content: ""; position: absolute; left: 0; top: 0; height: 6px; width: 1px; background: var(--rule); }
 .axis span:nth-child(2) { --n: 1; }
@@ -191,7 +189,6 @@ h3 { font-size: 1rem; line-height: 1.6; font-weight: 600; margin-bottom: 16px; }
 .file { font-size: .8125rem; line-height: 1.6; color: var(--ink2); margin-top: 9px; }
 ol { padding-left: 1.4em; margin-top: 22px; font-size: .9375rem; line-height: 1.8; }
 ol li + li { margin-top: 8px; }
-.systems .small { margin-top: 16px; }
 
 /* The swallows. On a wire: the rule under a section, which runs under the
    feet of the drawings, 81 of 300 units above their lower edge. The others
@@ -201,11 +198,11 @@ ol li + li { margin-top: 8px; }
 img.wire, .wire img { width: var(--w); height: auto; }
 .wire .r { transform: scaleX(-1); }
 .conversion .part { position: relative; }
-.w1 { left: calc(100% * 5 / 13 + 96px); }
+.w1 { left: calc(100% * 5 / 13 - 120px); }
 .by { position: absolute; width: 76px; right: 64px; top: 322px; }
 .fast { float: right; width: 150px; margin: -6px 64px 0 32px; }
 .three { right: 48px; gap: 10px; }
-.brood { display: grid; grid-template-rows: auto auto auto 1fr; }
+.brood { display: grid; grid-template-rows: auto auto 1fr; }
 .chicks { width: 112px; align-self: end; margin: 20px 0 -64px 4px; }
 .eaves { float: right; width: 96px; margin: -44px -30px 0 12px; }
 /* Wide enough for two columns: what flies is under the text. */
@@ -217,11 +214,13 @@ img.wire, .wire img { width: var(--w); height: auto; }
 .last { left: 112px; gap: 14px; }
 .feather { float: right; width: 44px; margin: 34px 150px 0 32px; }
 
-footer { padding: 40px var(--in) 56px; font-size: .8125rem; line-height: 1.85; color: var(--ink2); }
-footer p { max-width: 62em; }
-footer p + p { margin-top: 12px; }
+/* The notes: all of them, and nowhere else */
+footer { padding: 44px var(--in) 56px; font-size: .8125rem; line-height: 1.85; color: var(--ink2); }
+footer h2 { font-size: inherit; line-height: inherit; color: var(--ink); }
+footer dl > div { display: grid; grid-template-columns: 8.5em minmax(0, 54em); margin-top: 10px; }
+footer dt { color: var(--ink); }
+footer p.links { margin-top: 24px; }
 .links { display: flex; flex-wrap: wrap; gap: 4px 24px; }
-.small .links { margin-top: 6px; }
 
 @media (max-width: 62.5em) {
   :root { --in: 36px; --mat: 14px; --fs: 1.5625rem; }
@@ -239,8 +238,11 @@ footer p + p { margin-top: 12px; }
   .by { right: 26px; top: 270px; }
   .two { right: auto; left: 72px; }
   .last { left: auto; right: 72px; }
-  .chicks { justify-self: end; margin: 0 0 -44px 24px; }
+  .brood { grid-template: auto auto / 1fr auto; }
+  .brood > h2 { grid-column: 1 / -1; }
+  .chicks { margin: 0 0 -44px 24px; }
   .eaves { margin: -56px 0 0 12px; }
+  .feather { margin-top: 0; }
   .below { display: block; }
   .below > img { float: right; margin: 0 0 0 12px; }
   .moving .part { padding-bottom: 72px; }
@@ -260,8 +262,6 @@ footer p + p { margin-top: 12px; }
   .by { width: 62px; right: 14px; top: 3.25rem; } /* beside the draft's second line */
   .fast { width: 104px; margin: -18px 14px 0 10px; }
   .three { right: 30px; gap: 7px; }
-  .brood { grid-template: auto auto auto / 1fr auto; }
-  .brood > h2, .brood > h2 + p { grid-column: 1 / -1; }
   .chicks { width: 88px; margin: 0 -4px -36px 12px; }
   .eaves { width: 90px; margin: -44px -10px 0 8px; }
   .below > .flock { width: 150px; margin: -38px -6px 0 0; }
@@ -286,13 +286,14 @@ footer p + p { margin-top: 12px; }
   .axis span:nth-child(4) { transform: translateX(-100%); }
   .axis span:nth-child(4)::before { left: 100%; }
   .rows .tx { padding: 44px var(--in) 28px; }
-  .speed { padding: 44px 0; }
+  .speed { padding: 44px 0 64px; }
   .names > div { padding-top: 18px; padding-right: 0; height: calc(18px + 4.0625rem + 3 * 28 * var(--u)); }
   .names > :nth-child(even) { padding-left: 16px; }
   .names .doc { font-size: 1.375rem; }
   th, td { padding: 12px 10px 12px 0; }
   table { font-size: .875rem; }
   footer { padding: 32px var(--in) 44px; }
+  footer dl > div { display: block; margin-top: 12px; }
 }
 /* The phrase with the list ends the first line: the list moves left. The
    script measures, and so does better where fonts differ. */
@@ -328,8 +329,11 @@ footer p + p { margin-top: 12px; }
   .page { min-height: 0; }
   .tx, .rows .tx { padding-top: 26px; padding-bottom: 20px; }
   .speed { padding: 26px 0 20px; }
-  dl, .axis { margin-top: 18px; margin-bottom: 10px; }
+  .speed dl, .axis { margin-top: 18px; margin-bottom: 10px; }
+  .systems > div { padding-top: 26px; padding-bottom: 20px; }
   footer { padding-top: 24px; padding-bottom: 0; }
+  footer dl > div { margin-top: 5px; }
+  footer p.links { margin-top: 12px; }
   .win, .tx, .part > *, .systems > div, .speed, .names > div, li, tr { break-inside: avoid; }
   .tx, h2, h3 { break-after: avoid; }
 }

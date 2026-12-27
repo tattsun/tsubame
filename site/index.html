@@ -55,14 +55,12 @@
     </div>
     <div class="page" aria-hidden="true"><p class="doc"><span class="title"><!-- recorded: title -->強度試験の結果<!-- /recorded --></span><span class="done"><!-- recorded: written -->樹脂に加える添加剤の量を変えて、試料の強度を比較した。添加量を増やすと平均値は上がったが、試料ごとのばらつきも大きくなった。断面を観察すると、強度の低い試料には小さな気泡が残っていた。<!-- /recorded --></span><span class="live"><!-- recorded: window --><span class="done">原料の乾燥が足りず、水分が気泡になったと考えられる。</span><span class="c">次</span><span class="i">は</span><span class="c">原料</span><span class="i">の</span><span class="c m">乾燥</span><span class="i">を</span><span class="c">見直し</span><span class="i">、</span><span class="c">新た</span><span class="i">な</span><span class="c m">試料</span><span class="i">で</span><span class="c">結果</span><span class="i">を</span><span class="c">確かめる</span><span class="i">。</span><span class="caret"></span><!-- /recorded --></span></p></div>
   </div>
-  <p class="cap"><span data-as-of><!-- recorded: version -->v0.5.4<!-- /recorded --></span>での実際の変換を、<span class="nb">等倍で</span><span class="nb">再生しています。</span></p>
 </section>
 
 <section class="split conversion" aria-labelledby="conversion">
   <div class="tx">
     <h2 id="conversion">同音異義語を<span class="nb">選び直す</span><span class="nb">手間が減ります</span></h2>
     <p>辞書が下書きを作り、言語モデルが文脈を読んで訂正します。ブログの文章2,167文で、同じ読みの別の漢字になる誤りは、辞書だけの402文から165文に減りました。</p>
-    <p class="small"><span data-as-of>v0.5.2</span>、開発用の2,167文で測定しました。別の1,901文では、原文と完全に一致した文が49.9%から61.1%に<span class="nb">増えました。</span><span class="links"><a href="https://github.com/tattsun/tsubame/blob/main/docs/benchmarks.md">測定の方法と全結果</a><a href="https://github.com/tattsun/tsubame/blob/main/docs/evaluation.md#where-conversions-go-wrong">誤りの内訳</a></span></p>
   </div>
   <div class="part">
     <p class="vh">辞書の下書き「新制度への以降は住民の移行を踏まえて行う。」を、言語モデルが「新制度への移行は住民の意向を踏まえて行う。」に訂正した画面です。訂正した2つの語は、どちらも「いこう」と読みます。</p>
@@ -84,7 +82,6 @@
     <div><dt>モデルの検証</dt><dd>31.8 ms</dd><dd class="len model" aria-hidden="true"></dd></div>
   </dl>
   <div class="axis" aria-hidden="true"><span>0</span><span>10</span><span>20</span><span>30 ms</span></div>
-  <p class="small">中央値です。<span data-as-of>v0.5.2</span>、GitHub ActionsのLinux、GPUなしで、それぞれ別に測定しました。自動の変換は設定でオフにできます。<a href="https://github.com/tattsun/tsubame/blob/main/docs/benchmarks.md#latency-through-the-engine-host">測定の方法</a></p>
   <div class="wire three"><img src="swallow-perched.svg" alt="" width="44" height="63"><img src="swallow-front.svg" alt="" width="44" height="63"><img class="r" src="swallow-perched.svg" alt="" width="44" height="63"></div>
 </section>
 
@@ -92,7 +89,6 @@
   <div class="tx brood">
     <h2 id="names">人名や地名を、<span class="nb">自分で</span><span class="nb">登録しなくても</span><span class="nb">変換できます</span></h2>
     <p>人名、地名、組織名、作品名を<span class="nb">237,915語</span><span class="nb">追加しました。</span></p>
-    <p class="small">2026年12月23日時点のWikidata<span class="nb">などによります。</span></p>
     <img class="chicks" src="nest-chicks.svg" alt="" width="108" height="75">
   </div>
   <div class="part">
@@ -116,7 +112,6 @@
     <img class="eaves" src="nest-eaves.svg" alt="" width="96" height="62">
     <h2 id="network"><span class="nb">社外に出せない</span><span class="nb">文章も、</span><span class="nb">パソコンの中だけで</span><span class="nb">変換できます</span></h2>
     <p>入力した文字を扱うプログラムは、ネットワークに接続しません。通信するのは更新プログラムだけです。ネットワークにつながっていなくても、変換の結果は変わりません。</p>
-    <p class="small">更新の確認では、GitHubにIPアドレス、時刻、tsubameの版が伝わります。設定で止められます。<a href="https://github.com/tattsun/tsubame/blob/main/docs/ipc-security.md">設計の詳細</a></p>
   </div>
   <div class="part">
     <table>
@@ -169,7 +164,6 @@
         <li>Windowsキー＋Spaceでtsubameを選びます。</li>
         <li>開いていたアプリで使えないときは、アプリを起動し直してください。</li>
       </ol>
-      <p class="small">スマート アプリ コントロールがオンのパソコンには入れられません。</p>
     </div>
     <div>
       <h3>macOS 15以降<span class="nb">（Appleシリコン）</span></h3>
@@ -189,8 +183,16 @@
 
 <footer>
   <img class="feather" src="feather.svg" alt="" width="44" height="49">
-  <p>tsubameのソースコードは、<a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-MIT">MIT</a>と<a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-APACHE">Apache-2.0</a>のどちらかを選んで使えます。同梱の言語モデル<a href="https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf">zenz-v3.2-small</a>（作者 Miwa-Keita）は<a href="https://creativecommons.org/licenses/by-sa/4.0/deed.ja">CC BY-SA 4.0</a>です。辞書は、Mozcの辞書データと日本郵便の郵便番号データに、Wikidataなどの名前を足して作りました。<a href="https://github.com/tattsun/tsubame/blob/main/THIRD_PARTY_NOTICES">第三者のライセンス表示</a></p>
-  <p>このサイトは、Cookieとアクセス解析を使わず、ほかのサイトから何も読み込みません。スクリプトは画面の再生だけに使い、何も送りません。GitHub Pagesは、訪問者のIPアドレスを記録します。</p>
+  <h2>補足</h2>
+  <dl>
+    <div><dt>冒頭の画面</dt><dd><span data-as-of><!-- recorded: version -->v0.5.4<!-- /recorded --></span>での実際の変換を、等倍で再生しています。</dd></div>
+    <div><dt>測定</dt><dd><span data-as-of>v0.5.2</span>の値です。変換は開発用の2,167文、速度はGitHub ActionsのLinux、GPUなしでの中央値です。<a class="nb" href="https://github.com/tattsun/tsubame/blob/main/docs/benchmarks.md">測定の方法と全結果</a>　<a class="nb" href="https://github.com/tattsun/tsubame/blob/main/docs/evaluation.md#where-conversions-go-wrong">誤りの内訳</a></dd></div>
+    <div><dt>語彙</dt><dd>2026年12月23日時点のWikidataなどから<span class="nb">追加しました。</span></dd></div>
+    <div><dt>更新の確認</dt><dd>GitHubにIPアドレス、時刻、tsubameの版が伝わります。設定で止められます。<a href="https://github.com/tattsun/tsubame/blob/main/docs/ipc-security.md">設計の詳細</a></dd></div>
+    <div><dt>Windows</dt><dd>スマート アプリ コントロールがオンのパソコンには<span class="nb">入れられません。</span></dd></div>
+    <div><dt>ライセンス</dt><dd>tsubameのソースコードは、<a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-MIT">MIT</a>と<a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-APACHE">Apache-2.0</a>のどちらかを選んで使えます。同梱の言語モデル<a href="https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf">zenz-v3.2-small</a>（作者 Miwa-Keita）は<a href="https://creativecommons.org/licenses/by-sa/4.0/deed.ja">CC BY-SA 4.0</a>です。辞書は、Mozcの辞書データと日本郵便の郵便番号データに、Wikidataなどの名前を足して作りました。<a href="https://github.com/tattsun/tsubame/blob/main/THIRD_PARTY_NOTICES">第三者のライセンス表示</a></dd></div>
+    <div><dt>このサイト</dt><dd>このサイトは、Cookieとアクセス解析を使わず、ほかのサイトから何も読み込みません。スクリプトは画面の再生だけに使い、何も送りません。GitHub Pagesは、訪問者のIPアドレスを記録します。</dd></div>
+  </dl>
   <p class="links"><a href="https://github.com/tattsun/tsubame">GitHub</a><a href="https://github.com/tattsun/tsubame/issues">不具合の報告と要望</a><a href="https://github.com/tattsun/tsubame/security/policy">セキュリティの問題の報告</a></p>
 </footer>
 </div>
