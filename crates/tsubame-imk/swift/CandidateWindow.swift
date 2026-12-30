@@ -7,11 +7,11 @@
 // form at the right of its row, in the secondary colour
 // (docs/candidate-list.md).
 //
-// The list of suggestions has a line at the bottom, smaller and in the
-// secondary colour, that says which key picks from it, and which takes the
-// selected suggestion off it (`tab 選択`, `⇧delete 削除`): what the core made
-// of the user's key table (docs/suggestions.md). That line, and the column of
-// the numbers, which come once an entry is selected, have their room from the
+// The list of suggestions has a line at the bottom, smaller and paler than
+// they are, that says which key picks from it, and which takes the selected
+// suggestion off it (`tab 選択`, `⇧delete 削除`): what the core made of the
+// user's key table (docs/suggestions.md). That line, and the column of the
+// numbers, which come once an entry is selected, have their room from the
 // start: nothing moves when the user enters the list or leaves it.
 //
 // Where the phrase is, only the application knows, and it can say
@@ -295,6 +295,14 @@ final class ListView: NSView {
         return NSSize(width: min(width, 600), height: height)
     }
 
+    /// Paler than the rows, and still read easily at its size. The secondary
+    /// colour is too close to the list's own for that, in the light and in
+    /// the dark: 3.3 and 3.1 to 1, this one 4.6 and 5.1.
+    private var hintColor: NSColor {
+        let more = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        return more ? .labelColor : .labelColor.withAlphaComponent(0.55)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         for (index, row) in rows.enumerated() {
             let frame = NSRect(
@@ -331,7 +339,8 @@ final class ListView: NSView {
         }
         if let footer = footer {
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: hints.isEmpty ? footerFont : hintFont, .foregroundColor: NSColor.secondaryLabelColor,
+                .font: hints.isEmpty ? footerFont : hintFont,
+                .foregroundColor: hints.isEmpty ? NSColor.secondaryLabelColor : hintColor,
             ]
             let size = (footer as NSString).size(withAttributes: attributes)
             // The hint starts where the rows' text does: the window grows
