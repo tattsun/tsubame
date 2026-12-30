@@ -378,13 +378,19 @@ the user changes something.
   damaged learning file ([user-data.md](user-data.md#damaged-files)).
 * **`LIST_HISTORY`** returns a page of the input history in the same
   way: (reading, text) pairs, with the same order and `search`.
-* **`FORGET_SUGGESTION`** removes one (reading, text) pair from the
-  input history. The reply counts the pairs removed, 0 or 1. Dictionary
-  words cannot be removed this way.
+* **`FORGET_SUGGESTION`** takes one (reading, text) pair off the
+  suggestions: out of the input history, and, if the system dictionary or the
+  user dictionary would suggest it, onto the list of what they no longer
+  suggest (the setting `suggest.hidden`). Conversions are not affected. The
+  reply counts 1 if the pair was suggested or is on that list already, and 0
+  if nothing suggests it. Hosts up to 0.5.5 only remove it from the history,
+  and answer 0 for a word of the dictionaries: a frontend then leaves the
+  entry in its list. On a connection in secure input, or in private mode,
+  nothing is put on the list.
 * **`SUGGESTION_STATUS`** asks whether the host keeps an input history
   and how many pairs it holds.
 * **`CLEAR_HISTORY`** forgets the whole input history, in memory and on
-  disk.
+  disk, and empties the list `suggest.hidden`. So does `CLEAR_LEARNING`.
 
 The lists are for the page of the settings program where the user reads and
 forgets what was learned
@@ -430,6 +436,14 @@ defaults are in [user-data.md](user-data.md#settings), and in the code in
   Nothing else changes it, so that several frontends may do this at a time.
   A value that would is taken without effect. Switching private mode on or
   off sets it to `no`.
+* `suggest.hidden` is the list of what the dictionaries no longer suggest: a
+  reading, a tab, a text and a line end for each pair, the last taken off
+  first, 48 KB at most. `SET_SETTING` can only make it shorter: pairs of the
+  list that the value lacks are suggested again, and pairs that are only in
+  the value are ignored. A program that puts one back reads the list, leaves
+  the pair out and sends the rest at once. The empty value puts everything
+  back. The generation does not change with it. Hosts up to 0.5.5 refuse the
+  name with `Unsupported`.
 * A host that keeps no user data answers `GET_SETTING` with the default
   (`off` for `live`) and generation 0, and refuses `SET_SETTING` with
   `UserDataUnavailable`.

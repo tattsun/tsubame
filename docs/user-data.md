@@ -9,6 +9,9 @@ tsubame keeps four things for a user, in one folder on their own machine:
 * the **input history**: the phrases they committed, offered again as
   suggestions ([suggestions.md](suggestions.md)). This is what the user
   wrote;
+* the **words taken off the suggestions**: words of the dictionaries that
+  are not to be suggested any more
+  ([suggestions.md](suggestions.md#taking-a-suggestion-off-the-list));
 * their **settings** ([below](#settings)).
 
 None of it leaves the machine. The engine, the engine host, the input
@@ -27,13 +30,15 @@ in any application is.
 | --- | --- | --- | --- |
 | The input history | settings, サジェスト: 「入力履歴を消去」 | input menu: 「入力履歴を消去…」 | `tsubame suggest clear` |
 | What was learned, and the input history with it | settings, 辞書と学習: 「学習した内容を消去」 | input menu: 「学習した内容を消去…」 | `tsubame learning clear` |
-| One learned spelling, learned word or phrase | settings, [覚えたこと](#seeing-what-was-learned); a phrase also with Ctrl+Delete on it in the list of suggestions | the same | `tsubame suggest forget きょうと 京都` (a phrase) |
+| One learned spelling, learned word or phrase | settings, [覚えたこと](#seeing-what-was-learned); a phrase also with Shift+Delete on it in the list of suggestions | the same, there with ⇧delete | `tsubame suggest forget きょうと 京都` (a phrase) |
 | A registered word | settings, 辞書と学習: 「辞書ツール」 | the same | `tsubame userdict remove つばめ 燕` |
 | Everything | delete the folder ([where it is](#where-it-is)) while the engine host is not running | the same | |
 
 Clearing takes effect at once, in memory and on disk, and there is no undo.
-It also deletes the set-aside copy of a [damaged](#damaged-files) learning
-or history file, which holds the same kind of data. A set-aside user
+Clearing the input history also empties the list of words taken off the
+suggestions: they are suggested again. It deletes the set-aside copy of a
+[damaged](#damaged-files) learning or history file too, which holds the same
+kind of data. A set-aside user
 dictionary stays until it is deleted by hand.
 
 A running host holds the data in memory and writes a changed file whole, so
@@ -76,11 +81,12 @@ The folder holds:
 | `learning.tsv` | What was learned: one line per reading and spelling with its weight, and for a learned word its word class. It shows **which words the user corrected**, not what they wrote with them. At most 20,000 pairs. |
 | `learning.off` | Empty. It is there while learning is switched off. |
 | `input-history.tsv` | The input history: one line per reading and text with its weight. **This is what the user wrote**: whole commits and their phrases, at most 10,000 pairs. No times, and never dates, calculated answers, postal addresses, or numbers of more than eight digits, also in groups ([suggestions.md](suggestions.md#long-numbers)). On Windows it is [encrypted](#encryption). |
+| `hidden-suggestions.tsv` | The words the user [took off the suggestions](suggestions.md#taking-a-suggestion-off-the-list), a reading and a spelling a line: only what a dictionary has, the system's or the user's own, never a sentence that was typed. At most 1,000 pairs. On Windows it is [encrypted](#encryption) like the input history. |
 | `input-history.unsaved` | Windows. Empty. It is there while the input history cannot be saved ([Encryption](#when-it-cannot-be-opened-or-saved)). |
 | `settings.tsv` | The settings the user changed, one `name<TAB>value` line each. |
 | `keys.tsv`, `romaji.tsv` | The user's own key table and romaji table, if they have one. |
 | `private.session` | Windows: whether [private mode](#private-mode) is on in this sign-in. One word, the number Windows gave the sign-in, and the time the machine was started. Nothing about the user and nothing typed. It is there once private mode was used. |
-| `learning.tsv.damaged`, `input-history.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair` | A file that could not be used, set aside ([Damaged files](#damaged-files)). |
+| `learning.tsv.damaged`, `input-history.tsv.damaged`, `hidden-suggestions.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair` | A file that could not be used, set aside ([Damaged files](#damaged-files)). |
 | `moved-in.tsv`, `moving.lock` | macOS, a release: the record and the lock of the [move from the earlier folder](#moving-from-the-earlier-folder). Nothing typed. |
 
 There is no cache and no other copy.
@@ -176,7 +182,10 @@ history on Windows, the next section adds to it.
 
 **On Windows the input history is encrypted for the user's Windows
 account**: `input-history.tsv`, its temporary copies while it is written, and
-the copy that is [set aside](#damaged-files). It is what the user wrote.
+the copy that is [set aside](#damaged-files). It is what the user wrote. The
+list of words taken off the suggestions (`hidden-suggestions.tsv`) is encrypted
+in the same way, and what this section says of the history file holds for it
+too: it shows what the user was offered and did not want.
 
 | It keeps the history from | It does not keep it from |
 | --- | --- |
@@ -271,8 +280,9 @@ A backup holds whatever the folder held; the input history of Windows as the
 [encrypted](#encryption) file. On the Mac, Time Machine is told what to leave
 out:
 
-* **The input history is left out**, and so is its set-aside copy: it is
-  what the user wrote, and it fills again as they type. The files carry the
+* **The input history is left out**, and so are the words taken off the
+  suggestions and the set-aside copies of both: the history is what the user
+  wrote, and it fills again as they type. The files carry the
   mark that `tmutil addexclusion` writes, the extended attribute
   `com.apple.metadata:com_apple_backup_excludeItem`. Each new copy has it
   before it takes the file's name. On a file system without extended
@@ -312,11 +322,16 @@ copy:
   and those they passed over, marked 「使わない」. What adds to this list
   and what takes a row off it is in [learning.md](learning.md#the-model);
 * 「覚えた言葉」: words learned from commits that are in no dictionary;
-* 「入力履歴」: the input history.
+* 「入力履歴」: the input history;
+* 「サジェストから消した候補」: words of the dictionaries that are no longer
+  suggested ([suggestions.md](suggestions.md#taking-a-suggestion-off-the-list)).
 
-Each is in the order of the last use, newest first, and a search box
-narrows it by reading or spelling. No date is shown, because none is kept.
-Selected rows are deleted after a question. Deleting one spelling leaves
+Each is in the order of the last use, newest first (the last one in the order
+they were taken off), and a search box narrows it by reading or spelling. No
+date is shown, because none is kept. Selected rows are deleted after a
+question. On the list of words taken off, the button is 「戻す」 instead, and
+puts them back at once. An entry deleted from the input history that a
+dictionary has too moves to that list. Deleting one spelling leaves
 the other lessons of its reading; with all of them deleted, the reading
 converts as before it was learned.
 
@@ -333,7 +348,9 @@ The host learns nothing from a connection on which a frontend has switched
 
 * commits teach nothing, are not recorded, and are not kept as context for
   the next conversion;
-* nothing is suggested, not even from the system dictionary;
+* nothing is suggested, not even from the system dictionary, and nothing
+  goes on the list of words taken off the suggestions or comes off it by a
+  commit;
 * nothing is given to the language model or written anywhere.
 
 Conversion still works, with the user dictionary and what was learned
@@ -492,24 +509,24 @@ private mode never waits for that second write.
 No damaged file stops the host or changes how it converts with the system
 dictionary.
 
-* `learning.tsv` and `input-history.tsv` end in a line with a count and a
-  checksum. A file that is cut short, altered or of a version the host does
+* `learning.tsv`, `input-history.tsv` and `hidden-suggestions.tsv` end in a
+  line with a count and a checksum. A file that is cut short, altered or of a version the host does
   not know is moved aside (`….damaged`), and the host starts with an empty
   one. Nothing is half-used.
 * `user-dictionary.tsv` is read line by line, so that a file edited by hand
   loses only its bad lines. Before the host writes the file without them it
   keeps the original as `user-dictionary.tsv.before-repair`. A file that is
   not text is moved aside to `user-dictionary.tsv.damaged`.
-* If one of these three files cannot be read at all, or is larger than the
-  host reads (64 MB for the dictionary, 16 MB for what was learned, 8 MB for
-  the history, encrypted or not), it is left as it is, and the host runs
-  without user data.
+* If one of these files cannot be read at all, or is larger than the host
+  reads (64 MB for the dictionary, 16 MB for what was learned, 8 MB for the
+  history, 1 MB for the words taken off the suggestions, encrypted or not),
+  it is left as it is, and the host runs without user data.
 * A line of `settings.tsv` that is not a setting with a value it takes is
   skipped. A `keys.tsv` or `romaji.tsv` that cannot be used leaves the
   setting at its default.
 
-Both checked files are UTF-8 text, tab-separated (on Windows this is what is
-inside the encrypted history):
+The checked files are UTF-8 text, tab-separated (on Windows this is what is
+inside the two encrypted ones):
 
 ```text
 #tsubame-learning <TAB> 3
@@ -521,6 +538,10 @@ inside the encrypted history):
 #tsubame-history <TAB> 1
 #clock <TAB> <commits recorded>
 <reading> <TAB> <text> <TAB> <weight in thousandths> <TAB> <clock at last use>
+#end <TAB> <number of lines> <TAB> <checksum>
+
+#tsubame-hidden <TAB> 1
+<reading> <TAB> <text>
 #end <TAB> <number of lines> <TAB> <checksum>
 ```
 
@@ -555,6 +576,7 @@ over the protocol (`GET_SETTING`). The list in the code is
 | `suggest.min-chars` | `1` to `9` | `1` | How many kana are typed before suggestions appear. |
 | `suggest.history` | `on`, `off` | `on` | Suggest from the input history and the user dictionary. Off, the history is still kept. 「発表中は履歴を出さない」 in the menu of the Windows taskbar's あ / A and in the Mac's input menu switches it off. |
 | `suggest.dictionary` | `on`, `off` | `on` | Suggest words of the system dictionary, from the second kana on. |
+| `suggest.hidden` | lines of a reading, a tab and a text, at most 48 KB | empty | The words [taken off the suggestions](suggestions.md#taking-a-suggestion-off-the-list), the last first. Kept in `hidden-suggestions.tsv`. Setting it only puts words back: those of the list that the value lacks. |
 | `live` | `off`, `on` | `on` | [Live conversion](#live-conversion): the text converts while it is typed. Off, it converts on Space. |
 | `live.preset` | `steady`, `eager`, `calm`, `held`, `raw` | `steady` | When live conversion shows what it converts ([live-conversion.md](live-conversion.md#settings-and-presets)). |
 | `live.policy` | one line of printable ASCII, at most 512 bytes | empty | A display policy in full, a preset with settings changed (`calm,pause=500`), used instead of `live.preset`. The host refuses one that does not parse. |
@@ -575,7 +597,9 @@ changes when the application gets the focus and after a key is typed in it,
 at most once a second.
 
 The Windows settings window has every setting but `live.policy` and
-`direct.apps`. The Mac's settings app and input menu have every setting but
+`direct.apps` (`suggest.hidden` is the list 「サジェストから消した候補」 of the
+覚えたこと page, on the Mac too). The Mac's settings app and input menu have
+every setting but
 `live.policy`, `live.unsure`, `keys.table` and `romaji.table`. With a macOS
 release, which no command-line tool reaches, those can be set only in the
 files, with the host stopped.

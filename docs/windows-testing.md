@@ -226,7 +226,7 @@ While you type, a list under the text offers phrases that begin with it.
 | 1–9 | type the digit | commit the entry with that number |
 | other characters | go on typing | commit the entry and start the next word |
 | Esc, Backspace | as while typing | leave the list, back to what was typed |
-| Ctrl+Delete | as while typing | forget the entry, if it came from what you typed before |
+| Shift+Delete, Ctrl+Delete | as while typing | take the entry off: it is no longer suggested |
 | other keys | as while typing | leave the list, then as while typing |
 
 ### The mode keys
@@ -493,11 +493,17 @@ How they work: [suggestions.md](suggestions.md).
    typing. Tab and Enter pressed before the list is drawn commit the first
    entry all the same.
 1. **Your own phrases.** Commit お世話になっております, then type `osewa`:
-   it is among the first suggestions, in every program. Ctrl+Delete on it
-   removes it.
+   it is among the first suggestions, in every program.
 1. **Switching them off**: the サジェスト page, or `tsubame suggest off`.
    `tsubame settings set suggest.count 3` and `suggest.min-chars 2` change
    how many there are and from which kana on.
+1. **Taking one off.** The line under the list says `Tab 選択`, and once an
+   entry is selected `Shift+Delete 削除`; the list keeps its size and the
+   entries stay in place. Shift+Delete takes the selected entry off and
+   selects the next. It is not suggested again, wherever it came from; Space
+   still converts to it. 設定 > 覚えたこと > サジェストから消した候補 has the
+   words of the dictionary taken off this way, and 戻す puts them back. So
+   does committing the word yourself.
 
 ### When things go wrong
 
@@ -632,14 +638,16 @@ of speech, not your words. More in [user-data.md](user-data.md).
 
 **What tsubame keeps, and deleting it.** Everything is in
 `%LOCALAPPDATA%\tsubame`. Other accounts without administrator's rights
-cannot read it; the programs you run can. Only the input history is
-encrypted ([what that protects from](user-data.md#encryption)):
+cannot read it; the programs you run can. Only the input history and the
+words you took off the suggestions are encrypted
+([what that protects from](user-data.md#encryption)):
 
 | File | Contents |
 |---|---|
 | `user-dictionary.tsv` | your words |
 | `learning.tsv` | the conversions you corrected, and words you committed that no dictionary has: readings and spellings, not your sentences |
 | `input-history.tsv` | the phrases you committed, for the suggestions. **This is what you wrote**. Encrypted: only your Windows account can open it |
+| `hidden-suggestions.tsv` | the words of the dictionaries you took off the suggestions. Encrypted too |
 | `learning.off` | present while learning is switched off |
 | `settings.tsv`, `keys.tsv`, `romaji.tsv` | your settings, key table and romaji table |
 

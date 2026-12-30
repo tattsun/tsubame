@@ -241,8 +241,11 @@ in the input method's process:
   rectangle is on. Without a usable rectangle it opens under the mouse.
 * **What**: the page of candidates the core sends, numbered 1 to 9, the
   selected one highlighted, and "position/total" under them; while typing,
-  the suggestions, numbered only once one is selected. A click on an entry
-  chooses it. The forms that end every list
+  the suggestions, numbered only once one is selected, and under them in
+  small faint letters the key that selects one (`tab 選択`) or, with one
+  selected, the key that takes it off (`⇧delete 削除`), as the key table in
+  use has them. The panel has the numbers' column and room for both texts from
+  the start, so it does not change its size. A click on an entry chooses it. The forms that end every list
   ([candidate-list.md](candidate-list.md)) have their labels at the right
   of their rows.
 * **Look**: one panel for both, which never takes the keyboard focus. It
