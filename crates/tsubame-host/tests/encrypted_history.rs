@@ -23,10 +23,12 @@ use sealing::{Fault, Faulty, StandIn, crypto, plain_history, text_of};
 use tsubame_host::Host;
 use tsubame_host::event::Event;
 use tsubame_host::userdata::{
-    DAMAGED_HISTORY_FILE, HISTORY_FILE, HISTORY_UNSAVED_FILE, LEARNING_FILE,
+    DAMAGED_HIDDEN_FILE, DAMAGED_HISTORY_FILE, HIDDEN_FILE, HISTORY_FILE, HISTORY_UNSAVED_FILE,
+    LEARNING_FILE,
 };
 use tsubame_ipc::client::Client;
 use tsubame_ipc::proto::Want;
+use tsubame_ipc::settings::SUGGEST_HIDDEN;
 use tsubame_ipc::store::sealed::{self, Crypto};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -174,6 +176,49 @@ fn nothing_typed_can_be_read_on_disk_and_it_is_back_at_the_next_start() {
     assert_eq!(count(&client), typed);
     drop(client);
     second.shutdown();
+}
+
+/// The words taken off the suggestions are kept as the history is:
+/// encrypted, back at the next start, and set aside if this user cannot open
+/// them.
+#[test]
+fn the_words_taken_off_the_suggestions_are_encrypted_too() {
+    let fixture = Fixture::new();
+    let path = user_dir(&fixture).join(HIDDEN_FILE);
+    let list = |client: &Client| client.setting(SUGGEST_HIDDEN).unwrap().value;
+    let first = host(&fixture, Some(crypto()));
+    let client = fixture.client();
+    assert_eq!(client.forget_suggestion("さかな", "魚").unwrap(), 1);
+    drop(client);
+    first.shutdown();
+    let whole = std::fs::read(&path).unwrap();
+    assert!(sealed::is_sealed(&whole));
+    assert!(!holds(&whole, "さかな".as_bytes()) && !holds(&whole, b"#tsubame"));
+    let text = text_of(&whole).unwrap();
+    assert!(holds(&text, "さかな\t魚\n".as_bytes()));
+
+    let second = host(&fixture, Some(crypto()));
+    let client = fixture.client();
+    assert_eq!(list(&client), "さかな\t魚\n");
+    drop(client);
+    second.shutdown();
+
+    let others = sealed::seal(&StandIn { user: 1 }, &text).unwrap();
+    std::fs::write(&path, &others).unwrap();
+    let third = host(&fixture, Some(crypto()));
+    let damaged = Event::UserDataDamaged {
+        file: HIDDEN_FILE,
+        set_aside: true,
+    };
+    assert!(wait_for(WAIT, || fixture.events().contains(&damaged)));
+    let set_aside = user_dir(&fixture).join(DAMAGED_HIDDEN_FILE);
+    assert_eq!(std::fs::read(&set_aside).unwrap(), others);
+    let client = fixture.client();
+    assert_eq!(list(&client), "");
+    client.clear_history().unwrap();
+    assert!(wait_for(WAIT, || !set_aside.exists()));
+    drop(client);
+    third.shutdown();
 }
 
 /// From version 0.5.2: what it left is loaded, and encrypted without the

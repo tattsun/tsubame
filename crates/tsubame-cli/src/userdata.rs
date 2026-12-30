@@ -407,7 +407,9 @@ fn suggestions_of(client: &Client) -> Option<proto::SuggestionStatus> {
 }
 
 const SUGGEST_USAGE: &str = "usage: tsubame suggest status|on|off|clear\n       \
-     tsubame suggest forget <READING> <TEXT>\n\
+     tsubame suggest forget <READING> <TEXT>\n       \
+     tsubame suggest hidden\n       \
+     tsubame suggest restore <READING> <TEXT>\n\
      The other suggestion settings: tsubame settings set suggest.count <1-9> (and \
      suggest.min-chars, suggest.history, suggest.dictionary)";
 
@@ -430,8 +432,17 @@ pub fn suggest(raw: &[String]) -> Result<(), String> {
                 .iter()
                 .filter(|spec| spec.name.starts_with("suggest."))
             {
-                let setting = client.setting(spec.name).map_err(explain)?;
-                println!("{:<20}{}", spec.name, setting.value);
+                match client.setting(spec.name) {
+                    // A list, not a value: its size.
+                    Ok(setting) if spec.name == settings::SUGGEST_HIDDEN => {
+                        let hidden = settings::hidden_pairs(&setting.value).count();
+                        println!("{:<20}{hidden}", "hidden words");
+                    }
+                    Ok(setting) => println!("{:<20}{}", spec.name, setting.value),
+                    // A host older than the setting.
+                    Err(ClientError::Host(ErrorCode::Unsupported)) => {}
+                    Err(error) => return Err(explain(error)),
+                }
             }
             let status = client.suggestion_status().map_err(explain)?;
             if status.stored {
@@ -470,10 +481,49 @@ pub fn suggest(raw: &[String]) -> Result<(), String> {
             let removed = client()?
                 .forget_suggestion(&args.positional[0], &args.positional[1])
                 .map_err(explain)?;
-            println!("removed {removed} entries from the input history");
+            println!("removed {removed} entries from the suggestions");
+            Ok(())
+        }
+        (Some("hidden"), 0) => {
+            let list = client()?
+                .setting(settings::SUGGEST_HIDDEN)
+                .map_err(explain_hidden)?;
+            print!("{}", list.value);
+            Ok(())
+        }
+        (Some("restore"), 2) => {
+            let client = client()?;
+            let list = client
+                .setting(settings::SUGGEST_HIDDEN)
+                .map_err(explain_hidden)?;
+            let (reading, text) = (&args.positional[0], &args.positional[1]);
+            let (stay, back) =
+                settings::without_hidden(&list.value, |r, t| r == reading && t == text);
+            if back == 0 {
+                return Err(format!(
+                    "{reading} {text} is not among the words taken off the suggestions \
+                     (`tsubame suggest hidden` lists them)"
+                ));
+            }
+            client
+                .set_setting(settings::SUGGEST_HIDDEN, &stay)
+                .map_err(explain_hidden)?;
+            println!("{text} is suggested again");
             Ok(())
         }
         _ => Err(SUGGEST_USAGE.to_string()),
+    }
+}
+
+/// [`explain`], for the list of what was taken off the suggestions.
+fn explain_hidden(error: ClientError) -> String {
+    match error {
+        ClientError::Host(ErrorCode::Unsupported) => {
+            "the running tsubame-host is too old to take words of the dictionaries off the \
+             suggestions"
+                .to_string()
+        }
+        other => explain(other),
     }
 }
 

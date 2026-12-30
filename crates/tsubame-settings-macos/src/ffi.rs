@@ -324,9 +324,9 @@ pub unsafe extern "C" fn tsubame_settings_delete_words(
 }
 
 /// The window of list `list` (0: what conversions taught, 1: the words
-/// learned, 2: the input history), searched for `search` (null: as it
-/// was); with `reload`, read from the host first. Null for another
-/// number.
+/// learned, 2: the input history, 3: what was taken off the suggestions),
+/// searched for `search` (null: as it was); with `reload`, read from the
+/// host first. Null for another number.
 ///
 /// # Safety
 ///
@@ -345,7 +345,8 @@ pub unsafe extern "C" fn tsubame_settings_learned(
     with_app_saying(|app| app.learned(list, search, reload))
 }
 
-/// Forgets the `count` rows at `rows` of list `list`, the one open.
+/// Forgets the `count` rows at `rows` of list `list`, the one open (list 3:
+/// puts them back among the suggestions).
 ///
 /// # Safety
 ///

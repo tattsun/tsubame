@@ -70,7 +70,8 @@ use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
 /// the system dictionary's words alone would tell nothing of the user, but
 /// it would be another list than the one the user knows from every other
 /// application, so there is none. `SuggestionStatus` tells the history's
-/// size; `ForgetSuggestion` and `ClearHistory` change it.
+/// size; `ForgetSuggestion` and `ClearHistory` change it, and what was
+/// taken off the suggestions.
 ///
 /// `PhrasePage` (protocol 8) is allowed: the pages after the first are the
 /// rest of the list whose first page `PhraseCandidates` already gives, made
@@ -826,6 +827,8 @@ mod tests {
         (SUGGEST_MIN_CHARS, false),
         (SUGGEST_HISTORY, false),
         (SUGGEST_DICTIONARY, false),
+        // Words the user took off the suggestions: some they had typed.
+        (tsubame_ipc::settings::SUGGEST_HIDDEN, false),
         (LIVE, false),
         (LIVE_PRESET, false),
         (LIVE_POLICY, false),

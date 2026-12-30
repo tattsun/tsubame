@@ -14,8 +14,8 @@ use tsubame_ipc::logon::Logon;
 use tsubame_ipc::proto::{EngineState, Want};
 use tsubame_ipc::settings::{
     DEFAULT_KEYS_PRESET, INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY,
-    LIVE_PRESET, PRIVATE, PRIVATE_ENDED, ROMAJI_TABLE, SUGGEST_COUNT, SUGGEST_HISTORY,
-    SUGGEST_SHOW,
+    LIVE_PRESET, PRIVATE, PRIVATE_ENDED, ROMAJI_TABLE, SUGGEST_COUNT, SUGGEST_HIDDEN,
+    SUGGEST_HISTORY, SUGGEST_SHOW,
 };
 use tsubame_ipc::transport::Endpoint;
 use tsubame_settings::dictionary::{Column, DictionaryTool, EditError};
@@ -590,6 +590,61 @@ fn what_was_learned_is_listed_searched_and_forgotten() {
     assert!(history.is_empty());
     settings.refresh(&host);
     assert_eq!(settings.learned(List::Spellings), Some(2));
+}
+
+/// What the user took off the suggestions is the page's fourth list, and is
+/// suggested again once put back.
+#[test]
+fn what_was_taken_off_the_suggestions_is_listed_and_put_back() {
+    let rig = Rig::new();
+    let host = rig.client();
+    let typist = rig.typist();
+    typist.set_suggestions(9).unwrap();
+    let suggested = |reading: &str| -> Vec<String> {
+        let composition = typist.set_reading(reading, Want::BEST).unwrap();
+        typist.cancel().unwrap();
+        let suggestions = composition.suggestions.into_iter();
+        suggestions.map(|suggestion| suggestion.text).collect()
+    };
+    let mut settings = Settings::new();
+    settings.refresh(&host);
+    assert_eq!(settings.learned(List::Hidden), Some(0));
+    let mut hidden = LearnedList::new(List::Hidden);
+    hidden.load(&host).unwrap();
+    assert!(hidden.is_empty());
+
+    // A word of the dictionary that was committed too: its row of the input
+    // history, taken off there, goes to this list.
+    typist.set_reading("にほん", Want::BEST).unwrap();
+    typist.commit("日本").unwrap();
+    assert!(suggested("にほ").contains(&"日本".to_string()));
+    let mut history = LearnedList::new(List::History);
+    history.set_search(&host, "日本").unwrap();
+    assert_eq!(history.forget(&host, &[0]).unwrap(), 1);
+    assert_eq!(typist.forget_suggestion("さかな", "魚").unwrap(), 1);
+    assert!(!suggested("にほ").contains(&"日本".to_string()));
+    settings.refresh(&host);
+    assert_eq!(settings.learned(List::Hidden), Some(2));
+
+    hidden.set_search(&host, "ニホン").unwrap();
+    assert_eq!((hidden.len(), hidden.total()), (1, 2));
+    assert_eq!(hidden.cell(0, ListColumn::Reading), "にほん");
+    assert_eq!(hidden.cell(0, ListColumn::Text), "日本");
+    // Taken off while the window is open: that one stays.
+    assert_eq!(typist.forget_suggestion("べんきょう", "勉強").unwrap(), 1);
+    assert_eq!(hidden.forget(&host, &[0]).unwrap(), 1);
+    assert_eq!((hidden.len(), hidden.total()), (0, 2));
+    assert!(suggested("にほ").contains(&"日本".to_string()));
+    assert!(!suggested("さか").contains(&"魚".to_string()));
+    assert_eq!(
+        host.setting(SUGGEST_HIDDEN).unwrap().value,
+        "べんきょう\t勉強\nさかな\t魚\n"
+    );
+
+    // The input history cleared: everything is suggested again.
+    settings.run(&host, Action::ClearHistory).unwrap();
+    assert_eq!(settings.learned(List::Hidden), Some(0));
+    assert!(suggested("さか").contains(&"魚".to_string()));
 }
 
 #[test]

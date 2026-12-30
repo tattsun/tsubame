@@ -1,6 +1,7 @@
 //! The window of one list of what was learned (`tsubame_settings::learned`):
 //! the pairs in a list, searched, with a button that forgets the rows
-//! chosen, after asking. Opened from the settings page 「覚えたこと」; the
+//! chosen, after asking (or puts them back among the suggestions, which
+//! asks nothing). Opened from the settings page 「覚えたこと」; the
 //! list is read from the host when the window opens and is gone when it
 //! closes, so nothing typed shows until the user asks to see it.
 //!
@@ -57,7 +58,7 @@ const ID_CLOSE: u16 = IDCANCEL as u16;
 fn column_widths(list: List) -> &'static [i32] {
     match list {
         List::Spellings => &[170, 250, 100],
-        List::Words | List::History => &[200, 320],
+        List::Words | List::History | List::Hidden => &[200, 320],
     }
 }
 
@@ -67,6 +68,7 @@ fn single_name(list: List) -> &'static str {
         List::Spellings => "learned-spellings",
         List::Words => "learned-words",
         List::History => "learned-history",
+        List::Hidden => "learned-hidden",
     }
 }
 
@@ -94,7 +96,7 @@ pub fn show(ui: &Ui, owner: HWND, list: List) {
         return;
     };
     let m = &ui.metrics;
-    let button_width = [T::Delete, T::Close]
+    let button_width = [text::list_button(list), T::Close]
         .iter()
         .map(|b| button_width(m, ui.t(*b)))
         .max()
@@ -176,7 +178,7 @@ impl Window {
             1,
             1,
         );
-        for (id, label) in [(ID_DELETE, T::Delete), (ID_CLOSE, T::Close)] {
+        for (id, label) in [(ID_DELETE, text::list_button(list)), (ID_CLOSE, T::Close)] {
             t.add(
                 BUTTON,
                 ui.t(label),
@@ -411,21 +413,24 @@ impl Window {
         if doomed.is_empty() {
             return;
         }
-        if !ask(
-            ui,
-            dialog,
-            text::list_title(ui.lang, self.rows.list()),
-            &text::forget_confirm(ui.lang, doomed.len()),
-            ui.t(T::Yes),
-            ui.t(T::No),
-        ) {
+        let list = self.rows.list();
+        if list.is_final()
+            && !ask(
+                ui,
+                dialog,
+                text::list_title(ui.lang, list),
+                &text::forget_confirm(ui.lang, doomed.len()),
+                ui.t(T::Yes),
+                ui.t(T::No),
+            )
+        {
             return;
         }
         let result = ui.host().and_then(|host| self.rows.forget(&*host, &doomed));
         self.select_none(dialog);
         self.show_rows(ui, dialog);
         match result {
-            Ok(n) => set_text(dialog, ID_STATUS, &text::forgotten(ui.lang, n)),
+            Ok(n) => set_text(dialog, ID_STATUS, &text::forgotten(ui.lang, list, n)),
             Err(error) => self.failed(ui, dialog, error),
         }
     }

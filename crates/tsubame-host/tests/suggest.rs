@@ -12,14 +12,16 @@ use std::time::Duration;
 use common::{Fixture, wait_for};
 use tsubame_host::event::Event;
 use tsubame_host::settings::SETTINGS_FILE;
-use tsubame_host::userdata::{DAMAGED_HISTORY_FILE, HISTORY_FILE};
+use tsubame_host::userdata::{
+    DAMAGED_HIDDEN_FILE, DAMAGED_HISTORY_FILE, HIDDEN_FILE, HISTORY_FILE,
+};
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
 use tsubame_ipc::proto::{Composition, ErrorCode, Setting, SuggestionSource, UserEntry, Want};
 use tsubame_ipc::settings::{
-    PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_HISTORY, SUGGEST_MIN_CHARS, SUGGEST_SHOW,
-    Suggest,
+    PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_HIDDEN, SUGGEST_HISTORY, SUGGEST_MIN_CHARS,
+    SUGGEST_SHOW, Suggest,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -247,20 +249,242 @@ fn a_committed_suggestion_is_learned_and_suggested_first_next_time() {
     assert_eq!(texts(&type_keys(&other, "be")), ["勉強"]);
     other.cancel().unwrap();
 
-    // Forgetting one (Ctrl+Delete on it): gone from the list, and only it.
-    assert_eq!(client.forget_suggestion("べんきょう", "勉強").unwrap(), 1);
-    assert_eq!(client.forget_suggestion("べんきょう", "勉強").unwrap(), 0);
-    assert!(type_keys(&client, "be").suggestions.is_empty());
+    // Forgetting one (Shift+Delete on it): gone from the list, and only it.
+    assert_eq!(client.forget_suggestion("さかな", "肴").unwrap(), 1);
+    // Off already, say from another application's list: 1 all the same.
+    assert_eq!(client.forget_suggestion("さかな", "肴").unwrap(), 1);
+    assert!(type_keys(&client, "sa").suggestions.is_empty());
     client.cancel().unwrap();
     assert_eq!(texts(&type_keys(&client, "ni")), ["日本語"]);
     client.cancel().unwrap();
-    // The dictionary's own words cannot be forgotten: there is nothing of
-    // the user's to forget.
-    assert_eq!(client.forget_suggestion("にほん", "日本").unwrap(), 0);
 
     drop(other);
     drop(client);
     host.shutdown();
+}
+
+/// What was taken off the suggestions, as the settings program reads it.
+fn hidden(client: &Client) -> String {
+    client.setting(SUGGEST_HIDDEN).unwrap().value
+}
+
+/// The text of the file of what was taken off, which is encrypted on
+/// Windows.
+fn hidden_text(fixture: &Fixture) -> Option<String> {
+    let bytes = std::fs::read(user_dir(fixture).join(HIDDEN_FILE)).ok()?;
+    let text = sealing::text_of(&bytes).expect("the list can be read by its user");
+    Some(String::from_utf8(text).expect("the list is text"))
+}
+
+/// Taking a dictionary's word off the suggestions: for every application,
+/// across a restart, and until the user commits it again, puts it back in
+/// the settings, or clears the history.
+#[test]
+fn a_word_of_the_dictionary_is_taken_off_and_put_back() {
+    let fixture = Fixture::new();
+    let first = host(&fixture);
+    let client = suggesting(&fixture, 5);
+    let other = suggesting(&fixture, 5);
+    let offered = |client: &Client| {
+        let composition = type_keys(client, "niho");
+        client.cancel().unwrap();
+        texts(&composition).join(" ")
+    };
+    assert_eq!(offered(&client), "日本 日本語");
+    let before = client.setting(SUGGEST_HIDDEN).unwrap();
+    assert!(before.value.is_empty() && !before.user_set);
+
+    // From the dictionary alone.
+    assert_eq!(client.forget_suggestion("にほん", "日本").unwrap(), 1);
+    assert_eq!(
+        (offered(&client), offered(&other)),
+        ("日本語".into(), "日本語".into())
+    );
+    let after = client.setting(SUGGEST_HIDDEN).unwrap();
+    assert_eq!(after.value, "にほん\t日本\n");
+    assert!(after.user_set);
+    // Nothing that types depends on it: the settings are as they were.
+    assert_eq!(after.generation, before.generation);
+    // Space still converts to it.
+    let converted = client.set_reading("にほん", Want::BEST).unwrap();
+    assert_eq!(converted.candidates[0].text, "日本");
+    client.cancel().unwrap();
+
+    // From the history and the dictionary: it does not come back as the
+    // dictionary's.
+    client.set_reading("にほんご", Want::BEST).unwrap();
+    client.commit("日本語").unwrap();
+    assert_eq!(client.forget_suggestion("にほんご", "日本語").unwrap(), 1);
+    assert_eq!(client.suggestion_status().unwrap().history, 0);
+    assert_eq!(offered(&client), "");
+    // What only the history had is on no list, in memory or on disk.
+    client
+        .set_reading("さかなのべんきょう", Want::BEST)
+        .unwrap();
+    client.commit("魚の勉強").unwrap();
+    let forget = || {
+        client
+            .forget_suggestion("さかなのべんきょう", "魚の勉強")
+            .unwrap()
+    };
+    assert_eq!((forget(), forget()), (1, 0));
+    let both = "にほんご\t日本語\nにほん\t日本\n";
+    assert_eq!(hidden(&client), both);
+
+    // It is kept as privately as the history, and survives a restart.
+    assert!(wait_for(WAIT, || hidden_text(&fixture)
+        .is_some_and(|text| text.contains("日本語"))));
+    let saved = hidden_text(&fixture).unwrap();
+    assert!(
+        saved.starts_with("#tsubame-hidden\t1\nにほん\t日本\n"),
+        "{saved}"
+    );
+    assert!(!saved.contains('魚'), "{saved}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file = user_dir(&fixture).join(HIDDEN_FILE);
+        let mode = std::fs::metadata(file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o600);
+    }
+    drop(other);
+    drop(client);
+    first.shutdown();
+    let second = host(&fixture);
+    let client = suggesting(&fixture, 5);
+    assert_eq!(hidden(&client), both);
+    assert_eq!(offered(&client), "");
+
+    // Committed again: offered again.
+    client.set_reading("にほん", Want::BEST).unwrap();
+    client.commit("日本").unwrap();
+    assert_eq!(offered(&client), "日本");
+    assert_eq!(hidden(&client), "にほんご\t日本語\n");
+    // Taken back at once: it was a slip, and it is off again.
+    client.undo_commit().unwrap();
+    assert_eq!(offered(&client), "");
+    assert_eq!(hidden(&client), "にほん\t日本\nにほんご\t日本語\n");
+
+    // Put back in the settings: the list without it.
+    client
+        .set_setting(SUGGEST_HIDDEN, "にほん\t日本\n")
+        .unwrap();
+    assert_eq!(offered(&client), "日本語");
+    // A list can only get shorter so, and only by a list.
+    client
+        .set_setting(SUGGEST_HIDDEN, "にほん\t日本\nさかな\t魚\n")
+        .unwrap();
+    assert_eq!(hidden(&client), "にほん\t日本\n");
+    assert!(matches!(
+        client.set_setting(SUGGEST_HIDDEN, "にほん"),
+        Err(ClientError::Host(ErrorCode::InvalidSetting))
+    ));
+    assert_eq!(hidden(&client), "にほん\t日本\n");
+    client.set_setting(SUGGEST_HIDDEN, "").unwrap();
+    assert_eq!(offered(&client), "日本 日本語");
+    // No list, no file.
+    assert!(wait_for(WAIT, || !exists(&fixture, HIDDEN_FILE)));
+
+    // Clearing the history, or what was learned, puts everything back.
+    for clear in [Client::clear_history, Client::clear_learning] {
+        assert_eq!(client.forget_suggestion("にほん", "日本").unwrap(), 1);
+        assert!(wait_for(WAIT, || exists(&fixture, HIDDEN_FILE)));
+        clear(&client).unwrap();
+        assert_eq!(offered(&client), "日本 日本語");
+        assert!(wait_for(WAIT, || !exists(&fixture, HIDDEN_FILE)));
+    }
+    drop(client);
+    second.shutdown();
+}
+
+/// A word the user registered is only not suggested any more: it stays in
+/// their dictionary, and converts.
+#[test]
+fn a_registered_word_taken_off_stays_registered() {
+    let fixture = Fixture::new();
+    let host = host(&fixture);
+    let client = suggesting(&fixture, 5);
+    let word = UserEntry {
+        reading: "にほてる".to_string(),
+        word: "鳰照る".to_string(),
+        pos: "noun".to_string(),
+        comment: String::new(),
+    };
+    assert!(client.add_entry(&word).unwrap());
+    assert_eq!(texts(&type_keys(&client, "nihot")), ["鳰照る"]);
+    client.cancel().unwrap();
+    assert_eq!(client.forget_suggestion("にほてる", "鳰照る").unwrap(), 1);
+    assert!(type_keys(&client, "nihot").suggestions.is_empty());
+    client.cancel().unwrap();
+    assert_eq!(client.user_data().unwrap().entries, 1);
+    let converted = client.set_reading("にほてる", Want::BEST).unwrap();
+    assert_eq!(converted.candidates[0].text, "鳰照る");
+    client.cancel().unwrap();
+    drop(client);
+    host.shutdown();
+}
+
+/// In secure input and in private mode nothing new is kept: a suggestion of
+/// the history can be deleted, and nothing goes on the list.
+#[test]
+fn nothing_is_put_on_the_list_while_nothing_is_kept() {
+    let fixture = Fixture::new();
+    let host = host(&fixture);
+    let client = suggesting(&fixture, 5);
+    let deleted = || client.forget_suggestion("にほん", "日本").unwrap();
+    client.set_secure_input(true).unwrap();
+    assert_eq!(deleted(), 0);
+    client.set_secure_input(false).unwrap();
+    client.set_setting(PRIVATE, "on").unwrap();
+    assert_eq!(deleted(), 0);
+    client.set_setting(PRIVATE, "off").unwrap();
+    client.set_reading("にほん", Want::BEST).unwrap();
+    client.commit("日本").unwrap();
+    client.set_setting(PRIVATE, "on").unwrap();
+    assert_eq!(deleted(), 1);
+    assert_eq!(client.suggestion_status().unwrap().history, 0);
+    client.set_setting(PRIVATE, "off").unwrap();
+    assert_eq!(hidden(&client), "");
+    drop(client);
+    host.shutdown();
+    assert!(!exists(&fixture, HIDDEN_FILE));
+}
+
+/// A list on disk that was altered is set aside and begun anew, and the
+/// history next to it is not touched; clearing deletes what was set aside.
+#[test]
+fn a_damaged_list_is_set_aside() {
+    let fixture = Fixture::new();
+    let first = host(&fixture);
+    let client = suggesting(&fixture, 5);
+    client.set_reading("べんきょう", Want::BEST).unwrap();
+    client.commit("勉強").unwrap();
+    assert_eq!(client.forget_suggestion("にほん", "日本").unwrap(), 1);
+    drop(client);
+    first.shutdown();
+    let file = user_dir(&fixture).join(HIDDEN_FILE);
+    let mut bytes = std::fs::read(&file).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&file, &bytes).unwrap();
+
+    let second = host(&fixture);
+    assert!(fixture.events().iter().any(|event| matches!(
+        event,
+        Event::UserDataDamaged {
+            file: HIDDEN_FILE,
+            set_aside: true
+        }
+    )));
+    let client = suggesting(&fixture, 5);
+    assert_eq!(hidden(&client), "");
+    assert_eq!(client.suggestion_status().unwrap().history, 1);
+    assert_eq!(texts(&type_keys(&client, "niho")), ["日本", "日本語"]);
+    client.cancel().unwrap();
+    assert!(exists(&fixture, DAMAGED_HIDDEN_FILE) && !exists(&fixture, HIDDEN_FILE));
+    client.clear_history().unwrap();
+    assert!(wait_for(WAIT, || !exists(&fixture, DAMAGED_HIDDEN_FILE)));
+    drop(client);
+    second.shutdown();
 }
 
 #[test]
@@ -487,6 +711,8 @@ fn a_host_without_user_data_suggests_from_the_dictionary_only() {
     // The settings are the defaults, and cannot be changed.
     assert_eq!(suggest_settings(&client), Suggest::default());
     assert!(refused(client.set_setting(SUGGEST_COUNT, "1")));
+    assert_eq!(hidden(&client), "");
+    assert!(refused(client.set_setting(SUGGEST_HIDDEN, "")));
     drop(client);
     host.shutdown();
 }

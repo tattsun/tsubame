@@ -324,6 +324,7 @@ pub fn id(item: Item) -> String {
                 Action::ShowLearned(List::Spellings) => "show-spellings",
                 Action::ShowLearned(List::Words) => "show-words",
                 Action::ShowLearned(List::History) => "show-history",
+                Action::ShowLearned(List::Hidden) => "show-hidden",
                 Action::OpenDataFolder => "open-data-folder",
             }
         ),

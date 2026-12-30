@@ -394,9 +394,16 @@ pub enum Request {
         /// The new value.
         value: String,
     },
-    /// Protocol 6. Forgets a suggestion: removes `text` for `reading` from
-    /// the user's input history (Ctrl+Delete on a suggestion). Replied to
-    /// with [`Reply::Count`]: how many entries went, 0 or 1.
+    /// Protocol 6. Takes a suggestion off the list (Shift+Delete on it):
+    /// removes `text` for `reading` from the user's input history, and if a
+    /// dictionary offers it too, does not suggest it from there any more
+    /// ([`SUGGEST_HIDDEN`](crate::settings::SUGGEST_HIDDEN)). Conversions
+    /// and the user dictionary stay as they are. Replied to with
+    /// [`Reply::Count`]: 1 if it was suggested or is off already, 0 if
+    /// nothing suggests it.
+    ///
+    /// A host of version 0.5.5 or before knows the input history only, and
+    /// answers 0 for a word that came from a dictionary.
     ForgetSuggestion {
         /// The suggestion's reading.
         reading: String,

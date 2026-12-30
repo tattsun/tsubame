@@ -76,7 +76,7 @@ use tsubame_ipc::transport::{Endpoint, Listener, ListenerCloser, TransportError}
 
 use conn::Conn;
 use event::{Event, EventSink};
-use history_file::HistoryFile;
+use history_file::{HistoryFile, Names};
 use late::{LateLane, LateSource};
 use live::LiveHub;
 use neural::{NeuralLane, NeuralOptions};
@@ -861,8 +861,11 @@ fn warm_up(shared: &Shared, path: &std::path::Path, options: UserDataOptions) {
                         }
                         None => dir,
                     };
-                    let history = HistoryFile::new(options.sealing, options.save_interval);
-                    Store::open(shared, &dictionary, dir, history, private)
+                    let file = |names| {
+                        HistoryFile::new(names, options.sealing.clone(), options.save_interval)
+                    };
+                    let files = [file(Names::HISTORY), file(Names::HIDDEN)];
+                    Store::open(shared, &dictionary, dir, files, private)
                 }))
                 .unwrap_or_else(|_| {
                     shared.emit(&Event::UserDataUnavailable {

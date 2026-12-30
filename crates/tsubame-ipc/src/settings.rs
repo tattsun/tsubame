@@ -14,13 +14,14 @@
 //! bounds; the host, which reads a romaji table it loads again): a user's
 //! table is untrusted input to both.
 //!
-//! Most settings are kept on disk with the others. Two are not
-//! ([`Spec::saved`] is false): private mode, [`PRIVATE`], and
+//! Most settings are kept on disk with the others. Three are not
+//! ([`Spec::saved`] is false). Two are private mode, [`PRIVATE`], and
 //! [`PRIVATE_ENDED`], which says that it ended without being switched off.
 //! On macOS they are kept in the host's memory only and are back to their
 //! defaults whenever the host starts. On Windows the host keeps them in a
 //! file of their own, for as long as the user is signed in
-//! (`docs/user-data.md`).
+//! (`docs/user-data.md`). The third, [`SUGGEST_HIDDEN`], is the user's data
+//! more than their choice, and is kept the way the input history is.
 
 use std::fmt;
 
@@ -76,6 +77,20 @@ pub const SUGGEST_MIN_CHARS: &str = "suggest.min-chars";
 pub const SUGGEST_HISTORY: &str = "suggest.history";
 /// Name of the setting that suggests from the system dictionary.
 pub const SUGGEST_DICTIONARY: &str = "suggest.dictionary";
+/// Name of the setting that lists the words the user took off the
+/// suggestions and the dictionaries would go on offering
+/// (`FORGET_SUGGESTION` puts them there): `reading<TAB>text` lines, the last
+/// taken off first.
+///
+/// Setting it can only take words off the list, that is, have them suggested
+/// again: those of the list that the value does not have. What it has
+/// besides is passed over, so a program that read the list a moment ago
+/// takes nothing off that was not there; the empty value empties the list.
+/// A change of it is not counted in the generation of the settings: nothing
+/// that types depends on it.
+pub const SUGGEST_HIDDEN: &str = "suggest.hidden";
+/// Longest list of [`SUGGEST_HIDDEN`], in bytes.
+pub const MAX_HIDDEN_BYTES: usize = 48 * 1024;
 
 const ON_OFF: &[&str] = &["on", "off"];
 const ONE_TO_NINE: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8", "9"];
@@ -273,6 +288,16 @@ pub const ALL: &[Spec] = &[
         saved: true,
     },
     Spec {
+        name: SUGGEST_HIDDEN,
+        kind: Kind::Table {
+            max_bytes: MAX_HIDDEN_BYTES,
+            file: "hidden-suggestions.tsv",
+        },
+        default: "",
+        summary: "words of the dictionaries that are no longer suggested, because the user took them off the list",
+        saved: false,
+    },
+    Spec {
         name: DIRECT_APPS,
         kind: Kind::Line {
             max_bytes: MAX_DIRECT_APPS_BYTES,
@@ -413,6 +438,8 @@ pub enum Invalid {
     TooLong,
     /// A control character other than a tab or a line end.
     ControlCharacter,
+    /// Not pairs of a reading and a text, one a line ([`SUGGEST_HIDDEN`]).
+    NotPairs,
 }
 
 impl fmt::Display for Invalid {
@@ -422,8 +449,34 @@ impl fmt::Display for Invalid {
             Invalid::NotALine => "not one line of printable ASCII",
             Invalid::TooLong => "longer than the setting allows",
             Invalid::ControlCharacter => "contains a control character",
+            Invalid::NotPairs => "not lines of a reading, a tab and a text",
         })
     }
+}
+
+/// The pairs of a value of [`SUGGEST_HIDDEN`], as (reading, text), the last
+/// taken off first.
+pub fn hidden_pairs(value: &str) -> impl Iterator<Item = (&str, &str)> {
+    value.lines().filter_map(|line| line.split_once('\t'))
+}
+
+/// A value of [`SUGGEST_HIDDEN`] without the pairs that `offer` picks, and
+/// how many they were: what to set to have these suggested again. The host
+/// offers again whatever a value lacks, so the value has to be read right
+/// before.
+pub fn without_hidden(value: &str, mut offer: impl FnMut(&str, &str) -> bool) -> (String, usize) {
+    let mut stay = String::with_capacity(value.len());
+    let mut offered = 0;
+    for (reading, text) in hidden_pairs(value) {
+        if offer(reading, text) {
+            offered += 1;
+        } else {
+            for part in [reading, "\t", text, "\n"] {
+                stay.push_str(part);
+            }
+        }
+    }
+    (stay, offered)
 }
 
 impl Spec {
@@ -511,11 +564,23 @@ mod tests {
             assert_eq!(super::spec(spec.name), Some(spec));
         }
         assert_eq!(super::spec("keys"), None);
-        // A setting not kept with the others is a choice: a table has a file.
-        assert!(
-            ALL.iter()
-                .all(|spec| spec.saved || matches!(spec.kind, Kind::Choice(_)))
+        // A table not kept with the others has a keeper of its own.
+        assert!(ALL.iter().all(|spec| spec.saved
+            || spec.name == SUGGEST_HIDDEN
+            || matches!(spec.kind, Kind::Choice(_))));
+    }
+
+    #[test]
+    fn pairs_are_taken_out_of_the_list_of_what_is_not_suggested() {
+        let value = "にほん\t二本\nさかな\t魚\nにほん\t日本\n";
+        assert_eq!(
+            hidden_pairs(value).collect::<Vec<_>>(),
+            [("にほん", "二本"), ("さかな", "魚"), ("にほん", "日本")]
         );
+        let (rest, offered) = without_hidden(value, |reading, _| reading == "にほん");
+        assert_eq!((rest.as_str(), offered), ("さかな\t魚\n", 2));
+        assert_eq!(without_hidden(value, |_, _| false), (value.to_string(), 0));
+        assert_eq!(without_hidden("", |_, _| true), (String::new(), 0));
     }
 
     #[test]

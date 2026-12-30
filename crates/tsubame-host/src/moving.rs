@@ -1352,6 +1352,8 @@ mod tests {
             "user-dictionary.tsv.damaged",
             "user-dictionary.tsv.before-repair",
             "input-history.tsv.damaged",
+            "hidden-suggestions.tsv",
+            "hidden-suggestions.tsv.damaged",
         ] {
             assert!(files.contains(&name), "{name}");
         }

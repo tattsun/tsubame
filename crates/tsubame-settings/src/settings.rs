@@ -304,6 +304,7 @@ pub const PAGES: &[Page] = &[
                     Item::Action(Action::ShowLearned(List::Spellings)),
                     Item::Action(Action::ShowLearned(List::Words)),
                     Item::Action(Action::ShowLearned(List::History)),
+                    Item::Action(Action::ShowLearned(List::Hidden)),
                 ],
             },
             Group {
@@ -466,6 +467,7 @@ pub const MAC_PAGES: &[Page] = &[
                     Item::Action(Action::ShowLearned(List::Spellings)),
                     Item::Action(Action::ShowLearned(List::Words)),
                     Item::Action(Action::ShowLearned(List::History)),
+                    Item::Action(Action::ShowLearned(List::Hidden)),
                 ],
             },
             Group {
@@ -734,8 +736,9 @@ pub struct Settings {
     /// The run of the updater, on Windows ([`Watch`]).
     watch: Watch,
     /// The sizes of the lists of what was learned, in the order of
-    /// [`List::ALL`]; `None` from a host before protocol version 9.
-    learned: Option<[u32; 3]>,
+    /// [`List::ALL`]; `None` where the host has no such list (one before
+    /// protocol version 9 has none).
+    learned: [Option<u32>; List::ALL.len()],
     /// The folder of the user's data, as the window found it.
     data_dir: Option<String>,
     history_notices: HistoryNotices,
@@ -762,13 +765,7 @@ impl Settings {
             }
         }
         self.history = host.history().ok();
-        self.learned = (|| {
-            let mut sizes = [0; 3];
-            for (size, list) in sizes.iter_mut().zip(List::ALL) {
-                *size = host.learned_total(list).ok()?;
-            }
-            Some(sizes)
-        })();
+        self.learned = List::ALL.map(|list| host.learned_total(list).ok());
         match host.status() {
             Ok(status) if status.available => {
                 self.status = Some(status);
@@ -846,7 +843,7 @@ impl Settings {
     /// The size of a list of what was learned; `None` while not known.
     pub fn learned(&self, list: List) -> Option<u32> {
         let at = List::ALL.iter().position(|l| *l == list)?;
-        self.status.and(self.learned).map(|sizes| sizes[at])
+        self.status.and(self.learned[at])
     }
 
     /// How the language model runs, for the 「安全のしくみ」 card.
@@ -877,7 +874,7 @@ impl Settings {
         self.status = None;
         self.values.clear();
         self.history = None;
-        self.learned = None;
+        self.learned = Default::default();
         self.neural = None;
         self.error = Some(error);
     }
@@ -916,7 +913,8 @@ impl Settings {
             Item::Count(Count::History) | Item::Action(Action::ClearHistory) => {
                 keeps && self.history.is_some()
             }
-            Item::Learned | Item::Action(Action::ShowLearned(_)) => keeps && self.learned.is_some(),
+            Item::Learned => keeps && self.learned.iter().any(Option::is_some),
+            Item::Action(Action::ShowLearned(list)) => self.learned(list).is_some(),
             Item::Action(Action::OpenDataFolder) => self.data_dir.is_some(),
             // The tables are settings too: a host older than them has none.
             Item::Action(Action::RomajiTable | Action::KeyTable) => {
@@ -1093,6 +1091,7 @@ mod tests {
             Item::Action(Action::ShowLearned(List::Spellings)),
             Item::Action(Action::ShowLearned(List::Words)),
             Item::Action(Action::ShowLearned(List::History)),
+            Item::Action(Action::ShowLearned(List::Hidden)),
             Item::Safety(Safety::Model),
             Item::Safety(Safety::Network),
             Item::Safety(Safety::Private),
@@ -1196,8 +1195,14 @@ mod tests {
         let tables = [user_settings::KEYS_TABLE, user_settings::ROMAJI_TABLE];
         // The list of applications in direct input is changed from the
         // macOS input menu. How private mode ended is said beside its
-        // switch.
-        let left_out = [LIVE_POLICY, user_settings::DIRECT_APPS, PRIVATE_ENDED];
+        // switch. What was taken off the suggestions is one of the lists of
+        // the page 「覚えたこと」.
+        let left_out = [
+            LIVE_POLICY,
+            user_settings::DIRECT_APPS,
+            user_settings::SUGGEST_HIDDEN,
+            PRIVATE_ENDED,
+        ];
         for spec in user_settings::ALL {
             let shown = items().any(|item| match item {
                 Item::Toggle(toggle) => toggle.setting() == Some(spec.name),
@@ -1285,6 +1290,16 @@ mod tests {
             Settings::confirmation(Action::ShowLearned(List::Words)),
             None
         );
+
+        // A host that takes only the history off the suggestions has the
+        // other lists.
+        host.without_hidden.set(true);
+        settings.refresh(&host);
+        assert_eq!(settings.learned(List::Hidden), None);
+        assert!(!settings.enabled(Item::Action(Action::ShowLearned(List::Hidden))));
+        assert_eq!(settings.learned(List::Spellings), Some(2));
+        assert!(settings.enabled(Item::Learned));
+        assert!(settings.enabled(Item::Action(Action::ShowLearned(List::History))));
 
         host.old.set(true);
         settings.refresh(&host);

@@ -109,13 +109,22 @@ pub struct Page<T> {
 /// A search, folded as the comparison needs it: a reading in katakana
 /// finds readings in hiragana, and letters match whatever their case. Empty
 /// (or only spaces) finds everything.
-struct Search {
+pub struct Search {
     reading: String,
     text: String,
 }
 
+/// What the user looks for: sizes only.
+impl fmt::Debug for Search {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Search")
+            .field("text_bytes", &self.text.len())
+            .finish()
+    }
+}
+
 impl Search {
-    fn new(search: &str) -> Search {
+    pub fn new(search: &str) -> Search {
         let trimmed = search.trim();
         Search {
             reading: crate::kana::to_hiragana(trimmed),
@@ -123,7 +132,8 @@ impl Search {
         }
     }
 
-    fn matches(&self, reading: &str, text: &str) -> bool {
+    /// Whether a pair is one of those searched for.
+    pub fn matches(&self, reading: &str, text: &str) -> bool {
         self.text.is_empty()
             || reading.contains(&self.reading)
             || text.contains(&self.text)

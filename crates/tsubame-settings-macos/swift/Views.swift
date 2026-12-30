@@ -119,6 +119,7 @@ struct ItemRow: View {
         case "action:show-spellings": return ("learned", 0)
         case "action:show-words": return ("learned", 1)
         case "action:show-history": return ("learned", 2)
+        case "action:show-hidden": return ("learned", 3)
         default: return nil
         }
     }

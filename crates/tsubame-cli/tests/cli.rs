@@ -1324,7 +1324,30 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
     ] {
         assert!(!run(bad).status.success(), "{bad:?}");
     }
-    assert!(stdout(&run(&["suggest", "forget", "つばめ", "燕"])).contains("removed 0"));
+    assert!(stdout(&run(&["suggest", "forget", "つばめ", "鍔目"])).contains("removed 0"));
+    // A word of the dictionary: off the suggestions, listed, and back.
+    assert!(stdout(&run(&["suggest", "forget", "にほんご", "日本語"])).contains("removed 1"));
+    assert_eq!(stdout(&run(&["suggest", "hidden"])), "にほんご\t日本語\n");
+    let status = stdout(&run(&["suggest", "status"]));
+    assert!(status.contains("hidden words        1"), "{status}");
+    let listed = stdout(&run(&["settings"]));
+    assert!(listed.contains("suggest.hidden = 1 words"), "{listed}");
+    assert!(
+        !run(&["settings", "set", "suggest.hidden", ""])
+            .status
+            .success()
+    );
+    assert!(
+        !run(&["suggest", "restore", "にほんご", "二本後"])
+            .status
+            .success()
+    );
+    assert!(
+        run(&["suggest", "restore", "にほんご", "日本語"])
+            .status
+            .success()
+    );
+    assert_eq!(stdout(&run(&["suggest", "hidden"])), "");
     assert!(stdout(&run(&["suggest", "clear"])).contains("forgot 0 entries"));
     // Live conversion: on for a user who never chose; switched off, it is
     // kept in the file like any other choice.

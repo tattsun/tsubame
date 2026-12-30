@@ -202,6 +202,7 @@ mod check {
     const DICTIONARY_LIST: i32 = 103;
     const LEARNED_SEARCH: i32 = 101;
     const LEARNED_LIST: i32 = 103;
+    const LEARNED_DELETE: i32 = 110;
     const LEARNED_STATUS: i32 = 120;
     /// The buttons "yes" and "no" of the program's questions and the
     /// question's text (`win/question.rs`).
@@ -246,6 +247,9 @@ mod check {
     /// character at a time: a word learned. (One whose kana each have a
     /// katakana entry, ツバメドウ say, teaches spellings of its pieces.)
     const TAUGHT_WORD: (&str, &str) = ("ぢゅぢぇ", "ヂュヂェ");
+    /// A word of the dictionary, taken off the suggestions for their list
+    /// and put back from it.
+    const TAKEN_OFF: (&str, &str) = ("ありがとう", "有難う");
     /// A made-up romaji table, as a user's editor would save it (UTF-8,
     /// CRLF): three rules, one with a capital letter, and a line without a
     /// tab that is left out.
@@ -2172,11 +2176,18 @@ mod check {
             let (reading, word) = TAUGHT_WORD;
             let word_taught =
                 client.set_reading(reading, Want::BEST).is_ok() && client.commit(word).is_ok();
+            // A word of the dictionary, taken off the suggestions as the
+            // frontends do it.
+            let (reading, hidden) = TAKEN_OFF;
+            let taken_off = client
+                .forget_suggestion(reading, hidden)
+                .is_ok_and(|n| n == 1);
             self.check(
                 "learned/teach",
-                taught.len() == TAUGHT.len() && word_taught,
+                taught.len() == TAUGHT.len() && word_taught && taken_off,
                 format!(
-                    "made-up commits through the host: {}; and {reading} {word}: {word_taught}",
+                    "made-up commits through the host: {}; and {word}: {word_taught}; {hidden} \
+                     taken off the suggestions: {taken_off}",
                     taught.join(", ")
                 ),
             );
@@ -2269,6 +2280,7 @@ mod check {
                 (List::Spellings, "learned-spellings"),
                 (List::Words, "learned-words"),
                 (List::History, "learned-history"),
+                (List::Hidden, "learned-hidden"),
             ] {
                 let title = text::list_title(LANG, list);
                 let button = settings_item(window, Item::Action(Action::ShowLearned(list)));
@@ -2387,7 +2399,7 @@ mod check {
                             let status = text_of(item(list_window, LEARNED_STATUS));
                             self.check(
                                 &format!("{name}/forget"),
-                                forgotten && status == text::forgotten(LANG, 1),
+                                forgotten && status == text::forgotten(LANG, list, 1),
                                 format!(
                                     "after yes the host has {:?} rows of {reading} \
                                      (of {some:?}), the window {:?}; it says {status:?}",
@@ -2420,6 +2432,39 @@ mod check {
                 } else {
                     self.shoot_window(list_window, name);
                     self.names_of(list_window, name);
+                }
+                if list == List::Hidden {
+                    // The first row, chosen with the Home key, goes back
+                    // with the button: nothing is asked, and the word is
+                    // off the list.
+                    let button = item(list_window, LEARNED_DELETE);
+                    let label = text_of(button);
+                    let chosen = wait_for(Duration::from_secs(10), || {
+                        // SAFETY: posted messages to a control of the program.
+                        unsafe {
+                            PostMessageW(view, WM_KEYDOWN, usize::from(VK_HOME), 0);
+                            PostMessageW(view, WM_KEYUP, usize::from(VK_HOME), 0);
+                        }
+                        sleep(Duration::from_millis(300));
+                        is_enabled(button)
+                    });
+                    click(list_window, LEARNED_DELETE);
+                    let left = all.map(|n| n.saturating_sub(1));
+                    let back = wait_for(Duration::from_secs(10), || {
+                        Self::rows_of(&*host, list, "") == left && rows() == left
+                    });
+                    let status = text_of(item(list_window, LEARNED_STATUS));
+                    self.check(
+                        &format!("{name}/put-back"),
+                        chosen
+                            && back
+                            && label == t(T::PutBack)
+                            && status == text::forgotten(LANG, list, 1),
+                        format!(
+                            "the button {label:?} leaves {:?} rows of {all:?}; it says {status:?}",
+                            rows()
+                        ),
+                    );
                 }
                 // SAFETY: a posted message; a window that has gone ignores it.
                 unsafe { PostMessageW(list_window, WM_CLOSE, 0, 0) };
@@ -3268,10 +3313,12 @@ mod check {
     }
 
     /// Forgets the pairs the made-up commits taught ([`TAUGHT`],
-    /// [`TAUGHT_WORD`]) from every list; how many, or `None` if the host
-    /// would not list them.
+    /// [`TAUGHT_WORD`]) from every list, and puts [`TAKEN_OFF`] back; how
+    /// many, or `None` if the host would not list them.
     fn forget_taught(host: &dyn UserDataHost) -> Option<u32> {
-        let ours = |reading: &str| TAUGHT.contains(&reading) || reading == TAUGHT_WORD.0;
+        let ours = |reading: &str| {
+            TAUGHT.contains(&reading) || [TAUGHT_WORD.0, TAKEN_OFF.0].contains(&reading)
+        };
         let mut forgotten = 0;
         for list in List::ALL {
             for row in host.learned(list, "").ok()? {

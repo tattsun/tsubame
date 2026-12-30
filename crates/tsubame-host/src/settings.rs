@@ -16,10 +16,11 @@
 //! Neither can stop the host or affect anything but the setting itself:
 //! what is wrong falls back to the default.
 //!
-//! A setting that is not saved ([`Spec::saved`], private mode) is in
-//! neither file: a line naming it in `settings.tsv` is ignored like any
-//! other that cannot be used, and it is never written. What keeps private
-//! mode across a restart of the host is `src/private.rs`.
+//! A setting that is not saved ([`Spec::saved`]) is in neither: a line
+//! naming it in `settings.tsv` is ignored like any other that cannot be
+//! used, and it is never written. What keeps private mode across a restart
+//! of the host is `src/private.rs`; what was taken off the suggestions is
+//! the user data's, and never gets here ([`crate::userdata`]).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -18,7 +18,8 @@
 //!
 //! A list's is the same with `reading`, `text` and `mark` in each row and a
 //! `note` about the list, and without `query` and what adds or changes a
-//! word. A row is named by its place in `rows` in the calls back: the core
+//! word; `asks` says whether to ask before `delete` ([`question`]), which
+//! is 「戻す」 on the list of what was taken off the suggestions. A row is named by its place in `rows` in the calls back: the core
 //! keeps the rows it last gave, and the calls come one at a time, in order.
 //! `message` is what the last change came to; `failed` says whether it
 //! failed (the form then stays open).
@@ -63,7 +64,7 @@ impl Said {
     }
 }
 
-/// The lists, by their number in the calls (0, 1, 2).
+/// The lists, by their number in the calls (0 to 3).
 pub fn list(number: u32) -> Option<List> {
     List::ALL.get(number as usize).copied()
 }
@@ -303,8 +304,9 @@ impl App {
         self.learned_view()
     }
 
-    /// Forgets the rows `rows` of the list `list` (the one open), then
-    /// reads it and the pages' counts again.
+    /// Takes the rows `rows` off the list `list` (the one open): forgets
+    /// them, or puts them back among the suggestions. Then reads it and the
+    /// pages' counts again.
     pub fn forget(&mut self, list: List, rows: &[usize]) -> String {
         let Some(learned) = self.learned.as_mut().filter(|l| l.list.list() == list) else {
             return self.learned(list, None, true);
@@ -318,7 +320,7 @@ impl App {
             }
         };
         learned.said = match result {
-            Ok(n) => Said::done(text::forgotten(LANG, n)),
+            Ok(n) => Said::done(text::forgotten(LANG, list, n)),
             Err(error) => Said::failed(text::host_error_on(LANG, SYSTEM, error)),
         };
         self.drop_broken(result.err());
@@ -370,7 +372,8 @@ impl App {
                 },
             );
         learned.said.write(&mut root);
-        root.string("delete", &label(T::Delete))
+        root.string("delete", &label(text::list_button(kind)))
+            .bool("asks", kind.is_final())
             .string("close", T::Close.get(LANG))
             .string("cancel", T::Cancel.get(LANG));
         root.end();
@@ -384,6 +387,7 @@ fn list_title(list: List) -> T {
         List::Spellings => T::SpellingsTitle,
         List::Words => T::WordsTitle,
         List::History => T::HistoryTitle,
+        List::Hidden => T::HiddenTitle,
     }
 }
 
@@ -437,7 +441,8 @@ mod tests {
         );
         assert_eq!(question(9, 2), None);
         assert_eq!(list(2), Some(List::History));
-        assert_eq!(list(3), None);
+        assert_eq!(list(3), Some(List::Hidden));
+        assert_eq!(list(4), None);
     }
 
     #[test]

@@ -1407,7 +1407,7 @@ fn long_numbers_are_not_kept_for_suggestions() {
         session.set_reading(reading);
         assert!(session.commit(text).recognized, "{reading} as {text}");
     }
-    assert_eq!(user.suggest_history("0", None, 9), []);
+    assert_eq!(user.suggest_history("0", None, 9, |_| true), []);
     let history = user.history_file();
     assert!(!history.contains("00"), "{history}");
     assert!(!history.contains("００"), "{history}");
