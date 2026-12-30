@@ -135,6 +135,7 @@ fn parse(args: &[OsString]) -> (Command, Option<bool>) {
         Some("learned") => match words.get(1).and_then(|w| w.to_str()) {
             Some("words") => Command::Learned(List::Words),
             Some("history") => Command::Learned(List::History),
+            Some("hidden") => Command::Learned(List::Hidden),
             _ => Command::Learned(List::Spellings),
         },
         Some("first-run") => Command::Welcome,

@@ -22,6 +22,9 @@
 //!   Windows it is encrypted for the user (`src/history_file.rs`).
 //! * `input-history.unsaved`: an empty file, Windows only, that is there
 //!   while the input history cannot be saved, for the settings program.
+//! * `hidden-suggestions.tsv`: the dictionaries' words the user took off the
+//!   suggestions (`tsubame_core::user::hidden`), kept in every respect like
+//!   the input history (`hidden-suggestions.tsv.damaged`).
 //! * `settings.tsv` and `keys.tsv`: the user's settings, the suggestion
 //!   settings among them (see [`crate::settings`]). They are read here with
 //!   the rest and written by the same thread.
@@ -51,6 +54,7 @@ use tsubame_ipc::proto::{
     HistoryEntry, HistoryPage, LessonKind, LessonPage, ListedLesson, MAX_FRAME_LEN,
     MAX_LISTED_BYTES,
 };
+use tsubame_ipc::settings::{self, Invalid, SUGGEST_HIDDEN};
 use tsubame_ipc::store::sealed::{self, Crypto};
 use tsubame_ipc::store::{PrivateDir, StoreError};
 
@@ -76,6 +80,15 @@ pub const UNREPAIRED_DICTIONARY_FILE: &str = "user-dictionary.tsv.before-repair"
 pub const HISTORY_FILE: &str = "input-history.tsv";
 /// Where a history file that could not be used is moved.
 pub const DAMAGED_HISTORY_FILE: &str = "input-history.tsv.damaged";
+/// File of what the user took off the suggestions. A file of its own and
+/// not a part of [`HISTORY_FILE`]: an earlier version, installed again,
+/// would find a history file it does not know, and set all of it aside.
+/// Its name is the setting's
+/// ([`SUGGEST_HIDDEN`]), so
+/// [`files`] has it.
+pub const HIDDEN_FILE: &str = "hidden-suggestions.tsv";
+/// Where one that could not be used is moved.
+pub const DAMAGED_HIDDEN_FILE: &str = "hidden-suggestions.tsv.damaged";
 /// The file whose presence tells the settings program that the input
 /// history is not being saved, because it cannot be encrypted or written
 /// (Windows). A file and not a message of the protocol: it is said while
@@ -84,11 +97,17 @@ pub const HISTORY_UNSAVED_FILE: &str = "input-history.unsaved";
 
 /// The files that backups are to leave out (macOS: Time Machine; see
 /// `docs/user-data.md`, "Backups"): the input history, which is what the
-/// user wrote, sentence by sentence, and its set-aside copy. It fills
-/// again as the user types. The lessons, the user dictionary and the
+/// user wrote, sentence by sentence, what they took off the suggestions,
+/// and the set-aside copies of both. The history fills again as the user
+/// types. The lessons, the user dictionary and the
 /// settings stay in backups: they are what the user taught and chose, and
 /// a restore without them would cost the user that work.
-pub const EXCLUDED_FROM_BACKUPS: &[&str] = &[HISTORY_FILE, DAMAGED_HISTORY_FILE];
+pub const EXCLUDED_FROM_BACKUPS: &[&str] = &[
+    HISTORY_FILE,
+    DAMAGED_HISTORY_FILE,
+    HIDDEN_FILE,
+    DAMAGED_HIDDEN_FILE,
+];
 
 /// Every file the host keeps in the data directory, for moving the
 /// directory (`src/moving.rs`): the files above, the settings and the
@@ -104,6 +123,7 @@ pub fn files() -> Vec<&'static str> {
         UNREPAIRED_DICTIONARY_FILE,
         HISTORY_FILE,
         DAMAGED_HISTORY_FILE,
+        DAMAGED_HIDDEN_FILE,
         crate::settings::SETTINGS_FILE,
         crate::private::RECORD_FILE,
     ];
@@ -157,8 +177,9 @@ pub(crate) struct Store {
     dir: PrivateDir,
     /// What is on disk.
     saved: Mutex<Saved>,
-    /// The input history's file, which has more to it.
-    history: Mutex<HistoryFile>,
+    /// The input history's file, which has more to it, and that of what was
+    /// taken off the suggestions, in this order.
+    typed: Mutex<[HistoryFile; 2]>,
     /// Set to ask the saving thread to look now instead of at its next
     /// turn.
     hurry: Mutex<bool>,
@@ -202,7 +223,7 @@ impl Store {
         shared: &Shared,
         dictionary: &Arc<Dictionary>,
         path: PathBuf,
-        mut history: HistoryFile,
+        [mut history, mut hidden]: [HistoryFile; 2],
         private: Option<Keeper>,
     ) -> Option<Arc<Store>> {
         let dir = match PrivateDir::open(path) {
@@ -307,6 +328,19 @@ impl Store {
         if as_on_disk {
             history.loaded(user.history_revision());
         }
+        match hidden.load(&dir, |text| user.load_hidden(text).is_ok()) {
+            Ok(Found::Loaded) => {}
+            Ok(Found::Locked) => user.expect_older_hidden(true),
+            Ok(Found::Damaged { set_aside }) => shared.emit(&Event::UserDataDamaged {
+                file: HIDDEN_FILE,
+                set_aside,
+            }),
+            Err(e) => {
+                shared.emit(&Event::UserDataUnavailable { reason: reason(&e) });
+                return None;
+            }
+        }
+        hidden.loaded(user.hidden_revision());
 
         // Anything there, readable or not, means off: when in doubt, do not
         // learn.
@@ -340,7 +374,7 @@ impl Store {
                 learning_on,
                 settings: settings.generation(),
             }),
-            history: Mutex::new(history),
+            typed: Mutex::new([history, hidden]),
             user,
             settings,
             private,
@@ -354,9 +388,10 @@ impl Store {
     }
 
     /// Deletes, at the next save, the set-aside copies of a damaged
-    /// learning file and of a damaged history file
-    /// ([`DAMAGED_LEARNING_FILE`], [`DAMAGED_HISTORY_FILE`]); with
-    /// `learning` false, only that of the history. To be called when the
+    /// learning file, of a damaged history file and of what was taken off
+    /// the suggestions ([`DAMAGED_LEARNING_FILE`], [`DAMAGED_HISTORY_FILE`],
+    /// [`DAMAGED_HIDDEN_FILE`]); with `learning` false, only the last two,
+    /// which are cleared together. To be called when the
     /// user clears learning (which clears the history too) or the history:
     /// such a copy holds what was typed as much as the file it was, and
     /// "clear" forgets it on disk too. A copy that is merely there, after a
@@ -364,8 +399,12 @@ impl Store {
     /// deletes it.
     pub(crate) fn forget_set_asides(&self, learning: bool) {
         let mut forget = lock(&self.forget);
-        for file in [DAMAGED_LEARNING_FILE, DAMAGED_HISTORY_FILE] {
-            if (learning || file == DAMAGED_HISTORY_FILE) && !forget.contains(&file) {
+        for file in [
+            DAMAGED_LEARNING_FILE,
+            DAMAGED_HISTORY_FILE,
+            DAMAGED_HIDDEN_FILE,
+        ] {
+            if (learning || file != DAMAGED_LEARNING_FILE) && !forget.contains(&file) {
                 forget.push(file);
             }
         }
@@ -373,11 +412,31 @@ impl Store {
         self.save_soon();
     }
 
+    /// The value of a setting, whether the user set it, and the generation:
+    /// [`Settings::get_as`].
+    pub(crate) fn setting(&self, name: &str, sandboxed: bool) -> Option<(String, bool, u32)> {
+        let found = self.settings.get_as(name, sandboxed)?;
+        if name == SUGGEST_HIDDEN && !sandboxed {
+            let list = self.user.hidden().list();
+            let any = !list.is_empty();
+            return Some((list, any, found.2));
+        }
+        Some(found)
+    }
+
     /// Changes a setting. Private mode is on disk when this returns; the
     /// others are written by the saving thread.
     pub(crate) fn set_setting(&self, name: &str, value: &str) -> Result<(), Refused> {
         if Keeper::keeps(name) {
             self.private.set(&self.settings, &self.dir, name, value)
+        } else if name == SUGGEST_HIDDEN {
+            let spec = settings::spec(name).ok_or(Refused::Unknown)?;
+            spec.check(value).map_err(Refused::Invalid)?;
+            if self.user.keep_hidden(value) {
+                Ok(())
+            } else {
+                Err(Refused::Invalid(Invalid::NotPairs))
+            }
         } else {
             self.settings.set(name, value)
         }
@@ -460,12 +519,13 @@ impl Store {
         // Taken after the data's revisions were read above, so that the
         // cleared data is written (or its file removed) in this same save.
         let forget = std::mem::take(&mut *lock(&self.forget));
-        let mut history = lock(&self.history);
+        let mut typed = lock(&self.typed);
+        let [history, hidden] = &mut *typed;
         for file in forget {
-            let result = if file == DAMAGED_HISTORY_FILE {
-                history.forget_damaged(&self.dir)
-            } else {
-                self.dir.remove(file).map(|_| ())
+            let result = match file {
+                DAMAGED_HISTORY_FILE => history.forget_damaged(&self.dir),
+                DAMAGED_HIDDEN_FILE => hidden.forget_damaged(&self.dir),
+                _ => self.dir.remove(file).map(|_| ()),
             };
             if let Err(e) = result {
                 failed = Some((file, reason(&e)));
@@ -476,32 +536,47 @@ impl Store {
                 }
             }
         }
-        let load = |text: &str| self.user.load_older_history(text).is_ok();
-        if let Some(Found::Damaged { set_aside }) =
-            history.open_again(&self.dir, Instant::now(), last, load)
-        {
-            self.user.expect_older_history(false);
-            shared.emit(&Event::UserDataDamaged {
-                file: HISTORY_FILE,
-                set_aside,
-            });
-        }
-        let current = Current {
-            revision: self.user.history_revision(),
-            empty: self.user.history_count() == 0,
-            text: &|| self.user.history_file(),
+        let now = Instant::now();
+        let user = &*self.user;
+        let damaged = |file, set_aside| {
+            shared.emit(&Event::UserDataDamaged { file, set_aside });
         };
-        match history.save(&self.dir, &current, Instant::now(), last) {
-            Ok(marked) => {
-                // Saved even where it cannot be marked: losing what was
-                // written would be worse than its being in a backup.
-                if !marked && !self.unmarked.swap(true, Ordering::SeqCst) {
-                    shared.emit(&Event::BackupMarkFailed { file: HISTORY_FILE });
-                }
-            }
-            Err(e) => failed = Some((HISTORY_FILE, e.reason())),
+        let load = |text: &str| user.load_older_history(text).is_ok();
+        if let Some(Found::Damaged { set_aside }) = history.open_again(&self.dir, now, last, load) {
+            user.expect_older_history(false);
+            damaged(HISTORY_FILE, set_aside);
         }
-        drop(history);
+        let load = |text: &str| user.load_older_hidden(text).is_ok();
+        if let Some(Found::Damaged { set_aside }) = hidden.open_again(&self.dir, now, last, load) {
+            user.expect_older_hidden(false);
+            damaged(HIDDEN_FILE, set_aside);
+        }
+        let of_history = Current {
+            revision: user.history_revision(),
+            empty: user.history_count() == 0,
+            text: &|| user.history_file(),
+        };
+        let of_hidden = Current {
+            revision: user.hidden_revision(),
+            empty: user.hidden().is_empty(),
+            text: &|| user.hidden().file(),
+        };
+        for (name, file, current) in [
+            (HISTORY_FILE, history, &of_history),
+            (HIDDEN_FILE, hidden, &of_hidden),
+        ] {
+            match file.save(&self.dir, current, now, last) {
+                Ok(marked) => {
+                    // Saved even where it cannot be marked: losing what was
+                    // written would be worse than its being in a backup.
+                    if !marked && !self.unmarked.swap(true, Ordering::SeqCst) {
+                        shared.emit(&Event::BackupMarkFailed { file: name });
+                    }
+                }
+                Err(e) => failed = Some((name, e.reason())),
+            }
+        }
+        drop(typed);
         match failed {
             Some((file, reason)) => {
                 if !self.failing.swap(true, Ordering::SeqCst) {
@@ -530,8 +605,12 @@ pub(crate) fn run(shared: &Shared, interval: Duration) {
         if stopping {
             return;
         }
-        // Sooner than the next turn while the history is still to be opened.
-        let opens = lock(&store.history).opens_again_in(Instant::now());
+        // Sooner than the next turn while one of them is still to be opened.
+        let now = Instant::now();
+        let opens = lock(&store.typed)
+            .iter()
+            .filter_map(|file| file.opens_again_in(now))
+            .min();
         let wait = opens.map_or(interval, |opens| opens.min(interval));
         let mut hurry = lock(&store.hurry);
         if !*hurry {

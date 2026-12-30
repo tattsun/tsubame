@@ -17,7 +17,7 @@ use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::proto::ErrorCode;
 use tsubame_ipc::settings::{
     self, KEYS_PRESET, KEYS_TABLE, Kind, MAX_KEY_TABLE_BYTES, MAX_ROMAJI_TABLE_BYTES, ROMAJI_TABLE,
-    Spec,
+    SUGGEST_HIDDEN, Spec,
 };
 
 use crate::args::{Args, flag};
@@ -104,6 +104,13 @@ pub fn settings(raw: &[String]) -> Result<(), String> {
         }
         (Some("set"), [name, value]) => {
             let spec = find(name)?;
+            if spec.name == SUGGEST_HIDDEN {
+                return Err(format!(
+                    "{}: words are taken off the suggestions in their list, and `tsubame suggest \
+                     restore` puts them back",
+                    spec.name
+                ));
+            }
             let value = normalize(spec, value);
             spec.check(&value)
                 .map_err(|why| format!("{}: `{value}` is {why}", spec.name))?;
@@ -144,6 +151,9 @@ fn shown(spec: &Spec, value: &str) -> String {
         Kind::Line { .. } if value.is_empty() => "empty".to_string(),
         Kind::Line { .. } => value.to_string(),
         Kind::Table { .. } if value.is_empty() => "empty".to_string(),
+        Kind::Table { .. } if spec.name == SUGGEST_HIDDEN => {
+            format!("{} words", settings::hidden_pairs(value).count())
+        }
         Kind::Table { .. } => format!(
             "a table of {} lines ({} bytes)",
             value.lines().count(),
@@ -185,13 +195,13 @@ fn describe(spec: &Spec, user_set: bool, value: &str) -> String {
             ));
         }
         Kind::Table { max_bytes, file } => {
-            let command = if spec.name == ROMAJI_TABLE {
-                "romaji"
-            } else {
-                "keys"
+            let edits = match spec.name {
+                ROMAJI_TABLE => "`tsubame romaji` edits it",
+                SUGGEST_HIDDEN => "`tsubame suggest hidden` lists them",
+                _ => "`tsubame keys` edits it",
             };
             out.push_str(&format!(
-                "    at most {max_bytes} bytes, kept in {file}; `tsubame {command}` edits it\n"
+                "    at most {max_bytes} bytes, kept in {file}; {edits}\n"
             ));
         }
     }

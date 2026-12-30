@@ -253,6 +253,15 @@ impl Dictionary {
         out
     }
 
+    /// Whether [`Dictionary::predict`] offers `surface` for `reading` to
+    /// someone who has typed the beginning of it.
+    pub fn predicts(&self, reading: &str, surface: &str) -> bool {
+        self.lookup(reading).any(|id| {
+            self.surface_bytes(id) == surface.as_bytes()
+                && self.class_flags(self.entry(id).left_id) & class::DEPENDENT == 0
+        })
+    }
+
     /// The reading of the node at `path`: `prefix` and the labels below it.
     fn reading_of(&self, paths: &[(u32, u32)], path: u32, prefix: &str) -> String {
         let mut units: Vec<u16> = Vec::new();

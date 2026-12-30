@@ -49,6 +49,11 @@
 //                                    open menu of the app's menu extra,
 //                                    waiting up to 10 s for it to appear;
 //                                    says which item was highlighted
+//     ax appearance dark|light       the system's appearance, as the switch in
+//                                    System Settings changes it: for
+//                                    pictures. A private call, as there is no
+//                                    other without Apple events; status 1
+//                                    where macOS does not have it
 //
 // macOS asks the user before it enables an input method that is not its
 // own, in a dialog of System Settings; `ax press com.apple.systempreferences
@@ -200,6 +205,13 @@ if !AXIsProcessTrusted() {
 switch (arguments.first ?? "", arguments.count) {
 case ("front", 1):
     print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
+case ("appearance", 2) where ["dark", "light"].contains(arguments[1]):
+    let skyLight = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
+    guard let library = dlopen(skyLight, RTLD_LAZY),
+        let symbol = dlsym(library, "SLSSetAppearanceThemeLegacy")
+    else { fail("macOS has no call to set the appearance") }
+    typealias SetDark = @convention(c) (Bool) -> Void
+    unsafeBitCast(symbol, to: SetDark.self)(arguments[1] == "dark")
 case ("windows", 1):
     // The owners' names and the layers need no permission.
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)

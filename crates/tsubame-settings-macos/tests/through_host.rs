@@ -294,6 +294,21 @@ fn the_dictionary_and_the_lists_go_through_the_host() {
         "{view}"
     );
     app.close_learned();
+    // What was taken off the suggestions is put back, and nothing is asked.
+    assert_eq!(typist.forget_suggestion("さかな", "魚").unwrap(), 1);
+    let view = app.learned(List::Hidden, None, true);
+    assert!(
+        view.contains("\"reading\":\"さかな\",\"text\":\"魚\""),
+        "{view}"
+    );
+    assert!(
+        view.contains("\"delete\":\"戻す\",\"asks\":false"),
+        "{view}"
+    );
+    let view = app.forget(List::Hidden, &[0]);
+    assert!(view.contains("1 件を戻しました。"), "{view}");
+    assert!(view.contains("\"count\":\"0 件\""), "{view}");
+    app.close_learned();
     // Another list is read afresh.
     let view = app.learned(List::Spellings, None, false);
     assert!(view.contains("\"title\":\"変換で覚えたこと\""), "{view}");

@@ -33,9 +33,11 @@ same rules and has the same keys.
    a conversion; they are also offered when their reading is typed in full.
 3. The system dictionary: its best words whose reading begins with what was
    typed and is longer than it. Words that never start a phrase (particles,
-   auxiliaries, suffixes) are left out, and so are the ones the user took
-   away: the reading and spelling of an entry marked `抑制単語` in the user
-   dictionary. The next best words take their places.
+   auxiliaries, suffixes) are left out, and so are the reading and spelling
+   of an entry marked `抑制単語` in the user dictionary.
+
+What the user [took off the list](#taking-a-suggestion-off-the-list) is left
+out of both dictionaries, and the next best words take their places.
 
 The history comes first because a phrase this user types every day belongs
 before a word the dictionary thinks likely. Each text is offered once.
@@ -73,7 +75,7 @@ The commands:
 | `PredictAndConvert` | Selects the first entry; in the list (and while converting) the next |
 | `PredictAndConvertPrev` | Selects the last entry; in the list the previous |
 | `CommitFirstSuggestion` | Commits the first entry without selecting it |
-| `DeleteSelectedCandidate` | Removes the selected entry from the input history, if it came from there; dictionary words cannot be removed |
+| `DeleteSelectedCandidate` | [Takes the selected entry off](#taking-a-suggestion-off-the-list), wherever it came from, and selects the next |
 
 `PredictAndConvertPrev` is tsubame's own; the other names, and the stages',
 are those of Google Japanese Input's keymap format, whose files can be
@@ -92,7 +94,8 @@ What the presets bind (`crates/tsubame-frontend/src/keymap/`):
 | Enter | commits what was typed; in the list: the entry | the same | the same |
 | Shift+Enter | commits what was typed; in the list: the entry | commits the first entry | commits the first entry |
 | Ctrl+Enter | commits what was typed; in the list: the entry | commits the first entry | — |
-| Ctrl+Delete | in the list: removes the entry | the same | the same |
+| Shift+Delete, Ctrl+Delete | in the list: takes the entry off | the same | the same |
+| Shift+Backspace | in the list: back to what was typed. **On the Mac**, where this is ⇧delete: takes the entry off | the same | the same |
 | Esc, Backspace | as without suggestions; in the list: back to what was typed | the same | the same |
 
 The lines of `atok` and `kotoeri` are Mozc's keymaps of the same name
@@ -100,6 +103,31 @@ The lines of `atok` and `kotoeri` are Mozc's keymaps of the same name
 [`THIRD_PARTY_NOTICES`](../THIRD_PARTY_NOTICES)). A user who wants
 Shift+Enter to take the first entry with `ms-ime` too adds the line
 `Suggestion	Shift Enter	CommitFirstSuggestion` to their key table.
+
+**Shift+Backspace on the Mac** is one line that `Preset::keymap_on`
+(`keymap/mod.rs`) lays over every preset there, so that the presets stay the
+same files on both systems. A Mac's delete key is Backspace, and a laptop has
+Delete only as fn+delete. With no entry selected all of these keys do what
+they do without a list, so nobody loses a suggestion while deleting what they
+typed.
+
+**The user's own key table comes first.** A line of theirs for one of these
+keys at `Prediction` replaces the preset's. A line at `Conversion` for a key
+with Shift does too: whoever gave Shift+Delete another job while converting
+finds that job in the list as well. A complete table, used over no preset
+(`keys.preset` is `none`), has only its own lines: an export of Google
+Japanese Input binds Ctrl+Delete and not Shift+Delete, and stays that way
+until the user adds the line `Prediction	Shift Delete	DeleteSelectedCandidate`
+(on the Mac `Prediction	Shift Backspace	DeleteSelectedCandidate`).
+
+**The line under the list** says, in small faint letters, the one key that
+matters now: before anything is selected the key that selects (`Tab 選択`,
+`tab 選択` on the Mac), and with an entry selected the key that takes it off
+(`Shift+Delete 削除`, `⇧delete 削除`). It comes from the key table in use
+(`hints.rs`): with other keys bound it names those, and with none it is left
+out. The window has room for both texts from the start, so neither its size
+nor the entries move when one takes the other's place. A conversion's list
+has no such line.
 
 **Committing a suggestion.** The host takes the text for the suggestion's
 whole reading, not for the part that was typed. The converter learns from it
@@ -141,7 +169,7 @@ reveal nothing, but it would not be the list the user knows, so it is left
 out too. The text service does not ask for suggestions in a sandbox, and on a
 sandboxed connection the host refuses the request for them, every request
 that counts, lists or changes the history, and reading the `suggest.*`
-settings.
+settings (`suggest.hidden`, the list of what was taken off, among them).
 
 On macOS, applications in App Sandbox get suggestions, and what is committed
 there is recorded, as in any other application. The input method is a process
@@ -167,8 +195,8 @@ application from the next keystroke. They are on the settings window's
 | `suggest.history` | `on`, `off` | `on` | Suggest from the input history and the user dictionary. Off, the history is still kept. 「発表中は履歴を出さない」 switches it off until it is chosen again: on Windows in the menu of the taskbar's あ / A ([windows-frontend.md](windows-frontend.md#from-the-text-service)), on macOS in the input menu ([macos-frontend.md](macos-frontend.md#the-input-menu)) |
 | `suggest.dictionary` | `on`, `off` | `on` | Suggest from the system dictionary |
 
-`tsubame suggest status` shows the settings and how many entries the history
-holds. A host without user data (the one that serves elevated programs on
+`tsubame suggest status` shows the settings, how many entries the history
+holds and how many words are taken off. A host without user data (the one that serves elevated programs on
 Windows) has the defaults, suggests from the system dictionary only, and
 changes none.
 
@@ -224,8 +252,8 @@ hundred over, it drops the lightest. Nothing is dropped for its age alone.
 
 **Seeing and deleting it.**
 
-* Ctrl+Delete in the list, or `tsubame suggest forget <READING> <TEXT>`,
-  removes one entry.
+* Shift+Delete on an entry of the list (⇧delete on the Mac), or
+  `tsubame suggest forget <READING> <TEXT>`, removes it.
 * The settings program's 覚えたこと page shows the whole history in a window
   of its own when the user asks, the last used first, and deletes the entries
   they select ([user-data.md](user-data.md#seeing-what-was-learned)).
@@ -233,7 +261,9 @@ hundred over, it drops the lightest. Nothing is dropped for its age alone.
   input menu on macOS), forgets all of it.
 * `tsubame learning clear` clears the history together with what was learned.
 
-What is deleted is deleted on disk too. On a Mac with a released tsubame the
+What is deleted is deleted on disk too. If a dictionary has the entry as
+well, [the next section](#taking-a-suggestion-off-the-list) applies: the word
+is remembered as one not to suggest. On a Mac with a released tsubame the
 command-line tool does not reach the host ([user-data.md](user-data.md)); the
 settings app and the input menu do the same.
 
@@ -247,6 +277,50 @@ and otherwise follows the rules of the learning data: the same directory and
 permissions, a checksum, an atomic replacement when it is written, a damaged
 file set aside ([user-data.md](user-data.md)). On Windows it is also encrypted
 ([user-data.md](user-data.md#encryption)).
+
+### Taking a suggestion off the list
+
+Shift+Delete on an entry says: do not offer me this. Where the entry came from
+does not matter to the user, so it does not matter to the key:
+
+* **From the input history** it is deleted, in memory and on disk.
+* **If a dictionary would offer it** (the system's or the user's), it goes on
+  a list of its own
+  ([`user/hidden.rs`](../crates/tsubame-core/src/user/hidden.rs)) and is no
+  longer suggested on the way to that reading. Otherwise a word deleted from
+  the history would be back at the next key, from the dictionary. The list
+  shows texts, not readings, so another reading of the same text does not
+  bring it back either while the two begin alike: `日本`, taken off for
+  `にほん`, is not offered after `に` for `にっぽん`.
+* **Nothing else is remembered.** A sentence that only the history had is
+  gone, and is not kept as "deleted" either.
+
+Only suggestions change. Space converts to the word as before, which is the
+difference from `抑制単語`, and an entry of the user dictionary stays
+registered.
+
+**It comes back**
+
+* when the user commits the word themselves, converted from its reading: they
+  have a use for it after all;
+* from the settings program's 覚えたこと page: 「サジェストから消した候補」
+  lists what was taken off, and 「戻す」 puts the selected rows back. Nothing
+  is asked first, since nothing is lost;
+* with `tsubame suggest restore <READING> <TEXT>`; `tsubame suggest hidden`
+  prints the list;
+* all of it, when the input history or everything learned is cleared.
+
+The list holds the last 1,000 (reading, text) pairs, 48 KB at most, in
+`hidden-suggestions.tsv`, under the history's rules
+([user-data.md](user-data.md)). In private mode and in secure input, where
+nothing is suggested, nothing is put on it, and a commit there takes nothing
+off.
+
+**A key hardly notices it.** While the list is empty nothing is looked up, and
+otherwise one hash for each word about to be offered, however long the list
+is. With 1,000 words on it, all of them words that would have been offered to
+these very keys, the search took 7.5 µs instead of 5.1 µs at p95, because it
+has to look further for the next best.
 
 ### Long numbers
 
@@ -399,6 +473,8 @@ since the longest simulated user wrote a few hundred sentences.
 * `抑制単語` takes a word from the system dictionary, not from what the user
   wrote: a phrase in their history with that reading and spelling is still
   suggested, until they delete it from the list.
+* A word [taken off the list](#taking-a-suggestion-off-the-list) is off as it
+  is spelled. The longer words that contain it are other words.
 * The history is encrypted on Windows, and a text file on macOS and Linux.
   What it is protected from, and what not:
   [user-data.md](user-data.md#encryption).

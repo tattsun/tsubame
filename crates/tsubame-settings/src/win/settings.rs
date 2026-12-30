@@ -119,6 +119,7 @@ fn item_icon(item: Item) -> char {
         Item::Action(Action::ShowLearned(List::Spellings)) => '\u{E8FD}',         // BulletedList
         Item::Action(Action::ShowLearned(List::Words)) => '\u{E8C1}',             // Characters
         Item::Action(Action::ShowLearned(List::History)) => '\u{E81C}',           // History
+        Item::Action(Action::ShowLearned(List::Hidden)) => '\u{ED1A}',            // Hide
         Item::Safety(Safety::Model) => '\u{E99A}',                                // Robot
         Item::Safety(Safety::Network) => '\u{E774}',                              // Globe
         Item::Safety(Safety::Private) => '\u{E727}',                              // InPrivate
@@ -514,7 +515,7 @@ impl Window {
                 texts.push((at, h));
             }
             Item::Learned => {
-                // The three sizes: one line, two when they are long.
+                // The sizes: one line, two when they are long.
                 let sizes = text::learned_sizes(ui.lang, &self.settings);
                 let h = m
                     .height(TextKind::Body, &sizes, text_width)

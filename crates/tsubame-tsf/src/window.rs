@@ -12,8 +12,10 @@
 //! (the two are never wanted at once: candidates are for a conversion,
 //! suggestions for what is being typed). They are numbered once the user
 //! has entered the list with Tab or Down, as only then do the digits pick
-//! them; when the selected one can be removed, the line underneath says
-//! how.
+//! them. A line of smaller text underneath says the key that enters the
+//! list, and then the key that takes the selected one off it for good, as
+//! the user's key table has them (`tsubame_frontend::hints`). Neither the
+//! numbers nor that line change the window's size when they come or go.
 //!
 //! # Look
 //!
@@ -179,9 +181,6 @@ const WARM_UP_TEXT: &str = "1 あア漢字 9/9";
 /// keeps windows that are not to be seen.
 const OFF_SCREEN: i32 = -32000;
 
-/// What the line under a suggestion that can be removed says.
-const REMOVE_HINT: &str = "Ctrl+Delete で削除";
-
 /// `WM_MOUSELEAVE` (in the common controls' part of the headers).
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -211,6 +210,11 @@ struct Listing {
     numbered: bool,
     /// A line under the items.
     footer: Option<String>,
+    /// What the smaller line under the suggestions says now.
+    hint: Option<String>,
+    /// Everything that line can say while the list is up: the window keeps
+    /// room for the widest. Empty: there is no such line.
+    hints: Vec<String>,
     /// Whether this is the list of suggestions.
     suggestions: bool,
     /// For a list of more than one page: whether there is a page before
@@ -244,6 +248,8 @@ impl Listing {
                 page.total,
                 if page.more { "+" } else { "" }
             )),
+            hint: None,
+            hints: Vec::new(),
             suggestions: false,
             pages: pages_of(page),
             first: page.position.saturating_sub(1 + page.selected),
@@ -256,14 +262,18 @@ impl Listing {
     }
 
     fn of_suggestions(list: &SuggestionList) -> Listing {
-        let removable = list
-            .selected
-            .is_some_and(|at| list.removable.get(at).copied().unwrap_or(false));
+        let hints = &list.hints;
         Listing {
             items: list.items.clone(),
             selected: list.selected,
             numbered: list.selected.is_some(),
-            footer: removable.then(|| REMOVE_HINT.to_string()),
+            footer: None,
+            hint: list.hint().map(str::to_string),
+            hints: [&hints.choose, &hints.remove]
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect(),
             suggestions: true,
             pages: None,
             first: 0,
@@ -297,6 +307,10 @@ struct Paint {
     font: HFONT,
     /// The height of a line of text in `font`.
     line: i32,
+    /// The font of the line under the suggestions, made with `font`, and the
+    /// height of a line of text in it.
+    hint_font: HFONT,
+    hint_line: i32,
     /// The monitor the measurements were made for.
     monitor: HMONITOR,
     /// Where everything of `listing` goes.
@@ -415,6 +429,8 @@ impl CandidateWindow {
             dpi: 0,
             font: core::ptr::null_mut(),
             line: 0,
+            hint_font: core::ptr::null_mut(),
+            hint_line: 0,
             monitor: core::ptr::null_mut(),
             layout: None,
             theme,
@@ -505,7 +521,7 @@ impl CandidateWindow {
     }
 
     /// Does, while nothing is waiting for it, the slow parts of the first
-    /// [`CandidateWindow::show`]: creating the font and using it for
+    /// [`CandidateWindow::show`]: creating the fonts and using them for
     /// Japanese text, and putting the window on screen once. The first
     /// program to use a font after Windows has started waits for it to be
     /// loaded, and a key press would have to wait with it. Windows keeps the
@@ -516,7 +532,7 @@ impl CandidateWindow {
             return;
         };
         // SAFETY: plain calls on our own window with valid pointers; every
-        // object created here is deleted here, except the font, which the
+        // object created here is deleted here, except the fonts, which the
         // window keeps and deletes with itself.
         unsafe {
             if paint.font.is_null() {
@@ -532,10 +548,12 @@ impl CandidateWindow {
             let memory = CreateCompatibleDC(window);
             let bitmap = CreateCompatibleBitmap(window, 160, 40);
             let surface = SelectObject(memory, bitmap);
-            let previous = SelectObject(memory, paint.font);
-            text_width(memory, WARM_UP_TEXT);
-            draw_text(memory, 0, 0, WARM_UP_TEXT);
-            SelectObject(memory, previous);
+            for font in [paint.font, paint.hint_font] {
+                let previous = SelectObject(memory, font);
+                text_width(memory, WARM_UP_TEXT);
+                draw_text(memory, 0, 0, WARM_UP_TEXT);
+                SelectObject(memory, previous);
+            }
             SelectObject(memory, surface);
             DeleteObject(bitmap);
             DeleteDC(memory);
@@ -758,7 +776,9 @@ unsafe fn place_listing(window: HWND, cell: &RefCell<Paint>, page: Listing, anch
         let sizes = layout::metrics(paint.dpi);
         let dc = GetDC(window);
         let previous = SelectObject(dc, paint.font);
-        let number = if page.numbered {
+        // The suggestions are numbered once one is selected. Their column is
+        // there before, so that they do not move aside then.
+        let number = if page.numbered || page.suggestions {
             text_width(dc, "9")
         } else {
             0
@@ -786,6 +806,13 @@ unsafe fn place_listing(window: HWND, cell: &RefCell<Paint>, page: Listing, anch
                 .unwrap_or(0);
             (widest, lines.len())
         });
+        SelectObject(dc, paint.hint_font);
+        let hint = page
+            .hints
+            .iter()
+            .map(|hint| text_width(dc, hint))
+            .max()
+            .map(|widest| (widest, paint.hint_line));
         SelectObject(dc, previous);
         ReleaseDC(window, dc);
 
@@ -797,6 +824,7 @@ unsafe fn place_listing(window: HWND, cell: &RefCell<Paint>, page: Listing, anch
                 widest,
                 footer,
                 pages: page.pages.is_some(),
+                hint,
                 line: paint.line,
                 star: page.model.is_some(),
                 label,
@@ -1033,13 +1061,13 @@ impl Drop for CandidateWindow {
     }
 }
 
-/// The font of the window at `dpi`.
-fn font(dpi: u32) -> HFONT {
+/// The window's font with an em of `height` pixels.
+fn font(height: i32) -> HFONT {
     let face = wide("Yu Gothic UI");
     // SAFETY: the face name is NUL-terminated and outlives the call.
     unsafe {
         CreateFontW(
-            -layout::metrics(dpi).font,
+            -height,
             0,
             0,
             0,
@@ -1057,27 +1085,35 @@ fn font(dpi: u32) -> HFONT {
     }
 }
 
-/// Makes the font for `dpi` the window's, and measures its line.
+/// Makes the fonts for `dpi` the window's, and measures their lines.
 fn set_font(window: HWND, paint: &mut Paint, dpi: u32) {
+    let sizes = layout::metrics(dpi);
     // SAFETY: plain GDI calls on objects created and released here, or
-    // owned by the window (the font, deleted with it or replaced here).
+    // owned by the window (the fonts, deleted with it or replaced here).
     unsafe {
-        if !paint.font.is_null() {
-            DeleteObject(paint.font);
+        for old in [paint.font, paint.hint_font] {
+            if !old.is_null() {
+                DeleteObject(old);
+            }
         }
-        paint.font = font(dpi);
+        paint.font = font(sizes.font);
+        paint.hint_font = font(sizes.hint_font);
         paint.dpi = dpi;
-        let mut metrics = TEXTMETRICW::default();
         let dc = GetDC(window);
-        let previous = SelectObject(dc, paint.font);
-        let measured = GetTextMetricsW(dc, &mut metrics) != 0;
-        SelectObject(dc, previous);
-        ReleaseDC(window, dc);
-        paint.line = if measured {
-            metrics.tmHeight
-        } else {
-            layout::metrics(dpi).font * 4 / 3
+        let line = |font: HFONT, height: i32| {
+            let mut metrics = TEXTMETRICW::default();
+            let previous = SelectObject(dc, font);
+            let measured = GetTextMetricsW(dc, &mut metrics) != 0;
+            SelectObject(dc, previous);
+            if measured {
+                metrics.tmHeight
+            } else {
+                height * 4 / 3
+            }
         };
+        paint.line = line(paint.font, sizes.font);
+        paint.hint_line = line(paint.hint_font, sizes.hint_font);
+        ReleaseDC(window, dc);
     }
 }
 
@@ -1476,6 +1512,12 @@ unsafe fn draw(window: HWND, paint: &Paint) {
                     footer,
                 );
             }
+            if let (Some(hint), Some(y)) = (&page.hint, l.hint_y()) {
+                let font = SelectObject(target, paint.hint_font);
+                SetTextColor(target, p.text_secondary.colorref());
+                draw_text(target, l.text_x(), y, hint);
+                SelectObject(target, font);
+            }
             if let Some(note) = page.note {
                 SetTextColor(target, p.text.colorref());
                 for (index, line) in note.lines().iter().enumerate() {
@@ -1649,8 +1691,10 @@ unsafe extern "system" fn window_procedure(
                             note.gone();
                         }
                         access::disconnect(&paint.root);
-                        if !paint.font.is_null() {
-                            DeleteObject(paint.font);
+                        for font in [paint.font, paint.hint_font] {
+                            if !font.is_null() {
+                                DeleteObject(font);
+                            }
                         }
                     }
                     None

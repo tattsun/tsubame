@@ -31,6 +31,9 @@ running locally, reads what the dictionary converted and corrects it.
 - **Microsoft IME's keys** by default (ATOK and Kotoeri layouts too); on
   the Mac, Kotoeri's by default, and the other two as well. Kana input,
   suggestions, reconversion, dates and numbers.
+- **A suggestion you do not want goes away for good:** select it and press
+  Shift+Delete (on the Mac, shift and delete). The settings' 覚えたこと page
+  brings it back if you change your mind.
 - **Works in Windows' Store apps and the Start menu's search box** too. In
   the apps that Windows runs in a sandbox (some Store apps, the Start menu's
   search box) it converts with the dictionary alone: no language model, live
@@ -128,9 +131,10 @@ what tsubame learned.
   administrator, cannot read them: in
   `%LOCALAPPDATA%\tsubame` on Windows, and on the Mac in the folder in
   `~/Library/Group Containers` whose name ends in
-  `io.github.tattsun.tsubame`. On Windows the input history is also
-  encrypted: it cannot be read from a copy of the folder, nor from the disk
-  once it is taken out, unless somebody knows your Windows password. Other
+  `io.github.tattsun.tsubame`. On Windows the input history and the
+  suggestions you took off are also encrypted: they cannot be read from a
+  copy of the folder, nor from the disk once it is taken out, unless
+  somebody knows your Windows password. Other
   programs that you run can still read all of them, the input history too.
   On the Mac, macOS asks you before another program opens that folder
   (except programs you gave Full Disk Access).

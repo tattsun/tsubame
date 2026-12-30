@@ -177,7 +177,8 @@ mod probe {
     };
     use tsubame_ipc::settings::{
         INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET,
-        LIVE_UNSURE, PRIVATE, PRIVATE_ENDED, ROMAJI_TABLE, SUGGEST_HISTORY, SUGGEST_SHOW, Suggest,
+        LIVE_UNSURE, PRIVATE, PRIVATE_ENDED, ROMAJI_TABLE, SUGGEST_HIDDEN, SUGGEST_HISTORY,
+        SUGGEST_SHOW, Suggest,
     };
     use tsubame_ipc::store::PrivateDir;
     use tsubame_ipc::transport::{Endpoint, children_stay_in_job, pipe_name, spawn_host};
@@ -4409,9 +4410,10 @@ mod probe {
         /// Suggestions while typing: listed under the composition without
         /// Space, entered with Tab, committed with Enter. Which words they
         /// are is the dictionary's business (and the user's history, which
-        /// is off while the probe types); that a list comes and that what
-        /// is committed is one of them and not what was typed is checked
-        /// here.
+        /// is off while the probe types); that a list comes, that it keeps
+        /// its size once one of them is selected (the line under them then
+        /// says another key), and that what is committed is one of them and
+        /// not what was typed is checked here.
         fn suggestions(&mut self, kind: &str, control: HWND) {
             match suggestion_settings() {
                 Some(settings) if !settings.show => {
@@ -4469,8 +4471,23 @@ mod probe {
                     Err(error) => println!("probe: no screenshot: {error}"),
                 }
             }
+            let before = list_rect();
             press(VK_TAB);
             let entered = self.phase();
+            let after = list_rect();
+            let size = |of: RECT| (of.right - of.left, of.bottom - of.top);
+            self.check(
+                &format!("{kind}/suggestions-keep-their-size"),
+                size(before) == size(after) && size(after).0 > 0,
+                format!(
+                    "the list was {:?} at {:?}, and with a suggestion selected is {:?} at {:?}",
+                    size(before),
+                    (before.left, before.top),
+                    size(after),
+                    (after.left, after.top)
+                ),
+            );
+            self.theme_picture(kind, "suggestions-selected");
             press(VK_RETURN);
             let committed = wait_for(TEXT_TIMEOUT, || {
                 !text_of(control).is_empty() && self.phase() == "idle"
@@ -4492,6 +4509,9 @@ mod probe {
                 hidden,
                 format!("hidden={hidden}"),
             );
+
+            self.suggestion_taken_off(kind, control);
+            self.suggestions_in_the_dark(kind, control);
 
             // Private mode, switched on for the whole host as the settings
             // window does: no list at all, as in secure input.
@@ -4520,6 +4540,97 @@ mod probe {
                     self.clear(control);
                 }
             }
+        }
+
+        /// Shift+Delete on a selected suggestion takes it off, for the host
+        /// and on screen; then it is put back, as the settings window does.
+        /// Skipped for a user who typed the words before: their input
+        /// history would lose the entry.
+        fn suggestion_taken_off(&mut self, kind: &str, control: HWND) {
+            let name = format!("{kind}/suggestion-taken-off");
+            let client = match Client::connect(&Endpoint::new(), ClientOptions::default()) {
+                Ok(client) => client,
+                Err(error) => {
+                    self.check(&name, false, format!("no host: {error}"));
+                    return;
+                }
+            };
+            let skipped = match client.history_entries("おめでと") {
+                Ok(entries) if entries.is_empty() => None,
+                Ok(_) => Some("skipped: the words are in the input history".to_string()),
+                Err(error) => Some(format!("skipped: no input history to look at: {error}")),
+            };
+            if let Some(why) = skipped {
+                self.note(&name, why);
+                return;
+            }
+            let hidden = || {
+                let setting = client.setting(SUGGEST_HIDDEN);
+                setting.map(|setting| setting.value).unwrap_or_default()
+            };
+            let lines = |of: &str| of.lines().count();
+            let was = hidden();
+            self.clear(control);
+            type_text("omedeto");
+            let listed = wait_for(Duration::from_secs(3), list_visible);
+            press(VK_TAB);
+            chord(VK_SHIFT, VK_DELETE);
+            let phase = self.phase();
+            let taken = wait_for(Duration::from_secs(3), || hidden() != was);
+            let now = hidden();
+            let back = client.set_setting(SUGGEST_HIDDEN, &was).is_ok() && hidden() == was;
+            self.check(
+                &name,
+                listed && taken && lines(&now) == lines(&was) + 1 && back,
+                format!(
+                    "the list came: {listed}; after Tab and Shift+Delete the host has {} words \
+                     off the suggestions, {} before; the text service is `{phase}`; put back: \
+                     {back}",
+                    lines(&now),
+                    lines(&was)
+                ),
+            );
+            self.clear(control);
+        }
+
+        /// Pictures of the suggestions, with one selected and with none,
+        /// with the dark theme's colours.
+        fn suggestions_in_the_dark(&mut self, kind: &str, control: HWND) {
+            if self.screenshot.is_none() || diagnostic("theme").as_deref() == Some("high-contrast")
+            {
+                return;
+            }
+            let was = apps_theme();
+            self.clear(control);
+            type_text("arigatou");
+            wait_for(Duration::from_secs(3), list_visible);
+            // The second entry: where the look of the window is read.
+            press(VK_TAB);
+            press(VK_TAB);
+            let set = set_apps_theme(Some(0));
+            let dark = set
+                && wait_for(Duration::from_secs(5), || {
+                    window_look().is_some_and(|look| look.matches("dark"))
+                });
+            self.note(
+                &format!("{kind}/suggestions-dark"),
+                format!("switched: {set}; the window shows {}", describe_look()),
+            );
+            if dark {
+                self.theme_picture(kind, "suggestions-selected-dark");
+                self.clear(control);
+                type_text("arigatou");
+                if wait_for(Duration::from_secs(3), list_visible) {
+                    self.theme_picture(kind, "suggestions-dark");
+                }
+            }
+            let back = set_apps_theme(was);
+            self.check(
+                &format!("{kind}/suggestions-theme-back"),
+                back,
+                format!("AppsUseLightTheme back to {was:?}: {back}"),
+            );
+            self.clear(control);
         }
 
         /// The framework's keystroke manager of this thread, through which

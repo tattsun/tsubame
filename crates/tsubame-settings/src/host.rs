@@ -9,12 +9,15 @@
 //! [`UserDataHost`] is the seam. The real one is the protocol client
 //! ([`Client`]); tests can put anything behind it.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::time::Duration;
 
 use tsubame_core::UserEntry;
+use tsubame_core::user::listing::Search;
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
 use tsubame_ipc::proto::{self, ErrorCode, LessonKind, NeuralState};
+use tsubame_ipc::settings::{SUGGEST_HIDDEN, hidden_pairs, without_hidden};
 use tsubame_ipc::transport::{Endpoint, TransportError};
 
 use crate::learned::{List, Mark, Row};
@@ -136,8 +139,9 @@ pub trait UserDataHost {
     }
     /// One of the lists of what was learned, whole, the last used first,
     /// with the rows that match `search` only (protocol version 9:
-    /// `LIST_LESSONS`, `LIST_HISTORY`). [`HostError::TooOld`] from an older
-    /// host; the default says the same.
+    /// `LIST_LESSONS`, `LIST_HISTORY`; what was taken off the suggestions is
+    /// the setting `suggest.hidden`, the last taken off first).
+    /// [`HostError::TooOld`] from an older host; the default says the same.
     fn learned(&self, list: List, search: &str) -> Result<Vec<Row>, HostError> {
         let _ = (list, search);
         Err(HostError::TooOld)
@@ -148,21 +152,40 @@ pub trait UserDataHost {
         Err(HostError::TooOld)
     }
     /// Forgets one pair of a list (`FORGET_LESSON`, or `FORGET_SUGGESTION`
-    /// for the input history). Returns how many pairs went: 0 if the host
-    /// had no such pair.
+    /// for the input history; [`UserDataHost::offer_again`] for what was
+    /// taken off the suggestions). Returns how many pairs went: 0 if the
+    /// host had no such pair.
     fn forget(&self, list: List, reading: &str, text: &str) -> Result<u32, HostError> {
         let _ = (list, reading, text);
         Err(HostError::TooOld)
     }
+    /// Lets these rows of [`List::Hidden`] be suggested again. Returns how
+    /// many of them were on the list.
+    ///
+    /// The host offers again whatever a new value of the setting lacks, so
+    /// the list is read right before it is written: what the user took off
+    /// the suggestions since the window showed it stays off.
+    fn offer_again(&self, rows: &[Row]) -> Result<u32, HostError> {
+        let value = self.setting(SUGGEST_HIDDEN)?;
+        let back: HashSet<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.reading.as_str(), row.text.as_str()))
+            .collect();
+        let (stay, found) = without_hidden(&value, |reading, text| back.contains(&(reading, text)));
+        if found > 0 {
+            self.set_setting(SUGGEST_HIDDEN, &stay)?;
+        }
+        Ok(found as u32)
+    }
 }
 
 /// The kind of lesson a list of what was learned shows; `None` for the
-/// input history.
+/// lists of what is suggested.
 fn kind_of(list: List) -> Option<LessonKind> {
     match list {
         List::Spellings => Some(LessonKind::Spellings),
         List::Words => Some(LessonKind::Words),
-        List::History => None,
+        List::History | List::Hidden => None,
     }
 }
 
@@ -280,6 +303,18 @@ impl UserDataHost for Client {
         if self.protocol_version() < 9 {
             return Err(HostError::TooOld);
         }
+        if list == List::Hidden {
+            let search = Search::new(search);
+            let value = UserDataHost::setting(self, SUGGEST_HIDDEN)?;
+            return Ok(hidden_pairs(&value)
+                .filter(|(reading, text)| search.matches(reading, text))
+                .map(|(reading, text)| Row {
+                    reading: reading.to_string(),
+                    text: text.to_string(),
+                    mark: None,
+                })
+                .collect());
+        }
         Ok(match kind_of(list) {
             Some(kind) => self
                 .lessons(kind, search)?
@@ -306,6 +341,10 @@ impl UserDataHost for Client {
         if self.protocol_version() < 9 {
             return Err(HostError::TooOld);
         }
+        if list == List::Hidden {
+            let value = UserDataHost::setting(self, SUGGEST_HIDDEN)?;
+            return Ok(hidden_pairs(&value).count() as u32);
+        }
         Ok(match kind_of(list) {
             Some(kind) => self.list_lessons(kind, "", 0, 0)?.total,
             None => self.list_history("", 0, 0)?.total,
@@ -315,6 +354,13 @@ impl UserDataHost for Client {
     fn forget(&self, list: List, reading: &str, text: &str) -> Result<u32, HostError> {
         if self.protocol_version() < 9 {
             return Err(HostError::TooOld);
+        }
+        if list == List::Hidden {
+            return self.offer_again(&[Row {
+                reading: reading.to_string(),
+                text: text.to_string(),
+                mark: None,
+            }]);
         }
         Ok(match kind_of(list) {
             Some(_) => self.forget_lesson(reading, text)?,

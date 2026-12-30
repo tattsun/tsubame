@@ -2234,13 +2234,19 @@ impl State {
             }
             Request::ForgetSuggestion { reading, text } => match store(shared) {
                 Ok(store) => {
-                    let removed = store.user.forget_history(&reading, &text);
-                    if removed > 0 {
+                    // While nothing is to be kept, nothing is put on the list
+                    // of what is not suggested either.
+                    let taken = if self.keeps_nothing(shared) {
+                        store.user.forget_history(&reading, &text) > 0
+                    } else {
+                        store.user.forget_suggestion(&reading, &text)
+                    };
+                    if taken {
                         // Forgotten on disk too, now rather than in a moment.
                         store.save_soon();
                     }
                     Outcome::reply(Reply::Count {
-                        count: count(removed),
+                        count: u32::from(taken),
                     })
                 }
                 Err(code) => Outcome::error(code),
@@ -2444,7 +2450,7 @@ impl State {
             Request::Converting { on } => self.take_in_hand(shared, conn, None, Some(on)),
             Request::GetSetting { name } => {
                 let (value, user_set, generation) = match store(shared) {
-                    Ok(store) => match store.settings.get_as(&name, conn.sandboxed) {
+                    Ok(store) => match store.setting(&name, conn.sandboxed) {
                         Some(found) => found,
                         None => return Outcome::error(ErrorCode::Unsupported),
                     },

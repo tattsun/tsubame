@@ -117,6 +117,21 @@ pub(crate) struct Recorded {
     text: String,
     /// The pair as it was before, `None` if it was new.
     before: Option<(u32, u32)>,
+    /// The readings of the text that the recording put back among the
+    /// suggestions ([`super::hidden::Hidden::show`]).
+    pub(super) shown: Vec<String>,
+}
+
+impl Recorded {
+    /// The reading recorded.
+    pub(super) fn reading(&self) -> &str {
+        &self.reading
+    }
+
+    /// The text recorded.
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// The input history. See the module documentation.
@@ -203,6 +218,7 @@ impl History {
             reading: reading.to_string(),
             text: text.to_string(),
             before,
+            shown: Vec::new(),
         })
     }
 
@@ -319,6 +335,17 @@ impl History {
     /// `n`. With `next`, only those whose reading goes on after `prefix` with
     /// one of these characters, so not one whose reading is `prefix` itself.
     pub fn predict(&self, prefix: &str, next: Option<&[char]>, n: usize) -> Vec<Found> {
+        self.predict_if(prefix, next, n, |_| true)
+    }
+
+    /// [`History::predict`], of the pairs whose text `wanted` takes.
+    pub fn predict_if(
+        &self,
+        prefix: &str,
+        next: Option<&[char]>,
+        n: usize,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Vec<Found> {
         if n == 0 || prefix.is_empty() {
             return Vec::new();
         }
@@ -336,7 +363,7 @@ impl History {
             {
                 continue;
             }
-            for item in items {
+            for item in items.iter().filter(|item| wanted(&item.text)) {
                 found.push(Found {
                     reading: reading.clone(),
                     text: item.text.clone(),
@@ -464,8 +491,7 @@ impl History {
                 count += 1;
             }
         }
-        let checksum = crate::dict::fnv1a64(out.as_bytes());
-        let _ = writeln!(out, "#end\t{count}\t{checksum:016x}");
+        checksum_line(&mut out, count);
         out
     }
 
@@ -474,31 +500,8 @@ impl History {
         if text.len() > MAX_FILE_BYTES {
             return Err(HistoryFileError::TooLarge);
         }
-        let Some(rest) = text.strip_prefix(HEADER) else {
-            return Err(HistoryFileError::NotAHistoryFile);
-        };
-        if !rest.starts_with('\n') {
-            return Err(HistoryFileError::NotAHistoryFile);
-        }
-        let body_end = match text.strip_suffix('\n').and_then(|t| t.rfind('\n')) {
-            Some(at) => at + 1,
-            None => return Err(HistoryFileError::Damaged),
-        };
-        let (body, end_line) = text.split_at(body_end);
-        let mut end = end_line.trim_end_matches('\n').split('\t');
-        let (Some("#end"), Some(count), Some(checksum), None) =
-            (end.next(), end.next(), end.next(), end.next())
-        else {
-            return Err(HistoryFileError::Damaged);
-        };
-        let (Ok(count), Ok(checksum)) = (count.parse::<usize>(), u64::from_str_radix(checksum, 16))
-        else {
-            return Err(HistoryFileError::Damaged);
-        };
-        if checksum != crate::dict::fnv1a64(body.as_bytes()) {
-            return Err(HistoryFileError::Damaged);
-        }
-        let mut lines = body[HEADER.len() + 1..].lines();
+        let (body, count) = checked_lines(text, HEADER)?;
+        let mut lines = body.lines();
         let clock = match lines.next().and_then(|line| line.strip_prefix("#clock\t")) {
             Some(clock) => clock
                 .parse::<u32>()
@@ -550,10 +553,54 @@ impl History {
     }
 }
 
-/// Why a history file was not used.
+/// Ends a file whose text so far is `out` and holds `count` pairs: with the
+/// line [`checked_lines`] looks for.
+pub(super) fn checksum_line(out: &mut String, count: usize) {
+    use fmt::Write as _;
+    let checksum = crate::dict::fnv1a64(out.as_bytes());
+    let _ = writeln!(out, "#end\t{count}\t{checksum:016x}");
+}
+
+/// The lines of a file between its first, `header`, and its last, and the
+/// number of pairs the last says there are. The last line also has the
+/// checksum of all before it: a file that was cut short or altered is
+/// [`HistoryFileError::Damaged`].
+pub(super) fn checked_lines<'a>(
+    text: &'a str,
+    header: &str,
+) -> Result<(&'a str, usize), HistoryFileError> {
+    if !text
+        .strip_prefix(header)
+        .is_some_and(|rest| rest.starts_with('\n'))
+    {
+        return Err(HistoryFileError::NotAHistoryFile);
+    }
+    let body_end = match text.strip_suffix('\n').and_then(|t| t.rfind('\n')) {
+        Some(at) => at + 1,
+        None => return Err(HistoryFileError::Damaged),
+    };
+    let (body, end_line) = text.split_at(body_end);
+    let mut end = end_line.trim_end_matches('\n').split('\t');
+    let (Some("#end"), Some(count), Some(checksum), None) =
+        (end.next(), end.next(), end.next(), end.next())
+    else {
+        return Err(HistoryFileError::Damaged);
+    };
+    let (Ok(count), Ok(checksum)) = (count.parse::<usize>(), u64::from_str_radix(checksum, 16))
+    else {
+        return Err(HistoryFileError::Damaged);
+    };
+    if checksum != crate::dict::fnv1a64(body.as_bytes()) {
+        return Err(HistoryFileError::Damaged);
+    }
+    Ok((&body[header.len() + 1..], count))
+}
+
+/// Why a history file, or the file of what the user took off the
+/// suggestions ([`super::hidden`]), was not used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryFileError {
-    /// Not a history file of a version this build reads.
+    /// Not a file of the kind, of a version this build reads.
     NotAHistoryFile,
     /// The end marker is missing or does not match the contents: the file
     /// was cut short or altered.
@@ -567,7 +614,7 @@ pub enum HistoryFileError {
 impl fmt::Display for HistoryFileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            HistoryFileError::NotAHistoryFile => "not a tsubame history file",
+            HistoryFileError::NotAHistoryFile => "not a file of the kind",
             HistoryFileError::Damaged => "the history file is incomplete or was altered",
             HistoryFileError::InvalidLine => "the history file has a malformed line",
             HistoryFileError::TooLarge => "the history file is too large",

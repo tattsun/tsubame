@@ -7,6 +7,13 @@
 // form at the right of its row, in the secondary colour
 // (docs/candidate-list.md).
 //
+// The list of suggestions has a line at the bottom, smaller and paler than
+// they are, that says which key picks from it, and which takes the selected
+// suggestion off it (`tab 選択`, `⇧delete 削除`): what the core made of the
+// user's key table (docs/suggestions.md). That line, and the column of the
+// numbers, which come once an entry is selected, have their room from the
+// start: nothing moves when the user enters the list or leaves it.
+//
 // Where the phrase is, only the application knows, and it can say
 // anything: a rectangle that cannot be one is not used
 // (ClientValues.swift). Asking is a round trip to the application, for
@@ -90,6 +97,7 @@ final class CandidateWindow {
         var labels: [String?] = []
         let selected: Int?
         var footer: String?
+        var hints: [String] = []
         var numbered = true
         var spoken: String?
         if let candidates = candidates, !candidates.items.isEmpty {
@@ -102,6 +110,8 @@ final class CandidateWindow {
             rows = suggestions.items
             selected = suggestions.selected
             numbered = suggestions.selected != nil
+            footer = suggestions.hint
+            hints = suggestions.hints
             if let selected = selected, rows.indices.contains(selected) {
                 spoken = Reply.spoken(rows[selected], label: nil, place: selected + 1)
             }
@@ -116,7 +126,8 @@ final class CandidateWindow {
             announced = nil
             return
         }
-        list.set(rows: rows, labels: labels, selected: selected, numbered: numbered, footer: footer)
+        list.set(
+            rows: rows, labels: labels, selected: selected, numbered: numbered, footer: footer, hints: hints)
         wanted = true
         let index = marked?.focus.first ?? 0
         let id = ObjectIdentifier(client as AnyObject)
@@ -228,29 +239,40 @@ final class ListView: NSView {
     /// The name of each row's form, for an entry of the block; nil else.
     private var labels: [String?] = []
     private var selected: Int?
+    /// Whether the rows have their numbers. There is room for them in any
+    /// case.
     private var numbered = true
+    /// The line under the rows: the place in the candidates, at the right,
+    /// or what `hints` can say, at the left.
     private var footer: String?
+    /// Everything the line under the suggestions can say; empty for the
+    /// candidates, and for suggestions without such a line.
+    private var hints: [String] = []
 
     private let font = NSFont.systemFont(ofSize: 16)
     private let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
     private let labelFont = NSFont.systemFont(ofSize: 12)
     private let footerFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    private let hintFont = NSFont.systemFont(ofSize: 11)
     private let inset: CGFloat = 6
     private let numberWidth: CGFloat = 18
     /// Room between a row's text and its label.
     private let labelGap: CGFloat = 16
 
     private var rowHeight: CGFloat { ceil(font.ascender - font.descender + font.leading) + 6 }
-    private var footerHeight: CGFloat { footer == nil ? 0 : 18 }
+    private var footerHeight: CGFloat { footer == nil && hints.isEmpty ? 0 : 18 }
 
     override var isFlipped: Bool { true }
 
-    func set(rows: [String], labels: [String?], selected: Int?, numbered: Bool, footer: String?) {
+    func set(
+        rows: [String], labels: [String?], selected: Int?, numbered: Bool, footer: String?, hints: [String]
+    ) {
         self.rows = rows
         self.labels = rows.indices.map { labels.indices.contains($0) ? labels[$0] : nil }
         self.selected = selected
         self.numbered = numbered
         self.footer = footer
+        self.hints = hints
         needsDisplay = true
         setAccessibilityLabel(Reply.listed(rows, labels: self.labels))
     }
@@ -266,9 +288,19 @@ final class ListView: NSView {
     override var fittingSize: NSSize {
         let attributes: [NSAttributedString.Key: Any] = [.font: font]
         let widest = rows.map { ($0 as NSString).size(withAttributes: attributes).width }.max() ?? 0
-        let width = max(80, ceil(widest) + inset * 2 + (numbered ? numberWidth : 0) + 8 + labelRoom)
+        let ofHint: [NSAttributedString.Key: Any] = [.font: hintFont]
+        let hint = hints.map { ($0 as NSString).size(withAttributes: ofHint).width }.max() ?? 0
+        let width = max(80, max(ceil(widest) + labelRoom, ceil(hint)) + inset * 2 + numberWidth + 8)
         let height = rowHeight * CGFloat(rows.count) + inset * 2 + footerHeight
         return NSSize(width: min(width, 600), height: height)
+    }
+
+    /// Paler than the rows, and still read easily at its size. The secondary
+    /// colour is too close to the list's own for that, in the light and in
+    /// the dark: 3.3 and 3.1 to 1, this one 4.6 and 5.1.
+    private var hintColor: NSColor {
+        let more = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        return more ? .labelColor : .labelColor.withAlphaComponent(0.55)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -289,8 +321,8 @@ final class ListView: NSView {
                 let attributes: [NSAttributedString.Key: Any] = [.font: numberFont, .foregroundColor: secondary]
                 let size = number.size(withAttributes: attributes)
                 number.draw(at: NSPoint(x: x, y: frame.midY - size.height / 2), withAttributes: attributes)
-                x += numberWidth
             }
+            x += numberWidth
             var right = frame.maxX - 4
             if index < labels.count, let label = labels[index] {
                 let attributes: [NSAttributedString.Key: Any] = [.font: labelFont, .foregroundColor: secondary]
@@ -307,12 +339,15 @@ final class ListView: NSView {
         }
         if let footer = footer {
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: footerFont, .foregroundColor: NSColor.secondaryLabelColor,
+                .font: hints.isEmpty ? footerFont : hintFont,
+                .foregroundColor: hints.isEmpty ? NSColor.secondaryLabelColor : hintColor,
             ]
             let size = (footer as NSString).size(withAttributes: attributes)
+            // The hint starts where the rows' text does: the window grows
+            // and shrinks with the suggestions at its right.
+            let x = hints.isEmpty ? bounds.width - inset - 4 - size.width : inset + 4 + numberWidth
             (footer as NSString).draw(
-                at: NSPoint(x: bounds.width - inset - 4 - size.width, y: bounds.height - inset - footerHeight + 2),
-                withAttributes: attributes)
+                at: NSPoint(x: x, y: bounds.height - inset - footerHeight + 2), withAttributes: attributes)
         }
     }
 

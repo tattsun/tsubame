@@ -1,5 +1,6 @@
-//! The input history's file (`input-history.tsv`): in plain text on macOS
-//! and Linux, encrypted for the user on Windows (`docs/user-data.md`,
+//! The input history's file (`input-history.tsv`), and that of what the user
+//! took off the suggestions (`hidden-suggestions.tsv`), which is kept the
+//! same way ([`Names`]): in plain text on macOS and Linux, encrypted for the user on Windows (`docs/user-data.md`,
 //! "Encryption"; the form is `tsubame_ipc::store::sealed`).
 //!
 //! What is encrypted is the text the history is kept as everywhere
@@ -49,11 +50,15 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tsubame_core::user::hidden;
 use tsubame_core::user::history::MAX_FILE_BYTES;
 use tsubame_ipc::store::sealed::{self, Crypto, MAX_OVERHEAD, SealError, Secret};
 use tsubame_ipc::store::{PrivateDir, StoreError};
 
-use crate::userdata::{DAMAGED_HISTORY_FILE, HISTORY_FILE, HISTORY_UNSAVED_FILE, reason};
+use crate::userdata::{
+    DAMAGED_HIDDEN_FILE, DAMAGED_HISTORY_FILE, HIDDEN_FILE, HISTORY_FILE, HISTORY_UNSAVED_FILE,
+    reason,
+};
 
 /// The longest wait before saving the history is tried again.
 const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
@@ -87,6 +92,37 @@ impl Backoff {
     fn succeeded(&mut self) {
         *self = Backoff::default();
     }
+}
+
+/// The names of a file kept as this module says, and the most bytes of its
+/// text.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Names {
+    pub(crate) file: &'static str,
+    /// Where one that could not be used is moved.
+    pub(crate) damaged: &'static str,
+    /// The empty file that tells the settings program that it is not being
+    /// saved. What keeps one of the two files from being saved keeps the
+    /// other from it too, so the history's speaks for both.
+    unsaved: Option<&'static str>,
+    most: usize,
+}
+
+impl Names {
+    /// The input history.
+    pub(crate) const HISTORY: Names = Names {
+        file: HISTORY_FILE,
+        damaged: DAMAGED_HISTORY_FILE,
+        unsaved: Some(HISTORY_UNSAVED_FILE),
+        most: MAX_FILE_BYTES,
+    };
+    /// What the user took off the suggestions.
+    pub(crate) const HIDDEN: Names = Names {
+        file: HIDDEN_FILE,
+        damaged: DAMAGED_HIDDEN_FILE,
+        unsaved: None,
+        most: hidden::MAX_FILE_BYTES,
+    };
 }
 
 /// What the history is when it is saved.
@@ -162,18 +198,10 @@ struct Locked {
     at: Instant,
 }
 
-/// Moves a file that cannot be used out of the way.
-fn set_aside(dir: &PrivateDir) -> Found {
-    Found::Damaged {
-        set_aside: dir
-            .set_aside(HISTORY_FILE, DAMAGED_HISTORY_FILE)
-            .unwrap_or(false),
-    }
-}
-
 /// The input history's file, and what is still to be done about it.
 #[derive(Debug)]
 pub(crate) struct HistoryFile {
+    names: Names,
     /// What it is encrypted with; `None`: it is plain text.
     crypto: Option<Arc<dyn Crypto>>,
     /// The revision of the history that is on disk.
@@ -188,7 +216,7 @@ pub(crate) struct HistoryFile {
     locked: Option<Locked>,
     /// Whether to look for what else is there in plain text.
     look_for_plain: bool,
-    /// Whether [`HISTORY_UNSAVED_FILE`] may be there: from this run, or an
+    /// Whether the file of [`Names::unsaved`] may be there: from this run, or an
     /// earlier one.
     told: bool,
     saving: Backoff,
@@ -202,16 +230,21 @@ pub(crate) struct HistoryFile {
 
 impl HistoryFile {
     /// `interval` is how often the host saves.
-    pub(crate) fn new(crypto: Option<Arc<dyn Crypto>>, interval: Duration) -> HistoryFile {
+    pub(crate) fn new(
+        names: Names,
+        crypto: Option<Arc<dyn Crypto>>,
+        interval: Duration,
+    ) -> HistoryFile {
         let sealing = crypto.is_some();
         HistoryFile {
+            names,
             crypto,
             saved: 0,
             in_plain: false,
             damaged: None,
             locked: None,
             look_for_plain: sealing,
-            told: sealing,
+            told: sealing && names.unsaved.is_some(),
             saving: Backoff::default(),
             tidying: Backoff::default(),
             interval,
@@ -220,12 +253,21 @@ impl HistoryFile {
         }
     }
 
+    /// Moves a file that cannot be used out of the way.
+    fn set_aside(&self, dir: &PrivateDir) -> Found {
+        Found::Damaged {
+            set_aside: dir
+                .set_aside(self.names.file, self.names.damaged)
+                .unwrap_or(false),
+        }
+    }
+
     /// Reads the file and gives its text to `load`, which says whether it
     /// could use it. To be followed by [`HistoryFile::loaded`], unless what
     /// was made of the text is to be written in its place.
     ///
     /// The limits are those of the text, in either form: a file whose text
-    /// is larger than [`MAX_FILE_BYTES`] is [`StoreError::TooLarge`], which
+    /// is larger than [`Names::most`] is [`StoreError::TooLarge`], which
     /// is known before anything is decrypted, and `load` holds the text to
     /// the others.
     pub(crate) fn load(
@@ -234,16 +276,16 @@ impl HistoryFile {
         load: impl FnOnce(&str) -> bool,
     ) -> Result<Found, StoreError> {
         let most = match self.crypto {
-            Some(_) => MAX_FILE_BYTES + MAX_OVERHEAD,
-            None => MAX_FILE_BYTES,
+            Some(_) => self.names.most + MAX_OVERHEAD,
+            None => self.names.most,
         };
-        let Some(bytes) = dir.read(HISTORY_FILE, most)?.map(Secret::from) else {
+        let Some(bytes) = dir.read(self.names.file, most)?.map(Secret::from) else {
             return Ok(Found::Loaded);
         };
         let load = |text: &[u8]| std::str::from_utf8(text).is_ok_and(load);
         let usable = match &self.crypto {
             Some(crypto) if sealed::is_sealed(&bytes) => {
-                match sealed::unseal(&**crypto, &bytes, MAX_FILE_BYTES) {
+                match sealed::unseal(&**crypto, &bytes, self.names.most) {
                     Ok(text) => load(&text),
                     Err(SealError::TooLarge) => return Err(StoreError::TooLarge),
                     // It may in a moment. Why it does not now is not told
@@ -260,7 +302,7 @@ impl HistoryFile {
                     Err(_) => false,
                 }
             }
-            Some(_) if bytes.len() > MAX_FILE_BYTES => return Err(StoreError::TooLarge),
+            Some(_) if bytes.len() > self.names.most => return Err(StoreError::TooLarge),
             Some(_) => {
                 self.in_plain = load(&bytes);
                 if !self.in_plain {
@@ -275,7 +317,7 @@ impl HistoryFile {
         if usable {
             return Ok(Found::Loaded);
         }
-        Ok(set_aside(dir))
+        Ok(self.set_aside(dir))
     }
 
     /// The wait before a locked file is tried for the `tried + 1`st time:
@@ -303,7 +345,7 @@ impl HistoryFile {
     ) -> Option<Found> {
         let crypto = self.crypto.clone()?;
         let mut locked = self.locked.take_if(|locked| last || now >= locked.at)?;
-        let text = match sealed::unseal(&*crypto, &locked.bytes, MAX_FILE_BYTES) {
+        let text = match sealed::unseal(&*crypto, &locked.bytes, self.names.most) {
             Err(SealError::Key) if last || locked.tried + 1 < TRIES => {
                 locked.tried += 1;
                 locked.at = now + self.try_after(locked.tried);
@@ -315,7 +357,7 @@ impl HistoryFile {
         if text.is_some_and(|text| std::str::from_utf8(&text).is_ok_and(load)) {
             Some(Found::Loaded)
         } else {
-            Some(set_aside(dir))
+            Some(self.set_aside(dir))
         }
     }
 
@@ -339,10 +381,10 @@ impl HistoryFile {
         if self.crypto.is_none() {
             let mut marked = true;
             if changed && current.empty {
-                dir.remove(HISTORY_FILE)?;
+                dir.remove(self.names.file)?;
             } else if changed {
                 marked =
-                    dir.write_excluded_from_backups(HISTORY_FILE, (current.text)().as_bytes())?;
+                    dir.write_excluded_from_backups(self.names.file, (current.text)().as_bytes())?;
             }
             self.saved = current.revision;
             return Ok(marked);
@@ -354,7 +396,7 @@ impl HistoryFile {
 
         if changed && current.empty && self.damaged.is_none() {
             // Cleared: that takes no encryption, and does not wait for it.
-            dir.remove(HISTORY_FILE)?;
+            dir.remove(self.names.file)?;
             self.saved = current.revision;
             self.in_plain = false;
             self.saving.succeeded();
@@ -364,16 +406,21 @@ impl HistoryFile {
             }
             if let Err(error) = self.write_sealed(dir, current, changed) {
                 self.saving.failed(now, self.interval);
-                if self.saving.failures >= TELL_AFTER {
+                if self.saving.failures >= TELL_AFTER
+                    && let Some(unsaved) = self.names.unsaved
+                {
                     self.told = true;
                     // If this cannot be written either, nothing can be said.
-                    let _ = dir.write(HISTORY_UNSAVED_FILE, b"");
+                    let _ = dir.write(unsaved, b"");
                 }
                 return Err(error);
             }
             self.saving.succeeded();
         }
-        if self.told && dir.remove(HISTORY_UNSAVED_FILE).is_ok() {
+        if self.told
+            && let Some(unsaved) = self.names.unsaved
+            && dir.remove(unsaved).is_ok()
+        {
             self.told = false;
         }
 
@@ -395,11 +442,11 @@ impl HistoryFile {
     /// it holds was cleared.
     pub(crate) fn forget_damaged(&mut self, dir: &PrivateDir) -> Result<(), StoreError> {
         if self.damaged.is_some() || self.locked.is_some() {
-            dir.remove(HISTORY_FILE)?;
+            dir.remove(self.names.file)?;
             self.damaged = None;
             self.locked = None;
         }
-        dir.remove(DAMAGED_HISTORY_FILE).map(|_| ())
+        dir.remove(self.names.damaged).map(|_| ())
     }
 
     fn write_sealed(
@@ -416,14 +463,14 @@ impl HistoryFile {
             if self.in_plain {
                 // The plain file is about to go for this one: make sure
                 // that it can be read, by this user, with this system.
-                let back = sealed::unseal(&*crypto, &file, MAX_FILE_BYTES)?;
+                let back = sealed::unseal(&*crypto, &file, self.names.most)?;
                 if back != text {
                     return Err(SealError::Altered.into());
                 }
             }
             drop(text);
             self.step()?;
-            dir.write(HISTORY_FILE, &file)?;
+            dir.write(self.names.file, &file)?;
             self.in_plain = false;
             self.step()?;
         }
@@ -439,25 +486,25 @@ impl HistoryFile {
         };
         let copy = sealed::seal(&**crypto, bytes)?;
         self.step()?;
-        dir.write(DAMAGED_HISTORY_FILE, &copy)?;
+        dir.write(self.names.damaged, &copy)?;
         self.step()?;
-        dir.remove(HISTORY_FILE)?;
+        dir.remove(self.names.file)?;
         self.damaged = None;
         self.step()
     }
 
     /// Deletes what earlier versions left in plain text besides the file.
     fn remove_plain(&mut self, dir: &PrivateDir) -> Result<(), Failed> {
-        match dir.is_plain(DAMAGED_HISTORY_FILE) {
+        match dir.is_plain(self.names.damaged) {
             Ok(true) => {
-                dir.remove(DAMAGED_HISTORY_FILE)?;
+                dir.remove(self.names.damaged)?;
             }
             // Not a file, so nothing the host put there.
             Ok(false) | Err(StoreError::Untrusted(_)) => {}
             Err(error) => return Err(error.into()),
         }
         self.step()?;
-        for file in [HISTORY_FILE, DAMAGED_HISTORY_FILE] {
+        for file in [self.names.file, self.names.damaged] {
             dir.remove_plain_leftovers(file)?;
         }
         self.step()
@@ -552,7 +599,7 @@ mod tests {
             crypto: Option<Arc<dyn Crypto>>,
             steps: Option<u32>,
         ) -> (Option<String>, Found, HistoryFile) {
-            let mut file = HistoryFile::new(crypto, INTERVAL);
+            let mut file = HistoryFile::new(Names::HISTORY, crypto, INTERVAL);
             file.steps_left = steps;
             let mut loaded = None;
             let found = file
@@ -1049,7 +1096,7 @@ mod tests {
             let folder = Folder::new("limits");
             folder.plant(HISTORY_FILE, bytes);
             let mut kept = None;
-            let mut file = HistoryFile::new(Some(crypto()), INTERVAL);
+            let mut file = HistoryFile::new(Names::HISTORY, Some(crypto()), INTERVAL);
             let found = file.load(&folder.0, |text| {
                 kept = History::parse(text).ok().map(|history| history.len());
                 kept.is_some()

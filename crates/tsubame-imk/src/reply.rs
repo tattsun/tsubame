@@ -20,6 +20,11 @@
 //! now stands for. `labels` has one entry per item: the name of its form
 //! for an entry of the block of character forms at the bottom of every
 //! list (`すべてカタカナ`, `docs/candidate-list.md`), `null` for the others.
+//! `suggestions` has, besides its items, what the line at the bottom of the
+//! list says now (`hint`, `null` for nothing) and everything it can say
+//! while the list is up (`hints`), so that the window can keep room for it:
+//! `{"items": ["日本"], "selected": null, "hint": "tab 選択",
+//! "hints": ["tab 選択", "⇧delete 削除"]}`.
 //! `direct` says that the application is one where nothing is converted
 //! (the input menu's このアプリでは直接入力); `said`, after an item of the
 //! input menu, what to tell the user.
@@ -170,6 +175,11 @@ impl Reply {
                     }
                     None => out.push_str("null"),
                 }
+                out.push_str(",\"hint\":");
+                optional_string(&mut out, list.hint());
+                out.push_str(",\"hints\":");
+                let hints = [&list.hints.choose, &list.hints.remove];
+                strings(&mut out, hints.into_iter().flatten());
                 out.push('}');
             }
         }
@@ -218,9 +228,9 @@ fn optional_string(out: &mut String, text: Option<&str>) {
     }
 }
 
-fn strings(out: &mut String, items: &[String]) {
+fn strings<'a>(out: &mut String, items: impl IntoIterator<Item = &'a String>) {
     out.push('[');
-    for (i, item) in items.iter().enumerate() {
+    for (i, item) in items.into_iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
@@ -252,7 +262,8 @@ pub(crate) fn string(out: &mut String, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tsubame_frontend::Span;
+    use std::sync::Arc;
+    use tsubame_frontend::{Hints, Span};
 
     #[test]
     fn nothing_to_tell_is_a_small_object() {
@@ -317,6 +328,41 @@ mod tests {
             "{json}"
         );
         assert!(json.contains("\"poll\":25"), "{json}");
+    }
+
+    /// The line under the suggestions, as the window is to draw it now and
+    /// as it has to keep room for it.
+    #[test]
+    fn suggestions_come_with_the_line_under_them() {
+        let json = |selected, removable: bool, hints: Hints| {
+            let reply = Reply {
+                suggestions: Some(SuggestionList {
+                    items: vec!["日本".to_string()],
+                    selected,
+                    removable: vec![removable],
+                    hints: Arc::new(hints),
+                }),
+                ..Reply::default()
+            };
+            let json = reply.to_json();
+            let start = json.find("\"suggestions\":").unwrap();
+            let end = json.find(",\"mode\"").unwrap();
+            json[start..end].to_string()
+        };
+        let hints = Hints {
+            choose: Some("tab 選択".to_string()),
+            remove: Some("⇧delete 削除".to_string()),
+        };
+        assert_eq!(
+            json(None, true, hints.clone()),
+            "\"suggestions\":{\"items\":[\"日本\"],\"selected\":null,\"hint\":\"tab 選択\",\
+             \"hints\":[\"tab 選択\",\"⇧delete 削除\"]}"
+        );
+        assert!(
+            json(Some(0), true, hints.clone()).contains("\"hint\":\"⇧delete 削除\",\"hints\":[")
+        );
+        assert!(json(Some(0), false, hints).contains("\"hint\":null,\"hints\":[\"tab"));
+        assert!(json(None, true, Hints::default()).ends_with("\"hint\":null,\"hints\":[]}"));
     }
 
     #[test]

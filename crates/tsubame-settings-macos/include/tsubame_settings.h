@@ -56,11 +56,13 @@ char *tsubame_settings_edit_word(uint32_t row, const char *word, const char *rea
 char *tsubame_settings_delete_words(const uint32_t *rows, size_t count);
 
 // List `list` of what was learned (0: what conversions taught, 1: the words
-// learned, 2: the input history), searched for `search` (NULL: as it was);
-// with `reload`, read from the host first. NULL for another number.
+// learned, 2: the input history, 3: what was taken off the suggestions),
+// searched for `search` (NULL: as it was); with `reload`, read from the host
+// first. NULL for another number.
 char *tsubame_settings_learned(uint32_t list, const char *search, bool reload);
 
-// Forgets the `count` rows at `rows` of list `list`, the one open.
+// Forgets the `count` rows at `rows` of list `list`, the one open (list 3:
+// puts them back among the suggestions).
 char *tsubame_settings_forget(uint32_t list, const uint32_t *rows, size_t count);
 
 // The list's window closed: the core keeps nothing of it.

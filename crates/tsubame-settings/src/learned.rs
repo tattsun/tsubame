@@ -1,7 +1,8 @@
 //! The lists of what tsubame learned and kept, as the settings program
 //! shows them (protocol version 9): the spellings learned from
 //! conversions, the words learned from commits, and the input history. The
-//! user reads them and forgets what they choose, one pair at a time.
+//! user reads them and forgets what they choose, one pair at a time. A
+//! fourth list has what the user took off the suggestions, to put back.
 //!
 //! A list is read from the host only when the user asks to see it, and is
 //! not kept after its window closes. What it holds is the user's typing: no
@@ -9,7 +10,8 @@
 //!
 //! Forgetting is final. The host removes the pair from what it converts
 //! with at once, and from its file at the next save, which it makes at once
-//! for this (docs/user-data.md).
+//! for this (docs/user-data.md). Putting back is not: the word is suggested
+//! again, and can be taken off again.
 
 use std::fmt;
 
@@ -26,10 +28,21 @@ pub enum List {
     Words,
     /// The input history: what was committed, which suggestions come from.
     History,
+    /// What the user took off the suggestions although a dictionary has it
+    /// (the setting `suggest.hidden`). A host older than the setting has no
+    /// such list.
+    Hidden,
 }
 
 impl List {
-    pub const ALL: [List; 3] = [List::Spellings, List::Words, List::History];
+    pub const ALL: [List; 4] = [List::Spellings, List::Words, List::History, List::Hidden];
+
+    /// Whether taking a row off this list loses it for good, so that the
+    /// window asks first. A row of [`List::Hidden`] goes back to the
+    /// suggestions, from where it can be taken off again.
+    pub fn is_final(self) -> bool {
+        self != List::Hidden
+    }
 }
 
 /// What a learned spelling does in conversions.
@@ -68,7 +81,7 @@ impl Column {
     pub fn of(list: List) -> &'static [Column] {
         match list {
             List::Spellings => &[Column::Reading, Column::Text, Column::Mark],
-            List::Words | List::History => &[Column::Reading, Column::Text],
+            List::Words | List::History | List::Hidden => &[Column::Reading, Column::Text],
         }
     }
 }
@@ -189,10 +202,11 @@ impl LearnedList {
         }
     }
 
-    /// Forgets the rows at `indices` (rows shown), then reads the list
-    /// again. Returns how many pairs the host forgot: fewer than asked if
-    /// some were already gone. A failure part of the way leaves forgotten
-    /// what was forgotten until then; the list is read again either way.
+    /// Forgets the rows at `indices` (rows shown), or puts them back among
+    /// the suggestions ([`List::Hidden`]), then reads the list again.
+    /// Returns how many pairs went: fewer than asked if some were already
+    /// gone. A failure part of the way leaves forgotten what was forgotten
+    /// until then; the list is read again either way.
     pub fn forget(
         &mut self,
         host: &dyn UserDataHost,
@@ -204,12 +218,17 @@ impl LearnedList {
             .collect();
         let mut forgotten = 0;
         let mut result = Ok(());
-        for row in &doomed {
-            match host.forget(self.list, &row.reading, &row.text) {
-                Ok(n) => forgotten += n as usize,
-                Err(error) => {
-                    result = Err(error);
-                    break;
+        if self.list == List::Hidden {
+            // The whole list is one value: all rows at once.
+            result = host.offer_again(&doomed).map(|n| forgotten = n as usize);
+        } else {
+            for row in &doomed {
+                match host.forget(self.list, &row.reading, &row.text) {
+                    Ok(n) => forgotten += n as usize,
+                    Err(error) => {
+                        result = Err(error);
+                        break;
+                    }
                 }
             }
         }
@@ -227,16 +246,19 @@ pub(crate) mod tests {
     use super::*;
     use crate::host::{Neural, Status};
     use tsubame_core::UserEntry;
+    use tsubame_ipc::settings::SUGGEST_HIDDEN;
 
-    /// A host in memory with the three lists, the last used first, that
-    /// searches as the core does for these tests' pairs (by substring).
+    /// A host in memory with the lists, the last used first, that searches
+    /// as the core does for these tests' pairs (by substring).
     #[derive(Default)]
     pub(crate) struct ListHost {
-        pub lists: RefCell<[Vec<Row>; 3]>,
+        pub lists: RefCell<[Vec<Row>; 4]>,
         /// Fail every forgetting after this many more.
         pub forgets_left: Cell<Option<usize>>,
         /// Answer as a host before protocol version 9.
         pub old: Cell<bool>,
+        /// Answer as a host of version 13 that hides nothing yet.
+        pub without_hidden: Cell<bool>,
     }
 
     fn at(list: List) -> usize {
@@ -286,14 +308,24 @@ pub(crate) mod tests {
         fn neural(&self) -> Result<Neural, HostError> {
             Err(HostError::TooOld)
         }
-        fn setting(&self, _: &str) -> Result<String, HostError> {
-            Err(HostError::TooOld)
+        fn setting(&self, name: &str) -> Result<String, HostError> {
+            if name != SUGGEST_HIDDEN || self.old.get() || self.without_hidden.get() {
+                return Err(HostError::TooOld);
+            }
+            Ok(self.lists.borrow()[at(List::Hidden)]
+                .iter()
+                .map(|row| format!("{}\t{}\n", row.reading, row.text))
+                .collect())
         }
-        fn set_setting(&self, _: &str, _: &str) -> Result<(), HostError> {
-            Err(HostError::TooOld)
+        fn set_setting(&self, name: &str, value: &str) -> Result<(), HostError> {
+            self.setting(name)?;
+            // As the host does: a list can only get shorter.
+            self.lists.borrow_mut()[at(List::Hidden)]
+                .retain(|row| value.contains(&format!("{}\t{}\n", row.reading, row.text)));
+            Ok(())
         }
         fn learned(&self, list: List, search: &str) -> Result<Vec<Row>, HostError> {
-            if self.old.get() {
+            if self.old.get() || (list == List::Hidden && self.without_hidden.get()) {
                 return Err(HostError::TooOld);
             }
             let search = search.trim();
@@ -304,7 +336,7 @@ pub(crate) mod tests {
                 .collect())
         }
         fn learned_total(&self, list: List) -> Result<u32, HostError> {
-            if self.old.get() {
+            if self.old.get() || (list == List::Hidden && self.without_hidden.get()) {
                 return Err(HostError::TooOld);
             }
             Ok(self.lists.borrow()[at(list)].len() as u32)
@@ -378,6 +410,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_was_taken_off_the_suggestions_is_put_back() {
+        let host = ListHost::with(
+            List::Hidden,
+            &[
+                ("にほん", "二本", 0),
+                ("さかな", "魚", 0),
+                ("にほん", "日本", 0),
+            ],
+        );
+        let mut list = LearnedList::new(List::Hidden);
+        list.set_search(&host, "にほん").unwrap();
+        assert_eq!((texts(&list), list.total()), (vec!["二本", "日本"], 3));
+        assert_eq!(list.row(0).unwrap().mark, None);
+        // Taken off since the window read the list: it stays off.
+        host.lists.borrow_mut()[at(List::Hidden)].push(Row {
+            reading: "つばめ".into(),
+            text: "燕".into(),
+            mark: None,
+        });
+        assert_eq!(list.forget(&host, &[1]).unwrap(), 1);
+        assert_eq!((texts(&list), list.total()), (vec!["二本"], 3));
+        list.set_search(&host, "").unwrap();
+        assert_eq!(texts(&list), ["二本", "魚", "燕"]);
+        assert_eq!(list.forget(&host, &[0, 1, 2]).unwrap(), 3);
+        assert_eq!((list.len(), list.total()), (0, 0));
+        // Nothing is lost by it, so nothing is asked.
+        assert_eq!(List::ALL.map(List::is_final), [true, true, true, false]);
+
+        host.without_hidden.set(true);
+        assert_eq!(list.load(&host), Err(HostError::TooOld));
+    }
+
+    #[test]
     fn an_old_host_shows_nothing_and_says_why() {
         let host = ListHost::with(List::Words, &[("つばめ", "ツバメ", -1)]);
         let mut list = LearnedList::new(List::Words);
@@ -406,5 +471,6 @@ pub(crate) mod tests {
         assert_eq!(Mark::of(1), Mark::Avoided);
         assert_eq!(Column::of(List::Spellings).len(), 3);
         assert_eq!(Column::of(List::History), [Column::Reading, Column::Text]);
+        assert_eq!(Column::of(List::Hidden), [Column::Reading, Column::Text]);
     }
 }

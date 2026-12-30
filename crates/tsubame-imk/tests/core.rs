@@ -532,6 +532,49 @@ fn suggestions_are_offered_and_what_is_chosen_is_learned() {
     assert_eq!(rig.marked, "ネコ", "what was chosen is learned");
 }
 
+/// The delete key of a Mac with Shift takes the selected suggestion off for
+/// good, and so does the one that deletes forwards (Fn with it on a
+/// notebook); with nothing selected neither does. The line under the list
+/// says the keys as a Mac has them.
+#[test]
+fn shift_delete_takes_a_suggestion_off_and_the_list_says_so() {
+    let mut rig = Rig::new();
+    let line = |reply: &Reply| {
+        let list = reply.suggestions.as_ref().expect("suggestions are shown");
+        list.hint().map(str::to_string)
+    };
+    rig.type_keys("nih");
+    let reply = rig.press(letter_code('o'), 0, "o");
+    assert_eq!(suggested(&reply), ["日本", "日本語"]);
+    assert_eq!(line(&reply).as_deref(), Some("tab 選択"));
+
+    let reply = rig.press(code::TAB, 0, "\t");
+    assert_eq!(rig.marked, "日本");
+    assert_eq!(line(&reply).as_deref(), Some("⇧delete 削除"));
+    let reply = rig.press(code::DELETE, flags::SHIFT, "\u{7f}");
+    assert!(reply.eaten && reply.changed && reply.commit.is_none());
+    assert_eq!(suggested(&reply), ["日本語"]);
+    assert_eq!(rig.marked, "日本語");
+    // The other one, with the flag macOS sets for Fn.
+    let reply = rig.press(
+        code::FORWARD_DELETE,
+        flags::SHIFT | flags::FUNCTION,
+        "\u{f728}",
+    );
+    assert!(reply.suggestions.is_none());
+    assert_eq!(rig.marked, "にほ");
+
+    // Neither is suggested again, and Space still converts to them.
+    rig.press(code::ESCAPE, 0, "\u{1b}");
+    rig.type_keys("nih");
+    let reply = rig.press(letter_code('o'), 0, "o");
+    assert!(reply.suggestions.is_none());
+    rig.type_keys("nn");
+    rig.space();
+    assert_eq!(rig.marked, "日本");
+    assert_eq!(rig.document, "");
+}
+
 #[test]
 fn a_composition_the_client_ended_is_forgotten() {
     let mut rig = Rig::new();

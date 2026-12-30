@@ -621,8 +621,9 @@ impl Client {
         }
     }
 
-    /// Protocol 6. Removes `text` for `reading` from the input history.
-    /// Returns how many entries went: 0 or 1.
+    /// Protocol 6. Takes `text` for `reading` off the suggestions: out of
+    /// the input history, and out of what the dictionaries suggest. Returns
+    /// 1, or 0 if nothing suggests it.
     pub fn forget_suggestion(&self, reading: &str, text: &str) -> Result<u32, ClientError> {
         self.count(&Request::ForgetSuggestion {
             reading: reading.to_string(),

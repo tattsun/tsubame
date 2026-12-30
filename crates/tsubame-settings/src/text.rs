@@ -82,6 +82,7 @@ pub enum T {
     GroupSuggest,
     SuggestToggle,
     SuggestHelp,
+    SuggestHelpMac,
     SuggestCountLabel,
     SuggestMinCharsLabel,
     SuggestHistoryToggle,
@@ -119,6 +120,7 @@ pub enum T {
     ShowSpellings,
     ShowWords,
     ShowHistory,
+    ShowHidden,
     OpenDataFolder,
     SafetyModel,
     SafetyNetwork,
@@ -127,12 +129,16 @@ pub enum T {
     SpellingsTitle,
     WordsTitle,
     HistoryTitle,
+    HiddenTitle,
     SpellingsNote,
     WordsNote,
     HistoryNote,
+    HiddenNote,
     LearnedListLabel,
     LearnedEmpty,
     HistoryEmpty,
+    HiddenEmpty,
+    PutBack,
     MarkPreferred,
     MarkAvoided,
     // Buttons and labels used in several windows.
@@ -292,7 +298,11 @@ impl T {
             T::SuggestToggle => "入力中にサジェストを表示する(&G)",
             T::SuggestHelp => {
                 "入力している読みで始まる語句を、変換する前に一覧で表示します。Tab か ↓ で選び、\
-                 Enter で確定します。"
+                 Enter で確定します。要らない候補は、選んで Shift+Delete を押すと消せます。"
+            }
+            T::SuggestHelpMac => {
+                "入力している読みで始まる語句を、変換する前に一覧で表示します。tab か ↓ で選び、\
+                 return で確定します。要らない候補は、選んで ⇧delete を押すと消せます。"
             }
             T::SuggestCountLabel => "表示する件数(&N):",
             T::SuggestMinCharsLabel => "表示するまでの文字数(&F):",
@@ -305,7 +315,8 @@ impl T {
             T::ClearHistory => "入力履歴を消去(&H)...",
             T::ClearHistoryConfirm => {
                 "入力履歴をすべて消去します。これまでに確定した語句は、辞書にあるものを除いて、\
-                 サジェストに出なくなります。元に戻すことはできません。よろしいですか?"
+                 サジェストに出なくなります。サジェストから消した候補は、また出るようになります。\
+                 元に戻すことはできません。よろしいですか?"
             }
             T::ClearHistoryDone => "入力履歴を消去しました。",
             T::GroupLive => "ライブ変換",
@@ -348,7 +359,8 @@ impl T {
             }
             T::ClearLearning => "学習した内容を消去(&C)...",
             T::ClearLearningConfirm => {
-                "学習した内容と入力履歴をすべて消去します。元に戻すことはできません。よろしいですか?"
+                "学習した内容と入力履歴をすべて消去します。サジェストから消した候補は、また出るように\
+                 なります。元に戻すことはできません。よろしいですか?"
             }
             T::ClearLearningDone => "学習した内容を消去しました。",
             T::AddWord => "単語の登録(&W)...",
@@ -364,6 +376,7 @@ impl T {
             T::ShowSpellings => "変換で覚えたことを表示する(&S)...",
             T::ShowWords => "覚えた言葉を表示する(&W)...",
             T::ShowHistory => "入力履歴を表示する(&Y)...",
+            T::ShowHidden => "サジェストから消した候補を表示する(&G)...",
             T::OpenDataFolder => "保存場所のフォルダーを開く(&O)",
             T::SafetyModel => "言語モデル",
             T::SafetyNetwork => "通信",
@@ -372,6 +385,7 @@ impl T {
             T::SpellingsTitle => "変換で覚えたこと - tsubame",
             T::WordsTitle => "覚えた言葉 - tsubame",
             T::HistoryTitle => "入力履歴 - tsubame",
+            T::HiddenTitle => "サジェストから消した候補 - tsubame",
             T::SpellingsNote => {
                 "「よく使う」は変換で選んだ表記、「使わない」は先に出ていたのに選ばなかった表記です。\
                  同じ読みの行をすべて削除すると、その読みは覚える前の変換に戻ります。"
@@ -381,12 +395,18 @@ impl T {
                  「変換で覚えたこと」にある同じ読みの行は残ります。"
             }
             T::HistoryNote => {
-                "確定した語句で、サジェストに使います。削除すると、入力履歴からはサジェストに\
-                 出なくなります。"
+                "確定した語句で、サジェストに使います。削除すると、サジェストに出なくなります。\
+                 辞書にもある語は「サジェストから消した候補」に移るので、あとから戻せます。"
+            }
+            T::HiddenNote => {
+                "サジェストで消した候補のうち、辞書にある語です。ふだんの変換には出ます。「戻す」を\
+                 押すか、その語を自分で入力して確定すると、またサジェストに出ます。"
             }
             T::LearnedListLabel => "一覧(&L):",
             T::LearnedEmpty => "まだ何も覚えていません。",
             T::HistoryEmpty => "入力履歴はまだありません。",
+            T::HiddenEmpty => "サジェストから消した候補はありません。",
+            T::PutBack => "戻す(&R)",
             T::MarkPreferred => "よく使う",
             T::MarkAvoided => "使わない",
 
@@ -653,6 +673,7 @@ pub fn item_label(lang: Lang, item: Item) -> &'static str {
         Item::Action(Action::ShowLearned(List::Spellings)) => T::ShowSpellings,
         Item::Action(Action::ShowLearned(List::Words)) => T::ShowWords,
         Item::Action(Action::ShowLearned(List::History)) => T::ShowHistory,
+        Item::Action(Action::ShowLearned(List::Hidden)) => T::ShowHidden,
         Item::Action(Action::OpenDataFolder) => T::OpenDataFolder,
         Item::Safety(Safety::Model) => T::SafetyModel,
         Item::Safety(Safety::Network) => T::SafetyNetwork,
@@ -789,6 +810,7 @@ pub fn item_help_on(lang: Lang, system: System, item: Item) -> Option<&'static s
         Item::Choice(Choice::InputMethod) => T::InputMethodHelpMac,
         Item::Choice(Choice::KeyPreset) => T::KeyPresetHelpMac,
         Item::Toggle(Toggle::LiveConversion) => T::LiveHelpMac,
+        Item::Toggle(Toggle::Suggest) => T::SuggestHelpMac,
         Item::Choice(Choice::LivePreset) => T::LivePresetHelpMac,
         Item::Updates => T::UpdatesHelpMac,
         // It says how the taskbar's menu switches it.
@@ -1572,7 +1594,8 @@ pub fn import_outcome(lang: Lang, outcome: &Outcome, left: usize) -> Vec<String>
     lines
 }
 
-/// The sizes of the three lists of what was learned, in one line.
+/// The sizes of the lists of what was learned, in one line. What was taken
+/// off the suggestions is left out for a host that has no such list.
 pub fn learned_sizes(lang: Lang, settings: &Settings) -> String {
     let Lang::Ja = lang;
     let size = |list| settings.learned(list).map(|n| number(n as usize));
@@ -1581,9 +1604,14 @@ pub fn learned_sizes(lang: Lang, settings: &Settings) -> String {
         size(List::Words),
         size(List::History),
     ) {
-        (Some(spellings), Some(words), Some(history)) => format!(
-            "変換で覚えたこと: {spellings} 件、覚えた言葉: {words} 件、入力履歴: {history} 件"
-        ),
+        (Some(spellings), Some(words), Some(history)) => {
+            let hidden = size(List::Hidden).map_or_else(String::new, |hidden| {
+                format!("、サジェストから消した候補: {hidden} 件")
+            });
+            format!(
+                "変換で覚えたこと: {spellings} 件、覚えた言葉: {words} 件、入力履歴: {history} 件{hidden}"
+            )
+        }
         _ => "件数は、エンジンにつながると表示します。".to_string(),
     }
 }
@@ -1594,6 +1622,7 @@ pub fn list_title(lang: Lang, list: List) -> &'static str {
         List::Spellings => T::SpellingsTitle,
         List::Words => T::WordsTitle,
         List::History => T::HistoryTitle,
+        List::Hidden => T::HiddenTitle,
     }
     .get(lang)
 }
@@ -1604,6 +1633,7 @@ pub fn list_note(lang: Lang, list: List) -> &'static str {
         List::Spellings => T::SpellingsNote,
         List::Words => T::WordsNote,
         List::History => T::HistoryNote,
+        List::Hidden => T::HiddenNote,
     }
     .get(lang)
 }
@@ -1613,6 +1643,7 @@ pub fn list_empty(lang: Lang, list: List) -> &'static str {
     match list {
         List::Spellings | List::Words => T::LearnedEmpty,
         List::History => T::HistoryEmpty,
+        List::Hidden => T::HiddenEmpty,
     }
     .get(lang)
 }
@@ -1624,6 +1655,7 @@ pub fn list_column(lang: Lang, list: List, column: ListColumn) -> &'static str {
         (Lang::Ja, List::Spellings, ListColumn::Text) => "表記",
         (Lang::Ja, List::Words, ListColumn::Text) => "言葉",
         (Lang::Ja, List::History, ListColumn::Text) => "確定した語句",
+        (Lang::Ja, List::Hidden, ListColumn::Text) => "候補",
         (Lang::Ja, _, ListColumn::Mark) => "使い方",
     }
 }
@@ -1647,7 +1679,16 @@ pub fn list_rows(lang: Lang, shown: usize, total: usize) -> String {
     }
 }
 
-/// The question before forgetting `n` pairs of a list.
+/// The button that takes the chosen rows off a list.
+pub fn list_button(list: List) -> T {
+    match list {
+        List::Spellings | List::Words | List::History => T::Delete,
+        List::Hidden => T::PutBack,
+    }
+}
+
+/// The question before forgetting `n` pairs of a list
+/// ([`List::is_final`]).
 pub fn forget_confirm(lang: Lang, n: usize) -> String {
     let Lang::Ja = lang;
     format!(
@@ -1656,9 +1697,15 @@ pub fn forget_confirm(lang: Lang, n: usize) -> String {
     )
 }
 
-pub fn forgotten(lang: Lang, n: usize) -> String {
+/// What a list's window says once `n` pairs are off it.
+pub fn forgotten(lang: Lang, list: List, n: usize) -> String {
     let Lang::Ja = lang;
-    format!("{} 件を忘れました。", number(n))
+    match list {
+        List::Spellings | List::Words | List::History => {
+            format!("{} 件を忘れました。", number(n))
+        }
+        List::Hidden => format!("{} 件を戻しました。またサジェストに出ます。", number(n)),
+    }
 }
 
 /// The files of the user's data, each with what it holds, as
@@ -1667,6 +1714,7 @@ const DATA_FILES: &[(&str, &str)] = &[
     ("user-dictionary.tsv", "登録した単語"),
     ("learning.tsv", "変換で覚えたことと、覚えた言葉"),
     ("input-history.tsv", "入力履歴"),
+    ("hidden-suggestions.tsv", "サジェストから消した候補"),
     ("settings.tsv", "変更した設定"),
     ("keys.tsv、romaji.tsv", "自分のキー設定と、ローマ字テーブル"),
     (
@@ -1679,8 +1727,8 @@ const DATA_FILES: &[(&str, &str)] = &[
     ),
 ];
 
-/// The one of them that is encrypted on Windows.
-const ENCRYPTED_FILE: &str = "input-history.tsv";
+/// The ones of them that are encrypted on Windows.
+const ENCRYPTED_FILES: [&str; 2] = ["input-history.tsv", "hidden-suggestions.tsv"];
 
 /// Windows only: elsewhere private mode ends with the host.
 const PRIVATE_FILE: (&str, &str) = (
@@ -1802,7 +1850,7 @@ fn storage_state(system: System, settings: &Settings) -> Vec<String> {
     }
     let private = (system == System::Windows).then_some(&PRIVATE_FILE);
     lines.extend(DATA_FILES.iter().chain(private).map(|&(name, holds)| {
-        let encrypted = system == System::Windows && name == ENCRYPTED_FILE;
+        let encrypted = system == System::Windows && ENCRYPTED_FILES.contains(&name);
         let how = if encrypted {
             "(暗号化して保存)"
         } else {
@@ -2355,14 +2403,16 @@ mod tests {
         use tsubame_host::private::RECORD_FILE;
         use tsubame_host::settings::SETTINGS_FILE;
         use tsubame_host::userdata::{
-            DAMAGED_DICTIONARY_FILE, DAMAGED_HISTORY_FILE, DAMAGED_LEARNING_FILE, DICTIONARY_FILE,
-            HISTORY_FILE, LEARNING_FILE, LEARNING_OFF_FILE, UNREPAIRED_DICTIONARY_FILE,
+            DAMAGED_DICTIONARY_FILE, DAMAGED_HIDDEN_FILE, DAMAGED_HISTORY_FILE,
+            DAMAGED_LEARNING_FILE, DICTIONARY_FILE, HIDDEN_FILE, HISTORY_FILE, LEARNING_FILE,
+            LEARNING_OFF_FILE, UNREPAIRED_DICTIONARY_FILE,
         };
         for name in [
             DICTIONARY_FILE,
             LEARNING_FILE,
             LEARNING_OFF_FILE,
             HISTORY_FILE,
+            HIDDEN_FILE,
             SETTINGS_FILE,
             RECORD_FILE,
         ] {
@@ -2379,6 +2429,7 @@ mod tests {
         for name in [
             DAMAGED_DICTIONARY_FILE,
             DAMAGED_HISTORY_FILE,
+            DAMAGED_HIDDEN_FILE,
             DAMAGED_LEARNING_FILE,
             UNREPAIRED_DICTIONARY_FILE,
         ] {
@@ -2386,10 +2437,14 @@ mod tests {
             assert!(said.contains(suffix), "{name}");
         }
         assert!(said.lines().count() <= safety_lines(Safety::Storage));
-        // The one that is encrypted, where it is.
-        let encrypted = format!("{HISTORY_FILE}: 入力履歴(暗号化して保存)");
-        assert!(said.lines().any(|line| line == encrypted), "{said}");
-        assert_eq!(said.matches("暗号化").count(), 1);
+        // The two that are encrypted, where they are.
+        for encrypted in [
+            format!("{HISTORY_FILE}: 入力履歴(暗号化して保存)"),
+            format!("{HIDDEN_FILE}: サジェストから消した候補(暗号化して保存)"),
+        ] {
+            assert!(said.lines().any(|line| line == encrypted), "{said}");
+        }
+        assert_eq!(said.matches("暗号化").count(), 2);
         let mac = safety_on(Lang::Ja, System::MacOs, Safety::Storage, &settings);
         assert!(!mac.contains("暗号化"), "{mac}");
     }
@@ -2456,6 +2511,7 @@ mod tests {
             T::ShowSpellings,
             T::ShowWords,
             T::ShowHistory,
+            T::ShowHidden,
             T::OpenDataFolder,
             T::SafetyModel,
             T::SafetyNetwork,
@@ -2464,12 +2520,16 @@ mod tests {
             T::SpellingsTitle,
             T::WordsTitle,
             T::HistoryTitle,
+            T::HiddenTitle,
             T::SpellingsNote,
             T::WordsNote,
             T::HistoryNote,
+            T::HiddenNote,
             T::LearnedListLabel,
             T::LearnedEmpty,
             T::HistoryEmpty,
+            T::HiddenEmpty,
+            T::PutBack,
             T::MarkPreferred,
             T::MarkAvoided,
         ]
@@ -2528,7 +2588,7 @@ mod tests {
             said.push(updates_page(Lang::Ja, Some(&updates), &Now::Quiet, "0.1.0"));
         }
         said.push(forget_confirm(Lang::Ja, 3));
-        said.push(forgotten(Lang::Ja, 3));
+        said.extend(List::ALL.map(|list| forgotten(Lang::Ja, list, 3)));
         for text in &said {
             for banned in ["閉じ込", "仕切り"] {
                 assert!(!text.contains(banned), "{banned} in {text}");
@@ -2684,6 +2744,13 @@ mod tests {
             T::ImportStart,
             T::ImportStop,
             T::FirstRunLater,
+            T::ShowSpellings,
+            T::ShowWords,
+            T::ShowHistory,
+            T::ShowHidden,
+            T::OpenDataFolder,
+            T::LearnedListLabel,
+            T::PutBack,
         ];
         let mut keys = Vec::new();
         for t in all {
@@ -2695,7 +2762,17 @@ mod tests {
             keys.push((t, key));
         }
         // Within one window no two controls share a key.
-        let windows: [&[T]; 8] = [
+        let windows: [&[T]; 11] = [
+            // The page 「覚えたこと」, and the windows of its lists.
+            &[
+                T::ShowSpellings,
+                T::ShowWords,
+                T::ShowHistory,
+                T::ShowHidden,
+                T::OpenDataFolder,
+            ],
+            &[T::SearchLabel, T::LearnedListLabel, T::Delete],
+            &[T::SearchLabel, T::LearnedListLabel, T::PutBack],
             &[
                 T::LearningToggle,
                 T::PrivateModeToggle,

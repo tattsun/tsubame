@@ -55,7 +55,10 @@ struct LearnedScreen: Decodable, Sendable {
     let empty: String
     let message: String?
     let failed: Bool
+    /// The button that takes rows off the list, and whether to ask first:
+    /// what goes back to the suggestions is not lost.
     let delete: String
+    let asks: Bool
     let close: String
     let cancel: String
 }

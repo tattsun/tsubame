@@ -124,7 +124,7 @@ pub enum Counter {
     SuggestionsShown,
     /// A suggestion was committed.
     SuggestionsCommitted,
-    /// A suggestion was removed from the input history (Ctrl+Delete).
+    /// A suggestion was taken off (Shift+Delete).
     SuggestionsForgotten,
     /// A display of a live composition pushed by the host was taken (a
     /// pause converted, the model answered).

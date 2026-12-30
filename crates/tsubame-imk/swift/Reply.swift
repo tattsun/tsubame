@@ -56,6 +56,14 @@ struct Reply: Decodable {
     struct Suggestions: Decodable {
         let items: [String]
         let selected: Int?
+        /// What the line at the bottom of the list says now: the key that
+        /// picks from it, or the one that takes the selected item off it.
+        /// Null for nothing.
+        let hint: String?
+        /// Everything that line can say while the list is up. The window
+        /// keeps room for the widest, so that it does not change its size
+        /// as the user goes through the list. Empty: there is no such line.
+        let hints: [String]
     }
 
     let eaten: Bool

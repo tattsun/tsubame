@@ -156,6 +156,9 @@ pub struct Spy {
     /// every display the host sends (and as verified), as a host whose
     /// model wrote them otherwise than the dictionary would.
     pub model_changed: Option<String>,
+    /// Texts the host says it took nothing off for, as one of an earlier
+    /// version does for a dictionary's word.
+    pub stays: Vec<String>,
 }
 
 impl Spy {
@@ -333,6 +336,10 @@ impl Engine for Spy {
 
     fn forget_suggestion(&mut self, reading: &str, text: &str) -> Result<u32, EngineError> {
         let call = Call::ForgetSuggestion(reading.to_string(), text.to_string());
+        if self.stays.iter().any(|stays| stays == text) {
+            self.calls.push(call);
+            return Ok(0);
+        }
         self.intercept_2(call, |e| e.forget_suggestion(reading, text))
     }
 
@@ -613,6 +620,7 @@ impl Rig {
                 pushed_display: None,
                 unsure: None,
                 model_changed: None,
+                stays: Vec::new(),
             },
             machine: Machine::new(true),
             document: String::new(),

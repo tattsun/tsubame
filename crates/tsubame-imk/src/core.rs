@@ -20,7 +20,7 @@
 use std::time::{Duration, Instant};
 
 use tsubame_frontend::user_keys::UserKeys;
-use tsubame_frontend::{HostEngine, Machine, Outcome, Phase, Policy, Reach, Surrounding};
+use tsubame_frontend::{HostEngine, Machine, Outcome, Phase, Policy, Reach, Surrounding, System};
 use tsubame_ipc::client::{ClientError, LinkState};
 use tsubame_ipc::proto::ErrorCode;
 use tsubame_ipc::settings::{DIRECT_APPS, PRIVATE, SUGGEST_HISTORY};
@@ -130,9 +130,9 @@ impl Core {
     /// [`Core::activate`].
     pub fn new(engine: HostEngine) -> Core {
         Core {
-            machine: Machine::new(true),
+            machine: Machine::on(System::MacOs, true),
             engine,
-            keys: UserKeys::new(),
+            keys: UserKeys::on(System::MacOs),
             polling_until: None,
             connecting_until: None,
             reconverting: None,

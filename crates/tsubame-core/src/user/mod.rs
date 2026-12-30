@@ -11,6 +11,7 @@
 //!   Japanese Input and Mozc export).
 //! * [`learning`]: the learning model and its file.
 //! * [`history`]: what the user committed, for suggestions while typing.
+//! * [`hidden`]: the dictionaries' words the user took off the suggestions.
 //! * [`listing`]: what was learned and committed, as lists a person reads
 //!   and deletes from, one pair at a time.
 //! * [`import`]: reading a file another input method exported (Microsoft
@@ -30,6 +31,7 @@
 
 pub mod cp932;
 pub mod dictionary;
+pub mod hidden;
 pub mod history;
 pub mod import;
 pub(crate) mod index;
@@ -49,6 +51,7 @@ use dictionary::{
     EntryError, ImportReport, Line, MAX_ENTRIES, MAX_ENTRIES_PER_READING, MAX_READING_CHARS,
     PosKind, UserEntry,
 };
+use hidden::Hidden;
 use history::{Found, History, HistoryFileError, Recorded};
 use index::Overlay;
 use learning::{
@@ -123,12 +126,16 @@ pub struct UserData {
     /// conversions never read it, and a commit that records in it must not
     /// hold up a conversion on another connection.
     history: Mutex<History>,
+    /// What the user took off the suggestions (see [`hidden`]). Whoever
+    /// suggests takes the `Arc` and holds no lock while searching.
+    hidden: RwLock<Arc<Hidden>>,
     learning: AtomicBool,
     /// Changes whenever a conversion could come out differently.
     generation: AtomicU64,
     dictionary_revision: AtomicU64,
     learning_revision: AtomicU64,
     history_revision: AtomicU64,
+    hidden_revision: AtomicU64,
 }
 
 impl fmt::Debug for UserData {
@@ -137,6 +144,7 @@ impl fmt::Debug for UserData {
             .field("entries", &self.entry_count())
             .field("lessons", &self.lesson_count())
             .field("history", &self.history_count())
+            .field("hidden", &self.hidden().len())
             .field("learning", &self.learning_enabled())
             .finish_non_exhaustive()
     }
@@ -176,11 +184,13 @@ impl UserData {
                 ..Inner::default()
             }),
             history: Mutex::new(History::default()),
+            hidden: RwLock::default(),
             learning: AtomicBool::new(true),
             generation: AtomicU64::new(0),
             dictionary_revision: AtomicU64::new(0),
             learning_revision: AtomicU64::new(0),
             history_revision: AtomicU64::new(0),
+            hidden_revision: AtomicU64::new(0),
         })
     }
 
@@ -509,8 +519,21 @@ impl UserData {
     pub fn remove_entry(&self, reading: &str, word: &str) -> usize {
         let reading = crate::kana::to_hiragana(reading.trim());
         let word = word.trim();
+        let removed = self.remove_entries(&reading, word);
+        // The list of what is not suggested holds what a dictionary would
+        // suggest, and nothing else.
+        if removed > 0
+            && self.hidden().has(&reading, word)
+            && !self.offered_by_dictionaries(&reading, word)
+        {
+            self.show_suggestion(&reading, word);
+        }
+        removed
+    }
+
+    fn remove_entries(&self, reading: &str, word: &str) -> usize {
         let mut inner = self.write();
-        let Some(id) = inner.overlay.find(&reading) else {
+        let Some(id) = inner.overlay.find(reading) else {
             return 0;
         };
         let node = &mut inner.overlay.nodes[id as usize];
@@ -519,7 +542,7 @@ impl UserData {
             .partition(|e| e.word == word);
         node.entries = kept;
         if node.entries.is_empty() {
-            inner.entry_readings.remove(&reading);
+            inner.entry_readings.remove(reading);
         }
         if !gone.is_empty() {
             inner
@@ -1366,17 +1389,24 @@ impl UserData {
     }
 
     /// What the user committed whose reading begins with `prefix` (and
-    /// continues with one of `next`, if given): see
-    /// [`History::predict`]. Nothing while learning is off.
-    pub fn suggest_history(&self, prefix: &str, next: Option<&[char]>, n: usize) -> Vec<Found> {
+    /// continues with one of `next`, if given), of the texts `wanted` takes:
+    /// see [`History::predict_if`]. Nothing while learning is off.
+    pub fn suggest_history(
+        &self,
+        prefix: &str,
+        next: Option<&[char]>,
+        n: usize,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Vec<Found> {
         if !self.learning_enabled() {
             return Vec::new();
         }
-        self.history().predict(prefix, next, n)
+        self.history().predict_if(prefix, next, n, wanted)
     }
 
     /// Records one commit in the input history: `pairs` are (reading,
-    /// text). Returns what to give [`UserData::revert_history`] to take it
+    /// text). What the user had taken off the suggestions and commits again
+    /// may be suggested again. Returns what to give [`UserData::revert_history`] to take it
     /// back. Nothing is recorded while learning is off.
     pub(crate) fn record_history(&self, pairs: &[(String, String)]) -> Vec<Recorded> {
         if !self.learning_enabled() || pairs.is_empty() {
@@ -1384,12 +1414,15 @@ impl UserData {
         }
         let mut history = self.history();
         history.tick();
-        let recorded: Vec<Recorded> = pairs
+        let mut recorded: Vec<Recorded> = pairs
             .iter()
             .filter_map(|(reading, text)| history.record(reading, text))
             .collect();
         drop(history);
         self.history_changed();
+        for record in &mut recorded {
+            record.shown = self.show_committed(record.reading(), record.text());
+        }
         recorded
     }
 
@@ -1400,6 +1433,13 @@ impl UserData {
         }
         self.history().revert(recorded);
         self.history_changed();
+        for record in recorded.iter().filter(|record| !record.shown.is_empty()) {
+            self.change_hidden(|hidden| {
+                for reading in &record.shown {
+                    hidden.hide(reading, record.text());
+                }
+            });
+        }
     }
 
     /// Forgets `text` for `reading` in the input history. Returns how many
@@ -1412,10 +1452,12 @@ impl UserData {
         removed
     }
 
-    /// Forgets the whole input history.
+    /// Forgets the whole input history, and what was taken off the
+    /// suggestions with it.
     pub fn clear_history(&self) {
         self.history().clear();
         self.history_changed();
+        self.change_hidden(Hidden::clear);
     }
 
     /// The input history as a file (see [`History::file`]).
@@ -1453,16 +1495,141 @@ impl UserData {
         Ok(())
     }
 
+    // ----- what was taken off the suggestions ------------------------------
+
+    /// What the user took off the suggestions, as it is now.
+    pub fn hidden(&self) -> Arc<Hidden> {
+        // Every change leaves the list consistent.
+        Arc::clone(&self.hidden.read().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn change_hidden<R>(&self, change: impl FnOnce(&mut Hidden) -> R) -> R {
+        let mut hidden = self.hidden.write().unwrap_or_else(|p| p.into_inner());
+        let result = change(Arc::make_mut(&mut hidden));
+        drop(hidden);
+        self.hidden_revision.fetch_add(1, Ordering::AcqRel);
+        result
+    }
+
+    /// A number that changes whenever what [`Hidden::file`] would write
+    /// changes.
+    pub fn hidden_revision(&self) -> u64 {
+        self.hidden_revision.load(Ordering::Acquire)
+    }
+
+    /// Takes `text` for `reading` off the suggestions: out of the input
+    /// history, and if a dictionary would go on offering it, also on the
+    /// list of what is not suggested. Conversions stay as they are, and so
+    /// does the user dictionary. Returns whether there was anything to take
+    /// off: false for a pair that nothing offers.
+    pub fn forget_suggestion(&self, reading: &str, text: &str) -> bool {
+        let removed = self.forget_history(reading, text) > 0;
+        let hidden = self.offered_by_dictionaries(reading, text)
+            && (self.hidden().has(reading, text)
+                || self.change_hidden(|hidden| hidden.hide(reading, text)));
+        removed || hidden
+    }
+
+    /// Whether the system dictionary or the user dictionary offers `text`
+    /// for `reading` while the user types.
+    fn offered_by_dictionaries(&self, reading: &str, text: &str) -> bool {
+        let chars = reading.chars().count();
+        let registered = {
+            let inner = self.read();
+            inner.overlay.find(reading).is_some_and(|id| {
+                let entries = &inner.overlay.node(id).entries;
+                entries.iter().any(|entry| {
+                    entry.word == text
+                        && match entry.kind() {
+                            PosKind::Suppress => false,
+                            PosKind::SuggestionOnly => true,
+                            // Offered on the way to its reading only.
+                            PosKind::Class(_) | PosKind::Unknown => chars > 1,
+                        }
+                })
+            })
+        };
+        registered
+            || (chars > crate::convert::suggest::DICTIONARY_MIN_CHARS
+                && self.dict.predicts(reading, text)
+                && !self.suppresses(reading, text))
+    }
+
+    /// Puts a pair back among the suggestions. Returns whether it was off.
+    pub fn show_suggestion(&self, reading: &str, text: &str) -> bool {
+        self.hidden().concerns(text) && self.change_hidden(|hidden| hidden.remove(reading, text))
+    }
+
+    /// The user committed `text` for `reading`: see [`Hidden::show`].
+    fn show_committed(&self, reading: &str, text: &str) -> Vec<String> {
+        // Hardly any commit changes the list: the others copy nothing.
+        if !self.hidden().concerns(text) {
+            return Vec::new();
+        }
+        self.change_hidden(|hidden| hidden.show(reading, text))
+    }
+
+    /// Puts back among the suggestions what is taken off them and is not in
+    /// `list`, which is in the form of [`Hidden::list`]; what `list` has
+    /// besides is passed over. False, and nothing changes, if a line of it
+    /// is no pair.
+    pub fn keep_hidden(&self, list: &str) -> bool {
+        let mut kept = HashSet::new();
+        for line in list.lines() {
+            let Some(pair) = line.split_once('\t') else {
+                return false;
+            };
+            kept.insert(pair);
+        }
+        self.change_hidden(|hidden| {
+            let shown: Vec<(String, String)> = hidden
+                .pairs()
+                .into_iter()
+                .filter(|pair| !kept.contains(pair))
+                .map(|(reading, text)| (reading.to_string(), text.to_string()))
+                .collect();
+            for (reading, text) in &shown {
+                hidden.remove(reading, text);
+            }
+        });
+        true
+    }
+
+    /// Replaces the list of what is not suggested by the contents of its
+    /// file. On error nothing changes.
+    pub fn load_hidden(&self, text: &str) -> Result<(), HistoryFileError> {
+        let parsed = Hidden::parse(text)?;
+        self.change_hidden(|hidden| *hidden = parsed);
+        Ok(())
+    }
+
+    /// Whether there is such a file that cannot be read yet, as
+    /// [`UserData::expect_older_history`].
+    pub fn expect_older_hidden(&self, expected: bool) {
+        let mut hidden = self.hidden.write().unwrap_or_else(|p| p.into_inner());
+        Arc::make_mut(&mut hidden).expect_older(expected);
+    }
+
+    /// [`UserData::load_hidden`], for the file that
+    /// [`UserData::expect_older_hidden`] was about.
+    pub fn load_older_hidden(&self, text: &str) -> Result<(), HistoryFileError> {
+        let parsed = Hidden::parse(text)?;
+        self.change_hidden(|hidden| hidden.put_on(parsed));
+        Ok(())
+    }
+
     /// User-dictionary entries whose reading begins with `prefix`, longer
     /// than it unless the entry is one to suggest only (`サジェストのみ`,
     /// whose reading is what triggers it), and continuing with one of
     /// `next` if given: (reading, word, suggestion only), in reading order,
-    /// at most `n`. Words that only suppress (`抑制単語`) are not offered.
+    /// at most `n`, of the words `wanted` takes. Words that only suppress
+    /// (`抑制単語`) are not offered.
     pub fn suggest_entries(
         &self,
         prefix: &str,
         next: Option<&[char]>,
         n: usize,
+        wanted: impl Fn(&str) -> bool,
     ) -> Vec<(String, String, bool)> {
         if n == 0 || prefix.is_empty() {
             return Vec::new();
@@ -1488,14 +1655,14 @@ impl UserData {
             };
             for entry in &inner.overlay.node(id).entries {
                 let only = entry.kind() == PosKind::SuggestionOnly;
-                let wanted = match entry.kind() {
+                let offered = match entry.kind() {
                     PosKind::Suppress => false,
                     // Typed in full: a suggestion-only word is offered for
                     // its own reading, and only then if nothing is pending.
                     _ if first.is_none() => only && next.is_none(),
                     _ => true,
                 };
-                if wanted {
+                if offered && wanted(&entry.word) {
                     found.push((reading.clone(), entry.word.clone(), only));
                     if found.len() == n {
                         return found;

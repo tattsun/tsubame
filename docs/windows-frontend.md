@@ -361,9 +361,14 @@ the application's window while it is on screen. It shows nine entries a page.
   composition is on screen first and a burst of keys is usually drawn once. A
   key that leaves nothing to list hides the window at once. Where the
   application's loop never delivers the timer, a key draws the list itself
-  once it has waited 100 ms. The list is numbered once it is entered, and
-  while the selected entry came from the history it ends with a line saying
-  that Ctrl+Delete removes it. There is a list only while typing, with the
+  once it has waited 100 ms. The list is numbered once it is entered; the
+  numbers' column is there before that, so that the entries stay where they
+  are. Under the entries a line in the secondary text's colour and a smaller
+  size (9 points to the entries' 11) says the key that enters the list
+  (`Tab 選択`) and, once an entry is selected, the key that takes it off
+  (`Shift+Delete 削除`): the keys of the table in use, or nothing where it has
+  none. The window is as wide as the wider of the two from the start. A
+  conversion's list has no such line. There is a list only while typing, with the
   cursor at the end, outside a Latin run, and in an ordinary field; a private
   field shows none, whatever the host sends. What is suggested is in
   [suggestions.md](suggestions.md).
@@ -811,6 +816,9 @@ setting ([user-data.md](user-data.md#settings)):
   reconverts.
 * `none`: no keys at all, as a base for a complete table of the user's.
 
+On the Mac each of the three has one line more: Shift+Backspace takes a
+selected suggestion off ([suggestions.md](suggestions.md#keys)).
+
 The tables for ATOK and Kotoeri come from the Mozc source (BSD licence,
 attributed in `THIRD_PARTY_NOTICES`). Each table's header lists the lines
 that are left out. tsubame cannot commit one phrase alone, so ATOK's ↓ while
@@ -915,7 +923,7 @@ tsubame-settings dictionary            the dictionary tool
 tsubame-settings import [FILE]         the import window
 tsubame-settings romaji [FILE]         the user's romaji table (read, write, reset)
 tsubame-settings keys [FILE]           the user's key table (read, write, reset)
-tsubame-settings learned [spellings|words|history]
+tsubame-settings learned [spellings|words|history|hidden]
                                        a list of what was learned (spellings by default)
 tsubame-settings first-run             the welcome (offers the import, once)
 ```
@@ -987,7 +995,7 @@ is in [user-data.md](user-data.md#settings).
 | 入力 | live conversion: the switch (`live`), when it converts (`live.preset`), what Enter does with kana left (`live.enter`), the marks under unsure phrases (`live.unsure`) |
 | サジェスト | suggestions: on and off, how many, from how many characters, from which sources; the size of the input history, and forgetting it |
 | 辞書と学習 | the user dictionary: how many words, word registration, the dictionary tool, the import; learning: on and off, and clearing it |
-| 覚えたこと | the lists of what was learned, and where the data is kept |
+| 覚えたこと | the lists of what was learned and of what was taken off the suggestions, and where the data is kept |
 | 安全のしくみ | what keeps the data safe, as it stands now: whether the language model runs without network, files or other programs (as the host reports it), that checking for updates and downloading them is the only communication, where nothing is learned |
 | 言語モデル | the state of the language model and, without one, how to get it |
 | 更新 | automatic updates, what the updater is doing or last found, the version, a button that checks now, and the programs that still run an older text service ([updater.md](updater.md#installing-while-the-text-service-is-loaded)) |
@@ -1004,7 +1012,9 @@ Ctrl+PageUp) change the page.
   Input's format (UTF-8).
 * **The lists of what was learned**: 変換で覚えたこと, 覚えた言葉 and
   入力履歴, a window each, the last used first. Nothing is shown before the
-  button is pressed. Selected rows are forgotten after a confirmation.
+  button is pressed. Selected rows are forgotten after a confirmation. A
+  fourth window, サジェストから消した候補, has 戻す in the place of 削除 and
+  asks nothing.
 * **Import**: Microsoft IME's export (UTF-16 or Shift-JIS) and Google
   Japanese Input's. Before anything is added the window says what the file
   holds and which lines cannot be used.

@@ -4,7 +4,7 @@
 mod common;
 
 use common::{Call, Rig};
-use tsubame_frontend::{InputMode, Key, KeyEvent, Keymap, Phase, Policy, Preset};
+use tsubame_frontend::{InputMode, Key, KeyEvent, Keymap, Machine, Phase, Policy, Preset, System};
 
 fn with(key: Key, ctrl: bool, shift: bool) -> KeyEvent {
     KeyEvent {
@@ -38,8 +38,7 @@ fn suggestions_are_listed_under_the_composition_and_picked_with_tab() {
     rig.type_keys("niho");
     assert_eq!(rig.typing(), "にほ^");
     assert_eq!(listed(&rig), ["日本", "日本語"]);
-    // From the dictionary: nothing to remove.
-    assert_eq!(rig.machine.suggestions().unwrap().removable, [false, false]);
+    assert_eq!(rig.machine.suggestions().unwrap().removable, [true, true]);
 
     // Tab and Down enter at the top, and move down; Shift+Tab and Up move
     // up; all of them go round. The composition shows the selection.
@@ -164,39 +163,224 @@ fn kana_input_types_into_the_list_and_on_from_it() {
     assert_eq!(rig.typing(), "な^");
 }
 
+/// A machine for a keyboard of `system`, with these keys.
+fn rig_on(system: System, preset: Preset) -> Rig {
+    let mut rig = Rig::with_suggestions();
+    rig.machine = Machine::on(system, true);
+    rig.machine.set_keymap(preset.keymap_on(system));
+    rig.machine.enter(Policy::Normal, &mut rig.engine);
+    rig
+}
+
+/// The keys that take a suggestion off the list, on each system.
+fn removing(system: System) -> Vec<KeyEvent> {
+    let mut keys = vec![
+        with(Key::Delete, false, true),
+        with(Key::Delete, true, false),
+    ];
+    if system == System::MacOs {
+        // The delete key of a Mac.
+        keys.push(with(Key::Backspace, false, true));
+    }
+    keys
+}
+
+fn forgot(reading: &str, text: &str) -> Call {
+    Call::ForgetSuggestion(reading.to_string(), text.to_string())
+}
+
+/// With each preset, on each system, live or not: the word selected goes
+/// from the list and is not suggested again, whether the user typed it
+/// before or a dictionary has it; the selection is on what takes its place,
+/// on the last after the last, and on nothing after the only one.
 #[test]
-fn ctrl_delete_forgets_what_was_typed_before_but_not_a_dictionary_word() {
+fn shift_delete_takes_a_suggestion_off_for_good() {
+    for system in [System::MacOs, System::Other] {
+        for preset in [Preset::MsIme, Preset::Atok, Preset::Kotoeri] {
+            for key in removing(system) {
+                let what = format!("{} {system:?} {key:?}", preset.name());
+                let mut rig = rig_on(system, preset);
+                // 日本語 from the history and the dictionary, then 日本 and
+                // no other from the dictionary alone.
+                rig.type_keys("niho");
+                rig.key(Key::Tab);
+                rig.key(Key::Char('2'));
+                assert_eq!(rig.document, "日本語", "{what}");
+                rig.type_keys("niho");
+                assert_eq!(listed(&rig), ["日本語", "日本"], "{what}");
+                rig.key(Key::Tab);
+                rig.take_calls();
+                let out = rig.press(key);
+                assert!(out.eaten && out.changed && out.commit.is_none(), "{what}");
+                assert_eq!(rig.take_calls(), [forgot("にほんご", "日本語")], "{what}");
+                assert_eq!(listed(&rig), ["[日本]"], "{what}");
+                assert_eq!(rig.preedit(), "日本", "{what}");
+                // The dictionary does not bring it back with the next key.
+                rig.key(Key::Escape);
+                rig.type_keys("n");
+                assert_eq!(listed(&rig), ["日本"], "{what}");
+
+                // The only one left: the list goes, what was typed stays.
+                rig.key(Key::Tab);
+                rig.take_calls();
+                rig.press(key);
+                assert_eq!(rig.take_calls(), [forgot("にほん", "日本")], "{what}");
+                assert!(rig.machine.suggestions().is_none(), "{what}");
+                assert_eq!(rig.typing(), "にほn^", "{what}");
+                rig.key(Key::Escape);
+                rig.type_keys("niho");
+                assert!(rig.machine.suggestions().is_none(), "{what}");
+                assert_eq!(rig.document, "日本語", "{what}");
+
+                // Space converts to it as ever.
+                rig.type_keys("n");
+                rig.key(Key::Space);
+                assert_eq!(rig.preedit(), "[日本]", "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn after_the_last_entry_the_one_before_it_is_selected() {
     let mut rig = Rig::with_suggestions();
     rig.type_keys("niho");
     rig.key(Key::Tab);
     rig.key(Key::Tab);
-    rig.key(Key::Enter);
-    assert_eq!(rig.document, "日本語");
+    assert_eq!(listed(&rig), ["日本", "[日本語]"]);
+    rig.press(with(Key::Delete, false, true));
+    assert_eq!(listed(&rig), ["[日本]"]);
+    assert_eq!(rig.preedit(), "日本");
+    // A key held or pressed once more after the last one is gone finds
+    // nothing selected, and takes nothing off.
+    rig.press(with(Key::Delete, false, true));
+    assert!(rig.machine.suggestions().is_none());
+    rig.take_calls();
+    rig.press(with(Key::Delete, false, true));
+    assert!(rig.take_calls().is_empty());
+    assert_eq!(rig.typing(), "にほ^");
+}
 
+/// With nothing selected the same keys do to what is typed what they did
+/// before there was such a key, and nothing is taken off the list.
+#[test]
+fn with_nothing_selected_the_keys_are_about_what_is_typed() {
+    let shift_delete = with(Key::Delete, false, true);
+    let shift_backspace = with(Key::Backspace, false, true);
+    for system in [System::MacOs, System::Other] {
+        for preset in [Preset::MsIme, Preset::Atok, Preset::Kotoeri] {
+            let what = format!("{} {system:?}", preset.name());
+            let mut rig = rig_on(system, preset);
+            rig.type_keys("niho");
+            assert_eq!(listed(&rig), ["日本", "日本語"], "{what}");
+            rig.take_calls();
+            // Microsoft IME's keys have both delete kana (Delete has none
+            // after the cursor here); ATOK's and Kotoeri's have no line for
+            // either, and they do nothing.
+            assert!(rig.press(shift_delete).eaten, "{what}");
+            assert_eq!(rig.typing(), "にほ^", "{what}");
+            assert!(rig.press(shift_backspace).eaten, "{what}");
+            let deletes = preset == Preset::MsIme;
+            assert_eq!(
+                rig.typing(),
+                if deletes { "に^" } else { "にほ^" },
+                "{what}"
+            );
+            let calls = rig.take_calls();
+            assert!(
+                !calls
+                    .iter()
+                    .any(|call| matches!(call, Call::ForgetSuggestion(..))),
+                "{what} {calls:?}"
+            );
+            rig.key(Key::Escape);
+            rig.type_keys("niho");
+            assert_eq!(listed(&rig), ["日本", "日本語"], "{what}");
+        }
+    }
+    // Shift+Backspace with an entry selected, on Windows: back to what was
+    // typed, as ever.
+    let mut rig = rig_on(System::Other, Preset::MsIme);
     rig.type_keys("niho");
-    assert_eq!(listed(&rig), ["日本語", "日本"]);
-    assert_eq!(rig.machine.suggestions().unwrap().removable, [true, false]);
     rig.key(Key::Tab);
     rig.take_calls();
-    rig.press(with(Key::Delete, true, false));
-    assert_eq!(
-        rig.take_calls(),
-        [Call::ForgetSuggestion(
-            "にほんご".to_string(),
-            "日本語".to_string()
-        )]
-    );
-    // Gone from the list; the selection is on what took its place.
-    assert_eq!(listed(&rig), ["[日本]"]);
-    rig.press(with(Key::Delete, true, false));
+    rig.press(shift_backspace);
     assert!(rig.take_calls().is_empty());
-    assert_eq!(listed(&rig), ["[日本]"]);
+    assert_eq!(listed(&rig), ["日本", "日本語"]);
+    assert_eq!(rig.typing(), "にほ^");
+}
 
-    // And gone from the host.
+/// What the line under the list says as the user goes through it.
+#[test]
+fn the_line_under_the_list_says_the_key_that_works_now() {
+    let hint = |rig: &Rig| {
+        let list = rig.machine.suggestions().expect("a list is shown");
+        list.hint().map(str::to_string)
+    };
+    let mut rig = rig_on(System::MacOs, Preset::Kotoeri);
+    rig.type_keys("niho");
+    assert_eq!(hint(&rig).as_deref(), Some("tab 選択"));
+    rig.key(Key::Tab);
+    assert_eq!(hint(&rig).as_deref(), Some("⇧delete 削除"));
+    // Both are there to measure, whichever is said.
+    let hints = rig.machine.suggestions().unwrap().hints;
+    assert_eq!(hints.choose.as_deref(), Some("tab 選択"));
+    assert_eq!(hints.remove.as_deref(), Some("⇧delete 削除"));
     rig.key(Key::Escape);
-    rig.key(Key::Escape);
-    rig.type_keys("ni");
+    assert_eq!(hint(&rig).as_deref(), Some("tab 選択"));
+    // The list of candidates has none of it.
+    rig.key(Key::Space);
+    assert!(rig.machine.candidates().is_some() || rig.machine.phase() == Phase::Converting);
     assert!(rig.machine.suggestions().is_none());
+
+    // The user's own keys, and none where there is none.
+    rig.machine.set_keymap(std::sync::Arc::new(
+        Preset::Kotoeri
+            .keymap_on(System::MacOs)
+            .overlaid(
+                "Prediction\tShift Backspace\tNone\n\
+                 Prediction\tShift Delete\tNone\n\
+                 Prediction\tCtrl Delete\tNone\n",
+            )
+            .0,
+    ));
+    rig.key(Key::Escape);
+    rig.key(Key::Escape);
+    rig.type_keys("niho");
+    assert_eq!(hint(&rig).as_deref(), Some("tab 選択"));
+    rig.key(Key::Tab);
+    assert_eq!(hint(&rig), None);
+}
+
+/// A host of an earlier version forgets what was typed before and says that
+/// it took nothing off for a dictionary's word: that word stays on the
+/// list, and the line stops saying that it can go.
+#[test]
+fn an_older_host_keeps_its_dictionary_words_on_the_list() {
+    let mut rig = Rig::with_suggestions();
+    rig.engine.stays = vec!["日本".to_string()];
+    rig.type_keys("niho");
+    rig.key(Key::Tab);
+    rig.key(Key::Char('2'));
+    rig.type_keys("niho");
+    assert_eq!(listed(&rig), ["日本語", "日本"]);
+    rig.key(Key::Tab);
+    rig.press(with(Key::Delete, false, true));
+    // Typed before: gone, as it always was.
+    assert_eq!(listed(&rig), ["[日本]"]);
+    let list = rig.machine.suggestions().unwrap();
+    assert_eq!(
+        (list.removable.clone(), list.hint().is_some()),
+        (vec![true], true)
+    );
+    let out = rig.press(with(Key::Delete, false, true));
+    assert!(out.eaten && out.changed && out.commit.is_none());
+    assert_eq!(listed(&rig), ["[日本]"]);
+    let list = rig.machine.suggestions().unwrap();
+    assert_eq!((list.removable.clone(), list.hint()), (vec![false], None));
+    // Enter still takes it.
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "日本語日本");
 }
 
 #[test]
@@ -230,7 +414,7 @@ fn a_suggestion_taken_back_at_once_is_not_remembered() {
     // dictionary's, in its order.
     rig.type_keys("n");
     assert_eq!(listed(&rig), ["日本", "日本語"]);
-    assert_eq!(rig.machine.suggestions().unwrap().removable, [false, false]);
+    assert!(rig.machine.suggestions().unwrap().removable == [true, true]);
 }
 
 #[test]
@@ -393,7 +577,7 @@ fn the_users_table_rebinds_the_suggestion_keys() {
     rig.press(with(Key::Down, true, false));
     assert_eq!(listed(&rig), ["[日本]", "日本語"]);
     // Ctrl+Delete leaves the list (it is no list key any more) and then
-    // deletes nothing at the end of the composition; Delete forgets.
+    // deletes nothing at the end of the composition; Delete takes it off.
     rig.take_calls();
     rig.press(with(Key::Delete, true, false));
     assert_eq!(listed(&rig), ["日本", "日本語"]);

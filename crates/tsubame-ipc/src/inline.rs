@@ -407,9 +407,10 @@ impl InlineClient {
         self.configure(Setting::SecureInput(on))
     }
 
-    /// Protocol 6. Removes `text` for `reading` from the user's input
-    /// history: Ctrl+Delete on a suggestion. Returns how many entries went,
-    /// 0 or 1.
+    /// Protocol 6. Takes `text` for `reading` off the suggestions, as
+    /// Shift+Delete on one does. Returns 1, or 0 if there was nothing to
+    /// take off: a host of version 0.5.5 or before does nothing about a
+    /// word that came from a dictionary.
     pub fn forget_suggestion(&mut self, reading: &str, text: &str) -> Result<u32, ClientError> {
         let request = Request::ForgetSuggestion {
             reading: reading.to_string(),

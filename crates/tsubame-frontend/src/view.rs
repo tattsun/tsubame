@@ -8,6 +8,9 @@
 //! `Debug`, never the text: what they hold is what the user is typing.
 
 use std::fmt;
+use std::sync::Arc;
+
+use crate::hints::Hints;
 
 /// How a stretch of the composition is displayed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,9 +159,26 @@ pub struct SuggestionList {
     /// Which one is selected, once the user has entered the list (Tab, or
     /// Down); `None` while it is only shown.
     pub selected: Option<usize>,
-    /// For each item, whether Ctrl+Delete can remove it: it comes from what
-    /// the user typed before, not from a dictionary.
+    /// For each item, whether the key that takes an item off the list
+    /// (Shift+Delete) can take this one: a word of a dictionary only where
+    /// the host can keep it from being suggested again.
     pub removable: Vec<bool>,
+    /// What the line at the bottom says, in its two states.
+    pub hints: Arc<Hints>,
+}
+
+impl SuggestionList {
+    /// What the line at the bottom of the list says now. `None`: nothing;
+    /// the line is there all the same if there is anything in
+    /// [`SuggestionList::hints`], so that the list keeps its size while the
+    /// user goes through it.
+    pub fn hint(&self) -> Option<&str> {
+        match self.selected {
+            None => self.hints.choose.as_deref(),
+            Some(at) if self.removable.get(at) == Some(&true) => self.hints.remove.as_deref(),
+            Some(_) => None,
+        }
+    }
 }
 
 impl fmt::Debug for SuggestionList {
@@ -237,6 +257,7 @@ mod tests {
             items: vec!["秘密基地".to_string()],
             selected: None,
             removable: vec![true],
+            hints: Arc::default(),
         };
         let printed = format!("{preedit:?}{page:?}{list:?}");
         assert!(!printed.contains("ひみつ") && !printed.contains("秘密"));

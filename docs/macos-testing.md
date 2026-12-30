@@ -110,6 +110,13 @@ Discord, ...):
   ([romaji.md](romaji.md)).
 * **Suggestions**: a phrase committed in Terminal should be offered in
   TextEdit when you type its beginning, and the other way round.
+* **Taking a suggestion off**: the small line under the list says `tab 選択`,
+  and once an entry is selected `⇧delete 削除`; the list should not change its
+  size or move. ⇧delete (Shift+delete), fn+⇧delete and fn+⌃delete take the
+  selected entry off, and it is not offered again. With nothing selected,
+  ⇧delete takes nothing off. The words of the dictionary taken off are in the
+  settings app, 覚えたこと > サジェストから消した候補を表示する…, where 戻す puts
+  them back.
 * **The candidate window** in dark mode, on a second display, near the
   bottom and the right edge of the screen, and with VoiceOver
   (Command+F5): is it easy to read, next to the text, and read out?

@@ -257,8 +257,14 @@ struct LearnedWindow: View {
                         .lineLimit(2)
                 }
                 Spacer()
-                Button(screen.delete) { asking = true }
-                    .disabled(selection.isEmpty)
+                Button(screen.delete) {
+                    if screen.asks {
+                        asking = true
+                    } else {
+                        model.forget(Array(selection).sorted())
+                    }
+                }
+                .disabled(selection.isEmpty)
             }
             .padding()
         }

@@ -59,6 +59,7 @@ USAGE:
     tsubame romaji show | import <FILE> [--dry-run] | export | reset
     tsubame suggest status|on|off|clear
     tsubame suggest forget <READING> <TEXT>
+    tsubame suggest hidden | restore <READING> <TEXT>
     tsubame live status|on|off|preset <NAME>|enter <MODE>|policy <SPEC>
     tsubame bench accuracy --data <FILE> [OPTIONS]
     tsubame bench learning --data <FILE> [OPTIONS]
@@ -142,8 +143,14 @@ userdict, learning, suggest, live: the user's own words, what commits have
                       suggest.show; the others are suggest.count,
                       suggest.min-chars, suggest.history and
                       suggest.dictionary: see `tsubame settings`)
-  suggest clear       Forget the input history
-  suggest forget      Remove one entry, as Ctrl+Delete on it does
+  suggest clear       Forget the input history, and suggest again what was
+                      taken off
+  suggest forget      Take one suggestion off, as Shift+Delete on it does:
+                      out of the input history, and no longer suggested if a
+                      dictionary has it too
+  suggest hidden      List the words of the dictionaries taken off that way:
+                      a reading, a tab and the word a line
+  suggest restore     Suggest one of them again
   live status         Whether text converts while it is typed, and how
                       (docs/live-conversion.md); what the host has measured
   live on|off         Switch live conversion on or off [default: on]. On

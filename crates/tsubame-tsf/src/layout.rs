@@ -5,9 +5,13 @@
 //!
 //! The window is a flyout in Windows 11's manner: a frame, a little room
 //! inside it, one slot per entry, and under them a line for the position
-//! (`3/12`) or a hint. The selected entry has a rounded fill and, except
-//! in high contrast, a short mark in the accent colour at its left, as
-//! Windows 11's lists have. A list of more than one page has two buttons
+//! (`3/12`). The list of suggestions has a lower line there instead, in
+//! smaller text, that says which key picks from it or takes an entry off it;
+//! it and the column of the numbers have their room whether they show
+//! anything or not, so that the window and the entries stay where they are
+//! while the user goes through the list. The selected entry has a rounded
+//! fill and, except in high contrast, a short mark in the accent colour at
+//! its left, as Windows 11's lists have. A list of more than one page has two buttons
 //! at the left of that line, for the previous and the next page. The
 //! language model's candidate has a small star at the right end of its
 //! row, for which a list that has it is a little wider. The entries of the
@@ -29,6 +33,8 @@ pub type Rect = [i32; 4];
 
 /// The text's size in points.
 pub const FONT_POINTS: i32 = 11;
+/// The size of the text of the line under the suggestions.
+pub const HINT_POINTS: i32 = 9;
 
 /// The sizes that depend on the DPI, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +58,11 @@ pub struct Metrics {
     pub gap: i32,
     /// The font's height (its em) in pixels.
     pub font: i32,
+    /// The same of the line under the suggestions, and the height of that
+    /// line.
+    pub hint_font: i32,
+    /// See [`Metrics::hint_font`].
+    pub hint: i32,
     /// The star of the language model's candidate: its width and height.
     pub star: i32,
 }
@@ -76,6 +87,8 @@ pub fn metrics(dpi: u32) -> Metrics {
         padding: s(10),
         gap: s(2),
         font: (FONT_POINTS * dpi + 36) / 72,
+        hint_font: (HINT_POINTS * dpi + 36) / 72,
+        hint: s(22),
         // Odd: its centre is a pixel's, so each point ends in one pixel
         // (an even square gives it blunt tips two pixels wide).
         star: s(13) | 1,
@@ -87,7 +100,7 @@ pub fn metrics(dpi: u32) -> Metrics {
 pub struct Measured {
     /// How many entries there are.
     pub rows: usize,
-    /// The width of the widest number, 0 if the entries are not numbered.
+    /// The width of the widest number, 0 if the entries are never numbered.
     pub number: i32,
     /// The width of the widest entry.
     pub widest: i32,
@@ -96,6 +109,9 @@ pub struct Measured {
     /// Whether that line has the buttons for the previous and the next
     /// page (it is there whenever they are).
     pub pages: bool,
+    /// The line under the suggestions, if they have one: the width of the
+    /// widest text it can say, and the height of a line of that text.
+    pub hint: Option<(i32, i32)>,
     /// The height of a line of text in the font.
     pub line: i32,
     /// Whether an entry has the star of the language model's candidate.
@@ -145,10 +161,10 @@ impl Layout {
         };
         let width = (2 * edge + 2 * m.padding + number + measured.widest + star.max(label))
             .max(2 * edge + 2 * m.padding + buttons + measured.footer.unwrap_or(0))
+            .max(2 * edge + 2 * m.padding + number + measured.hint.map_or(0, |(width, _)| width))
             .max(2 * edge + 2 * m.padding + measured.note.map_or(0, |(width, _)| width))
             .max(m.slot * 4);
-        let slots = measured.rows as i32 + i32::from(measured.footer.is_some() || measured.pages);
-        let height = 2 * edge + m.slot * slots + note_height(m, &measured);
+        let height = 2 * edge + lines_height(m, &measured) + note_height(m, &measured);
         Layout {
             width,
             height,
@@ -229,9 +245,7 @@ impl Layout {
     pub fn note_rule(&self) -> Option<i32> {
         self.measured.note?;
         let m = self.metrics;
-        let slots = self.measured.rows as i32
-            + i32::from(self.measured.footer.is_some() || self.measured.pages);
-        Some(m.frame + m.inset + m.slot * slots + m.gap)
+        Some(m.frame + m.inset + lines_height(m, &self.measured) + m.gap)
     }
 
     /// Where line `index` of the note starts from the top.
@@ -249,6 +263,16 @@ impl Layout {
     pub fn footer(&self) -> Option<Rect> {
         (self.measured.footer.is_some() || self.measured.pages)
             .then(|| self.slot(self.measured.rows))
+    }
+
+    /// Where the text of the line under the suggestions starts from the top,
+    /// if there is one: centred in its line. It starts at
+    /// [`Layout::text_x`], as the entries do, and so stays in its place
+    /// while the window grows with them.
+    pub fn hint_y(&self) -> Option<i32> {
+        let (_, line) = self.measured.hint?;
+        let top = self.slot(self.measured.rows)[1];
+        Some(top + (self.metrics.hint - line) / 2)
     }
 
     /// The button for the previous page, if the list has pages.
@@ -296,6 +320,12 @@ pub enum Hit {
     Previous,
     /// The button for the next page.
     Next,
+}
+
+/// The height of the entries and of the line under them.
+fn lines_height(m: Metrics, measured: &Measured) -> i32 {
+    let slots = measured.rows as i32 + i32::from(measured.footer.is_some() || measured.pages);
+    m.slot * slots + measured.hint.map_or(0, |_| m.hint)
 }
 
 /// The height of the note under the list (none: 0): a gap, its thin line,
@@ -500,11 +530,8 @@ mod tests {
             number: 8,
             widest: 60,
             footer: Some(30),
-            pages: false,
             line: 20,
-            star: false,
-            label: 0,
-            note: None,
+            ..Measured::default()
         }
     }
 
@@ -523,6 +550,64 @@ mod tests {
         // 11 points: 14.67 pixels at 100 %, 22 at 150 %.
         assert_eq!(at_100.font, 15);
         assert_eq!(metrics(144).font, 22);
+        // The line under the suggestions: smaller, and lower.
+        assert_eq!((at_100.hint_font, at_100.hint), (12, 22));
+        assert_eq!((metrics(144).hint_font, metrics(144).hint), (18, 33));
+    }
+
+    /// The list of suggestions, whose line says one thing or another, and
+    /// whose numbers come with the selection: its size and the places of its
+    /// entries depend on neither.
+    #[test]
+    fn the_line_under_the_suggestions_is_low_and_starts_with_the_entries() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let m = metrics(dpi);
+            let line = (layout_line(dpi)) as i32;
+            let hint_line = (m.hint_font * 4 + 2) / 3;
+            let list = Measured {
+                rows: 5,
+                number: scale(8, dpi),
+                widest: scale(60, dpi),
+                line,
+                ..Measured::default()
+            };
+            let bare = Layout::new(m, list);
+            let hint = scale(110, dpi);
+            let hinted = Layout::new(
+                m,
+                Measured {
+                    hint: Some((hint, hint_line)),
+                    ..list
+                },
+            );
+            assert_eq!(bare.hint_y(), None);
+            assert_eq!(hinted.height, bare.height + m.hint, "{dpi}");
+            assert!(m.hint < m.slot, "{dpi}");
+            // Under the last entry, and inside the window with room left.
+            let top = hinted.hint_y().unwrap();
+            assert!(top >= hinted.slot(4)[3], "{dpi}");
+            assert!(
+                top + hint_line <= hinted.height - m.frame - m.inset,
+                "{dpi}"
+            );
+            // The whole text fits, from where the entries start.
+            assert!(
+                hinted.text_x() + hint <= hinted.width - m.frame - m.inset - m.padding,
+                "{dpi}"
+            );
+            assert_eq!(hinted.text_x(), bare.text_x());
+            assert_eq!(hinted.slot(4)[1], bare.slot(4)[1]);
+            // It is nothing to click, and a note goes under it.
+            assert_eq!(hinted.hit(hinted.text_x() + 2, top + 2), None);
+            let noted = Layout::new(
+                m,
+                Measured {
+                    note: Some((scale(330, dpi), 2)),
+                    ..hinted.measured
+                },
+            );
+            assert!(noted.note_rule().unwrap() >= noted.hint_y().unwrap() + hint_line);
+        }
     }
 
     #[test]
@@ -560,11 +645,8 @@ mod tests {
                 number: 0,
                 widest: 10,
                 footer: Some(200),
-                pages: false,
                 line: 20,
-                star: false,
-                label: 0,
-                note: None,
+                ..Measured::default()
             },
         );
         let m = layout.metrics;

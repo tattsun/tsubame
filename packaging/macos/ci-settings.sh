@@ -9,7 +9,7 @@
 # The photos are <evidence>/settings-<light|dark>-<n>-<page>.png, and what
 # the Accessibility API read from the window beside each, as .txt; the
 # windows the pages open (the dictionary tool, the word form, the input
-# history) are photographed too, from their buttons. It also turns the
+# history, what was taken off the suggestions) are photographed too, from their buttons. It also turns the
 # updater's switch on the 更新 page off and on again (its own preference,
 # which the app writes through its one exception for it), turns live
 # conversion off and on again with the switch on the 入力 page and reads
@@ -124,6 +124,8 @@ fi
 # sed reads to the end: head would close the pipe on the program.
 "$cli" userdict list | sed -n 1,5p
 "$cli" userdict list | grep -q '燕' || problem "the word is not in the host's user dictionary"
+# For the list 「サジェストから消した候補」, as ⇧delete on it would.
+"$cli" suggest forget つばめ 燕 || problem "the word was not taken off the suggestions"
 
 # Signed under another identifier, the tool is refused by the Mach
 # service. Pointed at the host's socket (the folder the host keeps it in,
@@ -263,7 +265,12 @@ for look in light dark; do
           panel "$look"
         fi
         ;;
-      6) opened "$look" history "入力履歴を表示する…" "入力履歴" ;;
+      6)
+        opened "$look" history "入力履歴を表示する…" "入力履歴"
+        opened "$look" hidden "サジェストから消した候補を表示する…" "サジェストから消した候補" &&
+          { grep -qF "燕" "$evidence/settings-$look-window-hidden.txt" ||
+            problem "the list of what was taken off the suggestions does not show the word"; }
+        ;;
     esac
   done
 done
@@ -360,6 +367,7 @@ else
 fi
 quit
 
+"$cli" suggest restore つばめ 燕 > /dev/null || true
 "$cli" userdict remove つばめ 燕 > /dev/null || true
 if [ "$failed" -ne 0 ]; then
   echo "ci-settings.sh: a problem above"
