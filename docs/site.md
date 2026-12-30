@@ -279,11 +279,11 @@ gh release view --repo tattsun/tsubame --json tagName,publishedAt,assets \
   --jq '.tagName, .publishedAt, (.assets[] | select(.name | endswith("-x64.msi") or endswith("-macos-arm64.pkg")) | .name, .size)'
 ```
 
-Replace the version in that section (here 0.5.5 by 0.5.6), then the date and,
+Replace the version in that section (here 0.5.6 by 0.5.7), then the date and,
 if they moved, the sizes:
 
 ```
-sed -i '/id="install"/,/<\/section>/s/0\.5\.5/0.5.6/g' site/index.html
+sed -i '/id="install"/,/<\/section>/s/0\.5\.6/0.5.7/g' site/index.html
 ```
 
 The date is the day of publication in Japan's time. Sizes are those of
