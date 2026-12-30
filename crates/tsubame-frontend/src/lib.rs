@@ -26,6 +26,7 @@
 #![warn(missing_docs)]
 
 pub mod engine;
+pub mod hints;
 pub mod kana;
 pub mod kana_input;
 pub mod key;
@@ -38,8 +39,9 @@ pub mod version;
 pub mod view;
 
 pub use engine::{Engine, EngineError, Failure, HostEngine};
+pub use hints::Hints;
 pub use key::{Key, KeyEvent, RawKey, translate};
-pub use keymap::{Action, Keymap, Preset, Stage};
+pub use keymap::{Action, Keymap, Preset, Stage, System};
 pub use machine::{Machine, Missed, Outcome, Phase, Policy, Reach, Stats, Surrounding};
 pub use mode::InputMode;
 pub use view::{CandidatePage, Preedit, Span, SpanStyle, SuggestionList, WholeList};

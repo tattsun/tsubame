@@ -212,7 +212,7 @@ Conversion	Ctrl Shift Backspace	Cancel
 Conversion	Ctrl h	Cancel
 # The list of suggestions under the composition: Tab, Shift+Tab, Down and
 # Up select from it and Ctrl+Delete removes an entry, as Microsoft documents
-# them. With an entry selected, a key without a line here does what it does
+# them. Shift+Delete, tsubame's own, removes one too. With an entry selected, a key without a line here does what it does
 # while converting (Space, Tab and Down: the next entry; Enter: commit it;
 # ESC and Backspace: back to what was typed). Shift+Enter commits what was
 # typed, as without suggestions; a table of the user's can bind it to
@@ -222,6 +222,7 @@ Composition	Shift Tab	PredictAndConvertPrev
 Suggestion	Down	PredictAndConvert
 Suggestion	Up	PredictAndConvertPrev
 Prediction	Ctrl Delete	DeleteSelectedCandidate
+Prediction	Shift Delete	DeleteSelectedCandidate
 # tsubame's own: in a live conversion, Ctrl+. goes to the next phrase the
 # language model was unsure of and opens its candidates. No other line uses
 # Ctrl+., and a composition takes every Ctrl key the table leaves unbound,

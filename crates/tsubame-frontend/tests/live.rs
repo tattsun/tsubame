@@ -1097,7 +1097,7 @@ fn the_list_of_suggestions_works_in_a_live_composition() {
     assert!(rig.take_calls().contains(&insert("o")));
     let shown = rig.preedit();
     assert_eq!(listed(&rig), ["日本", "日本語"]);
-    assert_eq!(rig.machine.suggestions().unwrap().removable, [false, false]);
+    assert_eq!(rig.machine.suggestions().unwrap().removable, [true, true]);
 
     // Tab enters at the top and moves down; the composition shows the
     // selected entry.
@@ -1131,31 +1131,15 @@ fn the_list_of_suggestions_works_in_a_live_composition() {
     assert!(rig.machine.is_live());
     assert_eq!(listed(&rig), ["日本語"]);
     assert_eq!(rig.machine.suggestions().unwrap().removable, [true]);
-    // Ctrl+Delete forgets it; with nothing left the list goes, and the
-    // live composition shows again.
-    rig.key(Key::Tab);
-    rig.take_calls();
-    rig.press(ctrl(Key::Delete));
-    assert_eq!(
-        rig.take_calls(),
-        [Call::ForgetSuggestion(
-            "にほんご".to_string(),
-            "日本語".to_string()
-        )]
-    );
-    assert!(rig.machine.suggestions().is_none());
-    assert!(rig.machine.is_live());
-    assert_eq!(rig.typing(), "に^");
     rig.key(Key::Escape);
     assert_eq!(rig.machine.phase(), Phase::Idle);
-    assert_eq!(rig.document, "日本語");
 
     // A digit takes that entry.
     rig.document.clear();
     rig.type_keys("niho");
-    assert_eq!(listed(&rig), ["日本", "日本語"]);
+    assert_eq!(listed(&rig), ["日本語", "日本"]);
     rig.key(Key::Tab);
-    rig.key(Key::Char('2'));
+    rig.key(Key::Char('1'));
     assert_eq!(rig.document, "日本語");
     assert_eq!(rig.machine.phase(), Phase::Idle);
 
@@ -1185,6 +1169,63 @@ fn the_list_of_suggestions_works_in_a_live_composition() {
     rig.key(Key::End);
     assert!(!listed(&rig).is_empty());
     rig.key(Key::Escape);
+
+    // Ctrl+Delete takes an entry off; with nothing left the list goes, and
+    // the live composition shows again.
+    rig.document.clear();
+    rig.type_keys("ni");
+    assert_eq!(listed(&rig), ["日本語", "日本"]);
+    rig.key(Key::Tab);
+    rig.key(Key::Tab);
+    rig.press(ctrl(Key::Delete));
+    assert_eq!(listed(&rig), ["[日本語]"]);
+    rig.take_calls();
+    rig.press(ctrl(Key::Delete));
+    assert_eq!(
+        rig.take_calls(),
+        [Call::ForgetSuggestion(
+            "にほんご".to_string(),
+            "日本語".to_string()
+        )]
+    );
+    assert!(rig.machine.suggestions().is_none());
+    assert!(rig.machine.is_live());
+    assert_eq!(rig.typing(), "に^");
+    rig.key(Key::Escape);
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+    assert_eq!(rig.document, "");
+}
+
+/// A dictionary's word is taken off the list in a live composition too: the
+/// selection moves to what is left, and the next keys do not bring it back.
+#[test]
+fn a_dictionary_word_is_taken_off_in_a_live_composition() {
+    let mut rig = live_with_suggestions(EAGER, EnterMode::Shown);
+    rig.type_keys("niho");
+    let shown = rig.preedit();
+    rig.key(Key::Tab);
+    rig.take_calls();
+    let shift_delete = KeyEvent {
+        shift: true,
+        ..KeyEvent::plain(Key::Delete)
+    };
+    rig.press(shift_delete);
+    assert_eq!(
+        rig.take_calls(),
+        [Call::ForgetSuggestion(
+            "にほん".to_string(),
+            "日本".to_string()
+        )]
+    );
+    assert_eq!(listed(&rig), ["[日本語]"]);
+    assert_eq!(rig.preedit(), "日本語");
+    rig.press(shift_delete);
+    assert!(rig.machine.suggestions().is_none());
+    assert!(rig.machine.is_live());
+    assert_eq!(rig.preedit(), shown);
+    rig.key(Key::Escape);
+    rig.type_keys("niho");
+    assert!(rig.machine.suggestions().is_none());
 }
 
 /// A display the host pushes between keys leaves the list as the user has

@@ -113,6 +113,7 @@ Precomposition	OFF	IMEOff
 Precomposition	ON	IMEOn
 Precomposition	Space	InsertSpace
 Prediction	Ctrl Delete	DeleteSelectedCandidate
+Prediction	Shift Delete	DeleteSelectedCandidate
 Suggestion	Ctrl n	PredictAndConvert
 Suggestion	Down	PredictAndConvert
 Suggestion	Shift Enter	CommitFirstSuggestion

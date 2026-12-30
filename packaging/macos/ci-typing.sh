@@ -21,7 +21,8 @@
 # Return and by a pause), the candidate window opens under the phrase in
 # text-probe, 英数 and かな switch Japanese input off and on there, Up
 # from the first candidate goes to the block of character forms at the
-# bottom of the list and Return commits the one chosen there, a window
+# bottom of the list and Return commits the one chosen there, ⇧delete takes
+# a selected suggestion off for good, a window
 # that is slow to say where the text is while it handles a key gets every
 # key, one
 # that answers with values that cannot be does not end the input method,
@@ -669,6 +670,62 @@ show
 [ "$forms_listed" -eq 0 ] && forms_done
 in_forms=$?
 [ "$in_forms" -eq 0 ] || probe_log "$step_from"
+
+step "suggestions: niho, Tab, ⇧delete"
+# The line under the list says the key that matters now: tab to select an
+# entry, then ⇧delete to take it off. The window keeps its size and its place
+# when the one takes the other's. The Mac's delete key is Backspace; with
+# Shift it takes the selected entry off, and the entry is not offered again,
+# though the dictionary has it. Photographed before and after Tab, in light
+# and in dark. (Some step above committed 日本 and 日本語, so the entries come
+# from the input history as well as from the dictionary.)
+step_from=$(clock)
+list_frame() { sed -n 's/^candidate=//p' "$state"; }
+suggestions_probe() {
+  local plain chosen kana offered next again dark
+  before=$(held_text)
+  nothing_marked() { [ "$(held_text)" = "$before" ] && probe_has "marked="; }
+  "$tools/type-keys" niho
+  wait_for 30 candidate_shown || { show; return 1; }
+  sleep 0.5
+  plain=$(list_frame)
+  kana=$(marked_text)
+  shot suggestions
+  "$tools/type-keys" tab
+  entry_marked() { [ -n "$(marked_text)" ] && [ "$(marked_text)" != "$kana" ]; }
+  wait_for 30 entry_marked || { show; return 1; }
+  sleep 0.5
+  offered=$(marked_text)
+  chosen=$(list_frame)
+  shot suggestions-selected
+  echo "    the list: $plain; with $offered selected: $chosen"
+  if "$tools/ax" appearance dark; then
+    dark=1
+    sleep 1
+    shot suggestions-selected-dark
+  fi
+  "$tools/type-keys" shift+backspace
+  another_marked() { [ -n "$(marked_text)" ] && [ "$(marked_text)" != "$offered" ]; }
+  wait_for 30 another_marked
+  next=$(marked_text)
+  "$tools/type-keys" escape escape escape
+  wait_for 30 nothing_marked || { show; return 1; }
+  "$tools/type-keys" niho
+  sleep 1
+  [ -z "${dark:-}" ] || shot suggestions-dark
+  "$tools/type-keys" tab
+  sleep 0.5
+  again=$(marked_text)
+  "$tools/type-keys" escape escape escape
+  [ -z "${dark:-}" ] || "$tools/ax" appearance light
+  wait_for 30 nothing_marked || { show; return 1; }
+  echo "    ⇧delete on $offered: then ${next:-(nothing)}; typed again, Tab: ${again:-(nothing)}"
+  [ -n "$plain" ] && [ "$plain" = "$chosen" ] || { echo "    the window did not keep its size and its place"; return 1; }
+  [ "$next" != "$offered" ] && [ -n "$again" ] && [ "$again" != "$offered" ]
+}
+suggestions_probe
+in_suggestions=$?
+[ "$in_suggestions" -eq 0 ] || probe_log "$step_from"
 
 # Applications other than tsubame's own window: nihongo, Space, Return
 # into the field that has the focus, read back through the Accessibility
@@ -2146,6 +2203,8 @@ step "result"
   echo "英数 and かな did not do what they should"
 [ "$in_forms" -eq 0 ] && echo "Up from the first candidate went to the block of character forms (neko, then Neko), and Return chose Neko from it" ||
   echo "Up from the first candidate did not go to the block of character forms as it should"
+[ "$in_suggestions" -eq 0 ] && echo "the list of suggestions kept its size and place when an entry was selected, and ⇧delete took the entry off for good" ||
+  echo "the list of suggestions, or ⇧delete in it, did not do what it should: see the step above"
 [ "$in_sandbox" -eq 0 ] && echo "the input method ran in App Sandbox" ||
   echo "the input method did not run in App Sandbox"
 [ "$in_slow" -eq 0 ] && echo "an application slow to answer while it handles a key got every key, soon" ||
@@ -2182,7 +2241,7 @@ for app in terminal safari chrome; do
   [ "${!status_var}" -eq 0 ] && echo "$app: 日本語 typed and committed" || echo "$app: 日本語 not found"
 done
 [ "$in_textedit" -eq 0 ] && [ "$in_probe" -eq 0 ] && [ "$in_one_n" -eq 0 ] && [ "$in_window" -eq 0 ] &&
-  [ "$in_modes" -eq 0 ] && [ "$in_forms" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
+  [ "$in_modes" -eq 0 ] && [ "$in_forms" -eq 0 ] && [ "$in_suggestions" -eq 0 ] && [ "$in_sandbox" -eq 0 ] && [ "$in_slow" -eq 0 ] &&
   [ "$in_hostile" -eq 0 ] && [ "$in_secure" -eq 0 ] && [ "$in_fed" -eq 0 ] &&
   [ "$in_first" -eq 0 ] && [ "$in_left" -eq 0 ] && [ "$in_privacy" -eq 0 ] && [ "$in_menu" -eq 0 ] && [ "$in_late" -eq 0 ] &&
   [ "$in_update" -eq 0 ] && [ "$in_process_name" -eq 0 ] &&

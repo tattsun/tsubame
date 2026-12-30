@@ -47,8 +47,10 @@
 //! the last; there they move the selection, as Space does, and the
 //! composition shows the selected suggestion. Enter, or the digit of a
 //! suggestion, commits it; typing on commits the selected one and starts
-//! the next composition. Ctrl+Delete removes it from the input history, if
-//! it came from there. Escape and Backspace go back to what was typed; most
+//! the next composition. Shift+Delete takes it off the list for good (on a
+//! Mac the delete key does, which is Backspace elsewhere; Ctrl+Delete does
+//! too): out of the input history, and out of what the dictionaries
+//! suggest. Escape and Backspace go back to what was typed; most
 //! other keys leave the list and then do what they do while typing.
 //!
 //! The host takes a committed suggestion for its whole reading, so that it
@@ -212,13 +214,14 @@ use tsubame_ipc::proto::{
 use tsubame_ipc::settings::{LIVE, LIVE_ENTER};
 
 use crate::engine::{Engine, EngineError};
+use crate::hints::Hints;
 use crate::kana::{
     Form, digit_runs, forms, full_width_symbol, letter_cases, to_full_width_ascii,
     to_full_width_digit, to_half_width, to_katakana, widen_digits,
 };
 use crate::kana_input::{is_sound_mark, with_sound_mark};
 use crate::key::{Key, KeyEvent};
-use crate::keymap::{Action, Keymap, Preset, Stage};
+use crate::keymap::{Action, Keymap, Preset, Stage, System};
 use crate::mode::InputMode;
 use crate::view::{CandidatePage, Preedit, Size, Span, SpanStyle, SuggestionList, WholeList};
 
@@ -497,7 +500,7 @@ pub struct Stats {
     pub reconversions: u32,
     /// Suggestions committed.
     pub suggestions_committed: u32,
-    /// Suggestions removed from the input history (Ctrl+Delete).
+    /// Suggestions taken off the list for good (Shift+Delete).
     pub suggestions_forgotten: u32,
     /// Pages of a candidate list after its first that brought candidates
     /// (protocol 8): the user moved past the last there was.
@@ -1893,6 +1896,13 @@ pub struct Machine {
     stats: Stats,
     /// What the keys do.
     keymap: Arc<Keymap>,
+    /// Whose keyboard the keys are on.
+    system: System,
+    /// What the line under the list of suggestions says, with `keymap`.
+    hints: Arc<Hints>,
+    /// The connection on which the host said that it cannot take a
+    /// dictionary's word off the suggestions ([`Machine::forget`]).
+    words_stay: Option<u64>,
     /// Keys type the kana printed on them, not romaji.
     kana_input: bool,
     /// There is a private mode that a key can switch here.
@@ -1944,7 +1954,7 @@ enum ListStep {
     Select(Option<usize>),
     /// The entry is committed.
     Commit,
-    /// The entry is removed from the input history.
+    /// The entry is taken off the list for good.
     Forget,
     /// Nothing: the list is one page.
     Stay,
@@ -2000,6 +2010,12 @@ impl Machine {
     /// Japanese input. It assumes there is no engine until it has asked
     /// ([`Machine::enter`]).
     pub fn new(open: bool) -> Self {
+        Self::on(System::THIS, open)
+    }
+
+    /// [`Machine::new`], for a keyboard of `system`.
+    pub fn on(system: System, open: bool) -> Self {
+        let keymap = Preset::default().keymap_on(system);
         Machine {
             open,
             mode: InputMode::default(),
@@ -2015,7 +2031,10 @@ impl Machine {
             live_known: None,
             live_fresh: false,
             stats: Stats::default(),
-            keymap: Preset::default().keymap(),
+            hints: Arc::new(Hints::of(&keymap, system)),
+            system,
+            keymap,
+            words_stay: None,
             kana_input: false,
             private_mode_key: false,
         }
@@ -2023,6 +2042,7 @@ impl Machine {
 
     /// Uses this key table from the next key on.
     pub fn set_keymap(&mut self, keymap: Arc<Keymap>) {
+        self.hints = Arc::new(Hints::of(&keymap, self.system));
         self.keymap = keymap;
     }
 
@@ -2389,15 +2409,18 @@ impl Machine {
     /// The suggestions to display under the composition, if there are any.
     /// Only while typing in an ordinary field: never in a private one.
     pub fn suggestions(&self) -> Option<SuggestionList> {
-        let (suggestions, chosen) = match &self.state {
+        let (suggestions, chosen, connection) = match &self.state {
             State::Composing(typing) if self.listing(typing) => {
-                (&typing.suggestions, typing.chosen)
+                (&typing.suggestions, typing.chosen, self.synced)
             }
-            State::Live(live) if self.listing_live(live) => {
-                (&live.display.suggestions, live.chosen)
-            }
+            State::Live(live) if self.listing_live(live) => (
+                &live.display.suggestions,
+                live.chosen,
+                Some(live.connection),
+            ),
             _ => return None,
         };
+        let words_stay = self.words_stay.is_some() && self.words_stay == connection;
         Some(SuggestionList {
             items: suggestions
                 .iter()
@@ -2406,8 +2429,9 @@ impl Machine {
             selected: chosen,
             removable: suggestions
                 .iter()
-                .map(|suggestion| suggestion.source == SuggestionSource::History)
+                .map(|suggestion| suggestion.source == SuggestionSource::History || !words_stay)
                 .collect(),
+            hints: Arc::clone(&self.hints),
         })
     }
 
@@ -3440,8 +3464,14 @@ impl Machine {
         self.stats.suggestions_committed += 1;
     }
 
-    /// Ctrl+Delete on suggestion `at`: removed from the user's input
-    /// history, and from the list. A suggestion from a dictionary stays.
+    /// Shift+Delete on suggestion `at`: the host takes it out of the input
+    /// history and out of what the dictionaries suggest, and it goes from
+    /// the list. The selection is on what takes its place, on the last if it
+    /// was the last, and on nothing once the list is empty.
+    ///
+    /// A word of a dictionary stays if the host took nothing off: one that is
+    /// older than this frontend and knows the input history only, or one
+    /// that keeps no user data.
     fn forget(
         &mut self,
         suggestions: &mut Vec<Suggestion>,
@@ -3453,11 +3483,19 @@ impl Machine {
         let Some(suggestion) = suggestions.get(at) else {
             return;
         };
-        if suggestion.source != SuggestionSource::History {
-            return;
-        }
+        let typed_before = suggestion.source == SuggestionSource::History;
         let (reading, text) = (suggestion.reading.clone(), suggestion.text.clone());
-        if engine.forget_suggestion(&reading, &text).is_err() {
+        let answer = engine.forget_suggestion(&reading, &text);
+        if !typed_before {
+            // For the line under the list, which no longer offers it.
+            let stays = !answer.as_ref().is_ok_and(|&taken| taken > 0);
+            self.words_stay = engine.connection().filter(|_| stays);
+            if stays {
+                out.changed = true;
+                return;
+            }
+        }
+        if answer.is_err() {
             return;
         }
         self.stats.suggestions_forgotten += 1;

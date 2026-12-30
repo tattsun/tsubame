@@ -51,10 +51,9 @@ pub const OPEN_SETTINGS: &str = "設定を開く…";
 
 /// The question before the input history is cleared: the Windows settings
 /// window's.
-pub const CLEAR_HISTORY_QUESTION: &str = "入力履歴をすべて消去します。これまでに確定した語句は、辞書にあるものを除いて、サジェストに出なくなります。元に戻すことはできません。よろしいですか?";
+pub const CLEAR_HISTORY_QUESTION: &str = "入力履歴をすべて消去します。これまでに確定した語句は、辞書にあるものを除いて、サジェストに出なくなります。サジェストから消した候補は、また出るようになります。元に戻すことはできません。よろしいですか?";
 /// The question before what was learned is cleared.
-pub const CLEAR_LEARNING_QUESTION: &str =
-    "学習した内容と入力履歴をすべて消去します。元に戻すことはできません。よろしいですか?";
+pub const CLEAR_LEARNING_QUESTION: &str = "学習した内容と入力履歴をすべて消去します。サジェストから消した候補は、また出るようになります。元に戻すことはできません。よろしいですか?";
 /// What is said once the input history is cleared.
 pub const HISTORY_CLEARED: &str = "入力履歴を消去しました。";
 /// What is said once what was learned is cleared.

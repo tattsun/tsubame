@@ -494,5 +494,18 @@ let said = try? JSONDecoder().decode(Reply.self, from: Data("""
 check(said?.said == "入力履歴を消去しました。" && said?.direct == true, "a reply says what was done")
 check(block != nil && reply("null")?.said == nil, "a reply without `direct` and `said` decodes")
 
+// MARK: The line under the suggestions (src/reply.rs), now and all it can say
+
+func suggestions(_ json: String) -> Reply.Suggestions? {
+    try? JSONDecoder().decode(Reply.Suggestions.self, from: Data(json.utf8))
+}
+let shown = suggestions(#"{"items":["日本"],"selected":null,"hint":"tab 選択","hints":["tab 選択","⇧delete 削除"]}"#)
+check(shown?.hint == "tab 選択" && shown?.selected == nil, "how to pick, with nothing selected")
+check(shown?.hints == ["tab 選択", "⇧delete 削除"], "and all it can say, to measure")
+let kept = suggestions(#"{"items":["日本"],"selected":0,"hint":null,"hints":["tab 選択"]}"#)
+check(kept != nil && kept?.hint == nil && kept?.hints.count == 1, "nothing to say keeps its line")
+check(suggestions(#"{"items":["日本"],"selected":0,"hint":null,"hints":[]}"#)?.hints.isEmpty == true,
+      "without keys there is no line")
+
 print("\(checks - failures) of \(checks) checks passed")
 exit(failures == 0 ? 0 : 1)

@@ -170,9 +170,10 @@ pub trait Engine {
     /// caret `start` if the range is empty.
     fn reconvert(&mut self, text: &str, start: u16, end: u16) -> Result<Reconversion, EngineError>;
 
-    /// `FORGET_SUGGESTION` (protocol 6): removes a suggestion the user
-    /// typed before from their input history. Returns how many entries
-    /// went, 0 or 1. An engine without suggestions has nothing to forget.
+    /// `FORGET_SUGGESTION` (protocol 6): takes a suggestion off the list,
+    /// whichever source it came from. Returns 1, or 0 if there was nothing
+    /// to take off (an older host knows only what the user typed before).
+    /// An engine without suggestions has nothing to forget.
     fn forget_suggestion(&mut self, reading: &str, text: &str) -> Result<u32, EngineError> {
         let _ = (reading, text);
         Err(EngineError::Unsupported)

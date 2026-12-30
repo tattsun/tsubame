@@ -43,10 +43,14 @@
 //!
 //! A [`Preset`] is a complete table that ships with tsubame: Microsoft
 //! IME's keys, ATOK's and Kotoeri's as Google Japanese Input has them, and
-//! an empty one ([`Preset::default`] says which is the default). The user's
+//! an empty one ([`Preset::default`] says which is the default). On a Mac
+//! the first three have one line more ([`Preset::keymap_on`]). The user's
 //! own table is laid over one: each of its lines replaces the preset's
 //! binding of the same key at the same stage, or adds one. Everything else
-//! stays as the preset has it. A complete table exported from Google
+//! stays as the preset has it; only the keys that take a suggestion off the
+//! list with Shift, which came later than the tables users have, also make
+//! way for a line of the user's about the same key at `Conversion`, which is
+//! what the key did in the list before. A complete table exported from Google
 //! Japanese Input is best laid over the empty preset, so that it says
 //! everything.
 //!
@@ -58,7 +62,7 @@
 //! loop, allocate without a bound, or fail in a way that affects anything
 //! but that line.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -816,6 +820,30 @@ impl Default for Preset {
     }
 }
 
+/// Whose keyboard the keys are on, where that makes a difference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum System {
+    /// A Mac. Its delete key is the key other keyboards call Backspace;
+    /// [`Key::Delete`] takes the fn key too on most of them.
+    MacOs,
+    /// Any other.
+    Other,
+}
+
+impl System {
+    /// The system this was built for.
+    pub const THIS: System = if cfg!(target_os = "macos") {
+        System::MacOs
+    } else {
+        System::Other
+    };
+}
+
+/// What every preset has on a Mac besides its table: the delete key takes a
+/// suggestion off the list with Shift, as [`Key::Delete`] does everywhere.
+/// On other keyboards Shift+Backspace goes back to what was typed.
+const ON_A_MAC: &str = "Prediction\tShift Backspace\tDeleteSelectedCandidate\n";
+
 impl Preset {
     /// Every preset.
     pub const ALL: [Preset; 4] = [Preset::MsIme, Preset::Atok, Preset::Kotoeri, Preset::None];
@@ -837,7 +865,8 @@ impl Preset {
             .find(|preset| preset.name().eq_ignore_ascii_case(name.trim()))
     }
 
-    /// The preset as a table, in the format of this module.
+    /// The preset as a table, in the format of this module: what is the
+    /// same on every system.
     pub fn table(self) -> &'static str {
         match self {
             Preset::MsIme => include_str!("ms-ime.tsv"),
@@ -847,14 +876,24 @@ impl Preset {
         }
     }
 
-    /// The preset's key map, built once.
+    /// The preset's key map on this system.
     pub fn keymap(self) -> Arc<Keymap> {
-        static MAPS: [OnceLock<Arc<Keymap>>; Preset::ALL.len()] =
-            [const { OnceLock::new() }; Preset::ALL.len()];
-        let cell = &MAPS[self as usize];
+        self.keymap_on(System::THIS)
+    }
+
+    /// The preset's key map on `system`, built once. The empty preset is
+    /// empty everywhere.
+    pub fn keymap_on(self, system: System) -> Arc<Keymap> {
+        const PRESETS: usize = Preset::ALL.len();
+        static MAPS: [[OnceLock<Arc<Keymap>>; PRESETS]; 2] =
+            [const { [const { OnceLock::new() }; PRESETS] }; 2];
+        let cell = &MAPS[system as usize][self as usize];
         Arc::clone(cell.get_or_init(|| {
             let (keymap, _) = Keymap::default().overlaid(self.table());
-            Arc::new(keymap)
+            Arc::new(match (self, system) {
+                (Preset::None, _) | (_, System::Other) => keymap,
+                (_, System::MacOs) => keymap.overlaid(ON_A_MAC).0,
+            })
         }))
     }
 }
@@ -1035,6 +1074,8 @@ impl Keymap {
     /// a table that is too long is read up to its limits.
     pub fn overlaid(&self, table: &str) -> (Keymap, Vec<Problem>) {
         let mut keymap = self.clone();
+        // What the table itself has a line about.
+        let mut said = BTreeSet::new();
         let mut problems = Vec::new();
         let report = |problems: &mut Vec<Problem>, line: usize, why: Why| {
             if problems.len() < MAX_PROBLEMS {
@@ -1097,6 +1138,7 @@ impl Keymap {
                 }
             };
             if command.eq_ignore_ascii_case("None") {
+                said.insert((stage, chord));
                 keymap.bindings.remove(&(stage, chord));
                 continue;
             }
@@ -1117,7 +1159,21 @@ impl Keymap {
                 report(&mut problems, number, why);
                 continue;
             }
+            said.insert((stage, chord));
             keymap.bindings.insert((stage, chord), action);
+        }
+        // A key the user gave something to do while converting did that in
+        // the list too, until the presets had it take a suggestion off: the
+        // user's line still holds there.
+        for &(stage, chord) in &said {
+            let in_list = (Stage::Prediction, chord);
+            if stage == Stage::Converting
+                && chord.shift
+                && !said.contains(&in_list)
+                && self.bindings.get(&in_list) == Some(&Action::DeleteSelectedCandidate)
+            {
+                keymap.bindings.remove(&in_list);
+            }
         }
         keymap.index();
         (keymap, problems)
@@ -1519,11 +1575,40 @@ mod tests {
             let keymap = preset.keymap();
             let name = preset.name();
             let ctrl_delete = event(Key::Delete, false, true, false);
-            assert_eq!(
-                keymap.action(Stage::Prediction, &ctrl_delete),
-                Some(Action::DeleteSelectedCandidate),
-                "{name}"
-            );
+            let shift_delete = event(Key::Delete, true, false, false);
+            let shift_backspace = event(Key::Backspace, true, false, false);
+            for system in [System::MacOs, System::Other] {
+                let keymap = preset.keymap_on(system);
+                for key in [&ctrl_delete, &shift_delete] {
+                    assert_eq!(
+                        keymap.action(Stage::Prediction, key),
+                        Some(Action::DeleteSelectedCandidate),
+                        "{name} {system:?} {key:?}"
+                    );
+                }
+                // The delete key of a Mac; elsewhere what it was.
+                let before = keymap.action(Stage::Converting, &shift_backspace);
+                assert_eq!(
+                    keymap.action(Stage::Prediction, &shift_backspace),
+                    match system {
+                        System::MacOs => Some(Action::DeleteSelectedCandidate),
+                        System::Other => before,
+                    },
+                    "{name} {system:?}"
+                );
+                assert_eq!(
+                    before,
+                    (preset == Preset::MsIme).then_some(Action::Cancel),
+                    "{name}"
+                );
+                // With nothing selected none of them takes anything off.
+                for key in [&ctrl_delete, &shift_delete, &shift_backspace] {
+                    assert_ne!(
+                        keymap.action(Stage::Suggestion, key),
+                        Some(Action::DeleteSelectedCandidate)
+                    );
+                }
+            }
             // In the list: Space and Tab move on, Enter commits, Esc leaves.
             let next = keymap.action(Stage::Prediction, &KeyEvent::plain(Key::Space));
             assert!(
@@ -1563,6 +1648,58 @@ mod tests {
                 .action(Stage::Suggestion, &event(Key::Enter, false, true, false)),
             Some(Action::CommitFirstSuggestion)
         );
+    }
+
+    /// A user's own line decides what a key does in the list, also one about
+    /// converting, which held in the list before the presets had a line for
+    /// the key there.
+    #[test]
+    fn a_users_line_comes_before_the_keys_that_take_a_suggestion_off() {
+        let delete = event(Key::Delete, true, false, false);
+        let backspace = event(Key::Backspace, true, false, false);
+        let ctrl_delete = event(Key::Delete, false, true, false);
+        let removes = Some(Action::DeleteSelectedCandidate);
+        let table = |table: &str| {
+            let (keymap, problems) = Preset::Kotoeri.keymap_on(System::MacOs).overlaid(table);
+            assert_eq!(problems, []);
+            let in_list = |key| keymap.action(Stage::Prediction, key);
+            [in_list(&delete), in_list(&backspace), in_list(&ctrl_delete)]
+        };
+        assert_eq!(table(""), [removes; 3]);
+        // At the list's own stage.
+        assert_eq!(
+            table("Prediction\tShift Delete\tNone\nPrediction\tShift Backspace\tCancel\n"),
+            [None, Some(Action::Cancel), removes]
+        );
+        // While converting; Ctrl+Delete was the list's before and stays so.
+        assert_eq!(
+            table(
+                "Conversion\tShift Delete\tCommit\n\
+                 Conversion\tShift Backspace\tCancel\n\
+                 Conversion\tCtrl Delete\tCancel\n"
+            ),
+            [Some(Action::Commit), Some(Action::Cancel), removes]
+        );
+        // Both, in either order: the list's own line.
+        for lines in [
+            "Prediction\tShift Delete\tDeleteSelectedCandidate\nConversion\tShift Delete\tCommit\n",
+            "Conversion\tShift Delete\tCommit\nPrediction\tShift Delete\tDeleteSelectedCandidate\n",
+        ] {
+            assert_eq!(table(lines), [removes; 3]);
+        }
+        // Another stage's line is about something else.
+        assert_eq!(
+            table("Composition\tShift Delete\tDelete\nComposition\tShift Backspace\tBackspace\n"),
+            [removes; 3]
+        );
+        // The empty preset has no keys but the table's: a table exported
+        // from Google Japanese Input, which binds Ctrl+Delete only.
+        let (keymap, _) = Preset::None
+            .keymap_on(System::MacOs)
+            .overlaid("Prediction\tCtrl Delete\tDeleteSelectedCandidate\n");
+        assert_eq!(keymap.action(Stage::Prediction, &ctrl_delete), removes);
+        assert_eq!(keymap.action(Stage::Prediction, &delete), None);
+        assert_eq!(keymap.action(Stage::Prediction, &backspace), None);
     }
 
     #[test]

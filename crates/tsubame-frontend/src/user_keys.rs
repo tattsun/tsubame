@@ -21,7 +21,7 @@ use tsubame_ipc::proto::ErrorCode;
 use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
 
 use crate::engine::HostEngine;
-use crate::keymap::{Keymap, Preset};
+use crate::keymap::{Keymap, Preset, System};
 
 /// Shortest time between two questions about the user's keys on one
 /// connection. Moving the focus back and forth quickly, or typing, asks
@@ -29,8 +29,10 @@ use crate::keymap::{Keymap, Preset};
 pub const ASK_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
 /// What the frontend knows about the user's keys.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct UserKeys {
+    /// Whose keyboard the keys are on.
+    system: System,
     /// The connection and the settings' generation the keys in use were
     /// made from.
     seen: Option<(u64, u32)>,
@@ -54,13 +56,20 @@ pub struct Chosen {
     pub generation: u32,
 }
 
-impl Default for Chosen {
-    fn default() -> Chosen {
+impl Chosen {
+    /// The defaults on `system`.
+    fn default_on(system: System) -> Chosen {
         Chosen {
-            keymap: Preset::default().keymap(),
+            keymap: Preset::default().keymap_on(system),
             kana_input: false,
             generation: 0,
         }
+    }
+}
+
+impl Default for UserKeys {
+    fn default() -> UserKeys {
+        UserKeys::on(System::THIS)
     }
 }
 
@@ -69,6 +78,16 @@ impl UserKeys {
     /// asked.
     pub fn new() -> UserKeys {
         UserKeys::default()
+    }
+
+    /// [`UserKeys::new`], for a keyboard of `system`.
+    pub fn on(system: System) -> UserKeys {
+        UserKeys {
+            system,
+            seen: None,
+            asked: None,
+            questions: 0,
+        }
     }
 
     /// How often [`UserKeys::refresh`] has asked the host, for timing the
@@ -108,7 +127,7 @@ impl UserKeys {
                 return None;
             }
             self.seen = Some((connection, 0));
-            return Some(Chosen::default());
+            return Some(Chosen::default_on(self.system));
         }
         let preset = link.with(now, |client| client.setting(KEYS_PRESET)).ok()?;
         if self.seen == Some((connection, preset.generation)) {
@@ -130,7 +149,9 @@ impl UserKeys {
             return None;
         }
         self.seen = Some((connection, preset.generation));
-        let base = Preset::parse(&preset.value).unwrap_or_default().keymap();
+        let base = Preset::parse(&preset.value)
+            .unwrap_or_default()
+            .keymap_on(self.system);
         let keymap = if table.value.is_empty() {
             base
         } else {
