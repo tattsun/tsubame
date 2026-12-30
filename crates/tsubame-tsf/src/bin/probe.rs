@@ -4555,11 +4555,13 @@ mod probe {
                     return;
                 }
             };
-            if !client
-                .history_entries("おめでと")
-                .is_ok_and(|entries| entries.is_empty())
-            {
-                self.note(&name, "skipped: the words are in the input history".into());
+            let skipped = match client.history_entries("おめでと") {
+                Ok(entries) if entries.is_empty() => None,
+                Ok(_) => Some("skipped: the words are in the input history".to_string()),
+                Err(error) => Some(format!("skipped: no input history to look at: {error}")),
+            };
+            if let Some(why) = skipped {
+                self.note(&name, why);
                 return;
             }
             let hidden = || {

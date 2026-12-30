@@ -20,7 +20,7 @@
 //! source it would come with ([`Hidden::hides`]). Otherwise the text just
 //! taken off would be back with the next key.
 //!
-//! Committing a text again brings it back ([`Hidden::show`]).
+//! Committing a text again brings it back.
 //!
 //! # Size and cost
 //!

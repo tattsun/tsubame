@@ -1215,7 +1215,12 @@ mod tests {
             let (keymap, problems) = Keymap::default().overlaid(preset.table());
             assert_eq!(problems, [], "{}", preset.name());
             assert_eq!(keymap.is_empty(), preset == Preset::None);
-            assert_eq!(*preset.keymap(), keymap);
+            assert_eq!(*preset.keymap_on(System::Other), keymap);
+            // On a Mac a line is added, and takes the place of none.
+            let on_a_mac = preset.keymap_on(System::MacOs);
+            let added = usize::from(preset != Preset::None);
+            assert_eq!(on_a_mac.len(), keymap.len() + added);
+            assert_eq!(*preset.keymap(), *preset.keymap_on(System::THIS));
             assert_eq!(Preset::parse(preset.name()), Some(preset));
             // No line is overridden by a later one that says something
             // else (two names of one key may say the same).
